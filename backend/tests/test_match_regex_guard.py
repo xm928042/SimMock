@@ -72,16 +72,19 @@ def test_common_rest_patterns_are_not_rejected():
     from app.services.regex_guard import ensure_safe_regex
 
     for p in [
-        r"^/users(?:/(?P<id>\d+))?$",
-        r"^/api/(v1|v2)+/users$",
-        r"^/tags/(?:\w+,)*\w+$",
-        r"^/code/(?:[A-Z]{2}\d{3})+$",
-        r"^(?:\d{1,3}\.){3}\d{1,3}$",
+        r"^/users(?:/(?P<id>\d+))?$",          # 可选段（最常见）
+        r"^/api/(v1|v2)+/users$",               # 定长交替（解析器会因子化）
+        r"^/code/(?:[A-Z]{2}\d{3})+$",         # 定长 body
+        r"^(?:\d{1,3}\.){3}\d{1,3}$",          # IP（全有界）
         r"[A-Za-z_][A-Za-z0-9_]*",
         r"^/(?:v\d+/)?users$",
         r"^/search(?:/(?P<q>[\w-]+))?$",
-        r"^/x(?:/[a-z]+)+$",
         r"^/u/(?P<id>\d+)$",
+        # 第 20 轮审计 P1-3：顺序有界重复**不累乘**（8×4×4×4×12=6144 曾误杀）
+        r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        r"^\d{4}-\d{2}-\d{2}$",
+        r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}",
+        r"^/(?:a|b)+$",
     ]:
         ensure_safe_regex(p)          # 不抛 = 放行
 
@@ -95,13 +98,28 @@ def test_dangerous_nesting_is_still_rejected():
         r"(a*)*",
         r"(a{1,1000})+",
         r"(a|ab)+",
+        # `(\w+,)*` / `(?:/[a-z]+)+` 实测线性，但"分隔符与变宽字母表不相交"静态不可证明
+        # —— 第 20 轮审计证明该启发式不 sound（`(?:a+a)+` 41 字符 3.5s）。刻意保守拒绝：
+        # 保存时报 400（响亮），不静默放行。
         r"(\w+,)*",
+        r"(?:/[a-z]+)+",
         r"(a{1,1000}){1,1000}",
         r"(a|aa)+$",
         r"(\d+)*",
         r"([a-z]+)*x",
         r"(?:a+|b)+",
         r"(?:a+b?)+",
+        # 第 20 轮审计 P1-1：分隔符落在变宽字母表里 → 指数回溯
+        r"(?:a+a)+",
+        r"(?:\w+\w)+",
+        r"(?:[a-z]+[a-z])+",
+        r"(?:.+,)+",
+        # 语言相同但结构不同（`a{2}` vs `aa`）→ 首字符相交，拒绝
+        r"(?:a{2}|aa)+",
+        # 第 20 轮审计 P1-2：有界重复里套无界重复，乘积不是工作量上界
+        r"(.*a){20}",
+        r"(a+){3}",
+        r"(a|a)+",
     ]:
         with pytest.raises(RegexRejected):
             ensure_safe_regex(p)
@@ -113,9 +131,9 @@ def test_allowed_patterns_are_actually_linear():
 
     cases = [
         (r"^/users(?:/(?P<id>\d+))?$", "/users/" + "9" * 5000 + "x"),
-        (r"^/tags/(?:\w+,)*\w+$", "/tags/" + "a," * 5000 + "!"),
+        (r"^/api/(v1|v2)+/users$", "/api/" + "v1" * 5000 + "!"),
         (r"^/code/(?:[A-Z]{2}\d{3})+$", "/code/" + "AB123" * 2000 + "!"),
-        (r"^/x(?:/[a-z]+)+$", "/x" + "/" + "a" * 5000 + "!"),
+        (r"^/(?:a|b)+$", "/" + "a" * 8000 + "!"),
     ]
     for pat, s in cases:
         t0 = time.perf_counter()

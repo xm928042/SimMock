@@ -642,6 +642,13 @@ async def _execute_import(
         # 创建/更新接口走 Pydantic Literal + `validate_regex_path`，导入这条却直接
         # `entry.get(...)` 入库 —— 可以存进不可编译 / 会灾难性回溯的 regex path
         # （运行时被运行时闸拦成 404，不会 ReDoS，但"保存入口会拦"就不成立了）。
+        if len(unique_path or "") > 255:
+            # `Api.path` 是 String(255)：超长会在 flush 时抛 DB 错 → 裸 500
+            # （第 20 轮审计 P3-2；创建/更新走 Pydantic max_length 会 422）。
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"接口 {method} 的 path 超过 255 字符（{len(unique_path)}）",
+            )
         match_type = entry.get("match_type") or "exact"
         if match_type not in ("exact", "template", "contains", "regex"):
             raise AppError(

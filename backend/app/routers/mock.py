@@ -720,6 +720,9 @@ _HEADER_VALUE_MAX_CHARS = 64 * 1024
 #: 单个响应里处理的**头条数**上限（第 19 轮审计 P2-2）：扫描在父进程事件循环里跑，
 #: 100 条 64KB 头（含未闭合 `${`）实测可烧 ~15s。真实响应头是个位数。
 _MAX_RESPONSE_HEADERS = 64
+#: 单个响应里**扫描的总字节预算**（第 20 轮审计 P2-2）：只限条数不够 ——
+#: 64 条 × 64KB 病态头实测仍要 9.5s。超预算的头直接丢弃 + warning。
+_HEADER_SCAN_BUDGET_CHARS = 256 * 1024
 
 
 def _header_name_gate(ks: str, example_id: Any) -> bool:
@@ -1279,6 +1282,7 @@ async def mock_entry(
     if isinstance(example.response_headers, dict):
         pending: list[tuple[str, str]] = []
         _rh_items = list(example.response_headers.items())
+        _scan_budget = _HEADER_SCAN_BUDGET_CHARS
         if len(_rh_items) > _MAX_RESPONSE_HEADERS:
             logger.warning(
                 "Stub 响应头条数 %d 超过上限 %d，只处理前 %d 条：example=%s",
@@ -1287,8 +1291,16 @@ async def mock_entry(
             )
             _rh_items = _rh_items[:_MAX_RESPONSE_HEADERS]
         for k, v in _rh_items:
+            _raw_v = str(v)
+            _scan_budget -= len(_raw_v)
+            if _scan_budget < 0:
+                logger.warning(
+                    "响应头扫描总预算 %d 字符已用尽，剩余头不再处理：example=%s",
+                    _HEADER_SCAN_BUDGET_CHARS, example.id,
+                )
+                break
             ks = str(k)
-            plan = _header_render_plan(str(v), example.id, ks)
+            plan = _header_render_plan(_raw_v, example.id, ks)
             if plan is None:
                 continue
             raw, needs_render = plan

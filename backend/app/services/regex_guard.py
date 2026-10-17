@@ -183,9 +183,6 @@ def _has_nested_quantifier(pattern: str) -> bool:
     return False
 
 
-_REPEAT_OPS = None  # 运行时从 _SRE_CONSTANTS 取，避免模块级依赖
-
-
 def _repeat_ops():
     c = _SRE_CONSTANTS
     return (
@@ -203,21 +200,141 @@ def _unbounded(hi) -> bool:
     return (not isinstance(hi, int)) or isinstance(hi, bool) or hi >= _MAXREPEAT
 
 
+def _contains_unbounded_repeat(item) -> bool:
+    """子树里有没有**无界**重复（`+` / `*` / `{n,}`）。"""
+    if isinstance(item, tuple) and len(item) == 2:
+        op, avo = item
+        if _is_repeat(op) and len(avo) >= 2 and _unbounded(avo[1]):
+            return True
+        return _contains_unbounded_repeat(avo)
+    data = getattr(item, "data", item)
+    if not isinstance(data, (list, tuple)):
+        return False
+    return any(_contains_unbounded_repeat(c) for c in data)
+
+
+def _has_duplicate_branch(item) -> bool:
+    """有没有**结构完全相同**的交替分支（`(a|a)+`）。
+
+    定长重复体通常线性；但两个分支完全一样时每个字符都有两种匹配方式 →
+    指数回溯（`(a|a)+` 实测 16.6s）。`(a|a|b)+` 会被 CPython 解析器去重成 `[ab]`，
+    实测 0.000s，放行是对的。
+    """
+    if isinstance(item, tuple) and len(item) == 2:
+        op, avo = item
+        if op == _SRE_CONSTANTS.BRANCH:
+            try:
+                branches = avo[1]
+            except (IndexError, TypeError):
+                return True
+            seen = []
+            for b in branches:
+                data = getattr(b, "data", b)
+                if data in seen:
+                    return True
+                seen.append(data)
+            return any(_has_duplicate_branch(b) for b in branches)
+        return _has_duplicate_branch(avo)
+    data = getattr(item, "data", item)
+    if not isinstance(data, (list, tuple)):
+        return False
+    return any(_has_duplicate_branch(c) for c in data)
+
+
+def _first_chars(item, _consts):
+    r"""一个节点的**首字符集合**（无法确定时返回 None）。
+
+    只用于"交替分支是否可判定"这一个判断，所以刻意保守：类别（`\w`）、取反类、
+    `.`、可空重复一律返回 None（= 无法证明不相交）。
+    """
+    if isinstance(item, tuple) and len(item) == 2:
+        op, avo = item
+        if op == _consts.LITERAL:
+            return {chr(avo)}
+        if op == _consts.IN:
+            negate, items = avo
+            if negate:
+                return None
+            out = set()
+            for it in items:
+                if not (isinstance(it, tuple) and len(it) == 2):
+                    return None
+                if it[0] == _consts.LITERAL:
+                    out.add(chr(it[1]))
+                elif it[0] == _consts.RANGE:
+                    lo, hi = it[1]
+                    if hi - lo > 200:
+                        return None
+                    out.update(chr(c) for c in range(lo, hi + 1))
+                else:
+                    return None
+            return out
+        if op == _consts.SUBPATTERN:
+            return _first_chars(avo[3], _consts)
+        if op == _consts.BRANCH:
+            sets = [_first_chars(b, _consts) for b in avo[1]]
+            if any(x is None for x in sets):
+                return None
+            return set().union(*sets)
+        if _is_repeat(op) and len(avo) >= 3:
+            lo, _hi, body = avo[0], avo[1], avo[2]
+            if isinstance(lo, int) and lo >= 1:
+                return _first_chars(body, _consts)
+            return None
+        return None
+    data = getattr(item, "data", item)
+    if not isinstance(data, (list, tuple)) or not data:
+        return None
+    return _first_chars(data[0], _consts)
+
+
+def _branches_disjoint(item) -> bool:
+    """body 里每个交替节点的分支首字符是否**两两不相交**（可判定时）。
+
+    `(a|b)+` 可以（首字符 a/b 不相交，匹配确定）；`(a{2}|aa)+` 不行 ——
+    两个分支**语言相同**、首字符都是 a，实测 >20s。`(v1|v2)+` 会被保守拒绝
+    （首字符都是 v，虽然第二位能定）。
+    """
+    if isinstance(item, tuple) and len(item) == 2:
+        op, avo = item
+        if op == _SRE_CONSTANTS.BRANCH:
+            try:
+                branches = avo[1]
+            except (IndexError, TypeError):
+                return False
+            sets = [_first_chars(b, _SRE_CONSTANTS) for b in branches]
+            if any(s is None for s in sets):
+                return False
+            for i in range(len(sets)):
+                for j in range(i + 1, len(sets)):
+                    if sets[i] & sets[j]:
+                        return False
+            return all(_branches_disjoint(b) for b in branches)
+        return _branches_disjoint(avo)
+    data = getattr(item, "data", item)
+    if not isinstance(data, (list, tuple)):
+        return True
+    return all(_branches_disjoint(c) for c in data)
+
+
 def _unsafe_nesting(pattern: str) -> bool:
-    r"""**精确版**嵌套量词判据（AST）。返回 True 表示有灾难性回溯风险。
+    r"""嵌套量词判据（AST）。返回 True 表示有灾难性回溯风险。
 
-    与旧版 `_has_nested_quantifier` 的区别（2026-10-17 第 19 轮审计 P1-1：旧判据把
-    `(?:/(?P<id>\d+))?` 这类**常见合法 REST 写法**判死，存量数据会静默 404）：
+    第 20 轮审计证明"分隔符"启发式**不 sound**：`(?:a+a)+` / `(?:\w+\w)+` /
+    `(?:[a-z]+[^/])+` 的"分隔符"落在变宽部分的字母表里，照样指数回溯（41 字符 3.5–5.2s）。
+    所以这里回到**保守但可证明**的规则：
 
-    对每个**无界**重复（`+` / `*` / `{n,}`）看它重复体的**宽度**：
-      - 固定正宽度（`(?:[A-Z]{2}\d{3})+`、`(a|b)+`）→ 每轮消费固定字符数，**线性安全**；
-      - 变宽，但变宽的那个无界重复后面跟着**强制字面量**（`(?:\w+,)*`）→ 有进度保证，
-        安全；
-      - 否则（`(a+)+`、`(a|ab)+`、`(a{1,1000})+`）→ 危险。
-    有界重复仍按"乘积 ≤ `MAX_NESTED_PRODUCT`"判（`(a{1,3}\.){3}` 放行、
-    `(a{1,1000}){1,1000}` 拒绝）。
+    1. **无界重复**（`+` / `*` / `{n,}`）的重复体必须是**定长正宽度**（每轮消费固定
+       字符数 → 线性），且没有结构重复的交替分支（`(a|a)+`）；
+    2. **有界重复 max == 1**（`?`）：可以包无界重复 —— 至多一轮，线性
+       （`(?:/(?P<id>\d+))?` 因此放行）；
+    3. **有界重复 max > 1**：重复体里**不许**出现无界重复（`(.*a){20}` 29 字符 6.8s）；
+       嵌套的有界重复按**当前嵌套链**的乘积 ≤ `MAX_NESTED_PRODUCT`
+       （顺序并列的有界重复**不累乘** —— UUID 的 8×4×4×4×12 因此放行）。
 
-    解析失败/结构不认识 → 返回 True（保守拒绝）。
+    已知代价（刻意保守）：`(?:\w+,)*`、`(?:/[a-z]+)+` 这类"分隔符与变宽字母表不相交"
+    的写法**实测线性，但静态无法证明**，一律拒绝（保存时报 400，不静默）。
+    解析失败/结构不认识 → 判危险（保守）。
     """
     if _SRE_PARSER is None or _SRE_CONSTANTS is None:  # pragma: no cover
         return False
@@ -226,74 +343,8 @@ def _unsafe_nesting(pattern: str) -> bool:
     except (re.error, RecursionError, MemoryError, OverflowError, ValueError):
         return False
 
-    def _flat(body):
-        """取重复体的**顶层**元素序列（解一层 SUBPATTERN 包装）。"""
-        data = getattr(body, "data", body)
-        while (
-            isinstance(data, (list, tuple)) and len(data) == 1
-            and isinstance(data[0], tuple)
-            and data[0][0] == _SRE_CONSTANTS.SUBPATTERN
-        ):
-            data = data[0][1][3]
-        return data if isinstance(data, (list, tuple)) else []
-
-    def _has_duplicate_branch(body) -> bool:
-        """body 里有没有**重复的交替分支**（`(a|a)+`）。
-
-        定长 body 通常线性（`(a|b)+`、`(v1|v2)+`），但两个分支**完全一样**时，
-        每个字符都有两种匹配方式 → 指数级回溯（`(a|a)+` 是经典 ReDoS）。
-        只比"结构完全相等"，不做过度的重叠分析（`(ab|ac)+` 第二位就能定，安全）。
-        """
-        def walk(item):
-            if isinstance(item, tuple) and len(item) == 2:
-                op, avo = item
-                if op == _SRE_CONSTANTS.BRANCH:
-                    try:
-                        branches = avo[1]
-                    except (IndexError, TypeError):
-                        return False
-                    seen = []
-                    for b in branches:
-                        data = getattr(b, "data", b)
-                        if data in seen:
-                            return True
-                        seen.append(data)
-                    return any(walk(b) for b in branches)
-                return walk(avo)
-            data = getattr(item, "data", item)
-            if not isinstance(data, (list, tuple)):
-                return False
-            return any(walk(child) for child in data)
-
-        try:
-            return walk(body)
-        except (RecursionError, AttributeError, TypeError, ValueError):
-            return True                   # 结构不认识：保守判危险
-
-    def _has_delimiter(body) -> bool:
-        r"""重复体的顶层有没有**强制消费一个字符**的元素（字面量/字符类/`.`）。
-
-        变宽的无界重复只有在有"分隔符"时才线性：每轮必须吃掉那个字符，
-        分割方式被钉死（`(?:\w+,)*`、`/[a-z]+`、`(?:a+b)+`）。
-        没有分隔符的变宽重复（`(a+)+`、`(a|ab)+`）会指数级回溯。
-        """
-        for item in _flat(body):
-            if not (isinstance(item, tuple) and len(item) == 2):
-                continue
-            if item[0] in (
-                _SRE_CONSTANTS.LITERAL,
-                _SRE_CONSTANTS.NOT_LITERAL,
-                _SRE_CONSTANTS.ANY,
-                _SRE_CONSTANTS.IN,
-                _SRE_CONSTANTS.CATEGORY,
-            ):
-                return True
-        return False
-
-    product = [1]
-
-    def walk(item) -> bool:
-        """返回 True 表示**危险**。"""
+    def walk(item, product: int) -> bool:
+        """返回 True 表示危险。`product` 只沿**嵌套链**累乘。"""
         try:
             if isinstance(item, tuple) and len(item) == 2 \
                     and isinstance(item[0], int) and not isinstance(item[0], bool):
@@ -305,27 +356,34 @@ def _unsafe_nesting(pattern: str) -> bool:
                             blo, bhi = body.getwidth()
                         except Exception:  # noqa: BLE001
                             return True
-                        if blo == bhi and blo > 0:
-                            # 定长：线性安全 —— 除非交替分支完全重复（(a|a)+）
-                            return _has_duplicate_branch(body)
-                        # 变宽：只有重复体里有"强制消费一个字符"的分隔符才安全
-                        return not _has_delimiter(body)
-                    # 有界：乘积预算（保留旧语义）
+                        if blo != bhi or blo == 0:
+                            return True            # 变宽/空体：保守拒绝
+                        return (
+                            _has_duplicate_branch(body)
+                            or not _branches_disjoint(body)
+                        )
+                    # 有界重复
                     if not isinstance(hi, int) or isinstance(hi, bool):
                         return True
-                    product[0] *= min(int(hi), MAX_REPEAT_N)
-                    if product[0] > MAX_NESTED_PRODUCT:
+                    if hi == 1:
+                        # `?`：至多一轮，包无界重复也安全
+                        return walk(body, product)
+                    if _contains_unbounded_repeat(body):
+                        return True                # (.*a){20}
+                    product *= min(int(hi), MAX_REPEAT_N)
+                    if product > MAX_NESTED_PRODUCT:
                         return True
-                    return walk(body)
-                return walk(avo)
+                    return walk(body, product)
+                return walk(avo, product)
             data = getattr(item, "data", item)
             if not isinstance(data, (list, tuple)):
                 return False
-            return any(walk(child) for child in data)
+            # 兄弟节点**不累乘**：各自拿同一个 product
+            return any(walk(child, product) for child in data)
         except (RecursionError, AttributeError, TypeError, ValueError):
             return True
 
-    return walk(tree)
+    return walk(tree, 1)
 
 
 def _bounded_quant_product_ok(pattern: str) -> bool:
@@ -418,7 +476,7 @@ def ensure_safe_regex(pattern: str) -> None:
         # AST 精确判据（第 19 轮审计 P1-1）：不再"一见嵌套就拒"，而是看重复体宽度。
         if _unsafe_nesting(pattern):
             raise RegexRejected(
-                "正则的嵌套量词可能导致长时间卡顿（无界的重复套重复），请简化"
+                "正则的嵌套量词或过大的重复次数可能导致长时间卡顿，请简化"
             )
     else:  # pragma: no cover —— 拿不到解析器时回落旧文本判据
         if _has_nested_quantifier(pattern) and not _bounded_quant_product_ok(pattern):

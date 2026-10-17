@@ -171,3 +171,22 @@ def test_tail_unclosed_dollars_do_not_truncate_large_templates():
         assert truncated is False, f"size={size} 被误判截断"
         assert len(spans) == 200
         assert dt < 0.5, f"size={size} 用了 {dt:.2f}s"
+
+
+def test_escape_after_unclosed_dollar_is_preserved():
+    """`$${` 转义在"前面有未闭合 `${`"时也不能被求值（第 20 轮审计 P2-1）。
+
+    `find("${")` 会命中 `$${` 里的 `${`；若拿它当重扫起点，转义语义就丢了 ——
+    `${$${1+1}` 会被求值成 `'${$2'`（正确是 `'${${1+1}'`）。
+    """
+    from app.template.context import build_default_context
+    from app.template.engine import render_text, scan_placeholders_ex
+
+    for tpl in ("${$${1+1}", "abc${$${1+1}", "${a$${1+1}b"):
+        spans, truncated = scan_placeholders_ex(tpl)
+        assert truncated is False
+        # 位置随前缀变化（实测钉的），只断言"存在一个转义 span"
+        assert any(expr is None for _s, _e, expr in spans), (tpl, spans)
+        out = render_text(tpl, build_default_context())
+        assert "2" not in out, f"{tpl!r} 里的转义被求值了：{out!r}"
+        assert "${1+1}" in out, (tpl, out)

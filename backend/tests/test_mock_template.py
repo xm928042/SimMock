@@ -923,3 +923,26 @@ async def test_too_many_response_headers_are_capped(session):
     assert r.status_code == 200, r.text
     emitted = [k for k in r.headers if k.startswith("x-h")]
     assert len(emitted) == 64, len(emitted)
+
+
+async def test_header_scan_total_budget_is_enforced(session):
+    """响应头扫描的**总字节预算**（第 20 轮审计 P2-2）。
+
+    只限条数不够：64 条 × 64KB 病态头实测仍要 9.5s。预算 256KB，超出的头丢弃。
+    """
+    p = await _seed_project(session, code="hdrbud")
+    api = await _seed_api(session, p, path="/h")
+    big = "y" * 60_000
+    session.add(ApiExample(
+        api_id=api.id, is_default=True,
+        response_headers={f"X-B{i}": big for i in range(5)},   # 300KB > 256KB
+        response_body='{"ok": true}',
+    ))
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get("/mock/hdrbud/h")
+    assert r.status_code == 200, r.text
+    emitted = [k for k in r.headers if k.startswith("x-b")]
+    assert len(emitted) == 4, len(emitted)      # 4×60KB=240KB ≤ 256KB；第 5 条超预算

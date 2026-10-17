@@ -653,3 +653,37 @@ async def test_import_rejects_duplicate_template_params(session):
         )
     assert r.status_code == 400, r.text
     assert "重复" in r.text
+
+
+@pytest.mark.asyncio
+async def test_import_rejects_overlong_path(session):
+    """导入 path 超 255 字符要 400，不能裸 500（第 20 轮审计 P3-2）。
+
+    `Api.path` 是 `String(255)`；创建/更新走 Pydantic `max_length` 会 422，
+    导入这条原来直接入库 → flush 时 DB 报错 → 裸 500。
+    """
+    _, src = await _seed_project(session, code="srclen")
+    dst = Project(code="dstlen", name="dstlen", owner_id=src.owner_id)
+    session.add(dst)
+    await session.commit()
+    await session.refresh(dst)
+    payload = {
+        "schema_version": 2,
+        "project": {"code": src.code, "name": src.name},
+        "directories": [],
+        "apis": [{
+            "directory_path": "", "method": "GET", "path": "/" + "a" * 400,
+            "match_type": "exact", "priority": 0, "name": "long",
+            "description": None, "sort_order": 0, "examples": [],
+        }],
+    }
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/projects/{dst.id}/import",
+            headers=_bearer("alice"),
+            json={"data": payload},
+        )
+    assert r.status_code == 400, r.text
+    assert "255" in r.text
