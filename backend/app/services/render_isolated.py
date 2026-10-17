@@ -83,7 +83,19 @@ def _worker_main(conn) -> None:
             type(e).__name__, e,
         )
 
-    from app.template.context import build_default_context
+    try:
+        from app.template.context import build_default_context
+    except BaseException as e:  # noqa: BLE001
+        # ⚠️ **启动失败要和"渲染崩溃"分开报**（2026-10-17 跨会话复核）：子进程用 spawn
+        # 启动会**重新 import 应用**，如果父进程只从 `backend/` 读 `.env` 而没 export
+        # 到环境变量（或者根本没从 backend/ 目录启动），这里会 `Settings()` 失败。
+        # 原来这条会被父进程当成"渲染进程异常退出（可能是内存不足）"—— 文案把人引向
+        # 完全错误的方向（调模板、加内存），而真正要做的是修启动方式。
+        try:
+            conn.send(("startup", f"{type(e).__name__}: {e}"))
+        except Exception:  # noqa: BLE001 —— 连报错都送不回去就只能静默退出
+            pass
+        return
 
     while True:
         try:
@@ -400,10 +412,28 @@ def render_isolated(payload: dict[str, Any]) -> Any:
             _restart_or_drop(worker)
             raise TemplateRenderError(
                 "render_worker_error",
-                "渲染进程异常退出（可能是内存不足），已重建；请简化模板后重试。",
+                "渲染进程异常退出（可能是内存不足或子进程崩溃），已重建；请简化模板后重试。"
+                "若**所有**请求都报这一条，先检查启动环境（从 backend/ 目录启动、配置已 export）。",
             ) from None
+        if msg[0] == "startup":
+            logger.error("渲染子进程启动失败：%s", msg[1])
+            _restart_or_drop(worker)
+            raise TemplateRenderError(
+                "render_worker_error",
+                f"渲染子进程启动失败（{msg[1]}）。这是**部署/启动环境**问题，不是模板问题："
+                "spawn 子进程会重新 import 应用，要求从 backend/ 目录启动，或把配置"
+                "export 成环境变量（只写在 .env 文件里、没 export 时子进程读不到）。",
+            )
         if msg[0] == "ok":
             return msg[1]
+        if not isinstance(msg, tuple) or len(msg) < 4:
+            # 未知帧（子进程半崩溃 / 版本不一致）：收口成结构化错误，别 `IndexError`
+            # 逃出 endpoint（那是裸 500，且不写调用日志）。
+            logger.error("渲染子进程返回了无法识别的结果：%r", msg)
+            _restart_or_drop(worker)
+            raise TemplateRenderError(
+                "render_worker_error", "渲染进程返回了无法识别的结果，已重建。"
+            )
         if msg[1] == "output_too_large":
             # ⚠️ 输出上限是**分配之后**才检查的（`engine` 侧），所以这次渲染可能刚分配过
             # 几百 MB～GB；而子进程的 RSS **不会归还**（第 15 轮审计实测：炸弹后

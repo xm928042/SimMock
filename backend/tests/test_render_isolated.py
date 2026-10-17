@@ -537,3 +537,20 @@ def test_lint_bomb_is_killed(monkeypatch) -> None:
     assert time.perf_counter() - t0 < 6.0
     # worker 已重建 → 正常 lint 照旧
     assert ri.lint_isolated('{"a": "${1+1}"}', "json") is None
+
+
+def test_worker_startup_failure_is_reported_as_environment_issue(monkeypatch) -> None:
+    """子进程**启动失败**（spawn 重新 import 应用时 `Settings()` 失败）必须单独报。
+
+    跨会话复核的形态：原来它会被当成"渲染进程异常退出（可能是内存不足）" ——
+    文案把人引向调模板 / 加内存，而真正要修的是启动方式（从 backend/ 启动、配置 export）。
+    """
+    w = _FakeWorker()
+    w.conn.recv = lambda: ("startup", "RuntimeError: Settings() 读不到配置")
+    _pool_with(monkeypatch, w)
+    with pytest.raises(TemplateRenderError) as ei:
+        ri.render_isolated({"template": "x", "is_json_mode": False, "ctx": _ctx()})
+    assert ei.value.code == "render_worker_error"
+    assert "启动环境" in str(ei.value)
+    assert "内存不足" not in str(ei.value)
+    assert w.restarts == 1, "启动失败的 worker 必须重建"
