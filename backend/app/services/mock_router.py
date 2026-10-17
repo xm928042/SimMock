@@ -120,6 +120,10 @@ def _compiled_safe_regex(pattern: str):
     保存入口现在会拦（`schemas/api.py::validate_regex_path`），但**存量数据**仍可能
     不安全 —— 这里运行时再判一次。判定是纯函数，按 pattern 缓存（顺带省掉每次
     `re.compile` 的开销）。
+
+    ⚠️ 缓存键只有 `pattern`：本函数**不接受 flags**（`re.compile(pattern)` 用默认
+    flags=0）。以后若要加 flags，缓存键必须一起带上，否则同一 pattern 不同 flags
+    会命中错误缓存（跨会话提醒）。
     """
     from app.services.regex_guard import RegexRejected, ensure_safe_regex
 
