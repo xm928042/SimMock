@@ -38,12 +38,22 @@ def warn_unsafe_copy(obj: Any, where: str) -> None:
     # regex path 不是 dict 里的 `regex` 键，单独体检（clone 接口最容易带它）
     match_type = obj.get("match_type") if isinstance(obj, dict) else getattr(obj, "match_type", None)
     path = obj.get("path") if isinstance(obj, dict) else getattr(obj, "path", None)
-    if match_type == "regex" and isinstance(path, str) and path:
-        try:
-            ensure_compilable_regex(path)
-            ensure_safe_regex(path)
-        except RegexRejected as e:
-            bad.append(("path", path, str(e)))
+    if isinstance(path, str) and path:
+        if match_type == "regex":
+            try:
+                ensure_compilable_regex(path)
+                ensure_safe_regex(path)
+            except RegexRejected as e:
+                bad.append(("path", path, str(e)))
+        elif match_type == "template":
+            # 第 31 轮 D1：template 的相邻参数（`{a}{b}`）会生成指数回溯正则，
+            # 启动体检已覆盖（main.py），copy_guard 必须同口径。
+            from app.schemas.api import validate_template_path
+
+            try:
+                validate_template_path(path)
+            except ValueError as e:
+                bad.append(("path", path, str(e)))
     if not bad:
         return
     preview = ", ".join(f"{path}: {pat[:40]}" for path, pat, _ in bad[:5])

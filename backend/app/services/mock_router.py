@@ -1072,7 +1072,9 @@ async def match_request(
 
         第 31 轮：原来每个 regex/template 候选各调一次 `regex_eval` —— 200 个
         候选 = 200 次 pool get/put + IPC。合并成一批后只有一次往返；子进程内部
-        仍是逐条求值（一条病态不会拖垮整批，见 regex_isolated 的逐条回传）。
+        仍是逐条求值；但**整批 deadline 会截断炸弹之后的条目**——`regex_eval`
+        在超时后对未完成项逐条重试（第 31 轮 P1），所以"一条病态只死它自己"
+        由重试保证，不是由逐条回传保证。
         """
         from app.services.regex_isolated import regex_eval
 

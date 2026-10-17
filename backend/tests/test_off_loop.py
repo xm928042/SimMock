@@ -39,3 +39,13 @@ def test_off_loop_passes_args():
         return await off_loop.run(lambda a, b=0: a + b, 1, b=2)
 
     assert asyncio.run(main()) == 3
+
+
+def test_long_tasks_use_a_separate_pool():
+    """第 31 轮 A2：长任务（shadow/match-test）不能占满热路径池。"""
+    async def main():
+        return await off_loop.run_long(lambda: threading.current_thread().name)
+
+    name = asyncio.run(main())
+    assert name.startswith("offload-long"), name
+    assert off_loop.long_worker_count() >= 2

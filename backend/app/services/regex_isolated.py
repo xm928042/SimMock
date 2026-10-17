@@ -320,14 +320,14 @@ def _clear_poison() -> None:
         _poisoned.clear()
 
 
-def regex_eval(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """在**子进程**里求值一批正则；返回与 `items` 等长的结果列表。
+def _eval_batch(items: list[dict[str, Any]]):
+    """求值一批；返回 `(results, unfinished, err)`。
 
-    结果项：`{"matched": bool, "group1": ..., "groups": {...}, "group0": ...}`，
-    或 `{"error": "..."}`（超时/崩溃/编译失败）。调用方把 error 按"不匹配"处理。
+    `results` 与 `items` 等长，未完成的项是 `None`；`unfinished` 是这些项的下标。
+    抽出来是为了让 `regex_eval` 在**整批超时后**逐条重试（见那里）。
     """
     if not items:
-        return []
+        return [], [], None
     # ---- 运行时黑名单：TTL 内直接拒，不占 worker ----
     now = time.monotonic()
     poisoned: set[str] = set()
@@ -343,31 +343,31 @@ def regex_eval(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if (item.get("pattern"), item.get("flags", 0)) in poisoned
             else _eval_one(item)
             for item in items
-        ]
+        ], [], None
     try:
         pool = _ensure_pool()
     except Exception as e:  # noqa: BLE001
         logger.error("正则子进程启动失败（%s: %s）", type(e).__name__, e)
-        return [{"error": "regex_worker_error"} for _ in items]
+        return [{"error": "regex_worker_error"} for _ in items], [], None
     try:
         worker: _Worker = pool.get(timeout=_POOL_GET_TIMEOUT_S)
     except queue.Empty:
         logger.error("正则求值池已耗尽")
-        return [{"error": "regex_busy"} for _ in items]
+        return [{"error": "regex_busy"} for _ in items], [], None
     try:
         if not worker.alive():
             try:
                 worker.restart()
             except Exception:  # noqa: BLE001
                 worker.broken = True
-                return [{"error": "regex_worker_error"} for _ in items]
+                return [{"error": "regex_worker_error"} for _ in items], [], None
         conn = worker.conn
         try:
             conn.send({"items": items})
         except Exception as e:  # noqa: BLE001
             logger.error("正则求值参数无法发送（%s）", type(e).__name__)
             worker.broken = True
-            return [{"error": "regex_worker_error"} for _ in items]
+            return [{"error": "regex_worker_error"} for _ in items], [], None
         # 整批的硬超时：基础值 + 每条 2ms（大批量不误伤；病态项仍会被 kill）
         started = time.monotonic()
         deadline = started + REGEX_HARD_TIMEOUT_S + 0.002 * len(items)
@@ -418,10 +418,42 @@ def regex_eval(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 worker.broken = True
         # 未完成的条目按 fail-closed 返回；**已完成的保留**（逐条回传的意义）
         err = "regex_timeout" if timed_out else "regex_worker_error"
-        return [r if r is not None else {"error": err} for r in results]
+        unfinished = [i for i, r in enumerate(results) if r is None]
+        return results, unfinished, err
     finally:
         _release(worker)
 
+
+_BATCH_RETRY_BUDGET_S = 2.0
+
+
+def regex_eval(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """在**子进程**里求值一批正则；返回与 `items` 等长的结果列表。
+
+    结果项：`{"matched": bool, "group1": ..., "groups": {...}, "group0": ...}`，
+    或 `{"error": "..."}`（超时/崩溃/编译失败）。调用方把 error 按"不匹配"处理。
+
+    ⚠️ **整批超时会误伤后面的正常项**（第 31 轮 P1）：父进程只有一个整批
+    deadline，kill 时炸弹之后的条目都还没回传。逐条回传只保住炸弹**之前**的。
+    所以超时后对未完成项**逐条重试**（每条自己的 250ms），并给总重试预算
+    `_BATCH_RETRY_BUDGET_S`——超出预算的按 fail-closed 处理，避免被 N 条
+    不同炸弹放大成 N × 重建成本。
+    """
+    if not items:
+        return []
+    results, unfinished, err = _eval_batch(items)
+    if err == "regex_timeout" and len(items) > 1 and unfinished:
+        budget = time.monotonic() + _BATCH_RETRY_BUDGET_S
+        for idx in unfinished:
+            if time.monotonic() > budget:
+                break
+            r = _eval_one(items[idx])
+            if r.get("error") not in ("regex_timeout", "regex_worker_error"):
+                results[idx] = r
+    return [
+        r if r is not None else {"error": err or "regex_worker_error"}
+        for r in results
+    ]
 
 def shutdown() -> None:
     """关掉所有正则子进程（测试与优雅退出用）。"""

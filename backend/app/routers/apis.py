@@ -210,7 +210,7 @@ async def shadow_preview(
                 out.append(a)
         return out[:_MAX_PREVIEW_OUT], len(out) > _MAX_PREVIEW_OUT, scanned
 
-    out, truncated, scanned = await off_loop.run(_shadow)
+    out, truncated, scanned = await off_loop.run_long(_shadow)
     if truncated:
         # 第 27 轮 P2-1：截断必须**对调用方可见** —— 响应体是裸 list，前端把
         # `length` 当总数展示。加响应头（前端可据此提示"仅显示前 N 条"）。

@@ -23,8 +23,30 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
-_WORKERS = max(2, int(os.environ.get("MOCKAPI_OFFLOAD_WORKERS", "8")))
+def _env_workers(name: str, default: int) -> int:
+    """解析 worker 数；非法值回退默认（第 31 轮 A4：原来 import 期直接崩）。"""
+    raw = os.environ.get(name)
+    if not raw:
+        return default
+    try:
+        return max(2, int(raw))
+    except ValueError:
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "环境变量 %s=%r 不是整数，回退默认 %d", name, raw, default
+        )
+        return default
+
+
+_WORKERS = _env_workers("MOCKAPI_OFFLOAD_WORKERS", 8)
+#: 长任务（shadow-preview / match-test）单独一个池：它们单次可达数秒，
+#: 混进热路径池会让 `/mock` 排队（第 31 轮 A2 实测 8 个 2s 任务 → 排队 1.96s）。
+_LONG_WORKERS = _env_workers("MOCKAPI_OFFLOAD_LONG_WORKERS", 2)
 _pool = ThreadPoolExecutor(max_workers=_WORKERS, thread_name_prefix="offload")
+_long_pool = ThreadPoolExecutor(
+    max_workers=_LONG_WORKERS, thread_name_prefix="offload-long"
+)
 
 
 async def run(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -34,11 +56,23 @@ async def run(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     return await loop.run_in_executor(_pool, call)
 
 
+async def run_long(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """长任务专用池（与热路径隔离；池满排队，不占用 `/mock` 的 worker）。"""
+    loop = asyncio.get_running_loop()
+    call = functools.partial(fn, *args, **kwargs)
+    return await loop.run_in_executor(_long_pool, call)
+
+
 def worker_count() -> int:
     """当前池容量（测试与运维观测用）。"""
     return _WORKERS
 
 
+def long_worker_count() -> int:
+    return _LONG_WORKERS
+
+
 def shutdown() -> None:
     """关闭池（测试用；进程退出时由解释器兜底）。"""
     _pool.shutdown(wait=False, cancel_futures=True)
+    _long_pool.shutdown(wait=False, cancel_futures=True)

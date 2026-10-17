@@ -720,7 +720,7 @@ async def match_test(
         )
         return matches_self, selected, reason, candidates
 
-    matches_self, selected, reason, candidates = await off_loop.run(_compute)
+    matches_self, selected, reason, candidates = await off_loop.run_long(_compute)
 
     return MatchTestResponse(
         matches=matches_self,

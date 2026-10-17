@@ -74,3 +74,11 @@ async def test_clone_api_warns_on_legacy_bomb(session, caplog):
             )
     assert r.status_code in (200, 201), r.text
     assert any("[SECURITY]" in rec.getMessage() for rec in caplog.records)
+
+
+def test_warn_unsafe_copy_flags_template_adjacent_params(caplog):
+    """第 31 轮 D1：template 的相邻参数与 regex 炸弹同口径。"""
+    obj = {"match_type": "template", "path": "/x/{a}{b}"}
+    with caplog.at_level(logging.WARNING):
+        warn_unsafe_copy(obj, "模板路径体检")
+    assert any("[SECURITY]" in r.getMessage() for r in caplog.records)

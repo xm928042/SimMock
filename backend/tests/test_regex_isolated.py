@@ -78,8 +78,10 @@ def test_partial_batch_keeps_completed_items(monkeypatch) -> None:
         {"pattern": r"\d+", "text": "x2", "kind": "search"},
     ])
     assert out[0]["matched"] is True and out[0]["group0"] == "1"
-    assert out[1].get("error") == "regex_timeout"
-    assert out[2].get("error") == "regex_timeout"   # 炸弹之后的条目没轮到
+    # 炸弹本身：首次超时，重试时已进黑名单（两者都是"这一条失败"）
+    assert out[1].get("error") in ("regex_timeout", "regex_poisoned")
+    # 第 31 轮 P1：炸弹**之后**的正常项必须被逐条重试救回来（原来会一起超时）
+    assert out[2]["matched"] is True and out[2]["group0"] == "2"
 
 
 def test_timed_out_pattern_is_blacklisted_and_cheap_on_retry(monkeypatch) -> None:
@@ -223,3 +225,21 @@ def test_self_heal_rechecks_capacity_across_rebuild(monkeypatch) -> None:
     # 清掉 Fake 池：monkeypatch 要到 teardown 才还原 `_Worker`，留着会让
     # 后续用例拿到 Fake（真实的顺序污染，本轮实测栽过）。
     ri.shutdown()
+
+
+def test_bomb_before_normal_does_not_kill_the_normal(monkeypatch) -> None:
+    """第 31 轮 P1：整批 deadline 会截断炸弹之后的条目 —— 逐条重试必须救回来。
+
+    实测（修复前）：炸弹在 idx 0 时 200 条**全部** `regex_timeout`；
+    匿名 `/mock` 上表现为"炸弹之后的候选永远不参与匹配"。
+    """
+    monkeypatch.setattr(ri, "REGEX_HARD_TIMEOUT_S", 0.2)
+    items = [
+        {"pattern": r"(a+)+$", "text": "a" * 40 + "!", "kind": "search"},
+    ] + [
+        {"pattern": rf"x{i}\d+", "text": f"x{i}42", "kind": "search"}
+        for i in range(20)
+    ]
+    out = ri.regex_eval(items)
+    assert out[0].get("error") in ("regex_timeout", "regex_poisoned")
+    assert all(o["matched"] is True for o in out[1:]), out
