@@ -1,0 +1,757 @@
+<title>对抗式自迭代方法论</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;900&display=swap">
+<style>
+:root{
+  --bg:#F5F6F8; --card:#FFFFFF; --fg:#15181D; --muted:#5B6472;
+  --line:#DCE0E6; --line-soft:#EAEDF1;
+  --accent:#0B6E6E; --accent-soft:#E3F1F1;
+  --warn:#A8540A; --warn-soft:#FBF0E4;
+  --bad:#A32B2B; --bad-soft:#FBEAEA;
+  --ok:#1E6B45; --ok-soft:#E7F3EC;
+  --code-bg:#14181E; --code-fg:#DDE3EC;
+  --radius:10px;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#0E1116; --card:#151A21; --fg:#E4E8EE; --muted:#939CAB;
+    --line:#262D38; --line-soft:#1D242D;
+    --accent:#57CFC4; --accent-soft:#123230;
+    --warn:#F0A85C; --warn-soft:#2E2214;
+    --bad:#F08A8A; --bad-soft:#2E1717;
+    --ok:#6FCF9B; --ok-soft:#12291D;
+    --code-bg:#0A0D11; --code-fg:#D6DDE8;
+    color-scheme:dark;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#0E1116; --card:#151A21; --fg:#E4E8EE; --muted:#939CAB;
+  --line:#262D38; --line-soft:#1D242D;
+  --accent:#57CFC4; --accent-soft:#123230;
+  --warn:#F0A85C; --warn-soft:#2E2214;
+  --bad:#F08A8A; --bad-soft:#2E1717;
+  --ok:#6FCF9B; --ok-soft:#12291D;
+  --code-bg:#0A0D11; --code-fg:#D6DDE8;
+  color-scheme:dark;
+}
+
+*{box-sizing:border-box}
+body{
+  margin:0;
+  background:var(--bg);
+  color:var(--fg);
+  font-family:"Noto Sans SC",-apple-system,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  font-size:15px;
+  line-height:1.72;
+  padding-left:max(16px,env(safe-area-inset-left,0px));
+  padding-right:max(16px,env(safe-area-inset-right,0px));
+  padding-block:0;
+  -webkit-font-smoothing:antialiased;
+}
+.wrap{max-width:1180px;margin:0 auto;display:grid;grid-template-columns:212px minmax(0,1fr);gap:44px;align-items:start}
+@media (max-width:860px){ .wrap{grid-template-columns:minmax(0,1fr);gap:0} }
+
+/* ---------- 页头 ---------- */
+header.top{grid-column:1/-1;padding:56px 0 30px;border-bottom:1px solid var(--line)}
+.eyebrow{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:11.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin:0 0 14px}
+h1{font-size:clamp(30px,4.4vw,46px);line-height:1.14;margin:0 0 16px;font-weight:900;letter-spacing:-.015em;text-wrap:balance}
+.thesis{font-size:clamp(16px,1.9vw,19px);color:var(--muted);max-width:60ch;margin:0;line-height:1.65}
+.thesis b{color:var(--fg);font-weight:700}
+.metrics{display:flex;flex-wrap:wrap;gap:26px;margin-top:30px}
+.metric{display:flex;flex-direction:column;gap:2px;min-width:0}
+.metric .n{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:23px;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:-.02em;color:var(--accent)}
+.metric .l{font-size:12px;color:var(--muted);white-space:nowrap}
+
+/* ---------- 目录 ---------- */
+nav.toc{position:sticky;top:0;padding:34px 0 40px;max-height:100vh;overflow-y:auto}
+@media (max-width:860px){ nav.toc{position:static;max-height:none;padding:22px 0 0;border-bottom:1px solid var(--line)} }
+nav.toc .t{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin:0 0 12px}
+nav.toc ol{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:1px}
+@media (max-width:860px){ nav.toc ol{flex-direction:row;flex-wrap:wrap;gap:4px 14px;padding-bottom:14px} }
+nav.toc a{display:block;color:var(--muted);text-decoration:none;font-size:13px;padding:4px 0;border-left:2px solid transparent;padding-left:10px;transition:color .15s,border-color .15s}
+nav.toc a:hover{color:var(--accent);border-left-color:var(--accent)}
+@media (max-width:860px){ nav.toc a{border-left:0;padding-left:0;font-size:12.5px} }
+nav.toc a .num{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:10.5px;opacity:.65;margin-right:6px}
+
+/* ---------- 主体 ---------- */
+main{padding:34px 0 90px;min-width:0}
+section{margin:0 0 52px;scroll-margin-top:20px}
+h2{font-size:21px;font-weight:700;margin:0 0 6px;letter-spacing:-.01em;display:flex;align-items:baseline;gap:12px;text-wrap:balance}
+h2 .num{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:12px;color:var(--accent);font-weight:600;letter-spacing:.06em}
+.lede{color:var(--muted);font-size:14px;margin:0 0 22px;max-width:66ch}
+h3{font-size:15.5px;font-weight:700;margin:30px 0 10px;letter-spacing:-.005em}
+h3:first-of-type{margin-top:20px}
+p{margin:0 0 13px;max-width:68ch}
+ul,ol{margin:0 0 14px;padding-left:1.35em;max-width:68ch}
+li{margin:0 0 6px}
+li::marker{color:var(--muted)}
+strong{font-weight:700}
+code{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:.88em;background:var(--line-soft);padding:1.5px 5px;border-radius:4px}
+a{color:var(--accent)}
+
+/* 卡片 / 提示块 */
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:18px 20px;margin:0 0 16px}
+.callout{border-left:3px solid var(--accent);background:var(--accent-soft);padding:14px 18px;border-radius:0 var(--radius) var(--radius) 0;margin:0 0 16px}
+.callout p:last-child{margin-bottom:0}
+.callout .h{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--accent);margin:0 0 6px;font-weight:600}
+.trap{border-left:3px solid var(--warn);background:var(--warn-soft);padding:14px 18px;border-radius:0 var(--radius) var(--radius) 0;margin:0 0 16px}
+.trap .h{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--warn);margin:0 0 6px;font-weight:600}
+.trap p:last-child{margin-bottom:0}
+
+/* 表格 */
+.tw{overflow-x:auto;margin:0 0 18px;border:1px solid var(--line);border-radius:var(--radius);background:var(--card)}
+table{border-collapse:collapse;width:100%;font-size:13.5px;min-width:440px}
+th{text-align:left;font-weight:600;font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);padding:11px 14px;border-bottom:1px solid var(--line);white-space:nowrap;background:var(--line-soft)}
+td{padding:10px 14px;border-bottom:1px solid var(--line-soft);vertical-align:top}
+tr:last-child td{border-bottom:0}
+td code{font-size:12.5px}
+.num-col{font-family:"IBM Plex Mono",ui-monospace,monospace;font-variant-numeric:tabular-nums;white-space:nowrap}
+
+/* 代码 */
+pre{background:var(--code-bg);color:var(--code-fg);padding:16px 18px;border-radius:var(--radius);overflow-x:auto;margin:0 0 18px;font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:12.5px;line-height:1.65}
+pre code{background:none;padding:0;font-size:inherit;color:inherit}
+
+/* 循环图 */
+.loop{display:flex;flex-direction:column;gap:0;margin:0 0 22px;counter-reset:step}
+.step{display:flex;gap:14px;position:relative;padding-bottom:16px}
+.step:last-child{padding-bottom:0}
+.step::before{counter-increment:step;content:counter(step);flex:0 0 26px;height:26px;border-radius:50%;background:var(--accent-soft);color:var(--accent);font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:12px;font-weight:600;display:flex;align-items:center;justify-content:center;border:1px solid var(--accent);position:relative;z-index:1}
+.step:not(:last-child)::after{content:"";position:absolute;left:13px;top:26px;bottom:0;width:1px;background:var(--line)}
+.step .b{min-width:0;padding-top:2px}
+.step .b b{display:block;font-size:14px;margin-bottom:2px}
+.step .b span{color:var(--muted);font-size:13px}
+
+/* 检查清单 */
+.check{list-style:none;padding:0;margin:0 0 16px}
+.check li{display:flex;gap:9px;align-items:flex-start;padding:5px 0;font-size:13.5px;border-bottom:1px dashed var(--line-soft)}
+.check li:last-child{border-bottom:0}
+.check li::before{content:"";flex:0 0 13px;height:13px;margin-top:5px;border:1.5px solid var(--muted);border-radius:3px;opacity:.55}
+
+/* 反模式 */
+.anti{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));margin:0 0 18px}
+.anti .i{background:var(--card);border:1px solid var(--line);border-left:3px solid var(--bad);border-radius:0 var(--radius) var(--radius) 0;padding:12px 14px}
+.anti .i b{display:block;font-size:13.5px;margin-bottom:3px}
+.anti .i span{font-size:12.5px;color:var(--muted);line-height:1.55}
+
+/* 章节尾 */
+footer{border-top:1px solid var(--line);padding:28px 0 60px;color:var(--muted);font-size:12.5px}
+footer code{font-size:11.5px}
+.tag{display:inline-block;font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:10.5px;padding:1px 7px;border-radius:4px;letter-spacing:.04em;white-space:nowrap}
+.tag.ok{background:var(--ok-soft);color:var(--ok)}
+.tag.bad{background:var(--bad-soft);color:var(--bad)}
+.tag.warn{background:var(--warn-soft);color:var(--warn)}
+</style>
+
+<div class="wrap">
+
+<header class="top">
+  <p class="eyebrow">2026-10-17 · 18 小时连续会话沉淀</p>
+  <h1>对抗式自迭代方法论</h1>
+  <p class="thesis">不要相信任何没有经过<b>外部构造输入</b>检验的结论，包括你自己的。这条推论出三件事：推测不能当结论用、测试通过不代表它在测东西、判据的失效方向决定它值不值得信。</p>
+  <div class="metrics">
+    <div class="metric"><span class="n">72</span><span class="l">提交</span></div>
+    <div class="metric"><span class="n">30</span><span class="l">轮独立审计</span></div>
+    <div class="metric"><span class="n">7</span><span class="l">版判据全被打穿</span></div>
+    <div class="metric"><span class="n">18.8s → 26ms</span><span class="l">32KB 病态输入</span></div>
+    <div class="metric"><span class="n">10</span><span class="l">种假绿形态（实测踩过）</span></div>
+  </div>
+</header>
+
+<nav class="toc">
+  <p class="t">目录</p>
+  <ol>
+    <li><a href="#s0"><span class="num">00</span>总纲</a></li>
+    <li><a href="#s1"><span class="num">01</span>适用范围</a></li>
+    <li><a href="#s2"><span class="num">02</span>核心循环</a></li>
+    <li><a href="#s3"><span class="num">03</span>审计策略</a></li>
+    <li><a href="#s4"><span class="num">04</span>测试策略</a></li>
+    <li><a href="#s5"><span class="num">05</span>判据设计</a></li>
+    <li><a href="#s6"><span class="num">06</span>修复策略</a></li>
+    <li><a href="#s7"><span class="num">07</span>证据等级</a></li>
+    <li><a href="#s8"><span class="num">08</span>跨会话协作</a></li>
+    <li><a href="#s9"><span class="num">09</span>检查清单</a></li>
+    <li><a href="#s10"><span class="num">10</span>反模式</a></li>
+    <li><a href="#s11"><span class="num">11</span>方法论边界</a></li>
+    <li><a href="#appx"><span class="num">A</span>附录</a></li>
+  </ol>
+</nav>
+
+<main>
+
+<section id="s0">
+  <h2><span class="num">00</span>总纲</h2>
+  <p class="lede">一句话，以及它推出的三件事。</p>
+
+  <div class="callout">
+    <p class="h">核心命题</p>
+    <p style="font-size:17px;font-weight:700;margin-bottom:8px">不要相信任何没有经过"外部构造输入"检验的结论，包括你自己的。</p>
+    <p style="margin:0;color:var(--muted);font-size:13.5px">"外部"是关键：同一个作者构造的样本，永远堵得住他自己定义的那一类。</p>
+  </div>
+
+  <ol>
+    <li><strong>谁提出"应该/可能/大概率"，对方就实测一次</strong> —— 推测不能当结论用。</li>
+    <li><strong>守卫必须做变异验证</strong> —— 测试通过不代表它在测东西。</li>
+    <li><strong>判据的失效方向决定它值不值得信</strong> —— 宁可"该放的被拒"，不可"该拒的被放"。</li>
+  </ol>
+</section>
+
+<section id="s1">
+  <h2><span class="num">01</span>适用范围</h2>
+  <p class="lede">这个方法的成本很高，用错地方是浪费。</p>
+
+  <h3>适用的四个特征</h3>
+  <div class="tw"><table>
+    <thead><tr><th>特征</th><th>例子</th></tr></thead>
+    <tbody>
+      <tr><td>判定层本身可能错</td><td>静态检查、lint、断言、schema 校验、启发式估算</td></tr>
+      <tr><td>错误代价不对称</td><td>漏判 = 静默错误 / 安全洞；误杀 = 用户可见的拒绝</td></tr>
+      <tr><td>输入空间无法穷举</td><td>用户输入的正则、模板、路径、表达式</td></tr>
+      <tr><td>没有可信的 oracle</td><td>没有"标准答案"可以直接对拍</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>不适用的场景</h3>
+  <ul>
+    <li>有形式化规范可以直接证明 —— 那就去证明，不用审计；</li>
+    <li>错误代价对称 —— 普通 TDD 就够；</li>
+    <li>输入空间可穷举 —— 那就穷举，不用启发式。</li>
+  </ul>
+
+  <h3>这次会话的实证：七版判据全部被打穿</h3>
+  <div class="tw"><table>
+    <thead><tr><th>版本</th><th>被打穿的方式</th></tr></thead>
+    <tbody>
+      <tr><td class="num-col">v1</td><td>分隔符判据 —— <code>(?:a+a)+</code>，分隔符落在内层字母表里</td></tr>
+      <tr><td class="num-col">v2</td><td>定长判据 —— lookaround 零宽，宽度算成 1</td></tr>
+      <tr><td class="num-col">v3</td><td>乘积判据 —— <code>(?:a?){30}</code>，真实代价 2<sup>30</sup></td></tr>
+      <tr><td class="num-col">v4</td><td>变体数判据 —— <code>(?:(?:a?){16}){2}</code>，内层代价不乘外层</td></tr>
+      <tr><td class="num-col">v5</td><td>序列判据 —— <code>a*a*a*b</code>，必耗字符重置不查字母表</td></tr>
+      <tr><td class="num-col">v6</td><td>白名单判据 —— <code>[^\S]</code> 的排除集合并了 NOT_DIGIT / NOT_SPACE</td></tr>
+      <tr><td class="num-col">v7</td><td>—— 直接换架构（进程隔离）</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="trap">
+    <p class="h">结论</p>
+    <p><strong>估算模型的收敛速度比审计慢。</strong> 这不是"再补一条规则"能解决的。</p>
+  </div>
+</section>
+
+<section id="s2">
+  <h2><span class="num">02</span>核心循环</h2>
+  <p class="lede">六步，以及三条止损线。</p>
+
+  <div class="loop">
+    <div class="step"><div class="b"><b>定目标（可验收）</b><span>不是"看起来对"，而是"满足某条可实测的判据"</span></div></div>
+    <div class="step"><div class="b"><b>改一处（正交维度只动一个）</b><span>界和语义分两次改、两次验证</span></div></div>
+    <div class="step"><div class="b"><b>自测：RED → GREEN + 反方向 + 全量口径</b><span>看到了失败输出才改代码；该放行的有没有被误杀</span></div></div>
+    <div class="step"><div class="b"><b>派 subagent 对抗审计</b><span>独立上下文、禁止采信你的数字、必须复现或推翻</span></div></div>
+    <div class="step"><div class="b"><b>审计回来逐条独立复现</b><span>成立的修，不成立的给反驳证据</span></div></div>
+    <div class="step"><div class="b"><b>修完再派一轮（对抗验证修复本身）</b><span>修复引入新洞是常态，不是意外</span></div></div>
+  </div>
+
+  <h3>止损线：不是"没问题了"，而是三条之一</h3>
+  <div class="tw"><table>
+    <thead><tr><th>判据</th><th>含义</th></tr></thead>
+    <tbody>
+      <tr><td><strong>边际收益</strong></td><td>继续补的「误杀增量 + 漏判」&gt; 换架构的「误杀增量」</td></tr>
+      <tr><td><strong>审计开始重复</strong></td><td>连续两轮找到的是同一类问题</td></tr>
+      <tr><td><strong>修复速度 &lt; 审计速度</strong></td><td>本轮修的洞数 &lt; 本轮发现的洞数</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="callout">
+    <p class="h">实证</p>
+    <p>七版判据的边际收益在<strong>第 4 版之后就已经为负</strong> —— 每轮补规则引入的新误杀/新洞，比它挡住的洞还多。</p>
+  </div>
+
+  <h3>一次只动一个正交维度</h3>
+  <div class="tw"><table>
+    <thead><tr><th>谁</th><th>同时动了什么</th><th>后果</th></tr></thead>
+    <tbody>
+      <tr><td>对方</td><td>防 DoS 的预算 + 恢复语义</td><td>预算误杀正常模板</td></tr>
+      <tr><td>我</td><td>折叠上界 + 传播规则</td><td><code>_TOO_BIG</code> 被 <code>- // %</code> 吞掉，开 7 条翻转</td></tr>
+    </tbody>
+  </table></div>
+  <p>中间那次全绿不代表最终形态对，但<strong>至少能把翻车归因到具体那一半</strong>。</p>
+</section>
+
+<section id="s3">
+  <h2><span class="num">03</span>审计策略</h2>
+  <p class="lede">为什么必须用 subagent，以及 prompt 里缺一不可的八条。</p>
+
+  <h3>为什么必须独立上下文</h3>
+  <div class="tw"><table>
+    <thead><tr><th>原因</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>上下文污染</td><td>主 agent 知道自己为什么这么写，会不自觉地"验证自己的意图"</td></tr>
+      <tr><td>独立性</td><td>审计员只看代码和实测输出，不看你的推理过程</td></tr>
+      <tr><td>对抗性</td><td>明确要求它"推翻"，而不是"确认"</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>审计 prompt 的硬约束</h3>
+  <pre><code>1. 绝不修改仓库任何文件（只读）；临时脚本写 /tmp
+2. 不启动 LLM
+3. 外部服务不可用时，如实标注"未验证"，不要假装跑过
+4. 所有结论必须来自你实际跑出来的命令输出
+5. 禁止采信我给你的任何数字 —— 你必须自己复现或推翻
+6. 对比旧代码用 git archive &lt;sha&gt; | tar -x 取冻结副本
+7. 每棵树在子进程里 sys.path.insert 并断言模块 __file__ 在树内
+8. 结束时报 git status 确认仓库未被改动</code></pre>
+
+  <div class="trap">
+    <p class="h">第 7 条是承重的</p>
+    <p>venv 里的 <code>__editable__*.pth</code> 会把 <code>app</code> 兜回仓库，"冻结副本"实验会变成"跑的还是主仓" —— <strong>我栽过一次，得出过完全相反的结论。</strong></p>
+  </div>
+
+  <h3>审计什么：三类必查</h3>
+  <div class="tw"><table>
+    <thead><tr><th>类别</th><th>具体做法</th></tr></thead>
+    <tbody>
+      <tr><td>行为等价性</td><td>同一批输入跑两棵树，逐字节比输出 / 错误码</td></tr>
+      <tr><td>性能</td><td>墙钟 + 峰值 RSS，子进程 + 硬超时</td></tr>
+      <tr><td>守卫有效性</td><td>变异验证：改回旧形态 → 必须红，且红的原因是<strong>断言失败</strong></td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>对抗性实验的三条铁律</h3>
+  <div class="card">
+    <p><strong>① 拒绝幻觉：一切结论来自实际运行</strong></p>
+    <p style="color:var(--muted);font-size:13.5px;margin-bottom:16px">若某条"必须拒绝"的形态被放行，必须把实测耗时报出来，不能只判"看起来安全"。</p>
+    <p><strong>② 放行侧要有正面证明</strong></p>
+    <p style="color:var(--muted);font-size:13.5px;margin-bottom:16px">"拦住我想到的坏模式"只是自证。放行的必须实测线性（5–10KB 对抗输入 &lt; 0.5s，逐级加长）。</p>
+    <p><strong>③ 对照组必须有效</strong></p>
+    <p style="color:var(--muted);font-size:13.5px;margin:0"><strong style="color:var(--warn)">"对照组结果完全一致"本身就是对照组失效的信号。</strong> 实证：我跑"冻结副本 vs 主仓"得到逐字相同的结果，起疑才发现探针里路径硬编码指向主仓。</p>
+  </div>
+</section>
+
+<section id="s4">
+  <h2><span class="num">04</span>测试策略</h2>
+  <p class="lede">守卫的三层、变异验证的七步，以及十种假绿。</p>
+
+  <h3>守卫的三层</h3>
+  <div class="tw"><table>
+    <thead><tr><th>层</th><th>钉什么</th><th>失效方式</th></tr></thead>
+    <tbody>
+      <tr><td>行为断言</td><td>输入 → 输出</td><td>实现变了但行为没变 → 假红</td></tr>
+      <tr><td>结构断言</td><td>源码形态（AST）</td><td>重构改了形状 → 假红</td></tr>
+      <tr><td>变异验证</td><td>守卫本身有没有区分力</td><td>没做 → 假绿</td></tr>
+    </tbody>
+  </table></div>
+  <p>三层都要，但优先级不同：<strong>行为断言最稳，结构断言最容易烂，变异验证是前两者的证明。</strong></p>
+
+  <h3>变异验证的七步</h3>
+  <pre><code>1. 建临时树（git archive HEAD）
+2. ⚠️ 用**工作区**版本覆盖未提交的改动（git archive 不含未提交文件）
+3. 应用变异（改回旧形态 / 去掉修复）
+4. grep 确认变异真的在文件里
+5. 跑测试
+6. 判"红"：必须是**断言失败**，不是 collection error / 超时 / 没跑
+7. 判"绿"：必须确认**测试真的跑到了变异后的代码**</code></pre>
+  <div class="trap">
+    <p class="h">第 2 条是承重的</p>
+    <p><code>git archive HEAD</code> 取的是<strong>已提交</strong>版本，<strong>不含你刚加但还没提交的测试</strong> → 摘要里是 <code>N deselected</code>，看起来和"全绿"一模一样。</p>
+  </div>
+
+  <h3>假绿的十种形态（全部实测踩过）</h3>
+  <div class="tw"><table>
+    <thead><tr><th>#</th><th>形态</th><th>症状</th><th>检测</th></tr></thead>
+    <tbody>
+      <tr><td class="num-col">1</td><td>命令不存在</td><td><code>timeout 300 pytest</code> —— macOS 没有 <code>timeout</code></td><td>看退出码 + 输出非空</td></tr>
+      <tr><td class="num-col">2</td><td>变异路径错</td><td><code>./../backend/.venv/bin/python</code> 不存在</td><td>变异后 grep</td></tr>
+      <tr><td class="num-col">3</td><td>锚点命中多处</td><td>assert 失败退出，测试跑的是原版</td><td><code>assert src.count(old) == 1</code></td></tr>
+      <tr><td class="num-col">4</td><td>后台 cwd 漂移</td><td>后台 shell 的 cwd 不同</td><td><code>bash -c 'cd &lt;绝对&gt; &amp;&amp; &lt;绝对 python&gt;'</code></td></tr>
+      <tr><td class="num-col">5</td><td>变异没生效</td><td>脚本报错被 <code>|| true</code> 吞掉</td><td>grep 确认</td></tr>
+      <tr><td class="num-col">6</td><td>collection error</td><td><code>grep FAILED</code> 为空，和"全绿"一样</td><td><strong>看摘要行的 <code>error</code> 数</strong></td></tr>
+      <tr><td class="num-col">7</td><td>全量口径漏目录</td><td><code>pytest tests/</code> 不含 <code>benchmark/tests/</code></td><td>显式列两个目录</td></tr>
+      <tr><td class="num-col">8</td><td>测试没被选中</td><td><code>-k</code> 没匹配到 → <code>N deselected</code></td><td>看 deselected 数</td></tr>
+      <tr><td class="num-col">9</td><td>临时树不含未提交改动</td><td><code>git archive HEAD</code></td><td>用工作区版本覆盖</td></tr>
+      <tr><td class="num-col">10</td><td>管道吃掉退出码</td><td><code>pytest | tail &amp;&amp; git commit</code></td><td>分开跑，或 <code>set -o pipefail</code></td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="callout">
+    <p class="h">共同点</p>
+    <p><strong>全是"我以为在测 A，实际在测 B"。</strong> 固定三步能堵住九种：</p>
+    <ol style="margin-bottom:0">
+      <li>确认命令真的执行了（退出码 + 输出非空）</li>
+      <li>确认变异真的在文件里（grep）</li>
+      <li>再判红 / 绿</li>
+    </ol>
+  </div>
+
+  <h3>全量口径</h3>
+  <pre><code>pytest tests/ --noconftest          # 单元/集成（DB 不可用时）
+pytest benchmark/tests/             # 守卫/快照（自带 conftest 环境）</code></pre>
+  <p>两个目录的 conftest 职责不同，<strong>不能一次跑</strong>。对比方法：存失败清单 → <code>comm</code> 差集，不是看总数。</p>
+  <pre><code>pytest ... 2&gt;&amp;1 | grep "^FAILED" | sed 's/FAILED //' | sort &gt; after.txt
+comm -13 baseline.txt after.txt   # 新增
+comm -23 baseline.txt after.txt   # 消失</code></pre>
+</section>
+
+<section id="s5">
+  <h2><span class="num">05</span>判据设计原则</h2>
+  <p class="lede">这一章是最值钱的部分。</p>
+
+  <h3>sound vs complete：只能选一个</h3>
+  <p>前六版判据的错都在这里：试图同时 sound 和 complete（既要拦住所有炸弹，又要放行所有合法）。</p>
+  <div class="tw"><table>
+    <thead><tr><th>层</th><th>要求</th><th>失效方向</th></tr></thead>
+    <tbody>
+      <tr><td><strong>快路径</strong>（静态判据）</td><td>sound，<strong>不</strong> complete</td><td>合法的走慢路径（无害）</td></tr>
+      <tr><td><strong>慢路径</strong>（子进程）</td><td>sound，且能兜住一切</td><td>——</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="trap">
+    <p class="h">关键约束</p>
+    <p><strong>快路径也必须 sound</strong> —— 判据说"安全"就必须真的安全，否则炸弹在进程内跑，三层退化成两层。所以快路径的误判必须单向：</p>
+    <pre style="margin:10px 0 0"><code>判"不安全" → 走慢路径   ← 可以错（无害，只是慢）
+判"安全"   → 进程内跑   ← 不能错</code></pre>
+  </div>
+
+  <h3>白名单 vs 黑名单</h3>
+  <div class="tw"><table>
+    <thead><tr><th></th><th>失效方向</th><th>后果</th></tr></thead>
+    <tbody>
+      <tr><td><strong>黑名单</strong>（列危险形态）</td><td>没想到的形态被放行</td><td><span class="tag bad">致命</span></td></tr>
+      <tr><td><strong>白名单</strong>（列可证明安全的）</td><td>合法的被拒</td><td><span class="tag ok">无害</span></td></tr>
+    </tbody>
+  </table></div>
+  <p>前六版全是黑名单，每版都在补"没想到的危险形态"。</p>
+
+  <div class="callout">
+    <p class="h">白名单的每条准入条件本身也要有证明</p>
+    <pre style="margin:8px 0 0;background:transparent;color:var(--fg);padding:0"><code style="background:transparent;padding:0">✗ 2. 只有 ?（可选）
+✓ 2. 只有 ?，且 body 不含任何量词，总数 ≤10
+   证明：每个 ? 至多 2 条路径，2^10 是模式常量、与输入长度无关。</code></pre>
+    <p style="margin:10px 0 0"><strong>实证</strong>：<code>(?:a*)?</code> 看起来属于第 2 条，实际不满足其证明前提（那是嵌套，不是可选）。</p>
+  </div>
+
+  <h3>结构约束 &gt; 估算模型</h3>
+  <p><strong>看一个修法可不可靠，先问"它需要证明什么"</strong>：</p>
+  <div class="tw"><table>
+    <thead><tr><th>做法</th><th>要证明什么</th><th>能否证出来</th></tr></thead>
+    <tbody>
+      <tr><td>估算模型</td><td>"它算得准"</td><td><span class="tag bad">✗ 七版都没证出来</span></td></tr>
+      <tr><td>结构约束（长度/深度上限）</td><td>"它写死了"</td><td><span class="tag ok">✓ 一眼可验</span></td></tr>
+      <tr><td>子进程</td><td>"它能 kill"</td><td><span class="tag ok">✓ 内核保证</span></td></tr>
+      <tr><td><code>to_thread</code></td><td>"它离开了 loop"</td><td><span class="tag ok">✓ 一眼可验</span></td></tr>
+    </tbody>
+  </table></div>
+  <div class="callout">
+    <p class="h">更抽象的表述</p>
+    <p style="font-size:16px;font-weight:700;margin:0">把"需要证明的性质"换成"不需要证明的机制"。</p>
+  </div>
+
+  <h3>加约束要问两句</h3>
+  <ol>
+    <li><strong>新数据怎么进</strong>（schema 校验）；</li>
+    <li><strong>存量怎么绕过它</strong>（schema 只保护新数据）。</li>
+  </ol>
+  <p>实证：<code>CaptureRule.path</code> 加了 <code>max_length</code>，但存量数据绕过 schema → 必须运行时再兜一次。</p>
+
+  <h3>边界收益判据（换不换架构）</h3>
+  <pre><code>继续补的「误杀增量 + 漏判」 &gt; 换架构的「误杀增量」
+且新架构的漏判 ≈ 0</code></pre>
+  <div class="tw"><table>
+    <thead><tr><th>方案</th><th>误杀</th><th>漏判</th><th>可证明</th></tr></thead>
+    <tbody>
+      <tr><td>继续补（变体数）</td><td class="num-col">16 (25.4%)</td><td class="num-col">13 (31.7%)</td><td><span class="tag bad">否，4 轮连续被打穿</span></td></tr>
+      <tr><td><strong>换架构（进程隔离）</strong></td><td class="num-col">22 (34.9%)</td><td class="num-col"><strong>0</strong></td><td><span class="tag ok">是</span></td></tr>
+    </tbody>
+  </table></div>
+  <p><strong>+6 误杀换掉 13 个漏判，其中 3 类能在 8KB 内挂死免认证热路径。</strong></p>
+
+  <h3>拒绝要真的响亮</h3>
+  <div class="tw"><table>
+    <thead><tr><th></th><th>可观测性</th></tr></thead>
+    <tbody>
+      <tr><td>误杀</td><td><span class="tag ok">响亮</span> 400 + 可操作文案</td></tr>
+      <tr><td>漏判</td><td><span class="tag bad">静默</span> 免认证冻结 / 静默错值</td></tr>
+    </tbody>
+  </table></div>
+  <p>"让拒绝可观测"要具体到哪一层：</p>
+  <div class="tw"><table>
+    <thead><tr><th>层</th><th>用户看到什么</th><th>该怎么报</th></tr></thead>
+    <tbody>
+      <tr><td>保存入口</td><td>400 + 可操作文案</td><td>当场知道</td></tr>
+      <tr><td>运行时（存量）</td><td>"接口莫名不匹配"</td><td>启动时扫描存量 + 打清单</td></tr>
+    </tbody>
+  </table></div>
+  <p>"首次命中才报"的问题：这条 path 在被命中之前是<strong>完全静默</strong>的，低频接口可能几周都没人发现。</p>
+</section>
+
+<section id="s6">
+  <h2><span class="num">06</span>修复策略</h2>
+  <p class="lede">四条从翻车里长出来的规则。</p>
+
+  <h3>隔离的边界：执行 vs 等待</h3>
+  <p><strong>隔离了"代码在哪跑"，不等于隔离了"调用方会不会被阻塞"。</strong></p>
+  <p>实证：子进程挡住了"无限卡死"，但 <code>conn.poll</code> 是同步的，在 loop 里调仍冻 250ms+，多候选累加（4 个炸弹候选 = 3.9s）。</p>
+
+  <h3>"派生可执行物"比"用户输入"大</h3>
+  <p>排查口径：不是"所有用户正则"，是<strong>"所有把用户输入变成可执行物的路径"</strong>。</p>
+  <div class="tw"><table>
+    <thead><tr><th>轮次</th><th>漏的</th></tr></thead>
+    <tbody>
+      <tr><td class="num-col">22–24</td><td>用户写的正则（<code>match_type=regex</code>）</td></tr>
+      <tr><td class="num-col">25</td><td><strong>由 path 模板生成的正则</strong>（<code>match_type=template</code>）</td></tr>
+      <tr><td class="num-col">26</td><td>JSONPath 表达式</td></tr>
+      <tr><td class="num-col">27</td><td><code>match-test</code> 的整块计算</td></tr>
+    </tbody>
+  </table></div>
+  <p><code>template</code> 那条尤其隐蔽：<strong>用户看不到正则</strong>，所以"用户正则在进程内跑"这个方向天然会漏掉它。</p>
+
+  <h3>顺序不能反</h3>
+  <div class="trap">
+    <p class="h">规则</p>
+    <p>如果"漏网率高"，正确做法不是"做单条超时"，而是<strong>"先把保存期堵严"</strong>。</p>
+  </div>
+  <pre><code>漏网率高 = 保存期判据不够严 = 那是根因
+单条超时只是症状缓解，而且会把"漏网"放大成"重建风暴"</code></pre>
+  <p>实证：单条超时只能靠父进程 kill + 重启，代价是 0.6s worker 重建。漏网率 30% → <strong>每个请求都在重建 worker</strong> → 新的 DoS 放大器。</p>
+
+  <h3>黑名单让"漏网"从每次变成一次</h3>
+  <pre><code>第一次触发超时 → 记入黑名单（TTL + 上限）→ 返回 404
+TTL 内再遇到 → 直接 404，零 worker 占用</code></pre>
+  <p><strong>这改变了指标</strong>：漏网不是概率，是"是否存在可利用的 pattern"（布尔）。只要有一个，攻击者就能并发打它。</p>
+  <div class="trap">
+    <p class="h">键必须完整</p>
+    <p><code>(pattern, flags)</code> 而不是 <code>pattern</code> —— 黑名单命错的失效方向比编译缓存更坏：缓存命错是"结果错"可观测，黑名单命错是"正常规则 5 分钟内 404"不可观测。</p>
+  </div>
+</section>
+
+<section id="s7">
+  <h2><span class="num">07</span>证据等级</h2>
+  <p class="lede">什么样的结论可以写进报告。</p>
+
+  <h3>推测 vs 实测</h3>
+  <div class="callout">
+    <p class="h">规则</p>
+    <p style="margin:0">说"应该/可能/大概率"时，<strong>下一句必须是实测命令或"未验证"标记</strong>。</p>
+  </div>
+  <div class="tw"><table>
+    <thead><tr><th>我犯的错</th><th>纠正方式</th></tr></thead>
+    <tbody>
+      <tr><td>用 <code>str.casefold()</code> 推 <code>re</code> 的行为</td><td>对方用 <code>re.fullmatch</code> 实测：<strong>simple folding ≠ full folding</strong></td></tr>
+      <tr><td>"<code>time_series</code> 可能是 pandas.Series"</td><td>实际返回<strong>生成器</strong>，<code>str()</code> 含 <code>0x</code></td></tr>
+    </tbody>
+  </table></div>
+  <p><strong>共同点：用自己的模型代替被测系统的真实行为。</strong> 判据涉及"某个库怎么解释某个构造"时，必须直接问那个库。</p>
+
+  <h3>接收方的责任</h3>
+  <div class="callout">
+    <p class="h">规则</p>
+    <p style="margin:0">对方说"应该是"时，<strong>不要顺着讨论，先跑一次</strong>。</p>
+  </div>
+  <p>顺着讨论会让两个推测互相加固。实证：我差点顺着"可能是 pandas.Series"写"改文档"的方案 —— 如果对方照着做，<strong>文档和实现会一起错，而且因为两边一致，没有测试会红</strong>。</p>
+
+  <h3>结论强度匹配样本数</h3>
+  <ul>
+    <li>单次采样只能判方向，幅度要多跑；</li>
+    <li>优先用计数与方向一致性；</li>
+    <li>同配置两次跑就能差出一个噪声底；</li>
+    <li>基准分数是上界，不是满足率。</li>
+  </ul>
+
+  <h3>一个样本堵不住一类</h3>
+  <p>用"刚好触发"的边界值，会被下一次阈值调整打成假红；用"远超阈值"的病态值更稳。</p>
+  <ul>
+    <li>我用 <code>"${"*67</code> 构造截断（那是当时的阈值）→ 对方改成栈式扫描后阈值变高 → 测试假红；</li>
+    <li>我的浅检查只测顶层类型 → 对方用深检查补掉了 <code>[now]</code> 的漏网。</li>
+  </ul>
+  <div class="trap">
+    <p class="h">更深一层</p>
+    <p><strong>用自己的判据去定义"这一类"，所以自己的样本永远堵得住。</strong></p>
+  </div>
+</section>
+
+<section id="s8">
+  <h2><span class="num">08</span>跨会话协作</h2>
+  <p class="lede">并行会话最容易出的事，以及怎么防。</p>
+
+  <h3>边界划分</h3>
+  <pre><code>我：ai_assist.py / ai_knowledge.py / test_validate_isolated.py
+你：engine.py / json_ast.py / regex_guard.py</code></pre>
+  <p>跨边界改动要先报备：<em>"<code>json_ast.py</code> 不在你声明的边界内，先报备。"</em></p>
+
+  <h3>提交纪律</h3>
+  <div class="tw"><table>
+    <thead><tr><th>规则</th><th>原因</th></tr></thead>
+    <tbody>
+      <tr><td><strong>只用显式文件路径</strong></td><td><code>git add -A</code> 会吃掉并行会话的暂存改动（我犯过，回退了对方的修复）</td></tr>
+      <tr><td>提交前 <code>git status</code> 确认</td><td>工作区可能混着对方的在途改动</td></tr>
+      <tr><td>测试与提交分开跑</td><td>管道吃掉退出码</td></tr>
+      <tr><td>提交后确认对方的在途仍在</td><td>证明没吃掉别人的东西</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>消息协议</h3>
+  <p>发给对方的消息要有四段：</p>
+  <ol>
+    <li><strong>我做了什么</strong>（带 commit hash）</li>
+    <li><strong>我验证了什么</strong>（带实测数字）</li>
+    <li><strong>我发现的问题</strong>（带最小复现）</li>
+    <li><strong>需要对方做什么</strong>（明确请求）</li>
+  </ol>
+  <p>回执也要有边界：<em>"你这条纠正救了我"</em> / <em>"我判错了，你是对的"</em>。</p>
+  <div class="callout">
+    <p class="h">这条线上最重要的观察</p>
+    <p style="margin:0">双方各自犯的错，<strong>没有一个是靠自省发现的，全是靠对方实测打出来的</strong>。</p>
+  </div>
+
+  <h3>并行改工作区的观测问题</h3>
+  <p><strong>现象</strong>：全量测试得到 <code>19 failed</code>，但单独跑全绿。</p>
+  <p><strong>原因</strong>：那 80 秒里对方提交了改动，pytest 同进程跑，前后测试 import 到不同版本。</p>
+  <p><strong>结论</strong>：这不是代码问题，是"并行会话同时改工作区"的<strong>观测问题</strong>。看到异常的全量结果，先问"这期间有人提交吗"。</p>
+</section>
+
+<section id="s9">
+  <h2><span class="num">09</span>检查清单</h2>
+  <p class="lede">六个阶段，逐条过。</p>
+
+  <h3>改之前</h3>
+  <ul class="check">
+    <li>目标可验收吗？（不是"看起来对"）</li>
+    <li>这次只动一个正交维度吗？</li>
+    <li>如果改的是判据：sound 还是 complete？失效方向是哪边？</li>
+  </ul>
+
+  <h3>改的时候</h3>
+  <ul class="check">
+    <li>先写失败测试了吗？看到了失败输出吗？</li>
+    <li>反方向也写了吗？（该放行的有没有被误杀）</li>
+    <li>守卫钉的是<strong>契约</strong>还是<strong>实现</strong>？</li>
+  </ul>
+
+  <h3>改完自测</h3>
+  <ul class="check">
+    <li>全量口径覆盖了所有测试根目录吗？</li>
+    <li>失败清单与基线 <code>comm</code> 对比了吗？（不是看总数）</li>
+    <li>变异验证做了吗？红的原因是断言失败吗？</li>
+  </ul>
+
+  <h3>派审计</h3>
+  <ul class="check">
+    <li>prompt 里有"禁止采信我的数字"吗？</li>
+    <li>有"必须实测耗时，不能只判看起来安全"吗？</li>
+    <li>有"临时树要断言 <code>__file__</code> 在树内"吗？</li>
+    <li>有"不修改仓库、临时脚本写 /tmp"吗？</li>
+  </ul>
+
+  <h3>审计回来</h3>
+  <ul class="check">
+    <li>逐条独立复现了吗？（不采信审计的自述）</li>
+    <li>不成立的给出反驳证据了吗？</li>
+    <li>成立的修完再派一轮了吗？</li>
+  </ul>
+
+  <h3>提交</h3>
+  <ul class="check">
+    <li>只用显式文件路径吗？</li>
+    <li><code>git status</code> 确认没混入对方的改动吗？</li>
+    <li>提交信息里有"验证方式 + 实测数字"吗？</li>
+    <li>未做的部分如实标注了吗？</li>
+  </ul>
+</section>
+
+<section id="s10">
+  <h2><span class="num">10</span>反模式</h2>
+  <p class="lede">这些话在脑子里出现时，就是该停的时候。</p>
+  <div class="anti">
+    <div class="i"><b>"我分析了一下应该安全"</b><span>推测不是证据</span></div>
+    <div class="i"><b>"测试全绿所以没问题"</b><span>没做变异验证的绿可能是假绿</span></div>
+    <div class="i"><b>"对照组结果完全一致"</b><span>这本身就是对照组失效的信号</span></div>
+    <div class="i"><b>"再补一条规则就好了"</b><span>第七次补规则的边际收益是负的</span></div>
+    <div class="i"><b>"先做症状缓解"</b><span>顺序反了会把漏网放大成新问题</span></div>
+    <div class="i"><b>"改文档让用户适配实现"</b><span>应该改实现适配用户</span></div>
+    <div class="i"><b>"加个哨兵更清楚"</b><span>计数与哨兵混用 = 帧污染 bug 源</span></div>
+    <div class="i"><b>"这个值肯定没有有效表示"</b><span>拒之前先看 <code>str()</code></span></div>
+    <div class="i"><b>"我记住了，不用记下来"</b><span>压缩会丢，写进 ledger / 文档</span></div>
+  </div>
+</section>
+
+<section id="s11">
+  <h2><span class="num">11</span>方法论边界</h2>
+  <p class="lede">它不是"更严格的 TDD"。</p>
+  <div class="tw"><table>
+    <thead><tr><th></th><th>TDD</th><th>本方法论</th></tr></thead>
+    <tbody>
+      <tr><td>前提</td><td>需求可形式化</td><td><strong>需求本身可能错</strong></td></tr>
+      <tr><td>oracle</td><td>测试即 oracle</td><td><strong>oracle 也要被审</strong></td></tr>
+      <tr><td>收敛</td><td>测试全绿即完成</td><td><strong>全绿只是必要条件</strong></td></tr>
+    </tbody>
+  </table></div>
+  <p>它也不能替代形式化验证 —— 它只是"在没有 oracle 的情况下，用对抗性构造输入逼近真相"的工程方法。</p>
+  <div class="callout">
+    <p class="h">成本</p>
+    <p style="margin:0">这次会话 <strong>18 小时、72 个提交、30 轮审计</strong>，换来的是一条"判定层从不可信到可验收"的路径。它省下的是七版判据在生产里各跑一周的代价，以及"看起来对"的判据被真实攻击打穿时的排查成本。</p>
+  </div>
+</section>
+
+<section id="appx">
+  <h2><span class="num">A</span>附录</h2>
+
+  <h3>A.1 关键数字</h3>
+  <div class="tw"><table>
+    <thead><tr><th>项</th><th>数值</th></tr></thead>
+    <tbody>
+      <tr><td>提交总数</td><td class="num-col">72</td></tr>
+      <tr><td>审计轮次</td><td class="num-col">30</td></tr>
+      <tr><td>静态判据版本</td><td class="num-col">7（全部被打穿）</td></tr>
+      <tr><td>最终方案</td><td>进程隔离（sound by construction）</td></tr>
+      <tr><td>性能改善</td><td class="num-col">32KB 病态输入 18.8s → 26ms</td></tr>
+      <tr><td>误杀/漏判交换</td><td class="num-col">+6 误杀换掉 13 个漏判</td></tr>
+      <tr><td>我踩的假绿</td><td class="num-col">10 次</td></tr>
+      <tr><td>我判错的推测</td><td class="num-col">2 次（casefold / time_series）</td></tr>
+      <tr><td>对方判错的推测</td><td class="num-col">3 次（可选 / 浅检查 / 管道）</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>A.2 审计 prompt 模板</h3>
+  <pre><code>你是独立审计员。仓库 &lt;path&gt;。
+
+## 硬约束
+- 绝不修改仓库任何文件（只读）。临时脚本写 /tmp/&lt;dir&gt;/。
+- 不启动 LLM。外部服务不可用时如实标注"未验证"。
+- 所有结论必须来自你实际跑出来的命令输出。
+- **禁止采信我给你的任何数字** —— 你必须自己复现或推翻。
+- 对比旧代码用 `git archive &lt;sha&gt; | tar -x`，每棵树在子进程里
+  `sys.path.insert(0, TREE)` 并**断言模块 __file__ 在 TREE 之下**。
+- 结束时报 `git status` 确认仓库未被改动。
+
+## 审计主题
+&lt;只查一个主题，不要扩散&gt;
+
+## 必验项
+1. &lt;行为等价性：两棵树逐字节比&gt;
+2. &lt;性能：墙钟 + RSS，子进程 + 硬超时&gt;
+3. &lt;守卫有效性：变异验证，红的原因必须是断言失败&gt;
+
+## 对抗性要求
+- 若某条"必须拒绝"的形态被放行，**必须把实测耗时报出来**。
+- 对每条**放行**的模式，实测 5–10KB 对抗输入 &lt; 0.5s（逐级加长确认线性）。
+
+## 报告要求
+- 每条标【实测】/【未验证】，附命令 + 原始输出。
+- 最后给"会让 X 出问题的场景"，按优先级排序。
+- 诚实列出没能验证的。</code></pre>
+
+  <h3>A.3 实证来源</h3>
+  <ul>
+    <li>求值层加固记录：<code>docs/superpowers/specs/2026-10-17-evaluation-hardening-and-ai-quality-baseline.md</code></li>
+    <li>迭代日志（含硬规则 13–27）：<code>docs/superpowers/reports/2026-10-15-iteration-v2-log.md</code></li>
+    <li>设计文档：<code>docs/superpowers/specs/2026-10-15-ai-assist-quality-loop-design.md</code></li>
+  </ul>
+</section>
+
+<footer>
+  完整 Markdown 版：<code>docs/superpowers/reports/2026-10-18-adversarial-audit-loop-methodology.md</code>（627 行）· commit <code>5ebb626</code>
+</footer>
+
+</main>
+</div>
