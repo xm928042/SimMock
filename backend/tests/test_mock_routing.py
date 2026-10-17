@@ -280,3 +280,26 @@ async def test_mock_disabled_project_returns_503(session):
 
         r = await c.get("/mock/disproj/users")
         assert r.status_code == 200, r.text
+
+
+def test_suggest_apis_is_bounded_on_huge_sub_path():
+    """404 建议路径必须限长/限候选（第 17 轮审计 P1-1）。
+
+    免认证 404 路径：`sub_path` 由请求方控制（8KB 可达），`SequenceMatcher.ratio()`
+    是 O(len1×len2) —— 1000 个接口 × 8KB 实测 3.4s，全程在事件循环里同步跑。
+    """
+    import time
+    from types import SimpleNamespace
+
+    from app.services.mock_router import suggest_apis
+
+    apis = [SimpleNamespace(method="GET", path=f"/api/item{i}", name=f"a{i}")
+            for i in range(1000)]
+    # 前缀与某个候选**高度相似**（quick_ratio 高）→ 旧实现会真的对每个候选算
+    # O(len1×len2) 的 ratio()。只截长还不够：quick_ratio 预筛对"相似的长串"无效。
+    huge = "/api/item0" + "a" * 8000
+    t0 = time.perf_counter()
+    out = suggest_apis(apis, "GET", huge)
+    dt = time.perf_counter() - t0
+    assert dt < 0.5, f"suggest_apis 退化了：8KB 路径 × 1000 接口用了 {dt:.2f}s"
+    assert len(out) == 3

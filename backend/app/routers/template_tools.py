@@ -43,7 +43,11 @@ from app.template.budget import begin_render, end_render
 from app.template.context import build_default_context
 from app.services.render_isolated import render_isolated
 from app.services.render_pool import run_render
-from app.template.engine import _scan_placeholders, strip_leading_invisibles  # 内部 API：复用占位符扫描
+from app.template.engine import (
+    _scan_placeholders,
+    scan_placeholders_ex,
+    strip_leading_invisibles,
+)  # 内部 API：复用占位符扫描
 from app.template.functions.faker_fns import find_bare_member_use
 from app.template.json_ast import _parse_repeat_directive, looks_like_directive_typo
 from app.template.sandbox import find_syntax_error
@@ -240,7 +244,13 @@ def _referenced_vars_by_ns(template: str | None) -> dict[str, set[str]]:
     # 而这段在 preview/try 的 async 上下文里**同步**跑（冻事件循环）。
     # 引擎扫描器已有线性预算（见 `engine._scan_placeholders`），且顺带支持嵌套花括号
     # 与字符串里的 `}`（正则会把 `${vars.global.x if a else {'k': 1}}` 截断）。
-    for _s0, _e0, block in _scan_placeholders(template):
+    blocks, truncated = scan_placeholders_ex(template)
+    if truncated:
+        # 扫描预算耗尽：后面可能还有变量引用没看到。**不静默**（渲染路径会因同一个
+        # 截断抛 `template_too_complex`，预览会看到明确错误），这里留一条服务端日志。
+        logger.warning("预览模板的占位符扫描被预算截断，变量引用可能不全（长度 %d）",
+                       len(template))
+    for _s0, _e0, block in blocks:
         if block is None:
             continue
         for m in _VARS_NS_RE.finditer(block):
@@ -1089,7 +1099,7 @@ def _validate_sync(template: str, mode: str) -> dict[str, Any]:
 
     # 占位符扫描（手写状态机不会抛，留 try 防御）
     try:
-        _scan_placeholders(template or "")
+        _spans, _truncated = scan_placeholders_ex(template or "")
     except Exception as e:  # pragma: no cover
         issues.append(
             ValidateIssue(
@@ -1098,6 +1108,23 @@ def _validate_sync(template: str, mode: str) -> dict[str, Any]:
                 message=f"占位符扫描失败：{e}",
             )
         )
+        _truncated = False
+    if _truncated:
+        # ⚠️ 预算耗尽后继续走 `_walk_validate` 会**静默漏掉**后面的占位符
+        # （第 17 轮审计 P3-1）。这里大声报一条并停下，别给"全绿"的假象。
+        issues.append(
+            ValidateIssue(
+                level="error",
+                code="template_scan_truncated",
+                message=(
+                    "模板里有过多未闭合的 `${`（超过扫描预算），静态校验已中止；"
+                    "请先修掉这些未闭合的 `${` 再校验。"
+                ),
+            )
+        )
+        return ValidateResponse(
+            ok=False, mode=mode, issues=issues
+        ).model_dump()
 
     if mode == "json" and (template or "").strip():
         try:

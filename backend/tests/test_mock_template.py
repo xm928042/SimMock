@@ -858,3 +858,29 @@ async def test_header_batch_isolates_per_item_failures():
     )
     assert out[0] == "plain-v"
     assert out[1] is None      # 失败 → 调用方按原文保底
+
+
+async def test_oversized_header_value_is_dropped(session):
+    """超过 64KB 的响应头 value 直接丢弃（第 17 轮审计 P2-5）。
+
+    `response_headers` 没有长度校验，项目成员可以存 4MB 的头值；此后每个**免认证**
+    `/mock` 请求都要在事件循环里扫它（线性化后 4MB 仍要 ~1.6s）。
+    """
+    p = await _seed_project(session, code="hdrbig")
+    api = await _seed_api(session, p, path="/h")
+    session.add(ApiExample(
+        api_id=api.id, is_default=True,
+        response_headers={
+            "X-Big": "x" * (64 * 1024 + 1),
+            "X-Ok": "y" * 1024,
+        },
+        response_body='{"ok": true}',
+    ))
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get("/mock/hdrbig/h")
+    assert r.status_code == 200, r.text
+    assert "x-big" not in r.headers, "超长头值应被丢弃"
+    assert r.headers.get("x-ok") == "y" * 1024

@@ -126,3 +126,25 @@ def test_scan_placeholders_still_finds_normal_spans():
     ]
     # 嵌套花括号 + 字符串里的 `}` 仍要正确配对
     assert _scan_placeholders("${ {'k': '}'}['k'] }")[0][2] == " {'k': '}'}['k'] "
+
+
+def test_scan_truncation_is_loud_not_silent():
+    """预算耗尽必须**可观测**，不能静默丢后面的合法占位符（第 17 轮审计 P3-1）。
+
+    反例（旧行为）：`"${"*67 + "${x}"` 返回 `[]` → `render_text` 把 `${x}` 原样输出、
+    `lint` 说 OK —— "静默错值"。现在：`scan_placeholders_ex` 返回 `truncated=True`，
+    `render_text` 抛 `template_too_complex`。
+    """
+    from app.template.context import build_default_context
+    from app.template.engine import render_text, scan_placeholders_ex
+    from app.template.errors import TemplateRenderError
+
+    tpl = "${" * 67 + "${x}"
+    spans, truncated = scan_placeholders_ex(tpl)
+    assert truncated is True, f"应报截断，实际 spans={spans!r}"
+    with pytest.raises(TemplateRenderError) as ei:
+        render_text(tpl, build_default_context())
+    assert ei.value.code == "template_too_complex"
+    # 反方向：正常模板不报截断
+    _spans, _tr = scan_placeholders_ex('{"a": "${x}"}')
+    assert _tr is False

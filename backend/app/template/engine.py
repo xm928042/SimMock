@@ -255,6 +255,20 @@ def _scan_placeholders(template: str) -> list[tuple[int, int, str | None]]:
     预算 = `4n + 4096` 次比较：正常模板碰不到；病态输入到点**停止扫描、剩余按字面量**
     （它们本来也扫不出闭合占位符），把最坏情况钉在线性。
     """
+    results, _truncated = _scan_placeholders_ex(template)
+    return results
+
+
+def _scan_placeholders_ex(
+    template: str,
+) -> tuple[list[tuple[int, int, str | None]], bool]:
+    """同 `_scan_placeholders`，但**把"预算耗尽"这个事实返回给调用方**。
+
+    ⚠️ 为什么必须可观测（第 16/17 轮审计）：预算耗尽后旧实现静默停止，于是**其后的
+    合法占位符全部丢失** —— `_scan_placeholders("${"*67 + "${x}")` 返回 `[]`，
+    `render_text` 把 `${x}` 原样输出、`lint` 说 OK。这是"静默错值"，正是本仓库
+    反复要消灭的形态。渲染路径拿到 `truncated=True` 必须**大声失败**。
+    """
     results: list[tuple[int, int, str | None]] = []
     i = 0
     n = len(template)
@@ -297,8 +311,8 @@ def _scan_placeholders(template: str) -> list[tuple[int, int, str | None]]:
                             break
                 j += 1
             if truncated:
-                # 预算耗尽：停止扫描，剩余按字面量（病态输入，不值得再花 CPU）
-                break
+                # 预算耗尽：停止扫描（病态输入，不值得再花 CPU），但把事实**返回**
+                return results, True
             if depth != 0:
                 # 没找到匹配的 }，按字面量处理（避免 silently 截断）
                 # 直接把这段 $... 当字面量；从 $ 后一个字符继续扫描
@@ -309,7 +323,7 @@ def _scan_placeholders(template: str) -> list[tuple[int, int, str | None]]:
             i = j + 1
             continue
         i += 1
-    return results
+    return results, False
 
 
 def render_text(template: str, ctx: dict[str, Any]) -> str:
@@ -327,7 +341,13 @@ def render_text(template: str, ctx: dict[str, Any]) -> str:
         if template is None:
             return ""
 
-        placeholders = _scan_placeholders(template)
+        placeholders, truncated = _scan_placeholders_ex(template)
+        if truncated:
+            raise TemplateRenderError(
+                "template_too_complex",
+                "模板里有过多未闭合的 `${`（超过扫描预算），已中止渲染 —— "
+                "继续扫描会把服务拖死。请先修掉这些未闭合的 `${`。",
+            )
         if not placeholders:
             return template
 
@@ -381,8 +401,18 @@ def scan_placeholders(template: str) -> list[tuple[int, int, str | None]]:
     """公共占位符扫描（供响应头自动识别守卫等调用，与渲染同语义）。
 
     返回三元组 (start, end, expr_or_None)：expr 为 None 表示 "$${" 转义。
+
+    ⚠️ **预算耗尽时会静默少返回**（其后的合法占位符丢失）。需要区分"扫完了"与
+    "被截断"的调用方（静态检查、响应头、lint）请用 `scan_placeholders_ex`。
     """
     return _scan_placeholders(template)
+
+
+def scan_placeholders_ex(
+    template: str,
+) -> tuple[list[tuple[int, int, str | None]], bool]:
+    """公共版本：返回 `(spans, truncated)`。`truncated=True` 表示"没扫完"。"""
+    return _scan_placeholders_ex(template)
 
 
 def has_only_single_placeholder(template: str) -> tuple[bool, str | None]:
@@ -392,7 +422,9 @@ def has_only_single_placeholder(template: str) -> tuple[bool, str | None]:
     """
     if template is None:
         return False, None
-    placeholders = _scan_placeholders(template)
+    placeholders, truncated = _scan_placeholders_ex(template)
+    if truncated:
+        return False, None
     # 只能有一个占位符，且不能是 $${ 转义
     if len(placeholders) != 1:
         return False, None

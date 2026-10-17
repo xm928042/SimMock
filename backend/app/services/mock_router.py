@@ -282,14 +282,36 @@ def _parse_body(body: str | None) -> tuple[Any, str]:
     return None, "text"
 
 
+#: 404 建议里参与比对的**路径长度上限**。建议文案不需要超长路径；而这是**免认证**
+#: 404 路径上的同步计算（第 17 轮审计 P1-1）。
+_MAX_SUGGEST_PATH = 200
+#: 参与比对的候选接口数上限（超出只取前 N 条）。
+_MAX_SUGGEST_CANDIDATES = 500
+#: `quick_ratio()` 是 O(n) 的**上界**；低于它就说明真实 ratio 也低于它，
+#: 没必要再算 O(len1×len2) 的 `ratio()`。
+_SUGGEST_QUICK_FLOOR = 0.5
+
+
 def suggest_apis(
     apis: list[Api], method: str, sub_path: str, limit: int = 3
 ) -> list[dict[str, Any]]:
-    """REQ-026：404 时给出最疑似的接口（method 相同优先，其次路径相似度）。"""
+    """REQ-026：404 时给出最疑似的接口（method 相同优先，其次路径相似度）。
+
+    ⚠️ **必须限长/限候选**（第 17 轮审计 P1-1）：这是**免认证**的 404 路径，
+    `sub_path` 由请求方控制（8KB URL 在 uvicorn/h11 下可达），而
+    `SequenceMatcher.ratio()` 是 O(len1×len2) —— 实测 1000 个接口 × 8KB 路径
+    **3.4s**，全程在事件循环里同步跑（所有用户一起卡）。
+    现在：路径截到 200 字符、候选最多 500 条，并先用 `quick_ratio()` 上界预筛。
+    """
+    sub_path = (sub_path or "")[:_MAX_SUGGEST_PATH]
     scored = []
-    for a in apis:
+    for a in apis[:_MAX_SUGGEST_CANDIDATES]:
         same = a.method == method
-        ratio = SequenceMatcher(None, sub_path, a.path or "").ratio()
+        target = (a.path or "")[:_MAX_SUGGEST_PATH]
+        matcher = SequenceMatcher(None, sub_path, target)
+        quick = matcher.quick_ratio()
+        # 上界够高才算精确 ratio；否则用上界本身参与排序（保留相对次序，不再花 O(n²)）
+        ratio = matcher.ratio() if quick >= _SUGGEST_QUICK_FLOOR else quick
         scored.append((same, ratio, a))
     scored.sort(key=lambda t: (t[0], t[1]), reverse=True)
     out = []

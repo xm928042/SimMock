@@ -78,7 +78,7 @@ from app.template import (
 )
 from app.services.render_isolated import render_isolated
 from app.services.render_pool import run_render
-from app.template.engine import strip_leading_invisibles
+from app.template.engine import scan_placeholders_ex, strip_leading_invisibles
 from app.template.context import build_default_context
 from app.template.manual import list_functions
 from app.reserved_paths import ALL_RESERVED_SEGMENTS
@@ -792,6 +792,10 @@ def _header_value_ok(name: str, value: str, example_id: Any) -> bool:
     return True
 
 
+#: 单个响应头 value 的长度上限。HTTP 头实践上远小于此；超限丢弃（第 17 轮审计 P2-5）。
+_HEADER_VALUE_MAX_CHARS = 64 * 1024
+
+
 def _header_render_plan(raw: str, example_id, key: str) -> tuple[str, bool] | None:
     """响应头**渲染前**的全部判据。返回 `(原文, 是否需要渲染)`；`None` = 跳过该头。
 
@@ -802,9 +806,26 @@ def _header_render_plan(raw: str, example_id, key: str) -> tuple[str, bool] | No
     ks = str(key)
     if not _header_name_gate(ks, example_id):
         return None
+    # ⚠️ **长度上限**（第 17 轮审计 P2-5）：`response_headers` 没有长度校验，项目成员
+    # 可以存 4MB 的头值；此后每个**免认证** `/mock` 请求都要在事件循环里扫它
+    # （线性后 4MB 仍要 ~1.6s）。HTTP 头的实践上限远小于此 —— 超限直接丢弃该头。
+    if len(raw) > _HEADER_VALUE_MAX_CHARS:
+        logger.warning(
+            "响应头 value 超过 %d 字符，已丢弃该头：example=%s key=%s len=%d",
+            _HEADER_VALUE_MAX_CHARS, example_id, ks, len(raw),
+        )
+        return None
     # 自动识别守卫：占位符不全“已知”则整值按字面量透出（不求值，防存量误伤；
     # 无占位符走 render_text 纯透出分支，与旧行为一致）
-    placeholders = scan_placeholders(raw)
+    placeholders, truncated = scan_placeholders_ex(raw)
+    if truncated:
+        # 预算耗尽 = 后面可能还有占位符没看到 —— 既不能安全求值，也不能当纯字面量
+        # 透出（那会把 `${...}` 原样发给客户端）。丢弃 + 大声记日志。
+        logger.warning(
+            "响应头 value 的占位符扫描被预算截断，已丢弃该头：example=%s key=%s len=%d",
+            example_id, ks, len(raw),
+        )
+        return None
     if not placeholders:
         # 没有占位符 ⇒ `render_text` 就是恒等（纯透出）。**不进子进程**：
         # 静态头（Content-Type 之类）是常态，为它们付一次 IPC 不值得。

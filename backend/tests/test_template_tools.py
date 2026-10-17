@@ -1011,3 +1011,21 @@ async def test_validate_bomb_is_killed_and_does_not_block_event_loop(session, mo
     assert [i["code"] for i in body["issues"]] == ["render_timeout"], body
     assert elapsed < 5.0, f"没有被硬超时中止（{elapsed:.1f}s）"
     assert ticks >= 5, f"事件循环被占住了（0.3s 内只跳了 {ticks} 次）"
+
+
+@pytest.mark.asyncio
+async def test_validate_reports_scan_truncation(session):
+    """扫描预算耗尽时 `/template/validate` 必须报错，不能给"全绿"（第 17 轮审计 P3-1）。
+
+    `"${"*67 + "${x}"`：旧行为是静默丢掉 `${x}`（lint 说 OK、真跑输出原文）。
+    """
+    headers = await _auth_headers(session)
+    tpl = "${" * 67 + "${x}"
+    async with await _client() as c:
+        r = await c.post(
+            "/api/v1/template/validate", headers=headers,
+            json={"template": tpl, "mode": "text"},
+        )
+    body = r.json()
+    assert body["ok"] is False, body
+    assert [i["code"] for i in body["issues"]] == ["template_scan_truncated"], body
