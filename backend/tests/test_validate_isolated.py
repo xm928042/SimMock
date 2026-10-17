@@ -71,6 +71,11 @@ def test_validate_template_ctx_payload_matches_build_context():
         ("[expression_error] 表达式被拒绝：重复出的列表约 100000000 个元素，太大", "过大的值"),
         ("[expression_error] 表达式被拒绝：幂运算的结果约 133333333 位数字，太大", "过大的值"),
         ("[render_busy] 渲染服务繁忙，请稍后重试", "不是模板的问题"),
+        # ⚠️ `render_worker_error` 现在有**三个来源**，回喂必须分开：
+        # 启动环境 / 内存或崩溃 / 不可序列化。混成一条会让 AI 对"环境问题"去改模板。
+        ("[render_worker_error] 渲染子进程启动失败（RuntimeError: db_url is required）。"
+         "这是**部署/启动环境**问题，不是模板问题", "不要改模板"),
+        ("[render_worker_error] 渲染进程异常退出（可能是内存不足），已重建。", "异常退出"),
     ],
 )
 def test_render_errors_have_refeed_entries(err: str, must: str) -> None:
