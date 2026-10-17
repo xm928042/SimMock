@@ -255,3 +255,56 @@ def test_escaped_placeholder_after_unclosed_is_still_escaped(tpl: str, expect: s
     from app.template.engine import render_text
 
     assert render_text(tpl, build_default_context()) == expect
+
+
+def test_every_run_render_call_site_is_guarded() -> None:
+    """每个 `run_render(...)` 调用必须包在 `try` 块内。
+
+    回归（第 15 轮我自己引入）：`assist()` 里的
+    `lint_err = await run_render(lint_isolated, ...)` **不在 try 块内** ——
+    `render_isolated` 抛的 `TemplateRenderError` **不是 `AppError`**，
+    异常逃出 → 端点 500，而且会继续重试（环境问题被当成模板问题）。
+
+    结构断言（AST）：扫描所有调用点，检查是否落在某个 `Try.body` 的行号范围内。
+    ⚠️ 只算 `Try.body` —— `except` / `finally` 块里的异常会传播，不算被保护。
+
+    这条守卫的价值：以后有人新增 `run_render` 调用点、忘了包 catch，会在 CI 红，
+    而不是等生产上"某个环境问题让端点 500 且疯狂重试"。
+    """
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    targets = [
+        "app/services/ai_assist.py",
+        "app/routers/template_tools.py",
+        "app/routers/mock.py",
+        "app/services/step_runner.py",
+    ]
+    checked = 0
+    for rel in targets:
+        p = root / rel
+        if not p.exists():
+            continue
+        tree = ast.parse(p.read_text(encoding="utf-8"))
+        # 收集所有 try 块的 body 行号范围（不含 except/finally）
+        guarded: list[tuple[int, int]] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Try):
+                for stmt in node.body:
+                    guarded.append((stmt.lineno, stmt.end_lineno or stmt.lineno))
+        for node in ast.walk(tree):
+            if not (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "run_render"
+            ):
+                continue
+            checked += 1
+            in_try = any(lo <= node.lineno <= hi for lo, hi in guarded)
+            assert in_try, (
+                f"{rel}:{node.lineno} 的 `run_render(...)` 不在 try 块内 —— "
+                "`render_isolated` 抛的是 TemplateRenderError（不是 AppError），"
+                "没包住会逃出端点变成 500"
+            )
+    assert checked >= 5, f"只找到 {checked} 个 run_render 调用点，预期至少 5（改名了？）"

@@ -3253,10 +3253,34 @@ async def assist(
         #    卡住就等于整个 AI 链卡住。
         #    `to_thread` 只能保住事件循环、**杀不掉**卡住的线程；`lint_isolated`
         #    在子进程里跑，有硬超时可以 kill。
-        lint_err = await run_render(lint_isolated, last_template or "", mode)
-        if lint_err and "lint_request_double_dot" in lint_err:
-            last_template = normalize_template(last_template)
-            lint_err = await run_render(lint_isolated, last_template, mode)  # 复检
+        # ⚠️ **必须兜住**（第 15 轮自查）：`run_render(lint_isolated, ...)` 在子进程
+        #    启动失败 / 崩溃时抛 `TemplateRenderError` —— 它**不是 `AppError`**，
+        #    而这里不在任何 try 块内（上面的 try 只覆盖 `resolve_ai_settings`），
+        #    异常会直接逃出 `assist()` → 端点 500。
+        #    用户看到的是「服务器内部错误」而不是「AI 生成失败」，且**重试不会好转**
+        #    （配置缺失 / 资源不足是环境问题）。
+        #    ⚠️ 不能"退回进程内 lint"来降级：`lint_template` 会 `compile_expression`，
+        #    Jinja 编译期常量折叠**真的会执行表达式**（`'a' * (10**8)` 457MB）——
+        #    退回进程内等于把 DoS 面重新打开。正确做法是 fail-closed + 明确文案。
+        try:
+            lint_err = await run_render(lint_isolated, last_template or "", mode)
+            if lint_err and "lint_request_double_dot" in lint_err:
+                last_template = normalize_template(last_template)
+                lint_err = await run_render(lint_isolated, last_template, mode)  # 复检
+        except TemplateRenderError as e:
+            _origin = getattr(e, "origin", None)
+            logger.error(
+                "AI 模板校验子进程不可用：project_id=%s origin=%s code=%s err=%.300s",
+                project_id, _origin, e.code, e,
+            )
+            last_error = (
+                f"[{e.code}] 渲染/校验子进程不可用：{e}。"
+                "这是**部署/启动环境**问题（**不是模板问题**），重试不会好转；"
+                "请检查服务端配置（是否从 backend/ 目录启动、配置是否已 export）"
+                "或联系管理员。"
+            )
+            # 环境问题**不消耗剩余轮次**：再试一次也起不来，白烧 LLM 调用
+            break
         if lint_err:
             ok, sample_output, err = False, None, lint_err
         else:
