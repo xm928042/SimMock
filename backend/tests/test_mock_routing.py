@@ -303,3 +303,63 @@ def test_suggest_apis_is_bounded_on_huge_sub_path():
     dt = time.perf_counter() - t0
     assert dt < 0.5, f"suggest_apis 退化了：8KB 路径 × 1000 接口用了 {dt:.2f}s"
     assert len(out) == 3
+
+
+def test_suggest_apis_keeps_the_exact_ranking_for_normal_paths():
+    """限长之后必须**直接算精确 ratio**：与不限长的旧实现在 ≤1000 候选上逐条一致。
+
+    第 18 轮审计 P3-3：曾用"quick_ratio 上界与精确值混排"，500 组随机短路径里
+    top-1 变了 187 次（上界 0.49 压过真实 0.45）。
+    """
+    import random
+    from difflib import SequenceMatcher
+    from types import SimpleNamespace
+
+    from app.services.mock_router import suggest_apis
+
+    def old_suggest(apis, method, sub_path, limit=3):
+        scored = [
+            (a.method == method,
+             SequenceMatcher(None, sub_path, a.path or "").ratio(), a)
+            for a in apis
+        ]
+        scored.sort(key=lambda t: (t[0], t[1]), reverse=True)
+        return [a.path for _, _, a in scored[:limit]]
+
+    random.seed(7)
+    apis = [
+        SimpleNamespace(
+            method=random.choice(["GET", "POST"]),
+            path="/api/" + "".join(random.choice("abc/12")
+                                   for _ in range(random.randint(2, 20))),
+            name="x",
+        )
+        for _ in range(300)
+    ]
+    for _ in range(200):
+        sp = "/api/" + "".join(random.choice("abc/12")
+                               for _ in range(random.randint(1, 20)))
+        m = random.choice(["GET", "POST"])
+        assert [x["path"] for x in suggest_apis(apis, m, sp)] == old_suggest(
+            apis, m, sp
+        )
+
+
+def test_suggest_apis_does_not_mix_quick_ratio_with_exact_ratio():
+    """确定性的混排反例（第 18 轮审计 P3-3）。
+
+    sub="abcdefghij"：
+      X="ihhijdcihjc"    quick=0.476（<0.5 → 旧实现拿**上界**参与排序） exact=0.286
+      Y="ajghjcjaibaadd" quick=0.667（≥0.5 → 旧实现拿**精确值**）      exact=0.333
+    旧实现：X(0.476) 压过 Y(0.333) → X 第一；精确排序应当是 Y 第一。
+    """
+    from types import SimpleNamespace
+
+    from app.services.mock_router import suggest_apis
+
+    apis = [
+        SimpleNamespace(method="GET", path="ihhijdcihjc", name="x"),
+        SimpleNamespace(method="GET", path="ajghjcjaibaadd", name="y"),
+    ]
+    out = [x["path"] for x in suggest_apis(apis, "GET", "abcdefghij")]
+    assert out[0] == "ajghjcjaibaadd", out

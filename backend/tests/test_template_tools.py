@@ -1014,18 +1014,19 @@ async def test_validate_bomb_is_killed_and_does_not_block_event_loop(session, mo
 
 
 @pytest.mark.asyncio
-async def test_validate_reports_scan_truncation(session):
-    """扫描预算耗尽时 `/template/validate` 必须报错，不能给"全绿"（第 17 轮审计 P3-1）。
+async def test_validate_does_not_false_positive_on_unclosed_dollars(session):
+    """大量未闭合 `${` 不该让校验**误报**（第 18 轮审计 P2-3）。
 
-    `"${"*67 + "${x}"`：旧行为是静默丢掉 `${x}`（lint 说 OK、真跑输出原文）。
+    上一版预算截断时会给 `template_scan_truncated` 并中止 —— 而 10KB 模板里
+    5 个字面 `${` 就能触发（误伤）。栈式扫描下它是普通文本，校验正常完成。
     """
     headers = await _auth_headers(session)
-    tpl = "${" * 67 + "${x}"
+    tpl = "${" * 67 + "${1+1}"
     async with await _client() as c:
         r = await c.post(
             "/api/v1/template/validate", headers=headers,
             json={"template": tpl, "mode": "text"},
         )
     body = r.json()
-    assert body["ok"] is False, body
-    assert [i["code"] for i in body["issues"]] == ["template_scan_truncated"], body
+    assert body["ok"] is True, body
+    assert not any(i["code"] == "template_scan_truncated" for i in body["issues"])

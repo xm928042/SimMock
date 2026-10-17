@@ -560,3 +560,25 @@ async def test_created_at_tiebreak_prefers_older_api(session):
     r = await match_request(session, "demo", "GET", "/xabcdy", {}, {})
     assert r is not None
     assert r.api.id == older.id, "同权重时应早创建的 API 胜出（_rank_key 的负号不能丢）"
+
+
+def test_redos_regex_path_is_rejected_and_never_evaluated():
+    """`match_type=regex` 的 path 不许灾难性回溯（第 18 轮审计 P1-1）。
+
+    `(a+)+$` 配 22 个 `a` 就 0.14s、30 个就数十秒 —— 而匹配发生在**免认证**的
+    `/mock` 热路径上，对每个候选接口求值。保存入口拦 + 运行时再拦（存量数据）。
+    """
+    import time
+
+    import pytest as _pytest
+
+    from app.schemas.api import validate_regex_path
+    from app.services.mock_router import _match_regex
+
+    with _pytest.raises(ValueError):
+        validate_regex_path("(a+)+$")
+    t0 = time.perf_counter()
+    assert _match_regex("(a+)+$", "a" * 24 + "!") is None
+    assert time.perf_counter() - t0 < 0.2, "危险正则被真的求值了"
+    # 反方向：正常正则照常匹配
+    assert _match_regex(r"/u/(?P<id>\d+)", "/u/42") == {"id": "42"}

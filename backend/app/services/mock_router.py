@@ -37,6 +37,7 @@ Example 选择：
 from __future__ import annotations
 
 import json
+import functools
 import logging
 import re
 import time
@@ -109,15 +110,41 @@ def _match_template(api_path: str, sub_path: str) -> dict[str, str] | None:
     return m.groupdict()
 
 
+@functools.lru_cache(maxsize=1024)
+def _compiled_safe_regex(pattern: str):
+    """安全 + 可编译的正则；不安全/不合法返回 None（调用方视为不匹配）。
+
+    ⚠️ 第 18 轮审计 P1-1：`match_type=regex` 的 path 是**用户写的正则**，而匹配在
+    **免认证**的 `/mock` 热路径上对**每个候选接口**求值。`(a+)+$` 配 22 个 `a`
+    就 0.14s、30 个就数十秒（指数）。
+    保存入口现在会拦（`schemas/api.py::validate_regex_path`），但**存量数据**仍可能
+    不安全 —— 这里运行时再判一次。判定是纯函数，按 pattern 缓存（顺带省掉每次
+    `re.compile` 的开销）。
+    """
+    from app.services.regex_guard import RegexRejected, ensure_safe_regex
+
+    try:
+        ensure_safe_regex(pattern)
+    except RegexRejected as e:
+        logger.warning("跳过不安全的正则 path（可能是存量数据）：%s", e)
+        return None
+    except Exception:  # noqa: BLE001 —— 体检自身异常：保守视为不安全
+        logger.warning("正则 path 体检异常，按不匹配处理", exc_info=True)
+        return None
+    try:
+        return re.compile(pattern)
+    except re.error:
+        return None
+
+
 def _match_regex(api_path: str, sub_path: str) -> dict[str, str] | None:
     """regex 匹配；命中后命名组进入 path_params。
 
-    用户写的正则可能编译失败：调用方在 API 创建/更新阶段已校验，这里再
-    防御一次，编译失败视为不匹配。
+    用户写的正则可能编译失败/不安全：保存入口已校验，这里再防御一次
+    （`_compiled_safe_regex` 带缓存，且拒绝灾难性回溯的模式）。
     """
-    try:
-        pattern = re.compile(api_path)
-    except re.error:
+    pattern = _compiled_safe_regex(api_path)
+    if pattern is None:
         return None
     m = pattern.fullmatch(sub_path)
     if m is None:
@@ -286,10 +313,7 @@ def _parse_body(body: str | None) -> tuple[Any, str]:
 #: 404 路径上的同步计算（第 17 轮审计 P1-1）。
 _MAX_SUGGEST_PATH = 200
 #: 参与比对的候选接口数上限（超出只取前 N 条）。
-_MAX_SUGGEST_CANDIDATES = 500
-#: `quick_ratio()` 是 O(n) 的**上界**；低于它就说明真实 ratio 也低于它，
-#: 没必要再算 O(len1×len2) 的 `ratio()`。
-_SUGGEST_QUICK_FLOOR = 0.5
+_MAX_SUGGEST_CANDIDATES = 1000
 
 
 def suggest_apis(
@@ -304,15 +328,19 @@ def suggest_apis(
     现在：路径截到 200 字符、候选最多 500 条，并先用 `quick_ratio()` 上界预筛。
     """
     sub_path = (sub_path or "")[:_MAX_SUGGEST_PATH]
+    # ⚠️ **限长之后直接算精确 ratio**（第 18 轮审计 P3-3）：
+    # - 只截长不够：审计实测"quick_ratio 上界与精确值混排"会让 500 组随机短路径里
+    #   top-1 变 187 次；
+    # - 但也不必做复杂的两段式：两边都截到 200 字符后，1000 次 `ratio()` 实测只要
+    #   0.05s（未截长时 8KB×1000 是 3.4s —— 成本在**长度**，不在次数）。
+    # 于是：候选 ≤1000、路径 ≤200，语义与旧实现逐条一致（300 候选 × 500 组实测 0 差异）。
     scored = []
     for a in apis[:_MAX_SUGGEST_CANDIDATES]:
         same = a.method == method
         target = (a.path or "")[:_MAX_SUGGEST_PATH]
-        matcher = SequenceMatcher(None, sub_path, target)
-        quick = matcher.quick_ratio()
-        # 上界够高才算精确 ratio；否则用上界本身参与排序（保留相对次序，不再花 O(n²)）
-        ratio = matcher.ratio() if quick >= _SUGGEST_QUICK_FLOOR else quick
-        scored.append((same, ratio, a))
+        scored.append((
+            same, SequenceMatcher(None, sub_path, target).ratio(), a,
+        ))
     scored.sort(key=lambda t: (t[0], t[1]), reverse=True)
     out = []
     for same, _ratio, a in scored[:limit]:

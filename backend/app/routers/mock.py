@@ -711,6 +711,14 @@ def _header_name_ok(ks: str, example_id: Any) -> bool:
     return True
 
 
+#: 响应头**名字**长度上限。HTTP 头名实践上远小于此；超限丢弃（第 18 轮审计 P2-2：
+#: 原来只给 Stub 的 value 加了闸，名字与项目级 `global_headers` 都没闸）。
+_HEADER_NAME_MAX_CHARS = 256
+#: 响应头**值**长度上限。判的是**最终要发出去的字符串**（含渲染结果），
+#: 不只是模板原文 —— `${faker.lexify('?' * 900000)}` 原文 29 字符、结果 90 万字符。
+_HEADER_VALUE_MAX_CHARS = 64 * 1024
+
+
 def _header_name_gate(ks: str, example_id: Any) -> bool:
     """**全部**名字侧判据的单一入口：CR/LF、平台掌控、控制字符 / 非法字符 / latin-1。
 
@@ -728,6 +736,12 @@ def _header_name_gate(ks: str, example_id: Any) -> bool:
     """
     if "\r" in ks or "\n" in ks:
         logger.warning("响应头 key 含换行已跳过：example=%s key=%s", example_id, ks)
+        return False
+    if len(ks) > _HEADER_NAME_MAX_CHARS:
+        logger.warning(
+            "响应头 key 超过 %d 字符已跳过：example=%s len=%d",
+            _HEADER_NAME_MAX_CHARS, example_id, len(ks),
+        )
         return False
     if ks.strip().lower() in _HEADER_NAME_DENY:
         # 平台自己掌控的头（见 `_HEADER_NAME_DENY` 的说明）：设了会破坏响应完整性，
@@ -771,6 +785,14 @@ def _header_value_ok(name: str, value: str, example_id: Any) -> bool:
     """
     ks = str(name)
     vs = str(value)
+    # ⚠️ 长度判据放这里（不是只放 `_header_render_plan`）：Stub 级与项目级
+    # `global_headers` 都走这个函数，且判的是**最终字符串**（含渲染结果）。
+    if len(vs) > _HEADER_VALUE_MAX_CHARS:
+        logger.warning(
+            "响应头值超过 %d 字符已跳过：example=%s key=%s len=%d",
+            _HEADER_VALUE_MAX_CHARS, example_id, ks, len(vs),
+        )
+        return False
     if "\r" in vs or "\n" in vs:
         logger.warning("响应头含换行已跳过：example=%s key=%s", example_id, ks)
         return False
@@ -790,10 +812,6 @@ def _header_value_ok(name: str, value: str, example_id: Any) -> bool:
         )
         return False
     return True
-
-
-#: 单个响应头 value 的长度上限。HTTP 头实践上远小于此；超限丢弃（第 17 轮审计 P2-5）。
-_HEADER_VALUE_MAX_CHARS = 64 * 1024
 
 
 def _header_render_plan(raw: str, example_id, key: str) -> tuple[str, bool] | None:
@@ -819,10 +837,10 @@ def _header_render_plan(raw: str, example_id, key: str) -> tuple[str, bool] | No
     # 无占位符走 render_text 纯透出分支，与旧行为一致）
     placeholders, truncated = scan_placeholders_ex(raw)
     if truncated:
-        # 预算耗尽 = 后面可能还有占位符没看到 —— 既不能安全求值，也不能当纯字面量
+        # 重扫预算耗尽 = 后面可能还有占位符没看到 —— 既不能安全求值，也不能当纯字面量
         # 透出（那会把 `${...}` 原样发给客户端）。丢弃 + 大声记日志。
         logger.warning(
-            "响应头 value 的占位符扫描被预算截断，已丢弃该头：example=%s key=%s len=%d",
+            "响应头 value 的占位符扫描被重扫预算截断，已丢弃该头：example=%s key=%s len=%d",
             example_id, ks, len(raw),
         )
         return None

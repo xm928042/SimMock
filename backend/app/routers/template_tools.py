@@ -85,7 +85,9 @@ class _RequestCtx(BaseModel):
 
 
 class PreviewRequest(BaseModel):
-    template: str
+    #: 上限 1MB（第 18 轮审计 P2-4）：模板再大也不该在**父进程事件循环**里扫
+    #: （16MB 实测 0.8s/请求）。超限由 FastAPI 直接 422，不进业务逻辑。
+    template: str = Field(..., max_length=1_000_000)
     mode: str = "auto"  # auto / json / text
     request: _RequestCtx = Field(default_factory=_RequestCtx)
     # 项目 id：用来读**变量表**里的项目级持久值（`api_id IS NULL`），
@@ -119,7 +121,8 @@ VALIDATE_MAX_CHARS = 512 * 1024
 
 
 class ValidateRequest(BaseModel):
-    template: str
+    #: 上限 1MB（见 `PreviewRequest.template`）；>512KB 仍按原逻辑只给 warning。
+    template: str = Field(..., max_length=1_000_000)
     mode: str = "auto"
 
 
@@ -144,7 +147,8 @@ class ValidateResponse(BaseModel):
 
 
 class TryRequest(BaseModel):
-    expression: str
+    #: 表达式上限 64KB：正常表达式是几十字节，超长只可能是滥用。
+    expression: str = Field(..., max_length=65_536)
     request: _RequestCtx = Field(default_factory=_RequestCtx)
     # 项目 id：让 `${vars.global.*}` 在 hover 预览里能取到值（变量表当前值，
     # 口径与实时预览一致 —— 2026-10-14 三期起两者读同一张表、同一谓词）。
@@ -246,9 +250,7 @@ def _referenced_vars_by_ns(template: str | None) -> dict[str, set[str]]:
     # 与字符串里的 `}`（正则会把 `${vars.global.x if a else {'k': 1}}` 截断）。
     blocks, truncated = scan_placeholders_ex(template)
     if truncated:
-        # 扫描预算耗尽：后面可能还有变量引用没看到。**不静默**（渲染路径会因同一个
-        # 截断抛 `template_too_complex`，预览会看到明确错误），这里留一条服务端日志。
-        logger.warning("预览模板的占位符扫描被预算截断，变量引用可能不全（长度 %d）",
+        logger.warning("预览模板的占位符扫描被重扫预算截断，变量引用可能不全（长度 %d）",
                        len(template))
     for _s0, _e0, block in blocks:
         if block is None:
@@ -1111,13 +1113,13 @@ def _validate_sync(template: str, mode: str) -> dict[str, Any]:
         _truncated = False
     if _truncated:
         # ⚠️ 预算耗尽后继续走 `_walk_validate` 会**静默漏掉**后面的占位符
-        # （第 17 轮审计 P3-1）。这里大声报一条并停下，别给"全绿"的假象。
+        # （第 17/18 轮审计）。大声报一条并停下，别给"全绿"的假象。
         issues.append(
             ValidateIssue(
                 level="error",
                 code="template_scan_truncated",
                 message=(
-                    "模板里有过多未闭合的 `${`（超过扫描预算），静态校验已中止；"
+                    "模板里有过多未闭合的 `${`（重扫预算耗尽），静态校验已中止；"
                     "请先修掉这些未闭合的 `${` 再校验。"
                 ),
             )

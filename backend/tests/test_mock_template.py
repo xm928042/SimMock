@@ -884,3 +884,23 @@ async def test_oversized_header_value_is_dropped(session):
     assert r.status_code == 200, r.text
     assert "x-big" not in r.headers, "超长头值应被丢弃"
     assert r.headers.get("x-ok") == "y" * 1024
+
+
+async def test_oversized_header_name_is_dropped(session):
+    """超长响应头**名字**也丢弃（第 18 轮审计 P2-2：原来只给 Stub 的 value 加了闸）。"""
+    p = await _seed_project(session, code="hdrname")
+    api = await _seed_api(session, p, path="/h")
+    long_name = "X-" + "a" * 300
+    session.add(ApiExample(
+        api_id=api.id, is_default=True,
+        response_headers={long_name: "v", "X-Ok": "v"},
+        response_body='{"ok": true}',
+    ))
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get("/mock/hdrname/h")
+    assert r.status_code == 200, r.text
+    assert long_name.lower() not in r.headers
+    assert r.headers.get("x-ok") == "v"

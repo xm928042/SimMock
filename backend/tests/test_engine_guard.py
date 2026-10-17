@@ -105,14 +105,16 @@ def test_scan_placeholders_is_linear_on_unclosed_dollars():
     """
     import time
 
-    from app.template.engine import _scan_placeholders
+    from app.template.engine import _scan_placeholders_ex
 
     s = "${" * 16000                       # 32KB
     t0 = time.perf_counter()
-    spans = _scan_placeholders(s)
+    spans, truncated = _scan_placeholders_ex(s)
     dt = time.perf_counter() - t0
     assert dt < 1.0, f"扫描退化了：32KB 用了 {dt:.2f}s（旧实现 18.8s）"
     assert spans == [], "未闭合的 ${ 本来就不该产出占位符"
+    # 病态到重扫预算耗尽时必须**大声**（truncated=True），不能静默少扫
+    assert truncated is True
 
 
 def test_scan_placeholders_still_finds_normal_spans():
@@ -128,23 +130,24 @@ def test_scan_placeholders_still_finds_normal_spans():
     assert _scan_placeholders("${ {'k': '}'}['k'] }")[0][2] == " {'k': '}'}['k'] "
 
 
-def test_scan_truncation_is_loud_not_silent():
-    """预算耗尽必须**可观测**，不能静默丢后面的合法占位符（第 17 轮审计 P3-1）。
+def test_unclosed_dollars_do_not_hide_later_placeholders():
+    """大量未闭合 `${` 不能连带丢掉后面的合法占位符（第 18 轮审计 P2-3）。
 
-    反例（旧行为）：`"${"*67 + "${x}"` 返回 `[]` → `render_text` 把 `${x}` 原样输出、
-    `lint` 说 OK —— "静默错值"。现在：`scan_placeholders_ex` 返回 `truncated=True`，
-    `render_text` 抛 `template_too_complex`。
+    上一版用工作量预算（`4n+4096`），10KB 模板里 5 个未闭合 `${` 就会被判"截断"
+    → `render_text` 抛 `template_too_complex`（旧行为是原样透出，属**误伤**），
+    16MB 病态输入还要烧 5.6s 才失败。
+    栈式单遍扫描：未闭合的按字面量处理，已配对的照常产出；O(n)、无预算。
     """
     from app.template.context import build_default_context
     from app.template.engine import render_text, scan_placeholders_ex
-    from app.template.errors import TemplateRenderError
 
-    tpl = "${" * 67 + "${x}"
+    tpl = "${" * 67 + "${1+1}"
     spans, truncated = scan_placeholders_ex(tpl)
-    assert truncated is True, f"应报截断，实际 spans={spans!r}"
-    with pytest.raises(TemplateRenderError) as ei:
-        render_text(tpl, build_default_context())
-    assert ei.value.code == "template_too_complex"
-    # 反方向：正常模板不报截断
+    assert truncated is False
+    # 期望值用引擎实测打印出来钉的（手算又错了一次：140 写成了 142）
+    assert spans == [(134, 140, "1+1")], spans
+    out = render_text(tpl, build_default_context())
+    assert out.endswith("2"), out[-20:]
+    # 反方向：正常模板照旧
     _spans, _tr = scan_placeholders_ex('{"a": "${x}"}')
     assert _tr is False

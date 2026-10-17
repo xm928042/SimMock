@@ -85,6 +85,12 @@ def _worker_main(conn) -> None:
 
     try:
         from app.template.context import build_default_context
+        # ⚠️ **预热 import 会触发 `Settings()` 的模块**（`app.db` 在 import 时就
+        # `get_settings()` + 建 engine）。配置缺失（只写 `.env` 没 export、不是从
+        # backend/ 启动）必须在 **ready 之前**暴露：否则握手能过，第一次真渲染
+        # `import app.routers.mock` 才炸，落进通用错误帧 → 文案变成"内存不足"
+        # （第 18 轮审计 P2-1：真实路径当时走的是错分支）。
+        import app.routers.mock  # noqa: F401
     except BaseException as e:  # noqa: BLE001
         # ⚠️ **启动失败要和"渲染崩溃"分开报**（2026-10-17 跨会话复核）：子进程用 spawn
         # 启动会**重新 import 应用**，如果父进程只从 `backend/` 读 `.env` 而没 export
@@ -390,14 +396,17 @@ def _drop_worker(worker: "_Worker", pool: queue.Queue) -> None:
         return
     with _lock:
         shutting = _shutting_down
-        if not shutting:
+        target = _free
+        if not shutting and target is not None:
             _all_workers.append(fresh)
-    if shutting:
-        # spawn 期间 shutdown 了：这个进程不在任何列表里，必须立刻关掉（P2-2）。
+    if shutting or target is None:
+        # spawn 期间 shutdown 了（或池已被清空）：这个进程不在任何列表里，
+        # 必须立刻关掉（P2-2）。
         fresh.close()
         logger.warning("渲染子进程补位与关闭并发，已立即关闭（避免孤儿）")
         return
-    pool.put(fresh)
+    # 交给**当前**队列（`pool` 可能已被替换，P3-4）。
+    target.put(fresh)
 
 
 def _acquire_worker() -> tuple[queue.Queue, "_Worker"]:
@@ -612,7 +621,17 @@ def render_isolated(payload: dict[str, Any]) -> Any:
         if worker.broken:
             _drop_worker(worker, pool)
         else:
-            pool.put(worker)
+            with _lock:
+                current = _free
+                # 只有**登记在册**的真实 worker 才需要改投；测试注入的假 worker
+                # 不在 `_all_workers` 里，必须留在它自己的假池里。
+                tracked = worker in _all_workers
+            if tracked and current is not None and current is not pool:
+                # 本请求期间池被别的线程重建/替换过：旧队列已废弃。worker 必须交给
+                # **当前**队列，否则它会躺在一个没人用的队列里常驻（第 18 轮审计 P3-4）。
+                current.put(worker)
+            else:
+                pool.put(worker)
 
 
 def shutdown() -> None:

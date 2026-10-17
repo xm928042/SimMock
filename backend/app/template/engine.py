@@ -259,70 +259,104 @@ def _scan_placeholders(template: str) -> list[tuple[int, int, str | None]]:
     return results
 
 
+#: 未闭合 `${` 的**重扫预算**（字符比较次数，不含第一遍）。见 `_scan_placeholders_ex`。
+_RESCAN_WORK_BUDGET = 8_000_000
+
+
+def _stack_pass(
+    template: str, pos: int,
+) -> tuple[list[tuple[int, int, str | None]], int | None]:
+    """从 `pos` 起做一遍**栈式**扫描；返回 `(spans, 最早未闭合的 `${` 下标或 None)`。
+
+    每个字符只访问一次；`${` 入栈、`{` 入栈、`}` 出栈配对，字符串字面量里的花括号
+    不计数。EOF 时仍开着的 `${` 由调用方决定怎么恢复。
+    """
+    results: list[tuple[int, int, str | None]] = []
+    stack: list[tuple[bool, int]] = []      # (是否 `${`, 起始下标)
+    in_str: str | None = None
+    escape_next = False
+    i = pos
+    n = len(template)
+    while i < n:
+        if not stack:
+            # 只在占位符**外**识别 `$${` 转义与 `${` 开始。
+            if template.startswith("$${", i):
+                results.append((i, i + 3, None))
+                i += 3
+                continue
+            if template.startswith("${", i):
+                stack.append((True, i))
+                i += 2
+                continue
+            i += 1
+            continue
+        ch = template[i]
+        if in_str:
+            if escape_next:
+                escape_next = False
+            elif ch == "\\":
+                escape_next = True
+            elif ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch == "'" or ch == '"':
+            in_str = ch
+        elif ch == "{":
+            stack.append((False, -1))
+        elif ch == "}":
+            is_placeholder, start = stack.pop()
+            if is_placeholder:
+                results.append((start, i + 1, template[start + 2 : i]))
+        i += 1
+    for is_placeholder, start in stack:     # 栈底 → 栈顶 = 最早 → 最晚
+        if is_placeholder:
+            return results, start
+    return results, None
+
+
 def _scan_placeholders_ex(
     template: str,
 ) -> tuple[list[tuple[int, int, str | None]], bool]:
-    """同 `_scan_placeholders`，但**把"预算耗尽"这个事实返回给调用方**。
+    """扫描占位符；返回 `(spans, truncated)`。
 
-    ⚠️ 为什么必须可观测（第 16/17 轮审计）：预算耗尽后旧实现静默停止，于是**其后的
-    合法占位符全部丢失** —— `_scan_placeholders("${"*67 + "${x}")` 返回 `[]`，
-    `render_text` 把 `${x}` 原样输出、`lint` 说 OK。这是"静默错值"，正是本仓库
-    反复要消灭的形态。渲染路径拿到 `truncated=True` 必须**大声失败**。
+    返回三元组列表：(start, end, expr_or_None)
+    - expr_or_None is None 表示 "$${" 转义，结果应输出字面量 "${"
+    - 其它情况 expr 为表达式字符串，end 指向 "}" 后第一个字符位置
+
+    解析规则（关键点）：
+    - 表达式内允许嵌套 { } 配对（如 dict 字面量、调用参数）
+    - 表达式内的引号字符串里不触发 { } 计数（避免 "}" 提前结束）
+
+    ⚠️ **历史与取舍**（2026-10-17 第 16–18 轮审计）：
+    - 逐 `${` 向后扫 + 未闭合就 `i += 1` 重扫 → O(n²)（32KB 18.8s，免认证热路径）。
+    - 加"工作量预算"钉成线性，但 `4n+4096` 只够 4 次未闭合重扫 → 10KB 的正常模板里
+      5 个字面 `${` 就被判"截断"→ `render_text` 抛 `template_too_complex`（**误伤**）。
+    - 现在：**栈式单遍** + 遇到未闭合时**从它之后重扫**（保留"未闭合的按字面量、
+      后面的占位符照常识别"的恢复语义），重扫总量有独立预算（8M 字符）。
+      于是：正常模板（哪怕有几十个未闭合 `${`）不会被误判；病态输入仍然线性有界。
+    - 预算真的耗尽时 `truncated=True` —— 调用方必须**大声失败**（渲染抛
+      `template_too_complex`、validate 报 issue、响应头丢弃），不许静默少扫。
     """
     results: list[tuple[int, int, str | None]] = []
-    i = 0
     n = len(template)
-    budget = _SCAN_WORK_MIN + _SCAN_WORK_FACTOR * n
-    while i < n and budget > 0:
-        # 转义 $${
-        if template.startswith("$${", i):
-            results.append((i, i + 3, None))
-            i += 3
-            continue
-        # ${ ... }
-        if template.startswith("${", i):
-            start = i
-            j = i + 2
-            depth = 1
-            in_str: str | None = None
-            escape_next = False
-            truncated = False
-            while j < n and depth > 0:
-                budget -= 1
-                if budget <= 0:
-                    truncated = True
-                    break
-                ch = template[j]
-                if in_str:
-                    if escape_next:
-                        escape_next = False
-                    elif ch == "\\":
-                        escape_next = True
-                    elif ch == in_str:
-                        in_str = None
-                else:
-                    if ch == "'" or ch == '"':
-                        in_str = ch
-                    elif ch == "{":
-                        depth += 1
-                    elif ch == "}":
-                        depth -= 1
-                        if depth == 0:
-                            break
-                j += 1
-            if truncated:
-                # 预算耗尽：停止扫描（病态输入，不值得再花 CPU），但把事实**返回**
-                return results, True
-            if depth != 0:
-                # 没找到匹配的 }，按字面量处理（避免 silently 截断）
-                # 直接把这段 $... 当字面量；从 $ 后一个字符继续扫描
-                i += 1
-                continue
-            expr = template[start + 2 : j]
-            results.append((start, j + 1, expr))
-            i = j + 1
-            continue
-        i += 1
+    pos = 0
+    # 第一遍 + 重扫预算：`min(8M, max(32n, 1M))`。
+    # - 小模板保底 1M 字符（容忍几十上百个未闭合 `${`，不误伤）；
+    # - 大模板按 32n 给（10KB→320K、100KB→3.2M、1MB→8M），够几十次重扫；
+    # - 病态输入的总工作量仍钉在 O(n) 量级（32KB 全 `${` 实测 ~0.07s，
+    #   原实现 18.8s、上一版固定预算 0.53s）。
+    budget = n + min(_RESCAN_WORK_BUDGET, max(32 * n, 1_000_000))
+    while pos < n:
+        if budget <= 0:
+            return results, True
+        spans, unclosed = _stack_pass(template, pos)
+        results.extend(spans)
+        budget -= n - pos
+        if unclosed is None:
+            break
+        # 最早未闭合的 `${` 按字面量处理，从它之后重扫（恢复语义，与旧实现一致）。
+        pos = unclosed + 2
     return results, False
 
 
@@ -345,7 +379,7 @@ def render_text(template: str, ctx: dict[str, Any]) -> str:
         if truncated:
             raise TemplateRenderError(
                 "template_too_complex",
-                "模板里有过多未闭合的 `${`（超过扫描预算），已中止渲染 —— "
+                "模板里有过多未闭合的 `${`（重扫预算耗尽），已中止渲染 —— "
                 "继续扫描会把服务拖死。请先修掉这些未闭合的 `${`。",
             )
         if not placeholders:

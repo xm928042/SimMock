@@ -351,6 +351,10 @@ def _pool_with(monkeypatch, worker) -> "queue.Queue":  # noqa: F821
     q: _queue.Queue = _queue.Queue()
     q.put(worker)
     monkeypatch.setattr(ri, "_ensure_pool", lambda: q)
+    # ⚠️ 假池必须**同时**是 `_free`：生产里 `_ensure_pool()` 返回的就是 `_free`，
+    # `render_isolated` 的 finally 会据此判断"池是否被替换过"。只 patch `_ensure_pool`
+    # 会让假 worker 被当成"来自已废弃的池"而改投到真实池里（第 18 轮审计后的回归）。
+    monkeypatch.setattr(ri, "_free", q)
     # 前面的 `test_shutdown_*` 会把标志置 True；这里显式复位（monkeypatch 会还原）。
     monkeypatch.setattr(ri, "_shutting_down", False)
     return q

@@ -172,8 +172,19 @@ class ApiBatchMove(BaseModel):
 
 
 def validate_regex_path(path: str) -> None:
-    """校验 regex 类型的 path 必须能编译。"""
+    """校验 regex 类型的 path：**能编译 + 不会灾难性回溯**。
+
+    ⚠️ 只判可编译是不够的（第 18 轮审计 P1-1）：`(a+)+$` 配 22 个 `a` 就 0.14s、
+    30 个就数十秒，而这条正则在**免认证**的 `/mock` 热路径上对每个候选接口求值。
+    复用 `regex_guard.ensure_safe_regex`（与 `matches` 条件同一道体检）。
+    """
     try:
         re.compile(path)
     except re.error as exc:
         raise ValueError(f"path 不是合法正则: {exc}") from exc
+    from app.services.regex_guard import RegexRejected, ensure_safe_regex
+
+    try:
+        ensure_safe_regex(path)
+    except RegexRejected as exc:
+        raise ValueError(f"path 正则不安全：{exc}") from exc
