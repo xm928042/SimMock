@@ -463,3 +463,74 @@ def test_deeply_nested_payload_has_a_clear_message() -> None:
         )
     assert ei.value.code == "render_worker_error"
     assert "嵌套过深" in str(ei.value)
+
+
+@pytest.mark.asyncio
+async def test_queue_wait_is_bounded_and_fails_fast(monkeypatch) -> None:
+    """排队超过上限 → 立刻 `render_busy`，不许"假装在渲染"到 15s。
+
+    第 15 轮审计 P2-6：外层 15s 从**提交**计时、内层 10s 从**开始渲染**计时，
+    排队 6s + 渲染 10s = 16s > 15s —— 客户端先拿 500，线程却还要再跑 10s。
+    """
+    import asyncio
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.services import render_pool as rp
+
+    ex = ThreadPoolExecutor(max_workers=1)
+    monkeypatch.setattr(rp, "_RENDER_EXECUTOR", ex)
+    monkeypatch.setattr(rp, "RENDER_QUEUE_TIMEOUT_S", 0.2)
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    blocker = loop.run_in_executor(ex, release.wait)      # 占满唯一的线程
+    try:
+        t0 = time.perf_counter()
+        with pytest.raises(TemplateRenderError) as ei:
+            await rp.run_render(lambda: "x")
+        assert ei.value.code == "render_busy"
+        assert time.perf_counter() - t0 < 2.0, "没有快速失败"
+    finally:
+        release.set()
+        await blocker
+        ex.shutdown()
+
+
+def test_output_too_large_recycles_the_worker(monkeypatch) -> None:
+    """输出超限（分配之后才检查）要回收子进程 —— 它的 RSS 不会归还。
+
+    第 15 轮审计 P2-7 实测：炸弹之后子进程 879 MB 常驻，后续请求继续用这个"胖"进程。
+    """
+    w = _FakeWorker()
+    w.conn._recv_exc = None
+    w.conn.recv = lambda: ("err", "output_too_large", "渲染输出超过上限", None)
+    _pool_with(monkeypatch, w)
+    with pytest.raises(TemplateRenderError) as ei:
+        ri.render_isolated({"template": "x", "is_json_mode": False, "ctx": _ctx()})
+    assert ei.value.code == "output_too_large"
+    assert w.restarts == 1, "输出超限后没有回收子进程"
+
+
+def test_lint_runs_in_the_subprocess_and_returns_str_or_none() -> None:
+    """`op="lint"`：合法模板 → None，非法 → 错误文案（plumbing）。"""
+    assert ri.lint_isolated('{"a": "${1+1}"}') is None
+    # 用**静态可判**的错误（未定义变量是运行期的，lint 不该报）
+    msg = ri.lint_isolated('{"$iff": 1}')
+    assert isinstance(msg, str) and msg
+
+
+def test_lint_bomb_is_killed(monkeypatch) -> None:
+    """Jinja 的**编译期常量折叠会真的执行表达式** → lint 也必须有进程硬界。
+
+    第 15 轮审计 + 并行会话实测：`${'a' * (10**8 if true else 1)}` 在 lint 里
+    峰值 457 MB；`to_thread` 只能保住事件循环、杀不掉线程，只有进程能 kill。
+    """
+    # 0.3s：炸弹本身约 0.9s（预热后）；留足区分度，也不让测试变慢
+    monkeypatch.setattr(ri, "RENDER_HARD_TIMEOUT_S", 0.3)
+    t0 = time.perf_counter()
+    with pytest.raises(TemplateRenderError) as ei:
+        ri.lint_isolated('{"a": "${\'a\' * (10**8 if true else 1)}"}')
+    assert ei.value.code == "render_timeout"
+    assert time.perf_counter() - t0 < 6.0
+    # worker 已重建 → 正常 lint 照旧
+    assert ri.lint_isolated('{"a": "${1+1}"}') is None

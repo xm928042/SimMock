@@ -69,8 +69,15 @@ def _worker_main(conn) -> None:
         import resource
 
         resource.setrlimit(resource.RLIMIT_AS, (_WORKER_MEMORY_BYTES, _WORKER_MEMORY_BYTES))
-    except Exception:  # noqa: BLE001 —— 不支持就算了（macOS 上 RLIMIT_AS 会 EINVAL）
-        pass
+    except Exception as e:  # noqa: BLE001 —— 不支持就算了（macOS 上 RLIMIT_AS 会 EINVAL）
+        # ⚠️ **必须留一条 warning**（第 15 轮审计 P2-7）：macOS 上 setrlimit 直接
+        # `ValueError: current limit exceeds maximum limit`，静默吞掉意味着开发/演示
+        # 环境**没有任何内存硬界**，而运维会以为有。硬界仍然存在（超时 kill），
+        # 但"内存"这一维在 darwin 上是空的。
+        logger.warning(
+            "渲染子进程无法设置内存上限（%s: %s）—— 本环境只有超时硬界，没有内存硬界",
+            type(e).__name__, e,
+        )
 
     from app.template.context import build_default_context
 
@@ -82,6 +89,15 @@ def _worker_main(conn) -> None:
         if payload is None:            # 父进程要关掉我们
             return
         try:
+            if payload.get("op") == "lint":
+                # AI 链的 lint 也必须在子进程里跑：`find_syntax_error` 会
+                # `compile_expression`，而 **Jinja 编译期常量折叠真的会执行表达式**
+                # （`${'a' * (10**8 if true else 1)}` 实测峰值 457 MB）。
+                # 这里不需要 ctx（lint 只看模板文本）。
+                from app.services.ai_assist import lint_template
+
+                conn.send(("ok", lint_template(payload["template"])))
+                continue
             ctx = build_default_context(**payload["ctx"])
             if payload.get("op") == "text_batch":
                 # 一批**文本模板**（响应头 value）。逐条兜住异常：一条炸弹头不能把
@@ -237,14 +253,34 @@ def _drop_worker(worker: "_Worker", pool: queue.Queue) -> None:
     pool.put(fresh)
 
 
-def render_isolated(payload: dict[str, Any]) -> str:
+def lint_isolated(template: str) -> str | None:
+    """在**子进程**里跑 `ai_assist.lint_template`，返回错误文案或 None。
+
+    为什么需要单独的 op（2026-10-17 第 15 轮审计 + 并行会话实测）：lint 内部会
+    `compile_expression`，而 Jinja 的**编译期常量折叠真的会执行表达式** ——
+
+        ${'a' * (10**8 if true else 1)}   lint 放行，峰值 457 MB
+
+    这类模板在 AI 链（`/ai/*`，登录用户可调）上同样能冻住事件循环。`to_thread`
+    只能保住事件循环，**杀不掉**卡住的线程；只有进程边界能 kill。
+
+    调用方：`await run_render(lint_isolated, template)`。
+    """
+    return render_isolated({"op": "lint", "template": template})
+
+
+def render_isolated(payload: dict[str, Any]) -> Any:
     """在**子进程**里渲染；超时/崩溃都返回结构化错误，父进程永远活着。
 
     `payload` 形如 `{"template": str, "is_json_mode": bool, "ctx": {...build_default_context 的入参}}`
     —— 全部是可跨进程传的普通数据（不传对象：faker 命名空间、request 对象都不可序列化）。
 
-    `payload["op"] == "text_batch"` 时改渲染 `{"templates": [str, ...]}`（响应头 value），
-    返回**逐条**结果列表 —— 一条失败不影响其它条。
+    `payload["op"]` 选语义：
+      - 缺省：按 `is_json_mode` 渲染 body（`render_body_with_fallback`，**含回退**）；
+      - `"text_batch"`：渲染 `{"templates": [str, ...]}`（响应头 value），返回逐条结果；
+      - `"lint"`：只跑 `ai_assist.lint_template`，返回 `str | None`（不需要 ctx）。
+    ⚠️ "严格 JSON"与"回退"是**两个语义**：`validate_template` 要的是前者，不能直接用
+    缺省 op 的 fallback 行为（并行会话实测：`not json at all` 会被回退成 200 绿）。
     """
     try:
         pool = _ensure_pool()
@@ -324,6 +360,12 @@ def render_isolated(payload: dict[str, Any]) -> str:
             ) from None
         if msg[0] == "ok":
             return msg[1]
+        if msg[1] == "output_too_large":
+            # ⚠️ 输出上限是**分配之后**才检查的（`engine` 侧），所以这次渲染可能刚分配过
+            # 几百 MB～GB；而子进程的 RSS **不会归还**（第 15 轮审计实测：炸弹后
+            # 879 MB 常驻）—— 不换掉的话，后续请求继续用这个"胖"进程。
+            logger.warning("渲染输出超限，回收该渲染子进程以释放内存")
+            _restart_or_drop(worker)
         raise TemplateRenderError(msg[1], msg[2], path=msg[3])
     finally:
         # 坏 worker **不许回池**（第 15 轮审计 P2-4）：放回去后下一个请求

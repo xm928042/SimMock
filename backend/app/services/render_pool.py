@@ -59,6 +59,16 @@ _RENDER_EXECUTOR = ThreadPoolExecutor(
 #: 而不是让请求**无限排队**。
 RENDER_CALL_TIMEOUT_S = (_RENDER_BUDGET_MS / 1000.0) + 10.0
 
+#: **排队**等待的上限（从提交到线程真正开始跑）。超过就立刻返回 `render_busy`。
+#: ⚠️ 为什么需要（2026-10-17 第 15 轮审计 P2-6）：池只有 2 个线程，`wait_for` 的
+#: 15s 从**提交**开始计时，而隔离层的内层硬超时（10s）从**开始渲染**才计时。
+#: 一个请求排队 6s + 渲染 10s = 16s > 15s：客户端先拿 500，线程却还要再跑 10s；
+#: 两个这样的请求就把 2 个线程 + 2 个 worker 全占住，后续**正常请求连跑都跑不到**、
+#: 只能在 15s 后超时。把"排队"与"执行"分开计时之后：
+#:   - 排不上队 → 3s 内 `render_busy`（快速失败，不假装在渲染）；
+#:   - 排上了 → 拿到完整的 15s，一定覆盖内层 10s 的 kill。
+RENDER_QUEUE_TIMEOUT_S = 3.0
+
 
 async def run_render(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     """把同步渲染函数丢进**有界**渲染池执行（见模块 docstring）。
@@ -74,14 +84,33 @@ async def run_render(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     卡住的形态。
     """
     loop = asyncio.get_running_loop()
-    try:
-        return await asyncio.wait_for(
-            loop.run_in_executor(_RENDER_EXECUTOR, functools.partial(fn, *args, **kwargs)),
-            timeout=RENDER_CALL_TIMEOUT_S,
-        )
-    except asyncio.TimeoutError:
-        from app.template.errors import TemplateRenderError
+    from app.template.errors import TemplateRenderError
 
+    started = asyncio.Event()
+
+    def _run() -> Any:
+        # `asyncio.Event.set` 不是线程安全的 —— 必须回到事件循环线程里 set。
+        loop.call_soon_threadsafe(started.set)
+        return fn(*args, **kwargs)
+
+    fut = loop.run_in_executor(_RENDER_EXECUTOR, _run)
+    try:
+        # ---- ① 排队阶段：排不上就快速失败（见 `RENDER_QUEUE_TIMEOUT_S`）----
+        try:
+            await asyncio.wait_for(started.wait(), timeout=RENDER_QUEUE_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            fut.cancel()          # 还没开始 → 能真的取消；开始了就取消不了（见下）
+            logging.getLogger(__name__).warning(
+                "渲染池排队超过 %.0fs（池只有 %d 个 worker），已快速失败",
+                RENDER_QUEUE_TIMEOUT_S, RENDER_WORKERS,
+            )
+            raise TemplateRenderError(
+                "render_busy",
+                f"渲染服务繁忙（排队超过 {RENDER_QUEUE_TIMEOUT_S:.0f}s），请稍后重试。",
+            ) from None
+        # ---- ② 执行阶段：从**真正开始**计时，覆盖隔离层的内层硬超时 ----
+        return await asyncio.wait_for(fut, timeout=RENDER_CALL_TIMEOUT_S)
+    except asyncio.TimeoutError:
         # ⚠️ **必须留日志**（2026-10-17 第 13 轮审计 P1-6）：线程杀不掉，超时后那个 worker
         # **仍然被占**，两份就把端点整体降级 —— 而原先这件事**没有任何可观测信号**
         # （没指标、没队列深度、没日志，只有抛错文案里一句"可能仍在跑"）。
