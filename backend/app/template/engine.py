@@ -136,6 +136,77 @@ def _json_default(value: Any) -> Any:
     return str(value)
 
 
+#: 单占位符（JSON 模式返回原生值）允许的类型 —— 与 `_json_default` 的出口**必须同步**。
+#: 未列出的类型一律拒：白名单失效方向是"合法的被拒"（可见），黑名单失效方向是
+#: "repr 泄漏进响应体"（不可见）。
+_JSON_SAFE_TYPES = (
+    type(None), bool, int, float, str, list, tuple, dict,
+    datetime.date, datetime.time, datetime.timedelta,
+    decimal.Decimal, bytes, bytearray, set, frozenset, uuid.UUID,
+)
+
+#: 深检查的节点预算：超过就 fail-closed（这种规模的输出本来也会撞 1e6 字符上限）。
+_JSON_SAFE_NODE_BUDGET = 200_000
+
+
+def _method_not_called_error() -> TemplateRenderError:
+    """函数/方法没加括号的**单一文案**（`_to_string` 与 `ensure_json_safe` 共用）。"""
+    return TemplateRenderError(
+        "method_not_called",
+        "表达式里引用了一个函数但没有调用它（直接渲染会得到内存地址，不是值）；"
+        "请在名字后加括号，例如 `${now()}`。",
+    )
+
+
+def ensure_json_safe(value: Any, *, _budget: list[int] | None = None) -> None:
+    """单占位符返回原生值前的**深检查**：callable / 未知对象在任何深度都拒。
+
+    为什么必须深检查（第 24 轮并行会话）：`${[now]}` 的顶层是 list（类型安全），
+    但 `_json_default` 会把里面的函数 `str()` 成 `<function now at 0x...>` ——
+    内存地址照样进响应体。顶层 `isinstance` 检查挡不住。
+
+    `Undefined` 留给 `_json_default` 抛它自己的 `undefined_variable`（文案更准）。
+    """
+    if _budget is None:
+        _budget = [_JSON_SAFE_NODE_BUDGET]
+    _budget[0] -= 1
+    if _budget[0] < 0:
+        raise TemplateRenderError(
+            "unsupported_value",
+            "表达式求值得到一个**过大的容器**，无法安全检查；请缩小范围后再渲染。",
+        )
+    if isinstance(value, Undefined):
+        return
+    if callable(value):
+        # `_MethodNeedsCall`（faker 成员漏括号）能区分"是方法漏括号"与"名字不存在"，
+        # 让它自己抛（`_refuse`）；其余 callable 用通用文案。
+        refuse = getattr(value, "_refuse", None)
+        if callable(refuse):
+            refuse()
+        raise _method_not_called_error()
+    if isinstance(value, (list, tuple, set, frozenset)):
+        for item in value:
+            ensure_json_safe(item, _budget=_budget)
+        return
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if not isinstance(k, (str, int, float, bool)) and k is not None:
+                raise TemplateRenderError(
+                    "unsupported_value",
+                    f"对象的键是 {type(k).__name__}，不能作为 JSON 键。",
+                )
+            ensure_json_safe(v, _budget=_budget)
+        return
+    if isinstance(value, _JSON_SAFE_TYPES):
+        return
+    raise TemplateRenderError(
+        "unsupported_value",
+        f"表达式求值得到一个**对象**（{type(value).__name__}），"
+        "不能直接作为响应值 —— 直接渲染会把它的 repr（含内存地址）写进响应体。"
+        "请取它的具体字段，例如 `${request.json.x}` 而不是 `${request}`。",
+    )
+
+
 def dumps_safe(value: Any, **kwargs: Any) -> str:
     """带兜底的 `json.dumps`。`engine._to_string` 与 `json_ast.render_json` 共用。
 
@@ -155,22 +226,15 @@ def _to_string(value: Any) -> str:
     - 字典/列表 → dumps_safe（带非 JSON 原生类型的兜底，见 _json_default）
     - 其他 → str()
     """
+    # ⚠️ **深检查先于任何转换**（第 24 轮并行会话）：`${[now]}` 的顶层是 list，
+    # 只查顶层会放过里面的函数 → `_json_default` 把它 str() 成 `<function ... at 0x...>`。
+    ensure_json_safe(value)
     if value is None:
         return "null"
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, (dict, list)):
         return dumps_safe(value)
-    if callable(value):
-        # ⚠️ **函数/方法没加括号**必须大声（第 24 轮并行会话审计）：
-        # `str(value)` 会渲染成 `<function now at 0x...>` —— 内存地址进响应体，
-        # 而且 `validate_template` 会把它判成"渲染通过"（静默错值）。
-        # 与 `_MethodNeedsCall`（faker 成员漏括号）同一口径。
-        raise TemplateRenderError(
-            "method_not_called",
-            "表达式里引用了一个函数但没有调用它（直接渲染会得到内存地址，不是值）；"
-            "请在名字后加括号，例如 `${now()}`。",
-        )
     return str(value)
 
 

@@ -210,3 +210,41 @@ def test_bare_function_name_is_loud_not_a_heap_address():
     # 反方向：加了括号照常渲染
     out = render_text("${now().year}", build_default_context())
     assert out.isdigit(), out
+
+
+def test_functions_and_objects_are_rejected_at_any_depth():
+    """裸函数/对象（含**嵌套在容器里**）不许渲染成 repr（第 24 轮并行会话）。
+
+    `${[now]}` 的顶层是 list（类型安全），只查顶层会放过里面的函数 ——
+    `_json_default` 把它 str() 成 `<function ... at 0x...>`，内存地址照样进响应体。
+    """
+    from app.template.context import build_default_context
+    from app.template.engine import render_text
+    from app.template.errors import TemplateRenderError
+
+    ctx = build_default_context()
+    for tpl in ("${now}", "${[now]}", "${request}", "${faker}"):
+        with pytest.raises(TemplateRenderError) as ei:
+            render_text(tpl, ctx)
+        assert ei.value.code in ("method_not_called", "unsupported_value"), tpl
+        assert "0x" not in str(ei.value)
+    # 反方向：原生值保留
+    assert render_text("${1+1}", ctx) == "2"
+    assert render_text("${[1,2]}", ctx) == "[1, 2]"
+
+
+def test_json_single_placeholder_rejects_functions_and_objects():
+    """JSON 模式的**单占位符**分支同样要拒（它绕过 `_to_string`）。"""
+    import json as _json
+
+    from app.template.context import build_default_context
+    from app.template.json_ast import render_json
+    from app.template.errors import TemplateRenderError
+
+    ctx = build_default_context()
+    for tpl in ('{"t": "${now}"}', '{"t": "${[now]}"}', '{"t": "${request}"}'):
+        with pytest.raises(TemplateRenderError) as ei:
+            render_json(tpl, ctx)
+        assert ei.value.code in ("method_not_called", "unsupported_value"), tpl
+    assert _json.loads(render_json('{"t": "${1+1}"}', ctx)) == {"t": 2}
+    assert _json.loads(render_json('{"t": "${[1,2]}"}', ctx)) == {"t": [1, 2]}

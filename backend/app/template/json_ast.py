@@ -16,8 +16,11 @@
 from __future__ import annotations
 
 import copy
+import datetime
+import decimal
 import json
 import re
+import uuid
 import unicodedata
 from typing import Any
 
@@ -26,6 +29,8 @@ from app.template.engine import (
     strip_invisibles,
     _MAX_OUTPUT_CHARS,
     dumps_safe,
+    _to_string,
+    ensure_json_safe,
     has_only_single_placeholder,
     normalize_request_shorthand,
     render_text,
@@ -39,6 +44,10 @@ _REPEAT_RE = re.compile(r"^\s*\$\{\s*repeat\((.+)\)\s*\}\s*$")
 
 # 哨兵：当 $if=false 且无 $else 时，外层应该把该节点整体移除
 _REMOVE = object()
+
+#: **可以直接作为响应值**的类型（fail-closed 白名单）。
+#: 与 `engine._json_default` 支持的类型保持一致 —— 那些都有确定性的 JSON 表示；
+#: 其余对象会走到 `_json_default` 的最后一环 `str(value)`（= repr，含内存地址）。
 
 _RESERVED_KEYS = {"$set", "$if", "$then", "$else", "$switch", "$raw"}
 
@@ -347,7 +356,13 @@ def _render_string(s: str, ctx: dict[str, Any]) -> Any:
     """
     is_single, expr = has_only_single_placeholder(s)
     if is_single and expr is not None:
-        return eval_expression(expr, ctx)
+        value = eval_expression(expr, ctx)
+        # ⚠️ **单占位符保留原生类型**是正确设计（`${1+1}` → 数字 2），但 callable /
+        # 未知对象不是"合法原生值" —— 直接返回会让 `{"t":"${now}"}` 渲染成
+        # `<function now at 0x...>`（`validate_template` 还判它"通过"）。
+        # 深检查在 `engine.ensure_json_safe`（单一真源，含嵌套容器），这里只调用它。
+        ensure_json_safe(value)
+        return value
     return render_text(s, ctx)
 
 
