@@ -768,3 +768,49 @@ async def test_import_rejects_regex_paths_beyond_trial_budget(session, monkeypat
         )
     assert r.status_code == 400, r.text
     assert "regex 接口过多" in r.text
+
+
+@pytest.mark.asyncio
+async def test_import_regex_path_budget_actually_decrements(session, monkeypatch):
+    """第 29 轮 #4：预算必须**递减**（原测试把预算设 0，删掉 `-= 1` 仍绿）。
+
+    3 个 regex 接口 + 预算 2 → 只试跑前 2 个，第 3 个 400。
+    """
+    from app.routers import port as port_mod
+
+    calls: list[str] = []
+    orig = port_mod.validate_regex_path
+
+    def counting(path: str) -> None:
+        calls.append(path)
+        return orig(path)
+
+    monkeypatch.setattr(port_mod, "validate_regex_path", counting)
+    monkeypatch.setattr(port_mod, "_REGEX_PATH_TRIAL_BUDGET", 2)
+    _, src = await _seed_project(session, code="srcdown")
+    dst = Project(code="dstdown", name="dstdown", owner_id=src.owner_id)
+    session.add(dst)
+    await session.commit()
+    await session.refresh(dst)
+    payload = {
+        "schema_version": 2,
+        "project": {"code": src.code, "name": src.name},
+        "directories": [],
+        "apis": [
+            {"directory_path": "", "method": "GET", "path": f"/r{i}/\\d+",
+             "match_type": "regex", "priority": 0,
+             "examples": [{"name": "ex", "status_code": 200}]}
+            for i in range(3)
+        ],
+    }
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/projects/{dst.id}/import",
+            headers=_bearer("alice"),
+            json={"data": payload},
+        )
+    assert r.status_code == 400, r.text
+    assert "regex 接口过多" in r.text
+    assert len(calls) == 2, f"预算没有递减（试跑了 {len(calls)} 个）"

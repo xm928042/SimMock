@@ -254,6 +254,12 @@ def _release(worker: _Worker) -> None:
                 if _shutting_down:
                     fresh.close()
                     return
+                # ⚠️ 第 29 轮 #5：`need` 是在**建进程之前**算的；两个死 worker
+                # 并发归还时都看到 `need=True`，会各建一个 → 池超建到 3。
+                # 追加前在同一临界区重算一次。
+                if len(_all_workers) >= REGEX_WORKERS:
+                    fresh.close()
+                    return
                 fresh.gen = _generation
                 _all_workers.append(fresh)
                 # ⚠️ 第 26 轮 P3-9：`put` 必须在**同一临界区**里 —— 原来先读
@@ -270,8 +276,10 @@ def _release(worker: _Worker) -> None:
         # 只看 `_free` 是否还在：`shutdown()` 之后 `_free is None` → 这里销毁；
         # 而**再次调用** `regex_eval` 会经 `_ensure_pool` 建新池（测试与热重启
         # 都依赖这个语义），所以不能拿 `_shutting_down` 当"永远关闭"的判据。
+        # ⚠️ 第 29 轮 #5：代号也必须在**锁内重读** —— 函数开头的判断在锁外，
+        # 期间可能完成 shutdown+建池；只查 `_free` 会把旧代 worker 塞进新池。
         pool = _free
-        if pool is not None:
+        if pool is not None and getattr(worker, "gen", -1) == _generation:
             pool.put(worker)
             return
         if worker in _all_workers:

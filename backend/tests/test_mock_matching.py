@@ -651,6 +651,10 @@ def test_pattern_alphabet_falls_back_when_all_candidates_excluded():
     assert alpha[0] not in set("ab0/ _")
     # 非 ASCII 排除集也要能派生（否则 `[^\x00-\x7f]` 同样退化）
     assert _pattern_alphabet(r"[^\x00-\x7f]")
+    # 第 29 轮 #3：排除集里是 CATEGORY（`\w`）时也要认，不能派生出字母
+    alpha_w = _pattern_alphabet(r"[^\w]")
+    assert alpha_w and not alpha_w[0].isalnum() and alpha_w[0] != "_"
+    assert _regex_trial_safe(r"(?:(?:[^\w]?){16}){2}$") is False
     # 回归：那条曾经绕过试跑的模式现在必须被拒
     assert _regex_trial_safe(r"(?:(?:[^ab0/ _]?){16}){2}$") is False
 
@@ -711,3 +715,43 @@ async def test_examples_truncation_keeps_highest_priority_specific(session):
     r = await match_request(session, "truncspec", "GET", "/s", {}, {"q": "hit"})
     assert r is not None and r.example is not None
     assert r.example.id == hit.id, "高优先级命中模板被按 id 截断了"
+
+
+def test_warn_throttled_logs_once_per_key(caplog):
+    """第 29 轮 #8：限流 helper 本身要有守卫（同 key 60s 一行、不同 key 各自一行）。"""
+    import logging
+
+    from app.services import mock_router as mr
+
+    mr._truncate_warn_at.clear()
+    with caplog.at_level(logging.WARNING):
+        mr._warn_throttled(("t", "1"), ("hello %s %d", "x", 1))
+        mr._warn_throttled(("t", "1"), ("hello %s %d", "x", 1))
+        mr._warn_throttled(("t", "2"), ("other",))
+    assert [r.getMessage() for r in caplog.records] == ["hello x 1", "other"]
+
+
+@pytest.mark.asyncio
+async def test_candidate_limit_boundary_200_vs_201(session, caplog):
+    """第 29 轮 #8：恰好 200 条**不能**误报告警；201 条才告警。
+
+    `limit(N+1)` + `> N` 的边界：`>=` 或漏掉 +1 都会在这里暴露。
+    """
+    import logging
+
+    from app.services import mock_router as mr
+
+    for n, expect_warn in ((200, False), (201, True)):
+        code = f"bound{n}"
+        p = await _seed_project(session, code=code)
+        session.add_all([
+            Api(project_id=p.id, method="GET", path=f"/b{i}", match_type="exact")
+            for i in range(n)
+        ])
+        await session.commit()
+        mr._truncate_warn_at.clear()
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            await match_request(session, code, "GET", "/nope", {}, {})
+        warned = any("候选接口超过上限" in r.getMessage() for r in caplog.records)
+        assert warned is expect_warn, f"n={n} 的告警判定不对"

@@ -507,10 +507,10 @@ async def load_match_examples(session, api_id: int) -> tuple[list, bool]:
     - 截断顺序必须与 `select_example` 的优先级同口径（default 优先保留，
       再按 sort_order/创建时间）—— 原来按 id 截断会把第 201 位的 default
       或唯一命中模板静默丢掉，`/mock` 直接 406 或选错模板。
-    - `.limit()` 下推到 SQL：原来 `.all()` 后再切片，5000 条 examples 时
+    - `.limit(N+1)` 下推到 SQL：原来 `.all()` 后再切片，5000 条 examples 时
       单请求 peak 21.3MB / 379ms（10MB 导入包可造约 30 万条）。
 
-    返回 `(examples, truncated)`；`truncated` 是**保守估计**（取满即视为可能截断）。
+    返回 `(examples, truncated)`；多取一条，`truncated` 是**精确判定**（第 29 轮 #9）。
     """
     rows = list(
         (
@@ -603,6 +603,29 @@ def _pattern_alphabet(pattern: str, limit: int = 4) -> list[str]:
                             lo, hi = it[1]
                             if hi - lo <= 200:
                                 excluded.update(chr(c) for c in range(lo, hi + 1))
+                        elif it[0] == consts.CATEGORY:
+                            # 第 29 轮 #3：`[^\w]` 的排除集里是 CATEGORY，不是
+                            # LITERAL/RANGE —— 不认它就会把 'a' 当成合法代表字符，
+                            # 派生输入全是字母，`(?:(?:[^\w]?){16}){2}$` 这种模式
+                            # 能通过试跑（实测真实输入 >1s）。
+                            cat = it[1]
+                            if cat == consts.CATEGORY_WORD:
+                                excluded.update(
+                                    "abcdefghijklmnopqrstuvwxyz"
+                                    "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+                                )
+                            elif cat == consts.CATEGORY_DIGIT:
+                                excluded.update("0123456789")
+                            elif cat == consts.CATEGORY_SPACE:
+                                excluded.update(" \t\n\r\f\v")
+                            elif cat == consts.CATEGORY_NOT_WORD:
+                                excluded.update(
+                                    "!@#$%^&*()-+=[]{};:'\",.<>/?\\|`~ \t"
+                                )
+                            elif cat in (consts.CATEGORY_NOT_DIGIT,
+                                         consts.CATEGORY_NOT_SPACE):
+                                # `\D` / `\S` 排除"非数字/非空白"：字母与符号都被排除
+                                excluded.update("abcXYZ!@# ")
                     for cand in ("a", "b", "0", "/", " ", "_"):
                         if cand not in excluded:
                             out.append(cand)
@@ -1009,8 +1032,10 @@ async def match_request(
                     min(_truncate_warn_at, key=_truncate_warn_at.get)
                 ]
             logger.warning(
-                "候选接口 %d 超过上限 %d，只匹配前 %d 条（project=%s method=%s）",
-                len(candidates), _MAX_MATCH_CANDIDATES, _MAX_MATCH_CANDIDATES,
+                # 第 29 轮 #6：LIMIT(N+1) 之后拿不到真实总数，不能把 201
+                # 说成"候选接口 201"（用户会以为是准确计数）。
+                "候选接口超过上限 %d，只匹配前 %d 条（project=%s method=%s）",
+                _MAX_MATCH_CANDIDATES, _MAX_MATCH_CANDIDATES,
                 project.code, method,
             )
         candidates = candidates[:_MAX_MATCH_CANDIDATES]
@@ -1042,7 +1067,7 @@ async def match_request(
         # 第 28 轮 B5：这是未认证热路径，告警必须限流（同候选截断）。
         _warn_throttled(("examples", str(best_api.id)), (
             "响应模板超过上限 %d（api=%s），只评估前 %d 条（按 default 优先、"
-            "sort_order/创建时间排序）",
+            "sort_order/创建时间排序；实际条数未统计）",
             _MAX_MATCH_EXAMPLES, best_api.id, _MAX_MATCH_EXAMPLES,
         ))
     # ⚠️ 丢线程（第 26 轮 P0-1）：`select_example` 会对每个 example 的 `matches`

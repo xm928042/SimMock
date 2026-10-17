@@ -1036,6 +1036,9 @@ def test_capture_trial_accepts_dicts_and_degrades_beyond_cap(monkeypatch):
 
     with pytest.raises(ValueError):
         mr.validate_capture_regexes([{"var": "v", "regex": "a*aa*b"}])
+    # dict 路径也有静态检查（第 29 轮 #8）：明显嵌套的模式不用试跑就该拒
+    with pytest.raises(ValueError):
+        mr.validate_capture_regexes([{"var": "v", "regex": "(a+)+$"}])
 
     monkeypatch.setattr(mr, "_CAPTURE_TRIAL_MAX", 0)
     # 不抛：超出上限的部分只做静态检查

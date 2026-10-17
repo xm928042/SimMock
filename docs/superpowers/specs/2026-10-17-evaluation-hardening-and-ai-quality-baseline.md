@@ -129,6 +129,24 @@
 | I1 | `validate_capture_regexes` 的 dict 分支没有静态检查，日志却称"其余只做静态检查" | dict 路径补 `ensure_compilable_regex` + `ensure_safe_regex` |
 | A2 | 心跳测试假绿面：pattern 已在黑名单 / 池启动失败时，删掉 `to_thread` 也通过 | 用例开头 `_clear_poison()`，并断言总耗时 ≥1s（求值确实发生） |
 
+
+### 1.9 第 29 轮审计修复（2026-10-17，本轮）
+
+| 编号 | 问题（实测） | 修法 |
+|---|---|---|
+| #1 | `candidates_truncated` 后端有、前端零消费：真正的赢家落在截断外时 match-test 仍说"会命中"且无提示 | 前端类型 + `TryRunner` 映射 + 告警行（"只比较了前 200 条"） |
+| #2 | 406 诊断路径仍 `.all()` 全量加载 examples（未认证热路径，与 B4 同类） | `.order_by(id).limit(200)` |
+| #3 | `[^\w]` 的排除集是 **CATEGORY** 不是 LITERAL/RANGE → 派生出字母，`(?:(?:[^\w]?){16}){2}$` 通过试跑（真实输入 >1s） | 排除集识别 CATEGORY（`\w/\d/\s` 及取反类） |
+| #4 | regex path 预算的**递减**无测试：删掉 `-= 1` 仍绿 | 新测试：预算 2 + 3 个 regex 接口 → 只试跑 2 个后 400 |
+| #5 | `_release` 无锁读 `_generation`（旧代死 worker 可进新池）；并发自愈会超建到 3 | 锁内重读代号；追加前重算 `len(_all_workers) < REGEX_WORKERS` |
+| #6 | LIMIT 后拿不到真实总数，告警却写"候选接口 201" | 文案改为"超过上限 N，只匹配前 N 条（实际条数未统计）" |
+| #8 | `_warn_throttled` / 200-201 边界 / dict 静态检查无守卫 | 三条测试（均做变异验证） |
+| #9 | `load_match_examples` docstring 说"保守估计"，实际是精确判定 | 改文案 |
+
+**设计取舍**（记录，不修）：`is_default DESC` 让 default 无条件占一个名额。
+应用层保证每 API 至多 1 个 default，正常数据最多挤掉 1 条；若有人直写 DB 造出
+200 个 default，精确的非 default 会被整批挤掉（`/mock` 选兜底）—— 数据本身已违规。
+
 **接受的取舍**（记录，不修）：`to_thread` 解决的是"冻 loop"，不是"慢"——
 5 条炸弹的 match-test 单请求仍需 6.27s（250ms 超时 + worker 重建），
 `/mock` 200 候选 + 5 炸弹 examples 为 7.7-9.4s。事件循环停顿已降到 11-23ms。

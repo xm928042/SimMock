@@ -68,6 +68,12 @@
              只是把其中一条换个说法再说一遍（用户实测反馈"同一件事说三遍"）。
              条件快照拿不到、逐条判定没渲染时，才让 reason 兜底。 -->
         <div v-if="dryResult.reason && (dryResult.matches || !dryCondLoaded)">{{ dryResult.reason }}</div>
+        <!-- 第 29 轮：候选模板被截断时结论可能失真（真正的赢家可能没被评估到）。
+             被测模板本身已强制纳入，但其余模板只取前 200 条。 -->
+        <div v-if="dryResult.candidates_truncated" class="dry-truncated">
+          同接口的响应模板超过 200 条，本次只比较了前 200 条（当前模板已纳入）；
+          若还有更精确的模板，结论可能不同。
+        </div>
         <div v-if="dryResult.candidates.length > 1" class="dry-chain">
           <div
             v-for="c in dryResult.candidates.slice(0, 4)"
@@ -719,6 +725,7 @@ const dryResult = ref<{
   would_be_selected: boolean
   reason: string
   candidates: { example_id: number; example_name: string; is_default: boolean; score: number[] | null; selected: boolean }[]
+  candidates_truncated: boolean
 } | null>(null)
 
 /* 任务 5：dry-run 逐条命中色 — 只读渲染，不改请求逻辑。
@@ -874,6 +881,7 @@ async function onDryRun() {
       would_be_selected: data.would_be_selected,
       reason: (data as any).reason || '',
       candidates: (data as any).candidates || [],
+      candidates_truncated: (data as any).candidates_truncated === true,
     }
     // 只读快照：另起 getExample 取条件做行级着色，不碰上面的判定请求
     try {
@@ -967,6 +975,11 @@ onBeforeUnmount(() => {
 .match-alert { margin-top: 8px; }
 /* REQ-017：外呼风险提示与 dry-run 结果 */
 .try-risk, .dry-result { margin-bottom: 8px; }
+.dry-truncated {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--el-color-warning);
+}
 /* EP 默认 warning 是 #e6a23c 字配 #fdf6ec 底，对比度只有 2.04:1 —— 这条是「真实
    发送会写日志、可能外呼」的安全警告，不能让人费力读。局部覆盖成 #8a5a00（同底
    约 5.4:1，过 AA）。全站 EP warning 一起改属于主题级决策，不在本次范围。 */

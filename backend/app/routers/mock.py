@@ -1101,10 +1101,16 @@ async def mock_entry(
     # 情况二：命中接口但没有可用的响应模板（example）
     if result.example is None:
         # REQ-026：指出各模板缺失的关键条件键
+        # ⚠️ 第 29 轮 #2：诊断只需要"有哪些条件键"，不需要全部模板。这里是
+        # **未认证**的 406 路径 —— 不设上限时，10MB 导入包造的几千条模板会在
+        # 每次未命中请求里被全量加载（与第 28 轮 B4 同一类放大）。
         siblings = (
             (
                 await session.execute(
-                    select(ApiExample).where(ApiExample.api_id == result.api.id)
+                    select(ApiExample)
+                    .where(ApiExample.api_id == result.api.id)
+                    .order_by(ApiExample.id.asc())
+                    .limit(200)
                 )
             )
             .scalars()
