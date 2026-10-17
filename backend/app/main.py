@@ -203,32 +203,84 @@ def _setup_spa_fallback(app: FastAPI, static_dir: Path) -> None:
         return JSONResponse({"error": "not_found"}, status_code=404)
 
 
-async def audit_existing_regex_paths(session) -> list[tuple[int, str, str, str]]:
-    """扫一遍存量 `match_type=regex` 的 path，返回被安全闸拒绝的清单。
+async def audit_existing_regexes(session) -> list[tuple[str, int, str, str]]:
+    """扫一遍存量里所有**用户写的正则**，返回被安全闸拒绝的清单。
 
-    返回 `[(api_id, method, path, reason), ...]`。**只做静态体检**（AST 解析，
-    不执行正则），单条成本 O(pattern 长度)；上限 5000 条防启动被拖住。
-    解析/DB 异常一律由调用方兜住（体检失败不该拦住启动）。
+    返回 `[(来源, 行 id, pattern, reason), ...]`；来源是 `api.path` /
+    `bank_operation.capture_rules` / `api.steps` / `example.steps` / `matches`。
+    **只做静态体检**（AST 解析，不执行正则），每类上限 5000 行。
+    解析/DB 异常由调用方兜住（体检失败不该拦住启动）。
+
+    ⚠️ 为什么要覆盖 capture_rules 与 matches（第 23 轮）：第 22 轮把 ReDoS 判据换成
+    保守的结构规则后，**存量的嵌套写法会在运行时被拒**（capture 报错、matches 永不命中）。
+    "误杀要响亮"不能只靠首次命中 —— 升级瞬间就该看到清单。
     """
     from sqlalchemy import select
 
     from app.models.api import Api
+    from app.models.bank_operation import BankOperation
+    from app.models.example import ApiExample
     from app.services.regex_guard import RegexRejected, ensure_safe_regex
 
-    rows = (
-        await session.execute(
-            select(Api.id, Api.method, Api.path)
-            .where(Api.match_type == "regex")
-            .order_by(Api.id)
-            .limit(5000)
-        )
-    ).all()
-    bad: list[tuple[int, str, str, str]] = []
-    for api_id, method, path in rows:
+    bad: list[tuple[str, int, str, str]] = []
+
+    def _check(source: str, row_id: int, pattern) -> None:
+        if not isinstance(pattern, str) or not pattern:
+            return
         try:
-            ensure_safe_regex(path or "")
+            ensure_safe_regex(pattern)
         except RegexRejected as e:
-            bad.append((api_id, method, path or "", str(e)))
+            bad.append((source, row_id, pattern, str(e)))
+
+    def _walk(obj, source: str, row_id: int) -> None:
+        if isinstance(obj, dict):
+            if isinstance(obj.get("regex"), str):
+                _check(source, row_id, obj["regex"])
+            for v in obj.values():
+                _walk(v, source, row_id)
+        elif isinstance(obj, list):
+            for v in obj:
+                _walk(v, source, row_id)
+
+    # 1) API 的 regex path
+    rows = (await session.execute(
+        select(Api.id, Api.match_type, Api.path).limit(5000)
+    )).all()
+    for api_id, match_type, path in rows:
+        if match_type == "regex":
+            _check("api.path", api_id, path)
+
+    # 2) 操作 / 步骤里的 capture_rules
+    rows = (await session.execute(
+        select(BankOperation.id, BankOperation.capture_rules).limit(5000)
+    )).all()
+    for op_id, rules in rows:
+        _walk(rules, "bank_operation.capture_rules", op_id)
+    for model, name in ((Api, "api.steps"), (ApiExample, "example.steps")):
+        cols = [model.id, model.pre_steps]
+        if hasattr(model, "post_steps"):
+            cols.append(model.post_steps)
+        rows = (await session.execute(select(*cols).limit(5000))).all()
+        for row in rows:
+            for value in row[1:]:
+                _walk(value, name, row[0])
+
+    # 3) matches 条件（match_headers / match_query）
+    #    ⚠️ 只有 `ApiExample` 有这两列（`Api` 没有）—— 用 hasattr 防实现漂移。
+    for model, name in ((Api, "api.matches"), (ApiExample, "example.matches")):
+        if not (hasattr(model, "match_headers") and hasattr(model, "match_query")):
+            continue
+        rows = (await session.execute(
+            select(model.id, model.match_headers, model.match_query).limit(5000)
+        )).all()
+        for row_id, headers, query in rows:
+            for cond in (headers or {}).values() if isinstance(headers, dict) else []:
+                if isinstance(cond, dict) and cond.get("operator") == "matches":
+                    _check(name, row_id, cond.get("value"))
+            for cond in (query or {}).values() if isinstance(query, dict) else []:
+                if isinstance(cond, dict) and cond.get("operator") == "matches":
+                    _check(name, row_id, cond.get("value"))
+
     return bad
 
 
@@ -253,14 +305,14 @@ async def lifespan(app: FastAPI):
         from app.db import SessionLocal
 
         async with SessionLocal() as _s:
-            _bad = await audit_existing_regex_paths(_s)
+            _bad = await audit_existing_regexes(_s)
         if _bad:
             logger.error(
-                "[SECURITY] %d 条 regex path 被安全闸拒绝（存量数据，需人工处理；"
-                "这些接口将**永不匹配**）：", len(_bad),
+                "[SECURITY] %d 条存量正则被安全闸拒绝（升级后这些规则会在运行时失败，"
+                "需人工改写；文案里给了改写方向）：", len(_bad),
             )
-            for _id, _m, _p, _why in _bad[:50]:
-                logger.error("  api#%s %s %s —— %s", _id, _m, _p, _why)
+            for _src, _row_id, _pat, _why in _bad[:50]:
+                logger.error("  %s #%s %s —— %s", _src, _row_id, _pat, _why)
     except Exception as _e:  # noqa: BLE001 —— 体检失败不该拦住启动
         logger.warning(
             "启动期 regex path 安全体检跳过（%s: %s）", type(_e).__name__, _e

@@ -501,7 +501,7 @@ async def test_startup_audit_lists_rejected_regex_paths(session):
     运行时闸拒绝这些 path（接口永不匹配），但"首次命中才报"对低频接口太晚 ——
     启动时打一份可审计清单。
     """
-    from app.main import audit_existing_regex_paths
+    from app.main import audit_existing_regexes
     from app.models.api import Api
     from app.models.project import Project
     from app.models.user import User
@@ -522,7 +522,7 @@ async def test_startup_audit_lists_rejected_regex_paths(session):
                     match_type="regex"))
     await session.commit()
 
-    bad = await audit_existing_regex_paths(session)
+    bad = await audit_existing_regexes(session)
     paths = [b[2] for b in bad]
     assert "/(?:a+a)+" in paths
     assert "/u/(?P<id>\\d+)" not in paths
