@@ -55,3 +55,20 @@ def test_shutdown_is_idempotent() -> None:
 
 def test_empty_batch_is_a_noop() -> None:
     assert ri.regex_eval([]) == []
+
+
+def test_partial_batch_keeps_completed_items(monkeypatch) -> None:
+    """一批里一条病态：**已完成**的条目要保住（第 24 轮跨会话建议）。
+
+    逐条回传的意义：`[好, 炸弹, 好]` 里炸弹烧满超时，第一个好条目必须返回结果，
+    而不是整批 fail-closed。
+    """
+    monkeypatch.setattr(ri, "REGEX_HARD_TIMEOUT_S", 0.2)
+    out = ri.regex_eval([
+        {"pattern": r"\d+", "text": "x1", "kind": "search"},
+        {"pattern": r"(a+)+$", "text": "a" * 40 + "!", "kind": "search"},
+        {"pattern": r"\d+", "text": "x2", "kind": "search"},
+    ])
+    assert out[0]["matched"] is True and out[0]["group0"] == "1"
+    assert out[1].get("error") == "regex_timeout"
+    assert out[2].get("error") == "regex_timeout"   # 炸弹之后的条目没轮到

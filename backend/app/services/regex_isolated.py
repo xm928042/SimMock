@@ -77,37 +77,38 @@ def _worker_main(conn) -> None:
             return
         if payload is None:
             return
-        results = []
-        for item in payload.get("items", []):
+        # ⚠️ **逐条回传**（第 24 轮跨会话建议）：一条病态项把整批拖死时，
+        # 父进程至少能保住**它之前已完成**的那些；整批发回则一条坏全丢。
+        for idx, item in enumerate(payload.get("items", [])):
             try:
                 rx = _compile(item["pattern"])
                 text = item.get("text") or ""
                 kind = item.get("kind")
                 has_groups = rx.groups >= 1
                 if kind == "finditer":
-                    matches = [
+                    result = {"matches": [
                         (m.group(1) if has_groups else m.group(0))
                         for m in rx.finditer(text)
-                    ]
-                    results.append({"matches": matches})
-                    continue
-                m = rx.fullmatch(text) if kind == "fullmatch" else rx.search(text)
-                if m is None:
-                    results.append({"matched": False})
+                    ]}
                 else:
-                    results.append({
-                        "matched": True,
-                        "has_groups": has_groups,
-                        "group1": m.group(1) if has_groups else None,
-                        "groups": m.groupdict(),
-                        "group0": m.group(0),
-                    })
+                    m = rx.fullmatch(text) if kind == "fullmatch" else rx.search(text)
+                    if m is None:
+                        result = {"matched": False}
+                    else:
+                        result = {
+                            "matched": True,
+                            "has_groups": has_groups,
+                            "group1": m.group(1) if has_groups else None,
+                            "groups": m.groupdict(),
+                            "group0": m.group(0),
+                        }
             except BaseException as e:  # noqa: BLE001 —— 逐条兜住，一条坏不影响其它
-                results.append({"error": f"{type(e).__name__}: {e}"})
-        try:
-            conn.send(("ok", results))
-        except Exception:  # noqa: BLE001
-            return
+                result = {"error": f"{type(e).__name__}: {e}"}
+            try:
+                conn.send(("item", idx, result))
+            except Exception:  # noqa: BLE001
+                return
+        # 不发 "done" 哨兵：父进程按**条数**收（`len(items)`），残留帧会污染下一次调用。
 
 
 class _Worker:
@@ -231,28 +232,44 @@ def regex_eval(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             logger.error("正则求值参数无法发送（%s）", type(e).__name__)
             worker.broken = True
             return [{"error": "regex_worker_error"} for _ in items]
-        if not conn.poll(REGEX_HARD_TIMEOUT_S):
-            logger.warning(
-                "正则求值超过 %.2fs 未返回，已 kill 子进程并重建（%d 条）",
-                REGEX_HARD_TIMEOUT_S, len(items),
-            )
+        # 整批的硬超时：基础值 + 每条 2ms（大批量不误伤；病态项仍会被 kill）
+        deadline = time.monotonic() + REGEX_HARD_TIMEOUT_S + 0.002 * len(items)
+        results: list[dict[str, Any] | None] = [None] * len(items)
+        received = 0
+        timed_out = False
+        crashed = False
+        while received < len(items):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not conn.poll(remaining):
+                timed_out = True
+                break
+            try:
+                msg = conn.recv()
+            except Exception as e:  # noqa: BLE001 —— 含截断 pickle
+                logger.error("正则子进程异常（%s），已重建", type(e).__name__)
+                crashed = True
+                break
+            if not (isinstance(msg, tuple) and msg):
+                crashed = True
+                break
+            if msg[0] == "item" and len(msg) == 3 and isinstance(msg[1], int) \
+                    and 0 <= msg[1] < len(items):
+                results[msg[1]] = msg[2]
+                received += 1
+        if timed_out or crashed:
+            if timed_out:
+                logger.warning(
+                    "正则求值超过 %.2fs（已完成 %d/%d 条），已 kill 子进程并重建",
+                    deadline - time.monotonic() + REGEX_HARD_TIMEOUT_S,
+                    received, len(items),
+                )
             try:
                 worker.restart()
             except Exception:  # noqa: BLE001
                 worker.broken = True
-            return [{"error": "regex_timeout"} for _ in items]
-        try:
-            msg = conn.recv()
-        except Exception as e:  # noqa: BLE001 —— 含截断 pickle
-            logger.error("正则子进程异常（%s），已重建", type(e).__name__)
-            try:
-                worker.restart()
-            except Exception:  # noqa: BLE001
-                worker.broken = True
-            return [{"error": "regex_worker_error"} for _ in items]
-        if isinstance(msg, tuple) and msg and msg[0] == "ok":
-            return list(msg[1])
-        return [{"error": "regex_worker_error"} for _ in items]
+        # 未完成的条目按 fail-closed 返回；**已完成的保留**（逐条回传的意义）
+        err = "regex_timeout" if timed_out else "regex_worker_error"
+        return [r if r is not None else {"error": err} for r in results]
     finally:
         _release(worker)
 
