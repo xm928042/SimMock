@@ -174,6 +174,7 @@ footer code{font-size:11.5px}
     <li><a href="#s9"><span class="num">09</span>检查清单</a></li>
     <li><a href="#s10"><span class="num">10</span>反模式</a></li>
     <li><a href="#s11"><span class="num">11</span>方法论边界</a></li>
+    <li><a href="#s12"><span class="num">12</span>26–30 轮增量</a></li>
     <li><a href="#appx"><span class="num">A</span>附录</a></li>
   </ol>
 </nav>
@@ -691,6 +692,28 @@ TTL 内再遇到 → 直接 404，零 worker 占用</code></pre>
     <p class="h">成本</p>
     <p style="margin:0">这次会话 <strong>18 小时、72 个提交、30 轮审计</strong>，换来的是一条"判定层从不可信到可验收"的路径。它省下的是七版判据在生产里各跑一周的代价，以及"看起来对"的判据被真实攻击打穿时的排查成本。</p>
   </div>
+</section>
+
+<section id="s12">
+  <h2><span class="num">12</span>26–30 轮增量</h2>
+  <p class="lede">由并行会话补充，此处只留索引。</p>
+
+  <div class="callout">
+    <p class="h">单一真源</p>
+    <p style="margin:0">这四块由并行会话在 skill 的 <code>references/hardening-increment.md</code> 中补充。<strong>此处不复制正文</strong> —— 复制会导致"改一处要改三处"，而三处里总有一处会被忘掉。</p>
+  </div>
+
+  <div class="tw"><table>
+    <thead><tr><th>#</th><th>增量</th><th>一句话</th></tr></thead>
+    <tbody>
+      <tr><td class="num-col">1</td><td><strong>隔离后的四层债</strong></td><td>等待隔离 / 池生命周期 / 截断语义 / 派生输入 —— 修完"执行隔离"后逐层冒出来的四类问题</td></tr>
+      <tr><td class="num-col">2</td><td><strong>上限与截断必须与选择语义同口径</strong></td><td>先截断再过滤 ≠ 先过滤再截断；<code>limit(N)</code> 之后拿不到真实总数</td></tr>
+      <tr><td class="num-col">3</td><td><strong>派生输入的完备性要用真引擎验</strong></td><td>试跑用的输入是从字符类派生的 —— 派生逻辑错了，试跑就测了个假输入</td></tr>
+      <tr><td class="num-col">4</td><td><strong>「声称变异验证必须逐条列出」</strong></td><td>说"做了变异验证"不算，要列出每条守卫的变异形态 + 红的原因</td></tr>
+    </tbody>
+  </table></div>
+
+  <p><strong>为什么不写在这里</strong>：这四块是并行会话亲历的（26–30 轮），转述会失真。读者要完整版，去 skill 的 <code>references/hardening-increment.md</code>。</p>
 </section>
 
 <section id="appx">
