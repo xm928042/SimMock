@@ -865,3 +865,46 @@ def test_known_cost_fail_closed_may_over_reject_a_weird_form() -> None:
                "'a' * (20000*2)", "request.json.amount * 100",
                "request.json.total * 1.13"]:
         assert _pow_bomb_reason(ok) is None, f"{ok} 被误杀了"
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "'x'.center(1000000)",
+        "'x'.ljust(1000000)",
+        "'x'.rjust(1000000)",
+        "'x'.zfill(1000000)",
+    ],
+)
+def test_str_width_methods_are_actually_capped(expr: str) -> None:
+    """宽度方法必须真被钳到 10000 —— 否则免认证端点单请求 1 GB。
+
+    存量 P0（第 14 轮声称已修，实际是 no-op；第 15 轮第三轮对抗验证报告，
+    我实测确认）：`_bounded_str_method` 的签名 `_limited(value, *args)` 把
+    **绑定方法**（`obj.center`，接收者已绑定）的**第一个实参**当成了 `value`，
+    于是 `args` 恒为空、`if args:` 永假 → **一次都没钳**。
+    实测 `'x'.center(1000000000)` → 10 亿字符 / **1001 MB**（免认证端点，
+    且 `_MAX_OUTPUT_CHARS` 是求值**之后**才检查的，内存早已付掉）。
+    """
+    from app.template.sandbox import eval_expression
+
+    r = eval_expression(expr, build_default_context())
+    assert len(r) <= 10000, f"{expr} 产出 {len(r)} 字符，未被钳到 10000"
+
+
+@pytest.mark.parametrize(
+    "expr, expect_len",
+    [
+        ("'x'.center(5)", 5),
+        ("'x'.ljust(3)", 3),
+        ("'x'.rjust(3)", 3),
+        ("'ab'.center(6, '*')", 6),
+        ("'x'.expandtabs(4)", 1),
+    ],
+)
+def test_normal_width_calls_still_work(expr: str, expect_len: int) -> None:
+    """反方向：正常宽度（及不传宽度）不许被误伤。"""
+    from app.template.sandbox import eval_expression
+
+    r = eval_expression(expr, build_default_context())
+    assert len(r) == expect_len, f"{expr} 得到 {r!r}"

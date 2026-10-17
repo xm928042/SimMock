@@ -435,18 +435,28 @@ def _format_width_too_big(fmt: object) -> bool:
 
 
 def _bounded_str_method(fn, cap):
-    """把字符串宽度方法包一层宽度上界（第 14 轮审计 P0-3）。"""
+    """把字符串宽度方法包一层宽度上界（第 14 轮审计 P0-3）。
+
+    ⚠️ **`fn` 是绑定方法**（`obj.center`，接收者已绑定），所以调用时
+    **第一个位置参数就是宽度**，不是接收者。第一版签名写成
+    `_limited(value, *args)` 把宽度当成了 `value`，于是 `args` 恒为空、
+    `if args:` 永假 → **一次都没钳**（第 15 轮实测 `'x'.center(1000000000)`
+    → 10 亿字符 / **1001 MB**，免认证端点单请求 1 GB）。
+    而且不传宽度时 `'x'.center()` 会因为缺 `value` 直接抛 TypeError —— 坏了两头。
+
+    正确形态：直接吃 `*args`，`args[0]` 就是宽度。
+    """
 
     @functools.wraps(fn)
-    def _limited(value, *args, **kwargs):
+    def _limited(*args, **kwargs):
         if args:
             try:
                 width = int(args[0])
             except (TypeError, ValueError):
-                return fn(value, *args, **kwargs)      # 非整数照旧报错（别静默接受）
+                return fn(*args, **kwargs)             # 非整数照旧报错（别静默接受）
             if width > cap:
                 args = (cap, *args[1:])
-        return fn(value, *args, **kwargs)
+        return fn(*args, **kwargs)
 
     return _limited
 
