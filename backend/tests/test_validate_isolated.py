@@ -228,3 +228,30 @@ def test_scan_truncation_errors_have_refeed_entries(err: str) -> None:
     assert block, f"{err!r} 没有回喂条目"
     assert "未闭合" in block
     assert "不要改" in block, f"没提醒 AI 别改错方向：{block[:120]}"
+
+
+@pytest.mark.parametrize(
+    "tpl, expect",
+    [
+        ("$${1+1}", "${1+1}"),
+        ("${$${1+1}", "${${1+1}"),
+        ("abc${def$${1+1}", "abc${def${1+1}"),
+        ("$${a}$${b}", "${a}${b}"),
+    ],
+)
+def test_escaped_placeholder_after_unclosed_is_still_escaped(tpl: str, expect: str) -> None:
+    """`$${` 转义 + 未闭合 `${` 的交互：重扫起点必须是 `unclosed + 2`。
+
+    回归（第 20 轮审计 P2-1，对方修它自己第 19 轮引入的 bug）：
+    第 19 轮加 `nxt = template.find("${", unclosed + 2)` 短路时，**把重扫起点
+    也改成了 `nxt`** —— 而 `find` 会命中 `$${` 里的 `${`，从那里起扫就丢掉
+    "`$${` 是转义"的语义，`${$${1+1}` 会被求值成 `'${$2'`（正确是 `'${${1+1}'`）。
+
+    ⚠️ 我上一轮验证尾部优化时**没测这个** —— 只测了 `abc${def${x}` 这种
+    "未闭合后跟真占位符"，没测"未闭合后跟**转义**"。**一个样本堵不住一类**，
+    这次是我自己漏的。
+    """
+    from app.template.context import build_default_context
+    from app.template.engine import render_text
+
+    assert render_text(tpl, build_default_context()) == expect
