@@ -210,6 +210,23 @@ def _release(worker: _Worker) -> None:
         with _lock:
             if worker in _all_workers:
                 _all_workers.remove(worker)
+            need = len(_all_workers) < REGEX_WORKERS and not _shutting_down
+        if need:
+            # ⚠️ **池要自愈**（第 25 轮 P2-4）：重建失败会让池永久缩小，
+            # 之后每次调用都等满 `_POOL_GET_TIMEOUT_S` 才 render_busy。
+            try:
+                fresh = _Worker()
+            except Exception as e:  # noqa: BLE001
+                logger.error("补充正则子进程失败（%s），池容量降级", type(e).__name__)
+                return
+            with _lock:
+                if _shutting_down:
+                    fresh.close()
+                    return
+                _all_workers.append(fresh)
+                cur = _free
+            if cur is not None:
+                cur.put(fresh)
         return
     if pool is not None:
         pool.put(worker)
@@ -286,7 +303,8 @@ def regex_eval(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             worker.broken = True
             return [{"error": "regex_worker_error"} for _ in items]
         # 整批的硬超时：基础值 + 每条 2ms（大批量不误伤；病态项仍会被 kill）
-        deadline = time.monotonic() + REGEX_HARD_TIMEOUT_S + 0.002 * len(items)
+        started = time.monotonic()
+        deadline = started + REGEX_HARD_TIMEOUT_S + 0.002 * len(items)
         results: list[dict[str, Any] | None] = [None] * len(items)
         received = 0
         timed_out = False
@@ -326,8 +344,7 @@ def regex_eval(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
                         break
                 logger.warning(
                     "正则求值超过 %.2fs（已完成 %d/%d 条），已 kill 子进程并重建",
-                    deadline - time.monotonic() + REGEX_HARD_TIMEOUT_S,
-                    received, len(items),
+                    time.monotonic() - started, received, len(items),
                 )
             try:
                 worker.restart()

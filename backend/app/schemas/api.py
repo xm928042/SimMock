@@ -182,11 +182,23 @@ def validate_template_path(path: str) -> None:
     `/mock` → **裸 500**、不写调用日志（第 19 轮审计 P2-4）。
     """
     seen: set[str] = set()
-    for m in _TEMPLATE_PARAM.finditer(path or ""):
+    matches = list(_TEMPLATE_PARAM.finditer(path or ""))
+    for m in matches:
         name = m.group(1)
         if name in seen:
             raise ValueError(f"path 里的参数名 `{name}` 重复了，每个参数只能出现一次")
         seen.add(name)
+    # ⚠️ **相邻参数**（`{a}{b}`，中间没有字面量）是歧义的：生成的
+    # `(?P<a>[^/]+)(?P<b>[^/]+)` 会让切分点组合爆炸 —— 8 个相邻参数 + 61 字符实测
+    # 17.5s 事件循环冻结（第 25 轮 P0-1）。运行时已走子进程兜底，这里在保存期拒掉。
+    for prev, cur in zip(matches, matches[1:]):
+        if prev.end() == cur.start():
+            raise ValueError(
+                f"path 里的参数 `{prev.group(1)}` 与 `{cur.group(1)}` 相邻，"
+                "中间必须有字面量（如 `/`）分隔，否则匹配会指数级回溯"
+            )
+    if len(matches) > 32:
+        raise ValueError(f"path 里的参数过多（{len(matches)} 个，上限 32）")
 
 
 def validate_regex_path(path: str) -> None:

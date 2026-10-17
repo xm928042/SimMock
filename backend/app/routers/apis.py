@@ -176,12 +176,23 @@ async def shadow_preview(
         return []
     matcher = _match_contains if new_mt == "contains" else _match_regex
     new_w = _MATCH_TYPE_WEIGHT.get(new_mt, 0)
-    out = [
-        a
-        for a in rows
-        if _MATCH_TYPE_WEIGHT.get(a.match_type, 0) <= new_w
-        and matcher(new_path, a.path) is not None
-    ]
+    # ⚠️ 上限 + 丢线程（第 25 轮 P2-5 / P1-1）：正则求值在子进程里但 `poll` 是同步的，
+    # 在事件循环里逐行调会把一次预览放大成 N × 250ms。
+    import asyncio
+
+    _MAX_PREVIEW_ROWS = 200
+    if len(rows) > _MAX_PREVIEW_ROWS:
+        rows = rows[:_MAX_PREVIEW_ROWS]
+
+    def _shadow() -> list:
+        return [
+            a
+            for a in rows
+            if _MATCH_TYPE_WEIGHT.get(a.match_type, 0) <= new_w
+            and matcher(new_path, a.path) is not None
+        ]
+
+    out = await asyncio.to_thread(_shadow)
     return [ApiRead.model_validate(a) for a in out]
 
 

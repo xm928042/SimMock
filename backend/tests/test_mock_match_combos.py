@@ -258,3 +258,26 @@ def test_duplicate_template_param_is_rejected_and_never_500s():
     validate_template_path("/a/{id}/{name}")       # 不重复 → 放行
     assert _match_template("/a/{id}/{id}", "/a/1/2") is None
     assert _match_template("/a/{id}/{name}", "/a/1/2") == {"id": "1", "name": "2"}
+
+
+def test_adjacent_template_params_are_rejected_and_bounded():
+    """相邻 `{a}{b}` 参数：保存期拒，运行时有界（第 25 轮 P0-1）。
+
+    生成的 `(?P<a>[^/]+)(?P<b>[^/]+)` 让切分点组合爆炸 —— 8 个相邻参数 + 61 字符
+    实测 17.5s 事件循环冻结（未认证可达）。保存期拒新数据；存量走子进程硬超时。
+    """
+    import time
+
+    import pytest as _pytest
+
+    from app.schemas.api import validate_template_path
+    from app.services.mock_router import _match_template
+
+    with _pytest.raises(ValueError):
+        validate_template_path("/{a}{b}")
+    validate_template_path("/{a}/{b}")            # 有字面量分隔 → 放行
+    # 存量炸弹：子进程硬超时（不再冻事件循环）
+    bomb = "/" + "".join("{p%d}" % i for i in range(8))
+    t0 = time.perf_counter()
+    assert _match_template(bomb, "a" * 61) is None
+    assert time.perf_counter() - t0 < 2.0, "模板炸弹没有被硬超时中止"

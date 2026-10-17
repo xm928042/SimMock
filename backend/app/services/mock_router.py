@@ -104,58 +104,28 @@ def _template_to_regex(api_path: str) -> tuple[re.Pattern[str], int]:
 def _match_template(api_path: str, sub_path: str) -> dict[str, str] | None:
     """template 匹配，命中返回参数 dict，否则 None。
 
-    ⚠️ 保存入口现在会拒重复参数名（`schemas/api.py::validate_template_path`），
-    但**存量数据**可能有 `/a/{id}/{id}` —— `re.compile` 会抛 `re.error`，它逃出
-    `/mock` 就是裸 500（第 19 轮审计 P2-4）。这里按"不匹配"处理。
+    ⚠️ 求值也走**子进程**（第 25 轮审计 P0-1）：相邻 `{param}{param}` 会让生成的
+    正则指数回溯（8 个相邻参数 + 61 字符实测 **17.5s 事件循环冻结**，未认证可达）。
+    生成的正则带命名组，`regex_eval` 的 `groups` 就是 path_params。
+    编译失败（重复参数名等）由子进程逐条返回 error → 按不匹配处理（不裸 500）。
     """
+    from app.services.regex_isolated import regex_eval
+
     try:
         pattern, _ = _template_to_regex(api_path)
     except re.error:
         logger.warning("template path 无法编译（可能是重复参数名），按不匹配处理")
         return None
-    m = pattern.match(sub_path)
-    if m is None:
+    res = regex_eval([
+        {"pattern": pattern.pattern, "text": sub_path, "kind": "fullmatch"}
+    ])
+    r = res[0] if res else {"error": "no result"}
+    if r.get("error"):
+        logger.warning("template path 求值失败（%s），按不匹配处理", r["error"])
         return None
-    return m.groupdict()
-
-
-@functools.lru_cache(maxsize=1024)
-def _compiled_safe_regex(pattern: str):
-    """安全 + 可编译的正则；不安全/不合法返回 None（调用方视为不匹配）。
-
-    ⚠️ 第 18 轮审计 P1-1：`match_type=regex` 的 path 是**用户写的正则**，而匹配在
-    **免认证**的 `/mock` 热路径上对**每个候选接口**求值。`(a+)+$` 配 22 个 `a`
-    就 0.14s、30 个就数十秒（指数）。
-    保存入口现在会拦（`schemas/api.py::validate_regex_path`），但**存量数据**仍可能
-    不安全 —— 这里运行时再判一次。判定是纯函数，按 pattern 缓存（顺带省掉每次
-    `re.compile` 的开销）。
-
-    ⚠️ 缓存键只有 `pattern`：本函数**不接受 flags**（`re.compile(pattern)` 用默认
-    flags=0）。以后若要加 flags，缓存键必须一起带上，否则同一 pattern 不同 flags
-    会命中错误缓存（跨会话提醒）。
-    """
-    from app.services.regex_guard import RegexRejected, ensure_safe_regex
-
-    try:
-        ensure_safe_regex(pattern)
-    except RegexRejected as e:
-        # ⚠️ **error 级**（第 21 轮自查）：这是**存量数据**被运行时闸拒绝 —— 用户看到的是
-        # "接口莫名不匹配（404）"，warning 在日志洪流里会丢。按"拒绝必须可观测"的原则，
-        # 至少要让运维在日志里一眼看到"哪条 path 被拒、为什么"。
-        logger.error(
-            "接口的 regex path 被安全闸拒绝（多为存量数据），该接口将**永不匹配**：%s；"
-            "请改成可证明线性的写法（保存入口会给出同样的原因）", e,
-        )
+    if not r.get("matched"):
         return None
-    except Exception:  # noqa: BLE001 —— 体检自身异常：保守视为不安全
-        logger.warning("正则 path 体检异常，按不匹配处理", exc_info=True)
-        return None
-    try:
-        return re.compile(pattern)
-    except (re.error, RecursionError):
-        # ⚠️ 深嵌套（括号套 500 层）会让 re.compile 抛 RecursionError，它不是
-        # re.error —— 不接住会逃出 `_match_regex` → 免认证 /mock 裸 500（第 23 轮 P1-1）。
-        return None
+    return r.get("groups") or {}
 
 
 def _match_regex(api_path: str, sub_path: str) -> dict[str, str] | None:
@@ -536,20 +506,42 @@ def _pattern_alphabet(pattern: str, limit: int = 4) -> list[str]:
                             consts.CATEGORY_WORD: "a",
                             consts.CATEGORY_SPACE: " "}.get(avo, "a"))
             elif op == consts.IN:
-                for it in avo:
-                    if not (isinstance(it, tuple) and len(it) == 2):
-                        continue
-                    if it[0] == consts.LITERAL and isinstance(it[1], int):
-                        out.append(chr(it[1]))
-                        break
-                    if it[0] == consts.RANGE and isinstance(it[1], tuple):
-                        out.append(chr(it[1][0]))
-                        break
-                    if it[0] == consts.CATEGORY:
-                        out.append({consts.CATEGORY_DIGIT: "0",
-                                    consts.CATEGORY_WORD: "a",
-                                    consts.CATEGORY_SPACE: " "}.get(it[1], "a"))
-                        break
+                # ⚠️ 取反类（`[^/]`）要挑一个**不在排除集里**的代表字符
+                # （第 25 轮 P3-2：原来返回 [] → 试跑派生输入缺这个形状）。
+                has_negate = any(
+                    isinstance(it, tuple) and it and it[0] == consts.NEGATE
+                    for it in avo
+                )
+                if has_negate:
+                    excluded: set[str] = set()
+                    for it in avo:
+                        if not (isinstance(it, tuple) and len(it) == 2):
+                            continue
+                        if it[0] == consts.LITERAL and isinstance(it[1], int):
+                            excluded.add(chr(it[1]))
+                        elif it[0] == consts.RANGE and isinstance(it[1], tuple):
+                            lo, hi = it[1]
+                            if hi - lo <= 200:
+                                excluded.update(chr(c) for c in range(lo, hi + 1))
+                    for cand in ("a", "b", "0", "/", " ", "_"):
+                        if cand not in excluded:
+                            out.append(cand)
+                            break
+                else:
+                    for it in avo:
+                        if not (isinstance(it, tuple) and len(it) == 2):
+                            continue
+                        if it[0] == consts.LITERAL and isinstance(it[1], int):
+                            out.append(chr(it[1]))
+                            break
+                        if it[0] == consts.RANGE and isinstance(it[1], tuple):
+                            out.append(chr(it[1][0]))
+                            break
+                        if it[0] == consts.CATEGORY:
+                            out.append({consts.CATEGORY_DIGIT: "0",
+                                        consts.CATEGORY_WORD: "a",
+                                        consts.CATEGORY_SPACE: " "}.get(it[1], "a"))
+                            break
             walk(avo)
             return
         data = getattr(item, "data", item)
@@ -830,11 +822,30 @@ async def match_request(
         ).scalars().all()
     )
 
-    matched: list[tuple[Api, dict[str, str]]] = []
-    for api in candidates:
-        params = _try_match(api, sub_path)
-        if params is not None:
-            matched.append((api, params))
+    # ⚠️ 候选上限（第 25 轮 P2-5）：正则求值走子进程，N 个候选 = N 次 IPC；
+    # 极端情况（成员建几千条 API）会把一次请求放大成 N × 250ms。
+    _MAX_MATCH_CANDIDATES = 200
+    if len(candidates) > _MAX_MATCH_CANDIDATES:
+        logger.warning(
+            "候选接口 %d 超过上限 %d，只匹配前 %d 条（project=%s method=%s）",
+            len(candidates), _MAX_MATCH_CANDIDATES, _MAX_MATCH_CANDIDATES,
+            project.code, method,
+        )
+        candidates = candidates[:_MAX_MATCH_CANDIDATES]
+
+    def _match_all() -> list[tuple[Api, dict[str, str]]]:
+        out: list[tuple[Api, dict[str, str]]] = []
+        for api in candidates:
+            params = _try_match(api, sub_path)
+            if params is not None:
+                out.append((api, params))
+        return out
+
+    # ⚠️ 丢线程（第 25 轮 P1-1）：正则求值在子进程里，但 `conn.poll` 是**同步**的 ——
+    # 直接在事件循环里调，一次超时就把整个 loop 冻 250ms+。丢线程后只占一个 worker。
+    import asyncio
+
+    matched = await asyncio.to_thread(_match_all)
     if not matched:
         return None
 
