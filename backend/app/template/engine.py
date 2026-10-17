@@ -229,13 +229,6 @@ def strip_invisibles(text: str) -> str:
     return "".join(c for c in text if not _is_invisible(c))
 
 
-#: 扫描器的**总工作量预算**（字符比较次数）。见 `_scan_placeholders` 的说明。
-#: 系数 4 + 常数 4096：正常模板（每个 `${` 都闭合）的扫描量 ≈ 2×长度，
-#: 预算对它们是透明的；只有"大量未闭合 `${`"的病态输入会撞到预算。
-_SCAN_WORK_FACTOR = 4
-_SCAN_WORK_MIN = 4096
-
-
 def _scan_placeholders(template: str) -> list[tuple[int, int, str | None]]:
     """扫描字符串里的占位符。
 
@@ -247,13 +240,9 @@ def _scan_placeholders(template: str) -> list[tuple[int, int, str | None]]:
     - 表达式内允许嵌套 { } 配对（如 dict 字面量、调用参数）
     - 表达式内的引号字符串里不触发 { } 计数（避免 "}" 提前结束）
 
-    ⚠️ **必须有工作量预算**（2026-10-17 第 16 轮审计 P0-1）：未闭合的 `${` 分支
-    会 `i += 1` 后**从头重扫**，于是 `"${" * k` 是 O(n²) —— 实测 8KB 1.2s、
-    16KB 4.7s、32KB **18.8s**。而这条扫描在**免认证**的 `/mock` 热路径上
-    （响应头 value）以及 `/template/preview` 的变量引用提取里都在**父进程事件循环**
-    里同步跑，一个 32KB 的 header 就能冻住全服 19 秒。
-    预算 = `4n + 4096` 次比较：正常模板碰不到；病态输入到点**停止扫描、剩余按字面量**
-    （它们本来也扫不出闭合占位符），把最坏情况钉在线性。
+    ⚠️ 历史：逐 `${` 向后扫 + 未闭合就重扫是 O(n²)（32KB 18.8s）；中间用"工作量预算"
+    钉成线性但误伤正常模板。**现在真正实现在 `_scan_placeholders_ex`**（栈式单遍 +
+    重扫恢复 + 重扫预算），这里只是它的薄包装。
     """
     results, _truncated = _scan_placeholders_ex(template)
     return results
@@ -356,7 +345,12 @@ def _scan_placeholders_ex(
         if unclosed is None:
             break
         # 最早未闭合的 `${` 按字面量处理，从它之后重扫（恢复语义，与旧实现一致）。
-        pos = unclosed + 2
+        # ⚠️ 先找**下一个** `${`（第 19 轮审计 P2-1）：没有就说明后面不可能再有
+        # 占位符，直接结束 —— 零成本消掉"未闭合 `${` 在尾部"这一整类误报。
+        nxt = template.find("${", unclosed + 2)
+        if nxt < 0:
+            break
+        pos = nxt
     return results, False
 
 

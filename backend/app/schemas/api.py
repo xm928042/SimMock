@@ -171,6 +171,24 @@ class ApiBatchMove(BaseModel):
     target_directory_id: int = Field(..., ge=0)
 
 
+_TEMPLATE_PARAM = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]*)\}")
+
+
+def validate_template_path(path: str) -> None:
+    """template 类型的 path：**参数名必须唯一**。
+
+    ⚠️ `/a/{id}/{id}` 会让 `_template_to_regex` 生成重复的命名组 → `re.error`
+    （`redefinition of group name`）。`re.error` 不是 `AppError`，会一路逃出
+    `/mock` → **裸 500**、不写调用日志（第 19 轮审计 P2-4）。
+    """
+    seen: set[str] = set()
+    for m in _TEMPLATE_PARAM.finditer(path or ""):
+        name = m.group(1)
+        if name in seen:
+            raise ValueError(f"path 里的参数名 `{name}` 重复了，每个参数只能出现一次")
+        seen.add(name)
+
+
 def validate_regex_path(path: str) -> None:
     """校验 regex 类型的 path：**能编译 + 不会灾难性回溯**。
 

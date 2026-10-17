@@ -183,6 +183,151 @@ def _has_nested_quantifier(pattern: str) -> bool:
     return False
 
 
+_REPEAT_OPS = None  # 运行时从 _SRE_CONSTANTS 取，避免模块级依赖
+
+
+def _repeat_ops():
+    c = _SRE_CONSTANTS
+    return (
+        c.MAX_REPEAT,
+        c.MIN_REPEAT,
+        getattr(c, "POSSESSIVE_REPEAT", c.MAX_REPEAT),
+    )
+
+
+def _is_repeat(op) -> bool:
+    return op in _repeat_ops()
+
+
+def _unbounded(hi) -> bool:
+    return (not isinstance(hi, int)) or isinstance(hi, bool) or hi >= _MAXREPEAT
+
+
+def _unsafe_nesting(pattern: str) -> bool:
+    r"""**精确版**嵌套量词判据（AST）。返回 True 表示有灾难性回溯风险。
+
+    与旧版 `_has_nested_quantifier` 的区别（2026-10-17 第 19 轮审计 P1-1：旧判据把
+    `(?:/(?P<id>\d+))?` 这类**常见合法 REST 写法**判死，存量数据会静默 404）：
+
+    对每个**无界**重复（`+` / `*` / `{n,}`）看它重复体的**宽度**：
+      - 固定正宽度（`(?:[A-Z]{2}\d{3})+`、`(a|b)+`）→ 每轮消费固定字符数，**线性安全**；
+      - 变宽，但变宽的那个无界重复后面跟着**强制字面量**（`(?:\w+,)*`）→ 有进度保证，
+        安全；
+      - 否则（`(a+)+`、`(a|ab)+`、`(a{1,1000})+`）→ 危险。
+    有界重复仍按"乘积 ≤ `MAX_NESTED_PRODUCT`"判（`(a{1,3}\.){3}` 放行、
+    `(a{1,1000}){1,1000}` 拒绝）。
+
+    解析失败/结构不认识 → 返回 True（保守拒绝）。
+    """
+    if _SRE_PARSER is None or _SRE_CONSTANTS is None:  # pragma: no cover
+        return False
+    try:
+        tree = _SRE_PARSER.parse(pattern, 0)
+    except (re.error, RecursionError, MemoryError, OverflowError, ValueError):
+        return False
+
+    def _flat(body):
+        """取重复体的**顶层**元素序列（解一层 SUBPATTERN 包装）。"""
+        data = getattr(body, "data", body)
+        while (
+            isinstance(data, (list, tuple)) and len(data) == 1
+            and isinstance(data[0], tuple)
+            and data[0][0] == _SRE_CONSTANTS.SUBPATTERN
+        ):
+            data = data[0][1][3]
+        return data if isinstance(data, (list, tuple)) else []
+
+    def _has_duplicate_branch(body) -> bool:
+        """body 里有没有**重复的交替分支**（`(a|a)+`）。
+
+        定长 body 通常线性（`(a|b)+`、`(v1|v2)+`），但两个分支**完全一样**时，
+        每个字符都有两种匹配方式 → 指数级回溯（`(a|a)+` 是经典 ReDoS）。
+        只比"结构完全相等"，不做过度的重叠分析（`(ab|ac)+` 第二位就能定，安全）。
+        """
+        def walk(item):
+            if isinstance(item, tuple) and len(item) == 2:
+                op, avo = item
+                if op == _SRE_CONSTANTS.BRANCH:
+                    try:
+                        branches = avo[1]
+                    except (IndexError, TypeError):
+                        return False
+                    seen = []
+                    for b in branches:
+                        data = getattr(b, "data", b)
+                        if data in seen:
+                            return True
+                        seen.append(data)
+                    return any(walk(b) for b in branches)
+                return walk(avo)
+            data = getattr(item, "data", item)
+            if not isinstance(data, (list, tuple)):
+                return False
+            return any(walk(child) for child in data)
+
+        try:
+            return walk(body)
+        except (RecursionError, AttributeError, TypeError, ValueError):
+            return True                   # 结构不认识：保守判危险
+
+    def _has_delimiter(body) -> bool:
+        r"""重复体的顶层有没有**强制消费一个字符**的元素（字面量/字符类/`.`）。
+
+        变宽的无界重复只有在有"分隔符"时才线性：每轮必须吃掉那个字符，
+        分割方式被钉死（`(?:\w+,)*`、`/[a-z]+`、`(?:a+b)+`）。
+        没有分隔符的变宽重复（`(a+)+`、`(a|ab)+`）会指数级回溯。
+        """
+        for item in _flat(body):
+            if not (isinstance(item, tuple) and len(item) == 2):
+                continue
+            if item[0] in (
+                _SRE_CONSTANTS.LITERAL,
+                _SRE_CONSTANTS.NOT_LITERAL,
+                _SRE_CONSTANTS.ANY,
+                _SRE_CONSTANTS.IN,
+                _SRE_CONSTANTS.CATEGORY,
+            ):
+                return True
+        return False
+
+    product = [1]
+
+    def walk(item) -> bool:
+        """返回 True 表示**危险**。"""
+        try:
+            if isinstance(item, tuple) and len(item) == 2 \
+                    and isinstance(item[0], int) and not isinstance(item[0], bool):
+                op, avo = item
+                if _is_repeat(op) and len(avo) >= 3:
+                    lo, hi, body = avo[0], avo[1], avo[2]
+                    if _unbounded(hi):
+                        try:
+                            blo, bhi = body.getwidth()
+                        except Exception:  # noqa: BLE001
+                            return True
+                        if blo == bhi and blo > 0:
+                            # 定长：线性安全 —— 除非交替分支完全重复（(a|a)+）
+                            return _has_duplicate_branch(body)
+                        # 变宽：只有重复体里有"强制消费一个字符"的分隔符才安全
+                        return not _has_delimiter(body)
+                    # 有界：乘积预算（保留旧语义）
+                    if not isinstance(hi, int) or isinstance(hi, bool):
+                        return True
+                    product[0] *= min(int(hi), MAX_REPEAT_N)
+                    if product[0] > MAX_NESTED_PRODUCT:
+                        return True
+                    return walk(body)
+                return walk(avo)
+            data = getattr(item, "data", item)
+            if not isinstance(data, (list, tuple)):
+                return False
+            return any(walk(child) for child in data)
+        except (RecursionError, AttributeError, TypeError, ValueError):
+            return True
+
+    return walk(tree)
+
+
 def _bounded_quant_product_ok(pattern: str) -> bool:
     """有界嵌套的例外：全部量词都有上界，且重复次数的乘积在预算内则放行。
 
@@ -269,10 +414,17 @@ def ensure_safe_regex(pattern: str) -> None:
         raise RegexRejected(
             f"正则长度 {len(pattern)} 超过 {MAX_PATTERN_LEN} 字符上限"
         )
-    if _has_nested_quantifier(pattern) and not _bounded_quant_product_ok(pattern):
-        raise RegexRejected("正则有嵌套量词，可能导致长时间卡顿，请简化")
-    if _ALT_UNDER_QUANT.search(pattern):
-        raise RegexRejected("正则的重复分支有重叠，可能导致长时间卡顿，请简化")
+    if _SRE_PARSER is not None:
+        # AST 精确判据（第 19 轮审计 P1-1）：不再"一见嵌套就拒"，而是看重复体宽度。
+        if _unsafe_nesting(pattern):
+            raise RegexRejected(
+                "正则的嵌套量词可能导致长时间卡顿（无界的重复套重复），请简化"
+            )
+    else:  # pragma: no cover —— 拿不到解析器时回落旧文本判据
+        if _has_nested_quantifier(pattern) and not _bounded_quant_product_ok(pattern):
+            raise RegexRejected("正则有嵌套量词，可能导致长时间卡顿，请简化")
+        if _ALT_UNDER_QUANT.search(pattern):
+            raise RegexRejected("正则的重复分支有重叠，可能导致长时间卡顿，请简化")
     for m in _REPEAT_BOUND.finditer(pattern):
         if int(m.group(1)) > MAX_REPEAT_N:
             raise RegexRejected(

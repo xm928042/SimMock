@@ -39,6 +39,7 @@ from app.schemas.api import (
     ApiUpdate,
     dump_steps,
     validate_regex_path,
+    validate_template_path,
 )
 from app.schemas.common import PaginatedResponse
 from app.services.audit_writer import write_audit
@@ -85,6 +86,11 @@ def _validate_path_for_match_type(match_type: str, path: str) -> None:
     if match_type == "regex":
         try:
             validate_regex_path(path)
+        except ValueError as e:
+            raise AppError(ErrorCode.BAD_REQUEST, str(e))
+    elif match_type == "template":
+        try:
+            validate_template_path(path)
         except ValueError as e:
             raise AppError(ErrorCode.BAD_REQUEST, str(e))
 

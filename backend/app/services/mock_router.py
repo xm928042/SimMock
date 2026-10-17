@@ -102,8 +102,17 @@ def _template_to_regex(api_path: str) -> tuple[re.Pattern[str], int]:
 
 
 def _match_template(api_path: str, sub_path: str) -> dict[str, str] | None:
-    """template 匹配，命中返回参数 dict，否则 None。"""
-    pattern, _ = _template_to_regex(api_path)
+    """template 匹配，命中返回参数 dict，否则 None。
+
+    ⚠️ 保存入口现在会拒重复参数名（`schemas/api.py::validate_template_path`），
+    但**存量数据**可能有 `/a/{id}/{id}` —— `re.compile` 会抛 `re.error`，它逃出
+    `/mock` 就是裸 500（第 19 轮审计 P2-4）。这里按"不匹配"处理。
+    """
+    try:
+        pattern, _ = _template_to_regex(api_path)
+    except re.error:
+        logger.warning("template path 无法编译（可能是重复参数名），按不匹配处理")
+        return None
     m = pattern.match(sub_path)
     if m is None:
         return None

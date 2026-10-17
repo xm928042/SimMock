@@ -234,3 +234,27 @@ def test_flow_regex_fullmatch_and_bad_pattern():
     assert _try_match(_api(match_type="regex", path=r"^/f/(?P<n>[a-z]+)$"), "/f/abc") == {"n": "abc"}
     assert _try_match(_api(match_type="regex", path=r"/f/[a-z]+"), "/x/f/abc/y") is None  # fullmatch
     assert _try_match(_api(match_type="regex", path="([bad"), "/x") is None  # 编译失败判负
+
+
+def test_duplicate_template_param_is_rejected_and_never_500s():
+    """`/a/{id}/{id}`：保存必须拒，运行时必须按不匹配（不许裸 500）。
+
+    第 19 轮审计 P2-4：`re.compile` 抛 `re.error`（redefinition of group name），
+    它不是 `AppError`，会一路逃出 `/mock` → 裸 500、不写调用日志。
+    """
+    import pytest as _pytest
+
+    from app.schemas.api import validate_template_path
+    from app.services.mock_router import _match_template
+
+    with _pytest.raises(ValueError):
+        validate_template_path("/a/{id}/{id}")
+    # 接线守卫：保存入口必须真的调用它（只测 helper 会被"没接线"骗过）
+    from app.errors import AppError
+    from app.routers.apis import _validate_path_for_match_type
+
+    with _pytest.raises(AppError):
+        _validate_path_for_match_type("template", "/a/{id}/{id}")
+    validate_template_path("/a/{id}/{name}")       # 不重复 → 放行
+    assert _match_template("/a/{id}/{id}", "/a/1/2") is None
+    assert _match_template("/a/{id}/{name}", "/a/1/2") == {"id": "1", "name": "2"}

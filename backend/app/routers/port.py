@@ -28,6 +28,7 @@ from app.models.directory import Directory
 from app.models.example import ApiExample
 from app.models.project import Project
 from app.models.user import User
+from app.schemas.api import validate_regex_path, validate_template_path
 from app.schemas.example import ExampleBase
 from app.services.audit_writer import write_audit
 from app.services.cascade import purge_interface_variables_for_apis
@@ -637,12 +638,29 @@ async def _execute_import(
         # 否则运行时 500）；引用缺失的操作进 warnings（mock 会 *_failed）。
         api_pre_steps = _validate_api_steps(entry, method, path, "pre_steps")
         api_post_steps = _validate_api_steps(entry, method, path, "post_steps")
+        # ⚠️ match_type 与 path 的**安全校验不能绕过**（第 19 轮审计 P3-4）：
+        # 创建/更新接口走 Pydantic Literal + `validate_regex_path`，导入这条却直接
+        # `entry.get(...)` 入库 —— 可以存进不可编译 / 会灾难性回溯的 regex path
+        # （运行时被运行时闸拦成 404，不会 ReDoS，但"保存入口会拦"就不成立了）。
+        match_type = entry.get("match_type") or "exact"
+        if match_type not in ("exact", "template", "contains", "regex"):
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"接口 {method} {path} 的 match_type 非法：{match_type!r}",
+            )
+        try:
+            if match_type == "regex":
+                validate_regex_path(unique_path)
+            elif match_type == "template":
+                validate_template_path(unique_path)
+        except ValueError as e:
+            raise AppError(ErrorCode.BAD_REQUEST, f"接口 {method} {path}：{e}")
         api = Api(
             project_id=project.id,
             directory_id=directory_id,
             method=method,
             path=unique_path,
-            match_type=entry.get("match_type") or "exact",
+            match_type=match_type,
             priority=int(entry.get("priority") or 0),
             name=entry.get("name"),
             description=entry.get("description"),

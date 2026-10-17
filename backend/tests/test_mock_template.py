@@ -904,3 +904,22 @@ async def test_oversized_header_name_is_dropped(session):
     assert r.status_code == 200, r.text
     assert long_name.lower() not in r.headers
     assert r.headers.get("x-ok") == "v"
+
+
+async def test_too_many_response_headers_are_capped(session):
+    """响应头条数上限 64（第 19 轮审计 P2-2）：扫描在父进程事件循环里跑。"""
+    p = await _seed_project(session, code="hdrcap")
+    api = await _seed_api(session, p, path="/h")
+    headers = {f"X-H{i}": f"v{i}" for i in range(70)}
+    session.add(ApiExample(
+        api_id=api.id, is_default=True,
+        response_headers=headers, response_body='{"ok": true}',
+    ))
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get("/mock/hdrcap/h")
+    assert r.status_code == 200, r.text
+    emitted = [k for k in r.headers if k.startswith("x-h")]
+    assert len(emitted) == 64, len(emitted)

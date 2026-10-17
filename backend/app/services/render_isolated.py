@@ -447,6 +447,31 @@ def _acquire_worker() -> tuple[queue.Queue, "_Worker"]:
     )
 
 
+def _release(pool: queue.Queue, worker: "_Worker") -> None:
+    """把 worker 放回**当前**池；坏 worker 交给 `_drop_worker`。
+
+    ⚠️ 统一入口（第 19 轮审计 P3-5）：`_drop_worker` 与 `finally` 原来是两份
+    "锁内读 `_free`、锁外 put"的逻辑，窄竞态下会把活 worker 放进废弃队列。
+    现在只有这一处做归还决策。
+    """
+    if worker.broken:
+        # 坏 worker **不许回池**（第 15 轮审计 P2-4）：放回去后下一个请求
+        # 拿到的是死进程 → 一半请求裸 500，而且日志已经说过"已重建"。
+        _drop_worker(worker, pool)
+        return
+    with _lock:
+        current = _free
+        # 只有**登记在册**的真实 worker 才需要改投；测试注入的假 worker
+        # 不在 `_all_workers` 里，必须留在它自己的假池里。
+        tracked = worker in _all_workers
+    if tracked and current is not None and current is not pool:
+        # 本请求期间池被别的线程重建/替换过：旧队列已废弃。worker 必须交给
+        # **当前**队列，否则它会躺在一个没人用的队列里常驻（第 18 轮审计 P3-4）。
+        current.put(worker)
+    else:
+        pool.put(worker)
+
+
 def lint_isolated(template: str, mode: str) -> str | None:
     """在**子进程**里跑 `ai_assist.lint_template`，返回错误文案或 None。
 
@@ -616,22 +641,7 @@ def render_isolated(payload: dict[str, Any]) -> Any:
             origin="too_large" if msg[1] == "output_too_large" else None,
         )
     finally:
-        # 坏 worker **不许回池**（第 15 轮审计 P2-4）：放回去后下一个请求
-        # 拿到的是死进程 → 一半请求裸 500，而且日志已经说过"已重建"。
-        if worker.broken:
-            _drop_worker(worker, pool)
-        else:
-            with _lock:
-                current = _free
-                # 只有**登记在册**的真实 worker 才需要改投；测试注入的假 worker
-                # 不在 `_all_workers` 里，必须留在它自己的假池里。
-                tracked = worker in _all_workers
-            if tracked and current is not None and current is not pool:
-                # 本请求期间池被别的线程重建/替换过：旧队列已废弃。worker 必须交给
-                # **当前**队列，否则它会躺在一个没人用的队列里常驻（第 18 轮审计 P3-4）。
-                current.put(worker)
-            else:
-                pool.put(worker)
+        _release(pool, worker)
 
 
 def shutdown() -> None:

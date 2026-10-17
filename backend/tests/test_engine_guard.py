@@ -151,3 +151,23 @@ def test_unclosed_dollars_do_not_hide_later_placeholders():
     # 反方向：正常模板照旧
     _spans, _tr = scan_placeholders_ex('{"a": "${x}"}')
     assert _tr is False
+
+
+def test_tail_unclosed_dollars_do_not_truncate_large_templates():
+    """未闭合 `${` 在**尾部**时不该触发重扫（第 19 轮审计 P2-1）。
+
+    `_scan_placeholders_ex` 先 `find` 下一个 `${`，没有就直接结束 —— 零成本消掉
+    "JS 模板串/语法文档里的字面 `${` 在模板末尾"这一整类误报。
+    """
+    import time
+
+    from app.template.engine import scan_placeholders_ex
+
+    for size in (64_000, 512_000):
+        t = "x" * (size - 200 * 6 - 2 * 40) + "${1+1}" * 200 + "${" * 40
+        t0 = time.perf_counter()
+        spans, truncated = scan_placeholders_ex(t)
+        dt = time.perf_counter() - t0
+        assert truncated is False, f"size={size} 被误判截断"
+        assert len(spans) == 200
+        assert dt < 0.5, f"size={size} 用了 {dt:.2f}s"

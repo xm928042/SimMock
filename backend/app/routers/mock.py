@@ -717,6 +717,9 @@ _HEADER_NAME_MAX_CHARS = 256
 #: 响应头**值**长度上限。判的是**最终要发出去的字符串**（含渲染结果），
 #: 不只是模板原文 —— `${faker.lexify('?' * 900000)}` 原文 29 字符、结果 90 万字符。
 _HEADER_VALUE_MAX_CHARS = 64 * 1024
+#: 单个响应里处理的**头条数**上限（第 19 轮审计 P2-2）：扫描在父进程事件循环里跑，
+#: 100 条 64KB 头（含未闭合 `${`）实测可烧 ~15s。真实响应头是个位数。
+_MAX_RESPONSE_HEADERS = 64
 
 
 def _header_name_gate(ks: str, example_id: Any) -> bool:
@@ -1133,7 +1136,15 @@ async def mock_entry(
         # ⚠️ 这里原来直接 `final_headers[str(k)] = str(v)`，**完全不过判据** ——
         # 用户设的项目级 `Content-Length: 3` 会真的发出去（body 10 字节），
         # 非 latin-1 的中文头会 500。与 Stub 级同一套判据（2026-10-17 审计）。
-        for k, v in project.global_headers.items():
+        _gh_items = list(project.global_headers.items())
+        if len(_gh_items) > _MAX_RESPONSE_HEADERS:
+            logger.warning(
+                "项目级响应头条数 %d 超过上限 %d，只处理前 %d 条：project=%s",
+                len(_gh_items), _MAX_RESPONSE_HEADERS, _MAX_RESPONSE_HEADERS,
+                project.code,
+            )
+            _gh_items = _gh_items[:_MAX_RESPONSE_HEADERS]
+        for k, v in _gh_items:
             if _header_ok(str(k), str(v), "<项目级>"):
                 final_headers[str(k)] = str(v)
 
@@ -1267,7 +1278,15 @@ async def mock_entry(
     # 子进程（一次 IPC、一个硬超时），失败那条仍按手册 §6.2 用原文保底。
     if isinstance(example.response_headers, dict):
         pending: list[tuple[str, str]] = []
-        for k, v in example.response_headers.items():
+        _rh_items = list(example.response_headers.items())
+        if len(_rh_items) > _MAX_RESPONSE_HEADERS:
+            logger.warning(
+                "Stub 响应头条数 %d 超过上限 %d，只处理前 %d 条：example=%s",
+                len(_rh_items), _MAX_RESPONSE_HEADERS, _MAX_RESPONSE_HEADERS,
+                example.id,
+            )
+            _rh_items = _rh_items[:_MAX_RESPONSE_HEADERS]
+        for k, v in _rh_items:
             ks = str(k)
             plan = _header_render_plan(str(v), example.id, ks)
             if plan is None:

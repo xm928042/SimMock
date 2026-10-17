@@ -56,3 +56,68 @@ def test_runtime_input_capped():
     r = _check_condition(big, "matches", "^a{100000}$", False)
     assert time.monotonic() - t0 < 5
     assert r is False
+
+
+# ---------------------------------------------------------------------------
+# AST 精确判据（第 19 轮审计 P1-1）：不再"一见嵌套就拒"
+# ---------------------------------------------------------------------------
+
+
+def test_common_rest_patterns_are_not_rejected():
+    """常见 REST 写法必须放行 —— 旧判据把它们判死，存量数据会静默 404。
+
+    `(?:/(?P<id>\\d+))?` 是**最常见**的可选段写法；旧判据"量词子树里再含量词就拒"
+    会把它拒掉（外层 `?` 有界、内层 `+` 无界，其实是线性的）。
+    """
+    from app.services.regex_guard import ensure_safe_regex
+
+    for p in [
+        r"^/users(?:/(?P<id>\d+))?$",
+        r"^/api/(v1|v2)+/users$",
+        r"^/tags/(?:\w+,)*\w+$",
+        r"^/code/(?:[A-Z]{2}\d{3})+$",
+        r"^(?:\d{1,3}\.){3}\d{1,3}$",
+        r"[A-Za-z_][A-Za-z0-9_]*",
+        r"^/(?:v\d+/)?users$",
+        r"^/search(?:/(?P<q>[\w-]+))?$",
+        r"^/x(?:/[a-z]+)+$",
+        r"^/u/(?P<id>\d+)$",
+    ]:
+        ensure_safe_regex(p)          # 不抛 = 放行
+
+
+def test_dangerous_nesting_is_still_rejected():
+    """放宽不能放过真危险的那一族（双向穷举）。"""
+    from app.services.regex_guard import RegexRejected, ensure_safe_regex
+
+    for p in [
+        r"(a+)+$",
+        r"(a*)*",
+        r"(a{1,1000})+",
+        r"(a|ab)+",
+        r"(\w+,)*",
+        r"(a{1,1000}){1,1000}",
+        r"(a|aa)+$",
+        r"(\d+)*",
+        r"([a-z]+)*x",
+        r"(?:a+|b)+",
+        r"(?:a+b?)+",
+    ]:
+        with pytest.raises(RegexRejected):
+            ensure_safe_regex(p)
+
+
+def test_allowed_patterns_are_actually_linear():
+    """放行的判据要**实测**线性（不是只看结构）。"""
+    import re
+
+    cases = [
+        (r"^/users(?:/(?P<id>\d+))?$", "/users/" + "9" * 5000 + "x"),
+        (r"^/tags/(?:\w+,)*\w+$", "/tags/" + "a," * 5000 + "!"),
+        (r"^/code/(?:[A-Z]{2}\d{3})+$", "/code/" + "AB123" * 2000 + "!"),
+        (r"^/x(?:/[a-z]+)+$", "/x" + "/" + "a" * 5000 + "!"),
+    ]
+    for pat, s in cases:
+        t0 = time.perf_counter()
+        re.compile(pat).fullmatch(s)
+        assert time.perf_counter() - t0 < 0.5, pat

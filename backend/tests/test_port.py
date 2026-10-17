@@ -589,3 +589,67 @@ async def test_import_openapi_rejects_bad_spec(session):
             json={"spec": {"swagger": "2.0", "paths": {}}},
         )
         assert r.status_code == 400, r.text
+
+
+@pytest.mark.asyncio
+async def test_import_rejects_unsafe_regex_path(session):
+    """导入也不能绕过 regex path 的安全闸（第 19 轮审计 P3-4）。
+
+    创建/更新接口走 `validate_regex_path`，导入这条原来直接 `entry.get("match_type")`
+    入库 —— 可以存进灾难性回溯的正则。
+    """
+    _, src = await _seed_project(session, code="srcrx")
+    dst = Project(code="dstrx", name="dstrx", owner_id=src.owner_id)
+    session.add(dst)
+    await session.commit()
+    await session.refresh(dst)
+    payload = {
+        "schema_version": 2,
+        "project": {"code": src.code, "name": src.name},
+        "directories": [],
+        "apis": [{
+            "directory_path": "", "method": "GET", "path": "/x(a+)+$",
+            "match_type": "regex", "priority": 0, "name": "rx",
+            "description": None, "sort_order": 0, "examples": [],
+        }],
+    }
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/projects/{dst.id}/import",
+            headers=_bearer("alice"),
+            json={"data": payload},
+        )
+    assert r.status_code == 400, r.text
+    assert "正则" in r.text
+
+
+@pytest.mark.asyncio
+async def test_import_rejects_duplicate_template_params(session):
+    """导入 template path 的重复参数名也要 400（否则运行时裸 500）。"""
+    _, src = await _seed_project(session, code="srctp")
+    dst = Project(code="dsttp", name="dsttp", owner_id=src.owner_id)
+    session.add(dst)
+    await session.commit()
+    await session.refresh(dst)
+    payload = {
+        "schema_version": 2,
+        "project": {"code": src.code, "name": src.name},
+        "directories": [],
+        "apis": [{
+            "directory_path": "", "method": "GET", "path": "/a/{id}/{id}",
+            "match_type": "template", "priority": 0, "name": "tp",
+            "description": None, "sort_order": 0, "examples": [],
+        }],
+    }
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/projects/{dst.id}/import",
+            headers=_bearer("alice"),
+            json={"data": payload},
+        )
+    assert r.status_code == 400, r.text
+    assert "重复" in r.text
