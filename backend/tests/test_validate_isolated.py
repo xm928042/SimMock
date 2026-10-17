@@ -143,15 +143,18 @@ def test_lint_reports_scan_truncated() -> None:
     回归（第 16 轮审计 P1，并行会话在 `7e58d1d` 把引擎侧改成了 fail-closed，
     但 `lint_template` 仍在用静默版 `_scan_placeholders`）：
 
-        '{"v":"' + "${"*67 + '${1+}"}'    ← 138 字符
-        旧：报 [lint_expression_syntax]
+        '{"v":"' + "${"*k + '${1+}"}'     （k 足够大时预算耗尽）
         静默版：返回 None（**该拦的没拦**）
 
     截断本身是对的（防 DoS），问题是**静默** —— AI 会以为通过。
+
+    ⚠️ 触发阈值随扫描器演进而变（第 18 轮把预算改成"栈式单遍 + 重扫恢复"后，
+    误伤大幅减少，k=67/500 已**不再截断**，实测要到 k≈2000 才耗尽）。
+    所以这里用 k=8000（病态输入，稳定触发），而不是钉死一个会过期的阈值。
     """
     from app.services.ai_assist import lint_template
 
-    tpl = '{"v":"' + "${" * 67 + '${1+}"}'
+    tpl = '{"v":"' + "${" * 8000 + '${1+}"}'
     err = lint_template(tpl, mode="json")
     assert err and "lint_scan_truncated" in err, f"截断时必须明说，实际 {err!r}"
 
@@ -201,3 +204,27 @@ def test_knowledge_for_error_falls_back_to_keywords_without_origin() -> None:
         "。这是**部署/启动环境**问题，不是模板问题"
     )
     assert block and "不是模板的问题" in block
+
+
+@pytest.mark.parametrize(
+    "err",
+    [
+        "[template_too_complex] 模板里有过多未闭合的 ${，渲染已中止",
+        "[lint_scan_truncated] 模板里有过多未闭合的 `${`，静态检查已中止 —— 后面的表达式没有被检查",
+    ],
+)
+def test_scan_truncation_errors_have_refeed_entries(err: str) -> None:
+    """扫描截断类错误必须有回喂（第 18 轮审计 P3-2）。
+
+    复现：`knowledge_for_error` 对这两个码都返回 `None`，`select_knowledge` 返回**空串**
+    —— AI 拿到的是"什么都没有"，只能瞎猜。
+
+    ⚠️ 这两个码指向**同一个病因**（模板里过多未闭合的 `${`），而 AI 最可能的
+    错误反应是"改字段名 / 改语法"—— 必须点对点说清"是转义或括号的问题"。
+    """
+    from app.services.ai_knowledge import knowledge_for_error
+
+    block = knowledge_for_error(err)
+    assert block, f"{err!r} 没有回喂条目"
+    assert "未闭合" in block
+    assert "不要改" in block, f"没提醒 AI 别改错方向：{block[:120]}"
