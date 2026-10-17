@@ -913,3 +913,26 @@ async def test_try_bomb_is_killed_and_does_not_block_event_loop(session, monkeyp
     assert body["error"]["code"] == "render_timeout", body
     assert elapsed < 5.0, f"没有被硬超时中止（{elapsed:.1f}s）"
     assert ticks >= 5, f"事件循环被占住了（1s 内只跳了 {ticks} 次）"
+
+
+def test_preview_ctx_payload_covers_build_default_context_signature():
+    """`_ctx_payload` 必须覆盖 `build_default_context` 的**全部** keyword-only 参数。
+
+    单一真源的盲区：`ctx` 从 payload 派生之后，"父/子 ctx 不一致"消失了，但如果
+    `build_default_context` 新增一个参数而 `_ctx_payload` 没跟上，**两侧会一起静默
+    丢掉它**（预览和真跑都少一个字段，测试全绿）。所以要对**签名**比，而不是对副本比。
+    `vars` 例外：它由 `_build_ctx_with_vars` 按需补进 payload。
+    """
+    import inspect
+
+    from app.routers.template_tools import _RequestCtx, _ctx_payload
+    from app.template.context import build_default_context
+
+    sig = inspect.signature(build_default_context)
+    expected = {
+        name for name, p in sig.parameters.items()
+        if p.kind is inspect.Parameter.KEYWORD_ONLY
+    }
+    keys = set(_ctx_payload(_RequestCtx()))
+    missing = expected - keys - {"vars"}
+    assert not missing, f"_ctx_payload 漏了 {sorted(missing)}"
