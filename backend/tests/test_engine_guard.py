@@ -109,7 +109,7 @@ def test_scan_placeholders_is_linear_on_unclosed_dollars():
 
     s = "${" * 16000                       # 32KB
     t0 = time.perf_counter()
-    spans, truncated = _scan_placeholders_ex(s)
+    spans, truncated, _work = _scan_placeholders_ex(s)
     dt = time.perf_counter() - t0
     assert dt < 1.0, f"扫描退化了：32KB 用了 {dt:.2f}s（旧实现 18.8s）"
     assert spans == [], "未闭合的 ${ 本来就不该产出占位符"

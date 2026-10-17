@@ -244,7 +244,7 @@ def _scan_placeholders(template: str) -> list[tuple[int, int, str | None]]:
     钉成线性但误伤正常模板。**现在真正实现在 `_scan_placeholders_ex`**（栈式单遍 +
     重扫恢复 + 重扫预算），这里只是它的薄包装。
     """
-    results, _truncated = _scan_placeholders_ex(template)
+    results, _truncated, _work = _scan_placeholders_ex(template)
     return results
 
 
@@ -305,9 +305,13 @@ def _stack_pass(
 
 
 def _scan_placeholders_ex(
-    template: str,
-) -> tuple[list[tuple[int, int, str | None]], bool]:
-    """扫描占位符；返回 `(spans, truncated)`。
+    template: str, max_work: int | None = None,
+) -> tuple[list[tuple[int, int, str | None]], bool, int]:
+    """扫描占位符；返回 `(spans, truncated, work_used)`。
+
+    `max_work`：**重扫预算**（字符比较次数，不含第一遍）。`None` 时按
+    `min(8M, max(32n, 1M))` 取（普通模板足够宽松）；响应头这类父进程热路径会传
+    更紧的值（见 `mock._header_render_plan`），避免"4KB 病态头也烧满 1M 预算"。
 
     返回三元组列表：(start, end, expr_or_None)
     - expr_or_None is None 表示 "$${" 转义，结果应输出字面量 "${"
@@ -335,10 +339,14 @@ def _scan_placeholders_ex(
     # - 大模板按 32n 给（10KB→320K、100KB→3.2M、1MB→8M），够几十次重扫；
     # - 病态输入的总工作量仍钉在 O(n) 量级（32KB 全 `${` 实测 ~0.07s，
     #   原实现 18.8s、上一版固定预算 0.53s）。
-    budget = n + min(_RESCAN_WORK_BUDGET, max(32 * n, 1_000_000))
+    if max_work is None:
+        budget = n + min(_RESCAN_WORK_BUDGET, max(32 * n, 1_000_000))
+    else:
+        budget = n + max(0, int(max_work))
+    total_budget = budget
     while pos < n:
         if budget <= 0:
-            return results, True
+            return results, True, total_budget
         spans, unclosed = _stack_pass(template, pos)
         results.extend(spans)
         budget -= n - pos
@@ -353,7 +361,7 @@ def _scan_placeholders_ex(
         if template.find("${", unclosed + 2) < 0:
             break
         pos = unclosed + 2
-    return results, False
+    return results, False, total_budget - max(budget, 0)
 
 
 def render_text(template: str, ctx: dict[str, Any]) -> str:
@@ -371,7 +379,7 @@ def render_text(template: str, ctx: dict[str, Any]) -> str:
         if template is None:
             return ""
 
-        placeholders, truncated = _scan_placeholders_ex(template)
+        placeholders, truncated, _work = _scan_placeholders_ex(template)
         if truncated:
             raise TemplateRenderError(
                 "template_too_complex",
@@ -439,10 +447,22 @@ def scan_placeholders(template: str) -> list[tuple[int, int, str | None]]:
 
 
 def scan_placeholders_ex(
-    template: str,
+    template: str, max_work: int | None = None,
 ) -> tuple[list[tuple[int, int, str | None]], bool]:
     """公共版本：返回 `(spans, truncated)`。`truncated=True` 表示"没扫完"。"""
-    return _scan_placeholders_ex(template)
+    results, truncated, _work = _scan_placeholders_ex(template, max_work)
+    return results, truncated
+
+
+def scan_placeholders_ex_work(
+    template: str, max_work: int | None = None,
+) -> tuple[list[tuple[int, int, str | None]], bool, int]:
+    """公共版本：额外返回**实际工作量**（字符比较次数）。
+
+    供父进程热路径做"总工作量预算"（第 21 轮审计 P1：只按字符数计预算，
+    4KB 病态头仍能烧满单模板的 1M 下限）。
+    """
+    return _scan_placeholders_ex(template, max_work)
 
 
 def has_only_single_placeholder(template: str) -> tuple[bool, str | None]:
@@ -452,7 +472,7 @@ def has_only_single_placeholder(template: str) -> tuple[bool, str | None]:
     """
     if template is None:
         return False, None
-    placeholders, truncated = _scan_placeholders_ex(template)
+    placeholders, truncated, _work = _scan_placeholders_ex(template)
     if truncated:
         return False, None
     # 只能有一个占位符，且不能是 $${ 转义

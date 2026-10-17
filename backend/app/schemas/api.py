@@ -196,12 +196,19 @@ def validate_regex_path(path: str) -> None:
     30 个就数十秒，而这条正则在**免认证**的 `/mock` 热路径上对每个候选接口求值。
     复用 `regex_guard.ensure_safe_regex`（与 `matches` 条件同一道体检）。
     """
-    try:
-        re.compile(path)
-    except re.error as exc:
-        raise ValueError(f"path 不是合法正则: {exc}") from exc
-    from app.services.regex_guard import RegexRejected, ensure_safe_regex
+    # 语法错误也要**中文、vendor-neutral**（第 21 轮审计 P3-4）：
+    # 原来直接抄 `re.error` 的英文原文（"unterminated character set at position 1"），
+    # 换个 Python 版本就变、且不可操作。`ensure_compilable_regex` 给"第 N 个字符附近"。
+    from app.services.regex_guard import (
+        RegexRejected,
+        ensure_compilable_regex,
+        ensure_safe_regex,
+    )
 
+    try:
+        ensure_compilable_regex(path)
+    except RegexRejected as exc:
+        raise ValueError(f"path 正则语法有误：{exc}") from exc
     try:
         ensure_safe_regex(path)
     except RegexRejected as exc:

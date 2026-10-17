@@ -148,7 +148,10 @@ def test_invalid_syntax_reports_illegal_not_dangerous(pattern):
     with pytest.raises(AppError) as e:
         apply_capture_regex(["x"], pattern, "v")
     assert "正则非法" in str(e.value), f"实际：{e.value}"
-    assert "量词" not in str(e.value)
+    # 判据是"不许把它说成**危险/嵌套量词**"，不是"文案里不能出现'量词'这个词"
+    # （合法语法提示"请检查括号、方括号、量词与分组名"里也有这个词）。
+    assert "不安全" not in str(e.value), f"实际：{e.value}"
+    assert "嵌套" not in str(e.value), f"实际：{e.value}"
 
 
 def test_regex_too_long_rejected():

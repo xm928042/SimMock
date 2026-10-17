@@ -925,24 +925,52 @@ async def test_too_many_response_headers_are_capped(session):
     assert len(emitted) == 64, len(emitted)
 
 
-async def test_header_scan_total_budget_is_enforced(session):
-    """响应头扫描的**总字节预算**（第 20 轮审计 P2-2）。
+async def test_plain_large_headers_are_all_kept(session):
+    """总预算是按**工作量**算的：5 条 60KB 纯文本头成本很小，必须全部保留。
 
-    只限条数不够：64 条 × 64KB 病态头实测仍要 9.5s。预算 256KB，超出的头丢弃。
+    （第 21 轮审计 P1：按字符数计预算会让正常大头被误丢。）
     """
-    p = await _seed_project(session, code="hdrbud")
+    p = await _seed_project(session, code="hdrbud2")
     api = await _seed_api(session, p, path="/h")
     big = "y" * 60_000
     session.add(ApiExample(
         api_id=api.id, is_default=True,
-        response_headers={f"X-B{i}": big for i in range(5)},   # 300KB > 256KB
+        response_headers={f"X-B{i}": big for i in range(5)},
         response_body='{"ok": true}',
     ))
     await session.commit()
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
-        r = await c.get("/mock/hdrbud/h")
+        r = await c.get("/mock/hdrbud2/h")
     assert r.status_code == 200, r.text
     emitted = [k for k in r.headers if k.startswith("x-b")]
-    assert len(emitted) == 4, len(emitted)      # 4×60KB=240KB ≤ 256KB；第 5 条超预算
+    assert len(emitted) == 5, len(emitted)
+
+
+async def test_pathological_headers_cannot_burn_unbounded_scan_work(session):
+    """64 条 4KB 的 `"${"` 病态头：总工作量预算 4M 会截断，不能烧 4.3s。
+
+    第 21 轮审计 P1：只按字符数计预算时，64×4KB（才 256KB）能烧 64M 次比较 ≈ 4.3s；
+    现在按**实际扫描工作量**扣，单条上限 64n（4KB→256K），总预算 4M。
+    """
+    import time
+
+    p = await _seed_project(session, code="hdrwork")
+    api = await _seed_api(session, p, path="/h")
+    headers = {f"X-P{i}": "${" * 2048 for i in range(64)}      # 每条 4096 字符
+    session.add(ApiExample(
+        api_id=api.id, is_default=True,
+        response_headers=headers, response_body='{"ok": true}',
+    ))
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        t0 = time.perf_counter()
+        r = await c.get("/mock/hdrwork/h")
+        elapsed = time.perf_counter() - t0
+    assert r.status_code == 200, r.text
+    assert elapsed < 2.0, f"病态头扫描没有被预算截断（{elapsed:.2f}s）"
+    emitted = [k for k in r.headers if k.startswith("x-p")]
+    assert len(emitted) < 64, len(emitted)

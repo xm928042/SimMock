@@ -1207,18 +1207,18 @@ def apply_capture_regex(
         raise AppError(
             ErrorCode.BAD_REQUEST, f"{prefix} 的正则不可用：{e.reason}"
         )
+    # 语法错误走 `ensure_compilable_regex`（中文、vendor-neutral；第 21 轮审计 P3-4）。
+    # 它同时兜住 `re.error` 与 `RecursionError`（括号套 500 层会让 re.compile 爆栈）。
+    from app.services.regex_guard import ensure_compilable_regex
+
     try:
+        ensure_compilable_regex(str(pattern))
         rx = re.compile(str(pattern))
-    except re.error as e:
-        # re.error 的 str 常内嵌用户原串片段，截断防倾倒堆栈
+    except RegexRejected as e:
         raise AppError(
-            ErrorCode.BAD_REQUEST,
-            f"{prefix} 的正则非法：{str(pattern)[:80]}（{str(e)[:80]}）",
+            ErrorCode.BAD_REQUEST, f"{prefix} 的正则非法：{e.reason}"
         )
-    except RecursionError:
-        # 括号套 500 层（约 1000 字符，**在 8000 长度上限之内**）会让
-        # re.compile 自己爆栈 —— 它不是 re.error，会一路逃成 500。
-        # 走同一条"非法"分支，规格 §8 的「不出现 500 逃逸」才成立。
+    except RecursionError:  # 双保险：ensure_compilable 已兜，防御实现漂移
         raise AppError(
             ErrorCode.BAD_REQUEST,
             f"{prefix} 的正则嵌套层数过深，无法编译，请简化后重试",

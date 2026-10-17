@@ -78,7 +78,7 @@ from app.template import (
 )
 from app.services.render_isolated import render_isolated
 from app.services.render_pool import run_render
-from app.template.engine import scan_placeholders_ex, strip_leading_invisibles
+from app.template.engine import scan_placeholders_ex_work, strip_leading_invisibles
 from app.template.context import build_default_context
 from app.template.manual import list_functions
 from app.reserved_paths import ALL_RESERVED_SEGMENTS
@@ -720,9 +720,10 @@ _HEADER_VALUE_MAX_CHARS = 64 * 1024
 #: 单个响应里处理的**头条数**上限（第 19 轮审计 P2-2）：扫描在父进程事件循环里跑，
 #: 100 条 64KB 头（含未闭合 `${`）实测可烧 ~15s。真实响应头是个位数。
 _MAX_RESPONSE_HEADERS = 64
-#: 单个响应里**扫描的总字节预算**（第 20 轮审计 P2-2）：只限条数不够 ——
-#: 64 条 × 64KB 病态头实测仍要 9.5s。超预算的头直接丢弃 + warning。
-_HEADER_SCAN_BUDGET_CHARS = 256 * 1024
+#: 单个响应里**扫描的总工作量预算**（字符比较次数，≈0.2s）。
+#: ⚠️ 不能按"字符数"计（第 21 轮审计 P1）：扫描器的单模板预算有 1M 下限，
+#: 64 条 4KB 病态头（总共才 256KB）能烧 64M 次比较 ≈ 4.3s。
+_HEADER_SCAN_WORK_BUDGET = 4_000_000
 
 
 def _header_name_gate(ks: str, example_id: Any) -> bool:
@@ -820,8 +821,14 @@ def _header_value_ok(name: str, value: str, example_id: Any) -> bool:
     return True
 
 
-def _header_render_plan(raw: str, example_id, key: str) -> tuple[str, bool] | None:
-    """响应头**渲染前**的全部判据。返回 `(原文, 是否需要渲染)`；`None` = 跳过该头。
+def _header_render_plan(
+    raw: str, example_id, key: str,
+) -> tuple[tuple[str, bool] | None, int]:
+    """响应头**渲染前**的全部判据。返回 `((原文, 是否需要渲染) | None, 扫描工作量)`。
+
+    ⚠️ 即使返回 `None`（丢弃该头）也要把**工作量**带回去（第 21 轮审计 P1）：
+    病态头会被丢弃，但扫描成本已经付了；不扣预算的话"丢弃"反而成了绕过总预算的路径。
+    名字/长度闸的丢弃成本可忽略，返回 0。
 
     判据必须早于渲染（副作用 + 成本），理由见 `_render_header_value` 的说明。
     抽出来是因为热路径要把"需要渲染的那批"**攒起来一次送进子进程**（见
@@ -829,7 +836,7 @@ def _header_render_plan(raw: str, example_id, key: str) -> tuple[str, bool] | No
     """
     ks = str(key)
     if not _header_name_gate(ks, example_id):
-        return None
+        return None, 0
     # ⚠️ **长度上限**（第 17 轮审计 P2-5）：`response_headers` 没有长度校验，项目成员
     # 可以存 4MB 的头值；此后每个**免认证** `/mock` 请求都要在事件循环里扫它
     # （线性后 4MB 仍要 ~1.6s）。HTTP 头的实践上限远小于此 —— 超限直接丢弃该头。
@@ -838,10 +845,13 @@ def _header_render_plan(raw: str, example_id, key: str) -> tuple[str, bool] | No
             "响应头 value 超过 %d 字符，已丢弃该头：example=%s key=%s len=%d",
             _HEADER_VALUE_MAX_CHARS, example_id, ks, len(raw),
         )
-        return None
+        return None, 0
     # 自动识别守卫：占位符不全“已知”则整值按字面量透出（不求值，防存量误伤；
     # 无占位符走 render_text 纯透出分支，与旧行为一致）
-    placeholders, truncated = scan_placeholders_ex(raw)
+    # 单条头的扫描预算按长度给（64n，最少 64K），父进程热路径不享受 1M 下限。
+    placeholders, truncated, _work = scan_placeholders_ex_work(
+        raw, max_work=max(64 * len(raw), 64 * 1024)
+    )
     if truncated:
         # 重扫预算耗尽 = 后面可能还有占位符没看到 —— 既不能安全求值，也不能当纯字面量
         # 透出（那会把 `${...}` 原样发给客户端）。丢弃 + 大声记日志。
@@ -849,14 +859,14 @@ def _header_render_plan(raw: str, example_id, key: str) -> tuple[str, bool] | No
             "响应头 value 的占位符扫描被重扫预算截断，已丢弃该头：example=%s key=%s len=%d",
             example_id, ks, len(raw),
         )
-        return None
+        return None, _work
     if not placeholders:
         # 没有占位符 ⇒ `render_text` 就是恒等（纯透出）。**不进子进程**：
         # 静态头（Content-Type 之类）是常态，为它们付一次 IPC 不值得。
-        return (raw, False)
+        return (raw, False), _work
     if not all(expr is None or _header_expr_known(expr) for _, _, expr in placeholders):
-        return (raw, False)
-    return (raw, True)
+        return (raw, False), _work
+    return (raw, True), _work
 
 
 def _finalize_header_value(
@@ -897,7 +907,7 @@ def _render_header_value(raw: str, ctx: dict, example_id, key: str) -> str | Non
     # 后加的控制字符/latin-1 判据落在 `_header_ok`（渲染**之后**），于是
     # `X-中文: ${http_request(...)}` 这种被丢弃的头**仍然白跑一次副作用**，
     # 正是上一轮 F-5 要关掉的那个洞。判据本身走 `_header_name_gate`（单一入口）。
-    plan = _header_render_plan(raw, example_id, key)
+    plan, _work = _header_render_plan(raw, example_id, key)
     if plan is None:
         return None
     raw, needs_render = plan
@@ -1282,7 +1292,7 @@ async def mock_entry(
     if isinstance(example.response_headers, dict):
         pending: list[tuple[str, str]] = []
         _rh_items = list(example.response_headers.items())
-        _scan_budget = _HEADER_SCAN_BUDGET_CHARS
+        _scan_budget = _HEADER_SCAN_WORK_BUDGET
         if len(_rh_items) > _MAX_RESPONSE_HEADERS:
             logger.warning(
                 "Stub 响应头条数 %d 超过上限 %d，只处理前 %d 条：example=%s",
@@ -1291,16 +1301,18 @@ async def mock_entry(
             )
             _rh_items = _rh_items[:_MAX_RESPONSE_HEADERS]
         for k, v in _rh_items:
-            _raw_v = str(v)
-            _scan_budget -= len(_raw_v)
-            if _scan_budget < 0:
+            if _scan_budget <= 0:
                 logger.warning(
-                    "响应头扫描总预算 %d 字符已用尽，剩余头不再处理：example=%s",
-                    _HEADER_SCAN_BUDGET_CHARS, example.id,
+                    "响应头扫描总工作量预算已用尽，剩余头不再处理：example=%s",
+                    example.id,
                 )
                 break
+            _raw_v = str(v)
             ks = str(k)
-            plan = _header_render_plan(_raw_v, example.id, ks)
+            plan, _work = _header_render_plan(_raw_v, example.id, ks)
+            # ⚠️ **先扣工作量再判丢弃**（第 21 轮 P1）：病态头会被丢弃，但扫描成本
+            # 已经付了。名字/长度闸的丢弃返回 0，不会误伤后面的头（P3-1）。
+            _scan_budget -= _work
             if plan is None:
                 continue
             raw, needs_render = plan

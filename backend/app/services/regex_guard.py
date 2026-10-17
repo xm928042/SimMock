@@ -62,6 +62,10 @@ MAX_REPEAT_N = 1000
 # 4096 的依据：IP 正则 {1,3}×{3} 的乘积是 27，留两个数量级余量；
 # 又远低于实测的挂死阈值（无界的 (a+)+$ 配 101 字符就 >20s）。
 MAX_NESTED_PRODUCT = 4096
+#: 有界重复的**变体数上界**：`(body 宽度上界 - 下界 + 1) ** hi` 超过它就拒绝。
+#: 依据：`(?:(\d{1,3})\.){3}` = 3^3 = 27 放行；`(?:a?){30}` = 2^30 ≈ 1e9 拒绝
+#: （实测 24.9s）。10 万次候选路径约 10ms 量级，留足余量。
+MAX_COMBOS = 100_000
 
 
 def _load_parser():
@@ -292,8 +296,8 @@ def _branches_disjoint(item) -> bool:
     """body 里每个交替节点的分支首字符是否**两两不相交**（可判定时）。
 
     `(a|b)+` 可以（首字符 a/b 不相交，匹配确定）；`(a{2}|aa)+` 不行 ——
-    两个分支**语言相同**、首字符都是 a，实测 >20s。`(v1|v2)+` 会被保守拒绝
-    （首字符都是 v，虽然第二位能定）。
+    两个分支**语言相同**、首字符都是 a，实测 >20s。`(v1|v2)+` **会被放行**：
+    CPython 解析器把它因子化成 `v` + `(1|2)`，首字符不相交，实测 32K 输入 0.34ms。
     """
     if isinstance(item, tuple) and len(item) == 2:
         op, avo = item
@@ -320,21 +324,22 @@ def _branches_disjoint(item) -> bool:
 def _unsafe_nesting(pattern: str) -> bool:
     r"""嵌套量词判据（AST）。返回 True 表示有灾难性回溯风险。
 
-    第 20 轮审计证明"分隔符"启发式**不 sound**：`(?:a+a)+` / `(?:\w+\w)+` /
-    `(?:[a-z]+[^/])+` 的"分隔符"落在变宽部分的字母表里，照样指数回溯（41 字符 3.5–5.2s）。
-    所以这里回到**保守但可证明**的规则：
+    第 20/21 轮审计连续打穿了两版启发式，最终采用**可计算的工作量上界**：
 
-    1. **无界重复**（`+` / `*` / `{n,}`）的重复体必须是**定长正宽度**（每轮消费固定
-       字符数 → 线性），且没有结构重复的交替分支（`(a|a)+`）；
-    2. **有界重复 max == 1**（`?`）：可以包无界重复 —— 至多一轮，线性
-       （`(?:/(?P<id>\d+))?` 因此放行）；
-    3. **有界重复 max > 1**：重复体里**不许**出现无界重复（`(.*a){20}` 29 字符 6.8s）；
-       嵌套的有界重复按**当前嵌套链**的乘积 ≤ `MAX_NESTED_PRODUCT`
-       （顺序并列的有界重复**不累乘** —— UUID 的 8×4×4×4×12 因此放行）。
+    1. **无界重复**（`+` / `*` / `{n,}`）：重复体必须**定长正宽度**（每轮消费固定字符数
+       → 迭代次数 ≤ n/宽度），且交替分支可判定（首字符两两不相交、无结构重复）。
+       **定长也要继续递归**（第 21 轮 P0-1）：`(?:(?=(?:a+)+$)a)+` 的 body 宽度是 1
+       （lookaround 零宽），炸弹藏在断言里 —— 不递归就会放行（29 字符 5.3s）。
+    2. **有界重复 max == 1**（`?`）：至多一轮，可包无界（`(?:/(?P<id>\d+))?`）。
+    3. **有界重复 max > 1**：用**变体数上界** `(body_width_max - body_width_min + 1) ** hi`
+       判（第 21 轮 P0-2：乘积不是工作量上界，`(?:a?){30}` 乘积 30 但代价 2^30 = 24.9s）。
+       - 超 `MAX_COMBOS` → 拒绝；body 里有无界重复（宽度上界无穷）自然落到拒绝；
+       - 超过 `MAX_REPEAT_N` 的 `{n}` 也在这里拒绝（不再用文本正则 —— 那会把
+         `[a{2000}]` 这种字符类误判成量词，第 21 轮 P3-2）。
+    4. 顺序并列的重复**不累乘**（UUID 的 8×4×4×4×12 必须放行，第 20 轮 P1-3）。
 
-    已知代价（刻意保守）：`(?:\w+,)*`、`(?:/[a-z]+)+` 这类"分隔符与变宽字母表不相交"
-    的写法**实测线性，但静态无法证明**，一律拒绝（保存时报 400，不静默）。
-    解析失败/结构不认识 → 判危险（保守）。
+    已知刻意误伤（`(?:\w+,)*`、`(?:/[a-z]+)+` 等"分隔符与变宽字母表不相交"的写法
+    实测线性但静态不可证明）一律拒绝 —— 保存时报 400（响亮），不静默放行。
     """
     if _SRE_PARSER is None or _SRE_CONSTANTS is None:  # pragma: no cover
         return False
@@ -344,36 +349,47 @@ def _unsafe_nesting(pattern: str) -> bool:
         return False
 
     def walk(item, product: int) -> bool:
-        """返回 True 表示危险。`product` 只沿**嵌套链**累乘。"""
         try:
             if isinstance(item, tuple) and len(item) == 2 \
                     and isinstance(item[0], int) and not isinstance(item[0], bool):
                 op, avo = item
                 if _is_repeat(op) and len(avo) >= 3:
                     lo, hi, body = avo[0], avo[1], avo[2]
+                    # 下界过大同样拒绝（`a{2000,}` / `a{2000}` 会产生巨量展开）——
+                    # 这是 AST 判据，不会像文本正则那样把 `[a{2000}]` 字符类误判。
+                    if isinstance(lo, int) and not isinstance(lo, bool) \
+                            and lo > MAX_REPEAT_N:
+                        return True
+                    try:
+                        blo, bhi = body.getwidth()
+                    except Exception:  # noqa: BLE001
+                        return True
                     if _unbounded(hi):
-                        try:
-                            blo, bhi = body.getwidth()
-                        except Exception:  # noqa: BLE001
-                            return True
                         if blo != bhi or blo == 0:
                             return True            # 变宽/空体：保守拒绝
-                        return (
-                            _has_duplicate_branch(body)
-                            or not _branches_disjoint(body)
-                        )
-                    # 有界重复
+                        if _has_duplicate_branch(body) or not _branches_disjoint(body):
+                            return True
+                        # ⚠️ 定长也要递归：lookaround（零宽）里的炸弹在这里才看得见
+                        return walk(body, product)
+                    # ---- 有界重复 ----
                     if not isinstance(hi, int) or isinstance(hi, bool):
                         return True
+                    if hi > MAX_REPEAT_N:
+                        return True                # {n} 的 n 过大（AST 判，不用文本正则）
                     if hi == 1:
-                        # `?`：至多一轮，包无界重复也安全
                         return walk(body, product)
-                    if _contains_unbounded_repeat(body):
-                        return True                # (.*a){20}
-                    product *= min(int(hi), MAX_REPEAT_N)
-                    if product > MAX_NESTED_PRODUCT:
+                    if bhi >= _MAXREPEAT:
+                        return True                # body 里有**无界**重复（宽度上界无穷）
+                    variants = max(1, bhi - blo + 1)
+                    # 夹逼指数，避免大整数幂；超过 MAX_COMBOS 就拒绝
+                    combos = 1
+                    for _ in range(min(int(hi), 64)):
+                        combos *= variants
+                        if combos > MAX_COMBOS:
+                            return True
+                    if _has_duplicate_branch(body) or not _branches_disjoint(body):
                         return True
-                    return walk(body, product)
+                    return walk(body, product * min(int(hi), MAX_REPEAT_N))
                 return walk(avo, product)
             data = getattr(item, "data", item)
             if not isinstance(data, (list, tuple)):
@@ -483,11 +499,14 @@ def ensure_safe_regex(pattern: str) -> None:
             raise RegexRejected("正则有嵌套量词，可能导致长时间卡顿，请简化")
         if _ALT_UNDER_QUANT.search(pattern):
             raise RegexRejected("正则的重复分支有重叠，可能导致长时间卡顿，请简化")
-    for m in _REPEAT_BOUND.finditer(pattern):
-        if int(m.group(1)) > MAX_REPEAT_N:
-            raise RegexRejected(
-                f"正则的重复次数上限 {m.group(1)} 过大（最多 {MAX_REPEAT_N}）"
-            )
+    if _SRE_PARSER is None:  # pragma: no cover —— 只有拿不到解析器时才用文本判据
+        # ⚠️ 文本判据会把 `[a{2000}]` 这种**字符类**误判成量词（第 21 轮 P3-2）；
+        # 有 AST 时重复次数的上界在 `_unsafe_nesting` 里按 MAX_REPEAT 节点判。
+        for m in _REPEAT_BOUND.finditer(pattern):
+            if int(m.group(1)) > MAX_REPEAT_N:
+                raise RegexRejected(
+                    f"正则的重复次数上限 {m.group(1)} 过大（最多 {MAX_REPEAT_N}）"
+                )
 
 
 def ensure_compilable_regex(pattern: str) -> None:
