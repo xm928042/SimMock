@@ -765,3 +765,35 @@ async def test_candidate_limit_boundary_200_vs_201(session, caplog):
             await match_request(session, code, "GET", "/nope", {}, {})
         warned = any("候选接口超过上限" in r.getMessage() for r in caplog.records)
         assert warned is expect_warn, f"n={n} 的告警判定不对"
+
+
+@pytest.mark.asyncio
+async def test_candidate_matching_batches_regex_eval(session, monkeypatch):
+    """第 31 轮：N 个 regex/template 候选只做**一次** regex_eval（原来 N 次 IPC）。"""
+    from app.services import regex_isolated as ri
+
+    p = await _seed_project(session, code="batch")
+    session.add_all([
+        Api(project_id=p.id, method="GET", path=f"/r{i}/\\d+", match_type="regex")
+        for i in range(20)
+    ])
+    await session.commit()
+
+    import threading
+
+    calls: list[int] = []
+    threads: list[str] = []
+    orig = ri.regex_eval
+
+    def counting(items):
+        calls.append(len(items))
+        threads.append(threading.current_thread().name)
+        return orig(items)
+
+    monkeypatch.setattr(ri, "regex_eval", counting)
+    r = await match_request(session, "batch", "GET", "/r3/42", {}, {})
+    assert r is not None and r.api.path == "/r3/\\d+"
+    assert len(calls) == 1, f"regex_eval 被调了 {len(calls)} 次"
+    assert calls[0] == 20
+    # 第 31 轮：匹配在**专用有界池**里跑，不占默认执行器
+    assert threads[0].startswith("offload"), f"没走专用池：{threads[0]}"

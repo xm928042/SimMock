@@ -50,6 +50,7 @@ from app.services.regex_guard import (
     ensure_compilable_regex,
 )
 from app.services.json_canonical import CanonicalTextError, canonical_text
+from app.services import off_loop
 from app.services.secret_box import decrypt_secret
 from app.services.outbound_guard import (
     OutboundBlocked,
@@ -2782,7 +2783,7 @@ async def execute_steps_detailed(
         # 隔离由 upsert 的谓词保证），由调用方按 scope 分派写回目标。
         # ⚠️ 丢线程（第 25 轮 P1-1）：capture 正则求值在子进程里，但 `conn.poll`
         # 是同步的 —— 直接在事件循环里调，一次超时就把整个 loop 冻 250ms+。
-        bank_part, iface_part, global_part = await asyncio.to_thread(
+        bank_part, iface_part, global_part = await off_loop.run(
             split_captures, op.capture_rules, result
         )
         bank.update(bank_part)

@@ -45,6 +45,7 @@ from app.schemas.api import (
     validate_template_path,
 )
 from app.schemas.common import PaginatedResponse
+from app.services import off_loop
 from app.services.audit_writer import write_audit
 from app.services.cascade import purge_interface_variables_for_apis
 from app.services.mock_router import (
@@ -209,7 +210,7 @@ async def shadow_preview(
                 out.append(a)
         return out[:_MAX_PREVIEW_OUT], len(out) > _MAX_PREVIEW_OUT, scanned
 
-    out, truncated, scanned = await asyncio.to_thread(_shadow)
+    out, truncated, scanned = await off_loop.run(_shadow)
     if truncated:
         # 第 27 轮 P2-1：截断必须**对调用方可见** —— 响应体是裸 list，前端把
         # `length` 当总数展示。加响应头（前端可据此提示"仅显示前 N 条"）。
@@ -496,6 +497,11 @@ async def clone_api(
         pre_steps=source.pre_steps,
         post_steps=source.post_steps,
     )
+    # 第 31 轮：复制已存数据不过保存期校验 —— 静态体检 + 响亮日志
+    from app.services.copy_guard import warn_unsafe_copy
+
+    warn_unsafe_copy(source, f"克隆接口 {source.method} {source.path}")
+
     session.add(cloned)
     await session.flush()  # 拿到 cloned.id 才能挂 example
 
@@ -508,6 +514,12 @@ async def clone_api(
             .order_by(ApiExample.sort_order, ApiExample.created_at)
         )
     ).scalars().all()
+    # 第 31 轮：模板里的 matches 条件同样要体检（它们随克隆一起复制）
+    from app.services.copy_guard import warn_unsafe_copy as _warn_copy
+
+    for _ex in src_examples:
+        _warn_copy(_ex, f"克隆接口的模板 {_ex.name}")
+
     # 源最多 1 个默认（约束按 api_id 生效）；把源默认的副本标为默认，
     # 即使脏数据有多默认也只保留第 1 个，新 API 下不可能产生冲突。
     default_kept = False

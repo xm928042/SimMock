@@ -35,6 +35,7 @@ from app.schemas.example import (
     ExampleVersionDetail,
     ExampleVersionRead,
 )
+from app.services import off_loop
 from app.services.audit_writer import write_audit
 from app.services.example_versions import (
     ensure_initial_version,
@@ -506,6 +507,10 @@ async def clone_example(
         new_name = f"{base_name}-{suffix}"
         suffix += 1
 
+    from app.services.copy_guard import warn_unsafe_copy
+
+    warn_unsafe_copy(source, f"克隆响应模板 {source.name}")
+
     cloned = ApiExample(
         api_id=source.api_id,
         name=new_name,
@@ -715,7 +720,7 @@ async def match_test(
         )
         return matches_self, selected, reason, candidates
 
-    matches_self, selected, reason, candidates = await asyncio.to_thread(_compute)
+    matches_self, selected, reason, candidates = await off_loop.run(_compute)
 
     return MatchTestResponse(
         matches=matches_self,

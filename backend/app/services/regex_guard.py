@@ -785,3 +785,42 @@ def ensure_compilable_regex(pattern: str) -> None:
         raise RegexRejected(
             "正则嵌套层数过深，无法编译，请简化后重试"
         ) from None
+
+
+def scan_unsafe_regexes(obj) -> list[tuple[str, str, str]]:
+    """静态扫描任意 JSON 结构里的用户正则，返回 ``[(json_path, pattern, reason)]``。
+
+    用途（第 31 轮）：clone / 快照还原这类**复制已存数据**的写入路径。
+    它们不过保存期校验，会把加固前落库的存量炸弹再传播一份。这里只做
+    **静态体检**（不执行正则、不 spawn），命中就返回清单，由调用方决定
+    打 warning 还是拒绝——复制存量数据不应因为一条旧规则就整单失败。
+
+    识别的形态（与启动体检同口径）：
+    - dict 里的 ``regex`` 键（capture_rules / steps）；
+    - matches 条件：``{"operator": "matches", "value": "..."}``。
+    """
+    bad: list[tuple[str, str, str]] = []
+
+    def _check(path: str, pattern) -> None:
+        if not isinstance(pattern, str) or not pattern:
+            return
+        try:
+            ensure_compilable_regex(pattern)
+            ensure_safe_regex(pattern)
+        except RegexRejected as e:
+            bad.append((path, pattern, str(e)))
+
+    def _walk(node, path: str) -> None:
+        if isinstance(node, dict):
+            if isinstance(node.get("regex"), str):
+                _check(f"{path}.regex", node["regex"])
+            if node.get("operator") == "matches" and isinstance(node.get("value"), str):
+                _check(f"{path}.value", node["value"])
+            for k, v in node.items():
+                _walk(v, f"{path}.{k}")
+        elif isinstance(node, list):
+            for i, v in enumerate(node):
+                _walk(v, f"{path}[{i}]")
+
+    _walk(obj, "$")
+    return bad

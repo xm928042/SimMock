@@ -52,6 +52,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.api import Api
 from app.models.example import ApiExample
 from app.models.project import Project
+from app.services import off_loop
 from app.utils.datetimes import utc_epoch
 
 logger = logging.getLogger(__name__)
@@ -1067,18 +1068,64 @@ async def match_request(
         candidates = candidates[:_MAX_MATCH_CANDIDATES]
 
     def _match_all() -> list[tuple[Api, dict[str, str]]]:
+        """匹配全部候选：exact/contains 本地算，template/regex **合并成一次 IPC**。
+
+        第 31 轮：原来每个 regex/template 候选各调一次 `regex_eval` —— 200 个
+        候选 = 200 次 pool get/put + IPC。合并成一批后只有一次往返；子进程内部
+        仍是逐条求值（一条病态不会拖垮整批，见 regex_isolated 的逐条回传）。
+        """
+        from app.services.regex_isolated import regex_eval
+
         out: list[tuple[Api, dict[str, str]]] = []
+        jobs: list[dict] = []
+        planned: list[Api] = []
         for api in candidates:
-            params = _try_match(api, sub_path)
+            if api.match_type == "exact":
+                params = _match_exact(api.path, sub_path)
+            elif api.match_type == "contains":
+                params = _match_contains(api.path, sub_path)
+            elif api.match_type == "template":
+                try:
+                    pattern, _ = _template_to_regex(api.path)
+                except re.error:
+                    logger.warning(
+                        "template path 无法编译（可能是重复参数名），按不匹配处理"
+                    )
+                    continue
+                jobs.append({
+                    "pattern": pattern.pattern, "text": sub_path,
+                    "kind": "fullmatch",
+                })
+                planned.append(api)
+                continue
+            elif api.match_type == "regex":
+                jobs.append({
+                    "pattern": api.path, "text": sub_path, "kind": "fullmatch",
+                })
+                planned.append(api)
+                continue
+            else:
+                continue
             if params is not None:
                 out.append((api, params))
+
+        if jobs:
+            results = regex_eval(jobs)
+            for api, r in zip(planned, results):
+                if r.get("error"):
+                    logger.warning(
+                        "path 求值失败（%s），按不匹配处理", r["error"]
+                    )
+                    continue
+                if r.get("matched"):
+                    out.append((api, r.get("groups") or {}))
         return out
 
     # ⚠️ 丢线程（第 25 轮 P1-1）：正则求值在子进程里，但 `conn.poll` 是**同步**的 ——
     # 直接在事件循环里调，一次超时就把整个 loop 冻 250ms+。丢线程后只占一个 worker。
     import asyncio
 
-    matched = await asyncio.to_thread(_match_all)
+    matched = await off_loop.run(_match_all)
     if not matched:
         return None
 
@@ -1098,7 +1145,7 @@ async def match_request(
         ))
     # ⚠️ 丢线程（第 26 轮 P0-1）：`select_example` 会对每个 example 的 `matches`
     # 条件求值（子进程，但 `conn.poll` 同步）—— 5 条存量炸弹条件一次请求冻 6.5s。
-    chosen = await asyncio.to_thread(
+    chosen = await off_loop.run(
         select_example, examples, headers, query, body, path_params
     )
     if chosen is None:

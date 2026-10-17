@@ -123,6 +123,10 @@ async def restore_example_from_snapshot(
                 ErrorCode.BAD_REQUEST,
                 f"原 API {api_id} 已不存在，请先还原对应 API",
             )
+    # 第 31 轮：还原同样是"复制已存数据"，静态体检 + 响亮日志
+    from app.services.copy_guard import warn_unsafe_copy
+
+    warn_unsafe_copy(snapshot, "还原响应模板")
     kwargs = example_kwargs(snapshot, api_id=api_id, force_non_default=force_non_default)
     # 老快照无 sort_order 时单条还原应挂到末尾，而非顶到最前（0）
     if "sort_order" not in snapshot and force_non_default and api_id:
@@ -151,6 +155,9 @@ async def restore_api_from_snapshot(
     directory_id: int | None = None,
 ) -> Api:
     """用 API 快照重建接口（含快照里的模板，原样恢复 is_default）。"""
+    from app.services.copy_guard import warn_unsafe_copy
+
+    warn_unsafe_copy(snapshot, "还原接口")
     api = Api(
         project_id=project_id,
         directory_id=directory_id if directory_id is not None else (snapshot.get("directory_id", 0) or 0),

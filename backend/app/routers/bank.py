@@ -60,6 +60,7 @@ from app.services.project_var_writeback import (
     serialize_write_value,
     upsert_project_writes,
 )
+from app.services import off_loop
 from app.services.secret_box import encrypt_secret
 from app.services.step_runner import (
     apply_capture_regex,
@@ -496,7 +497,7 @@ async def test_jsonpath(
         # 两处各写一遍必然漂移；AppError 由全局异常处理转成对应响应码。
         # label="测试"：默认前缀 capture_rules[] 在此语境错位（用户只是在测
         # 变量，并没有在配捕获规则），规格 §8 要求文案面向用户。
-        values = await asyncio.to_thread(
+        values = await off_loop.run(
             apply_capture_regex, values, body.regex, "", "测试"
         )
         if not values:
@@ -826,7 +827,7 @@ async def run_operation(
         result = await execute_operation(op, None, None, session=session)
     # 第 26 轮 P1-1：`regex_isolated` 把正则求值放进了子进程，但父进程的
     # `conn.poll` 仍是同步等待 —— 不丢线程就还是在事件循环里等。
-    capture = await asyncio.to_thread(capture_values, result, op.capture_rules)
+    capture = await off_loop.run(capture_values, result, op.capture_rules)
     # 写回变量：两件事各由调用方决定（spec §5.2 的 4 路径矩阵）——
     #   ① api_id 非 None 才写接口级变量（带了 api 上下文 = 这个捕获有所属接口）；
     #   ② write_project_vars 才写全局变量（缺省 false，见 OpRunRequest 的说明）。
@@ -899,7 +900,7 @@ async def _write_project_vars(
     # split_captures 的第二个返回值与第一个同内容（内存桶 vs 落库桶），这里用
     # 不上 —— 故意不优化掉：口径必须与 mock 链路同源，自己过滤规则就是第二份真相。
     # 迁移 0051 已把存量 scope=project 逐行改名成 global。
-    _, iface_values, global_values = await asyncio.to_thread(
+    _, iface_values, global_values = await off_loop.run(
         split_captures, op.capture_rules, result
     )
     # 🚨 None **必须在这里滤掉**（spec §5.1 裁决 3 的第三处滤除点，2026-10-14 一期
@@ -1055,7 +1056,7 @@ async def preview_operation(
             # 界面报错」。所以坏正则在 schema 层（CaptureRule._check_regex
             # 同时查 ReDoS 与可编译性）就 422，压根走不到这里。
             # 运行期的「正则非法」400 仍保留：存量脏数据还会走到。
-            capture = await asyncio.to_thread(capture_values, result, rules)
+            capture = await off_loop.run(capture_values, result, rules)
             return PreviewResult(
                 op_type=body.op_type, result=result,
                 capture=capture, need_confirm=False)
@@ -1116,7 +1117,7 @@ async def preview_operation(
     # 逃成 500 —— 编辑器里点「试运行」永远跑不了这两种格式，且报的是句废话。
     result = await execute_operation(
         op_fields, datasource, body.request_ctx or None, session=session)
-    capture = await asyncio.to_thread(capture_values, result, rules)
+    capture = await off_loop.run(capture_values, result, rules)
     return PreviewResult(
         op_type=body.op_type, result=result, capture=capture)
 
