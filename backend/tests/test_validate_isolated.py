@@ -102,6 +102,17 @@ def test_render_errors_have_refeed_entries(err: str, must: str) -> None:
         ('{"a":["${repeat(3)}", {"x":1}]}', False),   # 有模板元素 -> 合法
         ('{"a":["${repeat(3)}", "y"]}', False),
         ('{"a":["${1+1}"]}', False),                  # 首元素不是 repeat -> 无关
+        # ⚠️ 指令子树（第 17 轮审计 P2-2）：`$then` / `$else` / `$switch` 分支 /
+        # `$set` 的值**都会被引擎渲染**，漏掉它们等于"lint 说 OK、真跑 500"。
+        ('{"$if": "true", "$then": ["${repeat(3)}"]}', True),
+        ('{"$if": "false", "$then": 1, "$else": ["${repeat(3)}"]}', True),
+        ('{"$switch": [{"$if":"true","$then":["${repeat(3)}"]}]}', True),
+        ('{"$set": {"x": ["${repeat(3)}"]}, "y": 1}', True),
+        # 反方向：指令子树里的**合法** repeat 不许误报
+        ('{"$if": "true", "$then": ["${repeat(3)}", {"x":1}]}', False),
+        ('{"$switch": [{"$if":"true","$then":["${repeat(3)}",{"x":1}]}]}', False),
+        # `$raw` 的值不参与渲染 -> 不该报
+        ('{"$raw": {"a": ["${repeat(3)}"]}}', False),
     ],
 )
 def test_lint_reports_repeat_missing_template(tpl: str, should_report: bool) -> None:
@@ -124,3 +135,31 @@ def test_lint_reports_repeat_missing_template(tpl: str, should_report: bool) -> 
         assert err and "repeat_missing_template" in err, f"{tpl} 应当报 repeat_missing_template，实际 {err!r}"
     else:
         assert not (err and "repeat_missing_template" in err), f"{tpl} 不该报，实际 {err!r}"
+
+
+def test_lint_reports_scan_truncated() -> None:
+    """扫描预算耗尽时必须**明说**，不能静默少扫。
+
+    回归（第 16 轮审计 P1，并行会话在 `7e58d1d` 把引擎侧改成了 fail-closed，
+    但 `lint_template` 仍在用静默版 `_scan_placeholders`）：
+
+        '{"v":"' + "${"*67 + '${1+}"}'    ← 138 字符
+        旧：报 [lint_expression_syntax]
+        静默版：返回 None（**该拦的没拦**）
+
+    截断本身是对的（防 DoS），问题是**静默** —— AI 会以为通过。
+    """
+    from app.services.ai_assist import lint_template
+
+    tpl = '{"v":"' + "${" * 67 + '${1+}"}'
+    err = lint_template(tpl, mode="json")
+    assert err and "lint_scan_truncated" in err, f"截断时必须明说，实际 {err!r}"
+
+
+def test_lint_normal_template_is_not_marked_truncated() -> None:
+    """反方向：正常模板不许被误报截断。"""
+    from app.services.ai_assist import lint_template
+
+    for tpl in ['{"a":"${1+1}"}', '{"a":"${request.json.x}"}', '{"a":["${repeat(3)}",{"x":1}]}']:
+        err = lint_template(tpl, mode="json")
+        assert not (err and "lint_scan_truncated" in err), f"{tpl} 被误报截断：{err!r}"

@@ -34,7 +34,7 @@ import time as _time
 
 from app.template.functions.http_fns import _PRIVATE_NETS
 from app.template.context import build_default_context
-from app.template.engine import _scan_placeholders, render_text
+from app.template.engine import _scan_placeholders, render_text, scan_placeholders_ex
 from app.template.errors import TemplateRenderError
 from app.template.functions.faker_fns import find_bare_member_use
 from app.template.json_ast import find_unknown_directives, render_json
@@ -1730,11 +1730,25 @@ def _find_repeat_missing_template(node: Any, path: str = "$") -> str | None:
 
     if isinstance(node, dict):
         for k, v in node.items():
-            if isinstance(k, str) and k.startswith("$"):
-                continue          # `$raw` 等指令的值不参与常规渲染（与 _walk_validate 同口径）
-            r = _find_repeat_missing_template(v, f"{path}.{k}")
-            if r is not None:
-                return r
+            # ⚠️ **指令子树必须走进去**（第 17 轮审计 P2-2）：`$then` / `$else` /
+            #    `$switch` 的分支 / `$set` 的值**都会被引擎渲染** —— 一律跳过等于
+            #    "lint 说 OK、真跑 500"。遍历规则照抄 `template_tools._walk_validate`
+            #    （两个静态检查点必须同口径；那边早就走对了，我这边漏了）。
+            #    只有 `$raw` / `$if` 条件这类"值不参与常规渲染"的才跳过。
+            if k in ("$then", "$else"):
+                subs = [(v, f"{path}.{k}")]
+            elif k == "$set" and isinstance(v, dict):
+                subs = [(vv, f"{path}.$set.{vk}") for vk, vv in v.items()]
+            elif k == "$switch" and isinstance(v, list):
+                subs = [(br, f"{path}.$switch[{i}]") for i, br in enumerate(v)]
+            elif isinstance(k, str) and k.startswith("$"):
+                continue          # `$raw` / `$if` 条件：值不参与常规渲染
+            else:
+                subs = [(v, f"{path}.{k}")]
+            for _sub, _subpath in subs:
+                r = _find_repeat_missing_template(_sub, _subpath)
+                if r is not None:
+                    return r
     elif isinstance(node, list):
         if (
             len(node) < 2
@@ -2196,25 +2210,38 @@ def lint_template(template: str, mode: str = "json") -> str | None:
     # 合法模板被判错（静态判定对引擎不 sound）。解码后两者一致；
     # 只有**解析不出 JSON** 的模板（值位置裸表达式那种）才退回原文扫描。
     if mode == "json" and _parsed is not None:
-        # ⚠️ 取表达式要用 `_scan_placeholders`（引号 / 嵌套花括号感知），**不能**用
+        # ⚠️ 取表达式要用引擎的扫描器（`scan_placeholders_ex`，引号 / 嵌套花括号感知），**不能**用
         # 非贪婪正则 `\$\{(.*?)\}`（2026-10-17 第 6 轮审计 ③，我上一轮引入的回归）：
         # 表达式里只要出现字符串字面量内的 `}`，正则就在那里截断 →
         #   `{"v": "${ '}' }"}`        引擎 200，lint 报"表达式语法错误：` '`"
         #   `{"v": "${ {'a':1}['a'] }"}` 同上（停在第一个 `}`）
-        # 而且 `/template/validate` 走的是 `_scan_placeholders` → **两个静态检查点结论相反**，
+        # 而且 `/template/validate` 走的是同一个引擎扫描器 → **两个静态检查点结论相反**，
         # 正是这一轮想消灭的那类不 sound。这里只把**输入**换成解码后的字符串值。
-        _syntax_exprs = [
-            _expr
-            for _sv in _iter_json_strings(_parsed)
-            for _s0, _e0, _expr in _scan_placeholders(_sv)
-            if _expr is not None
-        ]
+        # ⚠️ 用 `scan_placeholders_ex` 而不是静默版（第 16 轮审计 P1）：
+        #    预算耗尽时静默版会**少扫**，其后的表达式一律按字面量 —— 等于
+        #    "lint 说 OK、真跑 500"。截断本身是对的（防 DoS），问题在**静默**。
+        #    实测最小复现 138 字符：`"${"*67 + "${1+}"` 静默版返回 None。
+        _syntax_exprs: list[str] = []
+        for _sv in _iter_json_strings(_parsed):
+            _spans, _trunc = scan_placeholders_ex(_sv)
+            if _trunc:
+                return (
+                    "[lint_scan_truncated] 模板里有过多未闭合的 `${`，静态检查已中止 —— "
+                    "**后面的表达式没有被检查**。请先修掉这些未闭合的 `${`"
+                    "（常见原因：该写字面量 `$${` 的地方写成了 `${`，或漏了 `}`）。"
+                )
+            _syntax_exprs.extend(
+                _expr for _s0, _e0, _expr in _spans if _expr is not None
+            )
     else:
-        _syntax_exprs = [
-            _expr0
-            for _s0, _e0, _expr0 in _scan_placeholders(_scan_text)
-            if _expr0 is not None
-        ]
+        _spans, _trunc = scan_placeholders_ex(_scan_text)
+        if _trunc:
+            return (
+                "[lint_scan_truncated] 模板里有过多未闭合的 `${`，静态检查已中止 —— "
+                "**后面的表达式没有被检查**。请先修掉这些未闭合的 `${`"
+                "（常见原因：该写字面量 `$${` 的地方写成了 `${`，或漏了 `}`）。"
+            )
+        _syntax_exprs = [_expr0 for _s0, _e0, _expr0 in _spans if _expr0 is not None]
     for _expr0 in _syntax_exprs:
         _syn = find_syntax_error(_expr0)
         if _syn:
