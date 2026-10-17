@@ -91,3 +91,36 @@ def test_render_errors_have_refeed_entries(err: str, must: str) -> None:
     block = knowledge_for_error(err)
     assert block, f"{err!r} 没有回喂条目 —— 会兜出无关知识块"
     assert must in block, f"回喂条目没点对点说明病因（缺 {must!r}）：{block[:120]}"
+
+
+@pytest.mark.parametrize(
+    "tpl, should_report",
+    [
+        # 数组只有首元素 `"${repeat(3)}"`，没有模板元素 -> 引擎抛 repeat_missing_template
+        ('{"a":["${repeat(3)}"]}', True),
+        ('{"a":["${repeat(request.json.n)}"]}', True),
+        ('{"a":["${repeat(3)}", {"x":1}]}', False),   # 有模板元素 -> 合法
+        ('{"a":["${repeat(3)}", "y"]}', False),
+        ('{"a":["${1+1}"]}', False),                  # 首元素不是 repeat -> 无关
+    ],
+)
+def test_lint_reports_repeat_missing_template(tpl: str, should_report: bool) -> None:
+    """`lint_template` 必须和引擎同口径报 `repeat_missing_template`。
+
+    回归（第 16 轮审计 P3-5，并行会话报给我）：`_walk_validate`（`/template/validate`）
+    加了这条规则，但 **`lint_template` 没加** ——
+        lint_isolated('{"a":["${repeat(3)}"]}', 'json') → None
+        引擎                                            → repeat_missing_template
+    后果：AI 生成的模板 lint 说 OK、编辑器不画线、真跑 500。
+
+    ⚠️ 这条**必须在 `lint_template` 里**，不能只靠 `validate_template`：
+    后者现在走子进程（`render_isolated`），子进程起不来时整条校验失效；
+    lint 是纯静态的，是 AI 链**唯一不依赖子进程**的检查点。
+    """
+    from app.services.ai_assist import lint_template
+
+    err = lint_template(tpl, mode="json")
+    if should_report:
+        assert err and "repeat_missing_template" in err, f"{tpl} 应当报 repeat_missing_template，实际 {err!r}"
+    else:
+        assert not (err and "repeat_missing_template" in err), f"{tpl} 不该报，实际 {err!r}"

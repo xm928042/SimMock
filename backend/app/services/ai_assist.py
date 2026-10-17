@@ -1715,6 +1715,41 @@ def _find_orphan_branch_keys(
     return None
 
 
+def _find_repeat_missing_template(node: Any, path: str = "$") -> str | None:
+    """找"数组首元素是整串 `${repeat(...)}`、但后面没有模板元素"的位置。
+
+    引擎在 `json_ast._expand_repeat` 里抛 `repeat_missing_template`；
+    `_walk_validate`（`/template/validate`）有这个检查，但 `lint_template` 原来没有 ——
+    结果是 **AI lint 说 OK、编辑器不画线、真跑 500**（第 16 轮审计 P3-5）。
+
+    ⚠️ 必须修在 `lint_template` 里，不能只靠 `validate_template`：后者现在走子进程
+    （`render_isolated`），子进程起不来时整条校验失效；lint 是纯静态的，
+    是 AI 链**唯一不依赖子进程**的检查点。
+    """
+    from app.template.json_ast import _parse_repeat_directive
+
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if isinstance(k, str) and k.startswith("$"):
+                continue          # `$raw` 等指令的值不参与常规渲染（与 _walk_validate 同口径）
+            r = _find_repeat_missing_template(v, f"{path}.{k}")
+            if r is not None:
+                return r
+    elif isinstance(node, list):
+        if (
+            len(node) < 2
+            and node
+            and isinstance(node[0], str)
+            and _parse_repeat_directive(node[0]) is not None
+        ):
+            return f"{path}[0]"
+        for i, v in enumerate(node):
+            r = _find_repeat_missing_template(v, f"{path}[{i}]")
+            if r is not None:
+                return r
+    return None
+
+
 def _find_set_not_first(node: Any) -> str | None:
     """`$set` 不是对象的**第一个**键 → 引擎静默忽略它（局部变量根本没声明）。
 
@@ -1991,6 +2026,15 @@ def lint_template(template: str, mode: str = "json") -> str | None:
                 "引擎会把它当未知指令**直接跳过**，既不报错也不生效"
                 '（`{"$then": ...}` 单独出现时整个对象渲染成 `{}`）。'
                 f"`{_k3}` 只在 `$if` / `$switch` 的分支里才有意义。"
+            )
+
+        _repeat_missing = _find_repeat_missing_template(_parsed)
+        if _repeat_missing:
+            return (
+                f"[lint_repeat_missing_template] 数组首元素是 `${{repeat(...)}}`，"
+                f"但后面没有模板元素（位置 `{_repeat_missing}`）——引擎会直接报错。"
+                '正确写法：`["${repeat(n)}", 元素模板, ...]`，**至少要有 1 个模板元素**；'
+                "只要一条就不要用 `$repeat`，直接写那个元素即可。"
             )
 
         _not_first = _find_set_not_first(_parsed)
