@@ -123,6 +123,22 @@ class Settings(BaseSettings):
     tls_cert: str = Field(default="", description="Path to TLS cert PEM")
     tls_key: str = Field(default="", description="Path to TLS key PEM")
     login_rate_limit: str = Field(default="10/minute", description="Login brute-force rate limit")
+    # 模板工具（preview/validate/try）的**按用户**限流。默认 600/minute：
+    # 编辑器每次 debounce（400ms）发 preview + validate 两个请求，理论上限约
+    # 300/min，留一倍余量。preview / validate / try 共用一个桶。
+    template_rate_limit: str = Field(
+        default="600/minute", description="Template tools per-user rate limit"
+    )
+    # 请求体大小上限（2026-10-18 并发实测）。模板工具路径默认 8MB：
+    # 1MB 模板最坏 JSON 转义约 6 倍 + 请求上下文。0 = 关闭该路径的上限。
+    template_max_body_mb: int = Field(
+        default=8, description="Max request body MB for /api/v1/template/* (0=off)"
+    )
+    # 全局请求体上限。默认 0 = 不设限：资源库批量上传合法地可达数百 MB
+    # （assets.py：50 文件 × 11MB）。需要时显式打开。
+    max_request_body_mb: int = Field(
+        default=0, description="Global max request body MB (0=unlimited)"
+    )
 
     @field_validator("db_url")
     @classmethod

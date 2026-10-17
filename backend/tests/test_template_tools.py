@@ -1030,3 +1030,171 @@ async def test_validate_does_not_false_positive_on_unclosed_dollars(session):
     body = r.json()
     assert body["ok"] is True, body
     assert not any(i["code"] == "template_scan_truncated" for i in body["issues"])
+
+
+# ---------------------------------------------------------------------------
+# 渲染前必须释放 DB 连接（2026-10-18 并发实测）
+# ---------------------------------------------------------------------------
+#
+# 背景：预览先读库（用户、项目 locale、成员闸、变量表），再 `await run_render`。
+# SQLAlchemy 的 autobegin 会把连接占到 session 关闭；而渲染可能排队 3s + 执行
+# 15s。连接池只有 5+10，15 个在途预览就能把全站 DB 接口拖住。
+#
+# 判别力：删掉 preview/try 里的 `await session.close()`，这两条都会红
+# （`in_transaction()` 在渲染期间为 True）。
+
+@pytest.mark.asyncio
+async def test_preview_releases_db_connection_before_render(session, monkeypatch):
+    from app.db import SessionLocal, get_session
+    from app.routers import template_tools as tt
+
+    headers = await _auth_headers(session)
+    holder: dict[str, object] = {}
+    captured: dict[str, bool] = {}
+
+    async def _fake_get_session():
+        async with SessionLocal() as s:
+            holder["s"] = s
+            yield s
+
+    async def _fake_run_render(fn, payload):
+        captured["in_transaction"] = holder["s"].in_transaction()
+        return ("rendered", "text")
+
+    app.dependency_overrides[get_session] = _fake_get_session
+    monkeypatch.setattr(tt, "run_render", _fake_run_render)
+    try:
+        async with await _client() as c:
+            r = await c.post(
+                "/api/v1/template/preview",
+                headers=headers,
+                json={"template": "hello", "mode": "text"},
+            )
+    finally:
+        app.dependency_overrides.pop(get_session, None)
+
+    assert r.status_code == 200, r.text
+    assert r.json()["output"] == "rendered"
+    assert captured["in_transaction"] is False, "预览在渲染期间仍占着 DB 连接"
+
+
+@pytest.mark.asyncio
+async def test_try_releases_db_connection_before_render(session, monkeypatch):
+    from app.db import SessionLocal, get_session
+    from app.routers import template_tools as tt
+
+    headers = await _auth_headers(session)
+    holder: dict[str, object] = {}
+    captured: dict[str, bool] = {}
+
+    async def _fake_get_session():
+        async with SessionLocal() as s:
+            holder["s"] = s
+            yield s
+
+    async def _fake_run_render(fn, payload):
+        captured["in_transaction"] = holder["s"].in_transaction()
+        return {"ok": True, "value": 2, "type": "int"}
+
+    app.dependency_overrides[get_session] = _fake_get_session
+    monkeypatch.setattr(tt, "run_render", _fake_run_render)
+    try:
+        async with await _client() as c:
+            r = await c.post(
+                "/api/v1/template/try",
+                headers=headers,
+                json={"expression": "1+1"},
+            )
+    finally:
+        app.dependency_overrides.pop(get_session, None)
+
+    assert r.status_code == 200, r.text
+    assert captured["in_transaction"] is False, "试运行在渲染期间仍占着 DB 连接"
+
+
+# ---------------------------------------------------------------------------
+# 模板工具接口的按用户限流（2026-10-18 并发实测）
+# ---------------------------------------------------------------------------
+#
+# 阈值默认 600/minute：编辑器每次 debounce（400ms）发 preview + validate 两个
+# 请求，理论上限约 300/min，留一倍余量。preview / validate / try 共用一个桶，
+# 不能靠换端点绕过。
+
+@pytest.mark.asyncio
+async def test_template_rate_limit_blocks_after_threshold(monkeypatch):
+    from types import SimpleNamespace
+
+    from app import ratelimit
+    from app.config import get_settings
+    from app.errors import AppError
+
+    monkeypatch.setattr(get_settings(), "template_rate_limit", "2/minute")
+    ratelimit._LIMITER.reset()
+    req = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"), headers={})
+    user = SimpleNamespace(id=424242)
+    try:
+        await ratelimit.template_rate_limit(req, user)
+        await ratelimit.template_rate_limit(req, user)
+        with pytest.raises(AppError) as ei:
+            await ratelimit.template_rate_limit(req, user)
+        assert ei.value.code == "rate_limited"
+        assert ei.value.status == 429
+    finally:
+        ratelimit._LIMITER.reset()
+
+
+@pytest.mark.asyncio
+async def test_template_tools_share_one_rate_limit_bucket(session, monkeypatch):
+    """preview / validate / try 共用一个桶：换端点不能绕过限流。"""
+    from app import ratelimit
+    from app.config import get_settings
+
+    headers = await _auth_headers(session)
+    monkeypatch.setattr(get_settings(), "template_rate_limit", "1/minute")
+    ratelimit._LIMITER.reset()
+    try:
+        async with await _client() as c:
+            r1 = await c.post(
+                "/api/v1/template/preview",
+                headers=headers,
+                json={"template": "hello", "mode": "text"},
+            )
+            # 换到 validate：同一个桶已用完，必须 429
+            r2 = await c.post(
+                "/api/v1/template/validate",
+                headers=headers,
+                json={"template": "hello", "mode": "text"},
+            )
+    finally:
+        ratelimit._LIMITER.reset()
+
+    assert r1.status_code == 200, r1.text
+    assert r2.status_code == 429, r2.text
+    assert r2.json()["error"] == "rate_limited"
+
+
+@pytest.mark.asyncio
+async def test_preview_invalid_session_version_gets_401(session):
+    """会话版本不符（单点登录被挤下线）→ 401，不是被中间件吞成别的码。
+
+    实测（2026-10-18）：错误码是 401 unauthorized，文案"登录态已失效"。
+    这条钉住它，防止限流依赖或 body 中间件把鉴权失败改写成别的响应。
+    """
+    from sqlalchemy import update
+
+    from app.models.user import User
+
+    headers = await _auth_headers(session)
+    # 库里把会话版本抬到 9，token 里的 sv 仍是 0 → 不匹配
+    await session.execute(
+        update(User).where(User.username == "tester").values(session_version=9)
+    )
+    await session.commit()
+    async with await _client() as c:
+        r = await c.post(
+            "/api/v1/template/preview",
+            headers=headers,
+            json={"template": "x", "mode": "text"},
+        )
+    assert r.status_code == 401, r.text
+    assert r.json()["error"] == "unauthorized"

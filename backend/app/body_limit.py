@@ -1,0 +1,172 @@
+"""ASGI 请求体大小上限（2026-10-18 并发实测）。
+
+## 为什么需要
+
+FastAPI 0.115 的 `get_request_handler` 在 `solve_dependencies`（鉴权）**之前**
+就 `await request.body()` 把整个请求体读进内存；Pydantic 的 `max_length` 只在
+读完、解析完之后才校验。所以 `/api/v1/template/preview` 的 1MB 模板上限
+**挡不住**一个 500MB 的 body 先被读进进程内存。
+
+这里在 ASGI 层、鉴权之前拒绝：
+1. 有 `Content-Length` 时直接按声明值拒绝（不读 body）；
+2. 没有 `Content-Length`（chunked）时在 `receive` 上累计实际字节，超限即中止。
+
+## 为什么不设全局默认上限
+
+资源库批量上传是合法的数百 MB 请求（`assets.py`：最多 50 文件 × 11MB = 550MB
+原始字节）。默认只给模板工具接口设 8MB（1MB 模板最坏 JSON 转义约 6 倍，再加
+请求上下文），其它路径不设限；需要全局上限时用 `MOCKAPI_MAX_REQUEST_BODY_MB`
+显式打开（0 = 关闭）。
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Awaitable, Callable, Iterable
+
+Message = dict[str, Any]
+Scope = dict[str, Any]
+Receive = Callable[[], Awaitable[Message]]
+Send = Callable[[Message], Awaitable[None]]
+
+
+class _BodyTooLarge(Exception):
+    """内部信号：receive 累计超过上限。由中间件自己捕获并回 413。"""
+
+
+class BodyLimitMiddleware:
+    """按路径前缀限制请求体大小的纯 ASGI 中间件。
+
+    `path_limits`：`[(前缀, 字节上限), ...]`，按顺序匹配第一个命中的前缀。
+    `default_limit`：未命中任何前缀时的上限；`None` = 不限制。
+
+    ⚠️ 纯 ASGI 而不是 `BaseHTTPMiddleware`：后者会把 body 读完再交给下游，
+    正好抵消这里的目的。
+    """
+
+    def __init__(
+        self,
+        app: Any,
+        *,
+        path_limits: Iterable[tuple[str, int]] | None = None,
+        default_limit: int | None = None,
+    ) -> None:
+        self.app = app
+        self.path_limits = tuple(path_limits or ())
+        self.default_limit = default_limit
+
+    def _limit_for(self, path: str) -> int | None:
+        for prefix, limit in self.path_limits:
+            if path.startswith(prefix):
+                return limit
+        return self.default_limit
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        limit = self._limit_for(scope.get("path", ""))
+        if limit is None:
+            await self.app(scope, receive, send)
+            return
+
+        # ---- ① Content-Length：声明值超限就直接拒，不读 body ----
+        declared: int | None = None
+        for key, value in scope.get("headers", []):
+            if key.lower() == b"content-length":
+                try:
+                    declared = int(value)
+                except (TypeError, ValueError):
+                    declared = None
+                break
+        if declared is not None and declared > limit:
+            await self._reject(send, limit)
+            return
+
+        if declared is None:
+            # ---- ② 无 Content-Length（chunked）：先预读到上限，再重放 ----
+            #
+            # ⚠️ 不能靠"在 receive 里抛异常"来中止：FastAPI 的
+            # `get_request_handler` 有一个宽泛的 `except Exception`，会把任何
+            # 读 body 时的异常转成 400 "There was an error parsing the body"
+            # （实测）。预读 + 重放则完全在 ASGI 层完成，不依赖异常穿透。
+            #
+            # 代价：chunked 请求的 body 会先缓冲（上限以内）再交给 app。模板
+            # 工具接口的 body 本来就是 JSON（非流式），可接受。
+            buffered: list[Message] = []
+            total = 0
+            while True:
+                message = await receive()
+                if message.get("type") == "http.disconnect":
+                    buffered.append(message)
+                    break
+                total += len(message.get("body", b""))
+                if total > limit:
+                    await self._reject(send, limit)
+                    return
+                buffered.append(message)
+                if not message.get("more_body", False):
+                    break
+
+            pending = list(buffered)
+
+            async def _replay() -> Message:
+                if pending:
+                    return pending.pop(0)
+                return await receive()
+
+            await self.app(scope, _replay, send)
+            return
+
+        # ---- ③ 有 Content-Length 且未超限：兜底计数，防客户端谎报 ----
+        # 谎报时这里抛 `_BodyTooLarge`；FastAPI 可能把它转成 400，但内存仍被
+        # 这个计数截断（读到上限即停），防护目的已达到。
+        received = 0
+
+        async def _receive() -> Message:
+            nonlocal received
+            message = await receive()
+            if message.get("type") == "http.request":
+                received += len(message.get("body", b""))
+                if received > limit:
+                    raise _BodyTooLarge()
+            return message
+
+        response_started = False
+
+        async def _send(message: Message) -> None:
+            nonlocal response_started
+            if message.get("type") == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, _receive, _send)
+        except _BodyTooLarge:
+            if not response_started:
+                await self._reject(send, limit)
+
+    @staticmethod
+    async def _reject(send: Send, limit: int) -> None:
+        body = json.dumps(
+            {
+                "error": "payload_too_large",
+                "message": (
+                    f"请求体超过上限 {limit / 1024 / 1024:.0f}MB，已拒绝"
+                    "（请在服务端配置 MOCKAPI_TEMPLATE_MAX_BODY_MB 调整）"
+                ),
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 413,
+                "headers": [
+                    (b"content-type", b"application/json; charset=utf-8"),
+                    (b"content-length", str(len(body)).encode("ascii")),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": body})

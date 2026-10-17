@@ -10,8 +10,11 @@ import time
 from collections import defaultdict
 from threading import Lock
 
-from fastapi import Request
+from typing import Any
 
+from fastapi import Depends, Request
+
+from app.deps import get_current_user
 from app.errors import AppError, ErrorCode
 
 
@@ -121,3 +124,27 @@ async def login_rate_limit(request: Request) -> None:
     ip = _client_ip(request)
     if not _LIMITER.allow(f"login:{ip}", limit, window):
         raise AppError(ErrorCode.RATE_LIMITED, "登录尝试过于频繁，请稍后再试")
+
+
+async def template_rate_limit(
+    request: Request,
+    user: Any = Depends(get_current_user),
+) -> None:
+    """模板工具（preview / validate / try）的**按用户**限流：超限 429。
+
+    为什么需要（2026-10-18 并发实测）：这三个接口与 `/mock` 共用只有 2 个
+    worker 的渲染池，而编辑器每次 debounce 会发 2 个请求。没有频率闸门时，
+    单个登录用户（或脚本）就能把池占满，让所有人的预览都 `render_busy`。
+
+    阈值默认 600/minute（见 `Settings.template_rate_limit`）：正常编辑理论上限
+    约 300/min，留一倍余量。三个端点**共用**一个桶，换端点不能绕过。
+    单进程内存计数（与登录限流同口径；多 worker 部署需换共享存储）。
+    """
+    from app.config import get_settings
+
+    spec = get_settings().template_rate_limit
+    limit, window = _parse(spec)
+    uid = getattr(user, "id", None)
+    key = f"template:{uid if uid is not None else _client_ip(request)}"
+    if not _LIMITER.allow(key, limit, window):
+        raise AppError(ErrorCode.RATE_LIMITED, "模板操作过于频繁，请稍后再试")

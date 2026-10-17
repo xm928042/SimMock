@@ -24,6 +24,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.body_limit import BodyLimitMiddleware
 from app.config import get_settings
 from app.errors import register_handlers
 from app.reserved_paths import ALL_RESERVED_SEGMENTS, first_segment
@@ -99,6 +100,29 @@ class SecurityHeadersMiddleware:
             await send(message)
 
         await self.app(scope, receive, send_wrapper)
+
+
+def _setup_body_limit(app: FastAPI) -> None:
+    """注册请求体大小上限（在鉴权之前生效，见 `app/body_limit.py`）。
+
+    ⚠️ 必须在 `_setup_security_headers` **之前** add：Starlette 的
+    `add_middleware` 是"后加的更外层"，这样 413 响应也能带上安全头。
+    配置读取失败时用内置默认值（模板 8MB / 全局关闭）——防护项 fail-closed。
+    """
+    try:
+        settings = get_settings()
+        template_mb = int(settings.template_max_body_mb)
+        global_mb = int(settings.max_request_body_mb)
+    except Exception:  # noqa: BLE001 —— 配置未就绪时仍要装上防护
+        template_mb, global_mb = 8, 0
+    path_limits: list[tuple[str, int]] = []
+    if template_mb > 0:
+        path_limits.append(("/api/v1/template/", template_mb * 1024 * 1024))
+    app.add_middleware(
+        BodyLimitMiddleware,
+        path_limits=path_limits,
+        default_limit=(global_mb * 1024 * 1024 if global_mb > 0 else None),
+    )
 
 
 def _setup_security_headers(app: FastAPI) -> None:
@@ -364,6 +388,7 @@ def create_app() -> FastAPI:
     """构造并返回 FastAPI 应用实例。"""
     app = FastAPI(title="易摹 SimMock", version="0.1.0", lifespan=lifespan)
 
+    _setup_body_limit(app)
     _setup_security_headers(app)
     _setup_cors(app)
 

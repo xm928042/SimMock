@@ -31,6 +31,7 @@ from sqlalchemy import select
 
 from app.db import get_session
 from app.deps import get_current_user
+from app.ratelimit import template_rate_limit
 from app.models.project import Project, ProjectMember
 from app.models.bank_variable import BankVariable
 from app.template import (
@@ -719,6 +720,25 @@ def _attach_pos(
 # 端点实现
 # ---------------------------------------------------------------------------
 
+async def _release_db_before_render(session: AsyncSession) -> None:
+    """渲染前把 DB 连接还给池子（2026-10-18 并发实测）。
+
+    `run_render` 可能排队 3s + 执行 15s（见 `render_pool` / `render_isolated`），
+    而 SQLAlchemy 的 autobegin 会把连接占到 session 关闭。连接池只有 5+10：
+    15 个在途预览就能把全站 DB 接口一起拖住（实测轮询接口 p95 749ms /
+    max 2359ms）。预览/试运行的取数已经结束，后面不再用 session，先关掉。
+
+    关闭失败不打断预览：它只是辅助功能；连接会在请求结束的依赖清理里再关一次
+    （`AsyncSession.close()` 幂等）。
+    """
+    try:
+        await session.close()
+    except Exception as e:  # noqa: BLE001 —— 辅助功能，不因清理失败而整块报错
+        logger.warning(
+            "渲染前释放 DB 连接失败（继续渲染）：%s: %s", type(e).__name__, e
+        )
+
+
 def _render_preview_sync(
     template: str, ctx: dict, mode: str, declared_mode: str
 ) -> tuple[str, str]:
@@ -743,6 +763,7 @@ async def preview(
     payload: PreviewRequest,
     session: AsyncSession = Depends(get_session),
     user=Depends(get_current_user),
+    _rl: None = Depends(template_rate_limit),
 ) -> PreviewResponse:
     """渲染一段模板。前端编辑器实时预览用。
 
@@ -758,6 +779,8 @@ async def preview(
         payload.request, session, user, payload.project_id, payload.template,
         payload.api_id,
     )
+    # 取数结束：渲染可能排队/执行十几秒，别让一条 DB 连接陪跑（并发实测）。
+    await _release_db_before_render(session)
     try:
         # ⚠️ **在子进程里渲染**（2026-10-17 第 15 轮审计）：预览吃的是任意用户输入，
         # 而 `run_render` 只是线程池 —— 线程杀不掉。`${10**100000000}` 这类单步计算
@@ -1178,6 +1201,7 @@ def _validate_sync(template: str, mode: str) -> dict[str, Any]:
 async def validate(
     payload: ValidateRequest,
     _user=Depends(get_current_user),
+    _rl: None = Depends(template_rate_limit),
 ) -> ValidateResponse:
     """静态校验：JSON 结构、占位符配对、$if/$switch/$set 形状。
 
@@ -1288,6 +1312,7 @@ async def try_expression(
     payload: TryRequest,
     session: AsyncSession = Depends(get_session),
     user=Depends(get_current_user),
+    _rl: None = Depends(template_rate_limit),
 ) -> TryResponse:
     """单表达式试用。前端 VarInput 的 hover 回显调这里。"""
     # 与实时预览同一条取数链路：有 project_id 就读变量表喂 vars.global
@@ -1304,6 +1329,8 @@ async def try_expression(
         # 无 project_id 就没有项目 locale 可读，用默认（与真跑无项目时一致）
         ctx_payload = _ctx_payload(payload.request)
         ctx = _ctx_from_payload(ctx_payload)
+    # 取数结束：渲染可能排队/执行十几秒，别让一条 DB 连接陪跑（并发实测）。
+    await _release_db_before_render(session)
     # ⚠️ **在子进程里求值**（2026-10-17 第 15 轮审计的同一个洞）：表达式是任意
     # 用户输入，而 `run_render` 只是线程池 —— 线程杀不掉。
     try:
