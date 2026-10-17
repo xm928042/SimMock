@@ -270,3 +270,196 @@ def test_ctx_payload_keys_match_build_default_context_kwargs() -> None:
         f"  只在 _ctx_payload 里: {sorted(payload_keys - expected)}\n"
         f"  只在签名里: {sorted(expected - payload_keys)}"
     )
+
+
+# ---------------------------------------------------------------------------
+# 第 15 轮审计：池的生命周期 / IPC 异常 / 关闭顺序
+# ---------------------------------------------------------------------------
+
+
+class _FakeProc:
+    def __init__(self, log: list) -> None:
+        self._log = log
+        self._alive = True
+
+    def is_alive(self) -> bool:
+        return self._alive
+
+    def kill(self) -> None:
+        self._log.append("kill")
+        self._alive = False
+
+    def join(self, timeout=None) -> None:  # noqa: ANN001
+        self._log.append("join")
+
+
+class _FakeConn:
+    def __init__(self, log: list, *, recv_exc=None, poll=True, send_exc=None) -> None:
+        self._log = log
+        self._recv_exc = recv_exc
+        self._poll = poll
+        self._send_exc = send_exc
+
+    def send(self, payload) -> None:  # noqa: ANN001
+        if self._send_exc is not None:
+            raise self._send_exc
+
+    def poll(self, timeout=None) -> bool:  # noqa: ANN001
+        return self._poll
+
+    def recv(self):
+        if self._recv_exc is not None:
+            raise self._recv_exc
+        return ("ok", "{}")
+
+    def close(self) -> None:
+        self._log.append("close")
+
+
+class _FakeWorker:
+    """最小 worker 替身：只实现 `render_isolated` 用到的那几个方法。"""
+
+    def __init__(self, *, alive=True, recv_exc=None, poll=True,
+                 send_exc=None, restart_exc=None) -> None:
+        self.log: list = []
+        self.broken = False
+        self._alive = alive
+        self._restart_exc = restart_exc
+        self.restarts = 0
+        self.closed = 0
+        self.proc = _FakeProc(self.log)
+        self.conn = _FakeConn(self.log, recv_exc=recv_exc, poll=poll, send_exc=send_exc)
+
+    def alive(self) -> bool:
+        return self._alive
+
+    def restart(self) -> None:
+        if self._restart_exc is not None:
+            raise self._restart_exc
+        self.restarts += 1
+        self._alive = True
+
+    def close(self) -> None:
+        self.closed += 1
+        self.proc = None
+        self.conn = None
+
+
+def _pool_with(monkeypatch, worker) -> "queue.Queue":  # noqa: F821
+    import queue as _queue
+
+    q: _queue.Queue = _queue.Queue()
+    q.put(worker)
+    monkeypatch.setattr(ri, "_ensure_pool", lambda: q)
+    # 前面的 `test_shutdown_*` 会把标志置 True；这里显式复位（monkeypatch 会还原）。
+    monkeypatch.setattr(ri, "_shutting_down", False)
+    return q
+
+
+def test_spawn_failure_is_structured_and_pool_is_not_left_empty(monkeypatch) -> None:
+    """spawn 同步失败 → 结构化错误，且 `_free` 保持 None（下次能重试）。
+
+    ⚠️ 原来先 `_free = Queue()` 再建 worker：第一个 spawn 抛错后留下**空队列**，
+    后续 `pool.get()` 永久阻塞，进程退出也挂死（第 15 轮审计 P1-2）。
+    """
+    ri.shutdown()
+    try:
+        class _Boom:
+            def __init__(self) -> None:
+                raise OSError(11, "Resource temporarily unavailable")
+
+        with monkeypatch.context() as m:
+            m.setattr(ri, "_Worker", _Boom)
+            with pytest.raises(TemplateRenderError) as ei:
+                ri.render_isolated({"template": "x", "is_json_mode": False, "ctx": _ctx()})
+            assert ei.value.code == "render_worker_error"
+            assert "无法启动渲染子进程" in str(ei.value)
+            assert ri._free is None, "失败后不许留下空队列"
+        # 资源恢复后，下一次调用能正常建池
+        out = ri.render_isolated(
+            {"template": '{"a": "${1+1}"}', "is_json_mode": True, "ctx": _ctx()}
+        )
+        assert json.loads(out) == {"a": 2}
+    finally:
+        ri.shutdown()
+
+
+def test_truncated_pickle_frame_is_a_structured_error(monkeypatch) -> None:
+    """子进程在 send 中途被 OOM 带走 → `UnpicklingError` 必须被收口。
+
+    第 15 轮审计 P1-3：原来只捕 EOFError/OSError/BrokenPipeError，截断的 pickle 帧
+    会逃出 `mock_entry` → 裸 500、不写调用日志、worker 还原样回池。
+    """
+    import pickle
+
+    w = _FakeWorker(recv_exc=pickle.UnpicklingError("invalid load key"))
+    _pool_with(monkeypatch, w)
+    with pytest.raises(TemplateRenderError) as ei:
+        ri.render_isolated({"template": "x", "is_json_mode": False, "ctx": _ctx()})
+    assert ei.value.code == "render_worker_error"
+    assert w.restarts == 1, "坏掉的 worker 必须重建"
+    assert not w.broken
+
+
+def test_restart_failure_drops_the_worker(monkeypatch) -> None:
+    """重建失败 → 结构化错误，**坏 worker 不许放回池**（第 15 轮审计 P2-4）。"""
+    w = _FakeWorker(alive=False, restart_exc=OSError(12, "Cannot allocate memory"))
+
+    class _NoSpawn:
+        def __init__(self) -> None:
+            raise OSError(12, "Cannot allocate memory")
+
+    monkeypatch.setattr(ri, "_Worker", _NoSpawn)
+    q = _pool_with(monkeypatch, w)
+    with pytest.raises(TemplateRenderError) as ei:
+        ri.render_isolated({"template": "x", "is_json_mode": False, "ctx": _ctx()})
+    assert ei.value.code == "render_worker_error"
+    assert w.broken is True
+    assert w.closed == 1, "坏 worker 必须被关闭"
+    assert q.empty(), "坏 worker 不许回池"
+
+
+def test_close_kills_the_process_before_closing_the_pipe() -> None:
+    """`close()` 必须**先 kill 再关 conn**（第 15 轮审计 P2-5）。
+
+    反过来的话，另一个线程阻塞在 `conn.poll()`，关 fd 不会唤醒它 → 等满硬超时，
+    随后还会在 shutdown 之后重建出一个孤儿进程。
+    """
+    w = object.__new__(ri._Worker)
+    w.broken = False
+    w.proc = _FakeProc([])
+    w.conn = _FakeConn([])
+    w.proc._log = w.conn._log = log = []
+    w.close()
+    assert log == ["kill", "join", "close"], log
+
+
+def test_restart_is_suppressed_while_shutting_down(monkeypatch) -> None:
+    """关闭中不许重建（否则留下孤儿进程）。"""
+    w = _FakeWorker(alive=False)
+    _pool_with(monkeypatch, w)
+    monkeypatch.setattr(ri, "_shutting_down", True)
+    with pytest.raises(TemplateRenderError) as ei:
+        ri.render_isolated({"template": "x", "is_json_mode": False, "ctx": _ctx()})
+    assert ei.value.code == "render_worker_error"
+    assert w.restarts == 0, "关闭中重建了子进程"
+    assert w.broken is True
+
+
+def test_deeply_nested_payload_has_a_clear_message() -> None:
+    """超过 pickle 递归上限 → 文案说"嵌套过深"，不说"不可序列化"（P3-8）。"""
+    deep: dict = {}
+    cur = deep
+    for _ in range(6000):
+        cur["x"] = {}
+        cur = cur["x"]
+    with pytest.raises(TemplateRenderError) as ei:
+        ri.render_isolated(
+            {
+                "template": "${1+1}",
+                "is_json_mode": False,
+                "ctx": {**_ctx(), "vars": {"interface": {"deep": deep}}},
+            }
+        )
+    assert ei.value.code == "render_worker_error"
+    assert "嵌套过深" in str(ei.value)

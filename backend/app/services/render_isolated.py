@@ -121,6 +121,9 @@ class _Worker:
         self._ctx = mp.get_context("spawn")
         self.proc = None
         self.conn = None
+        #: 重建失败 / 已丢弃的 worker 不许再放回池（第 15 轮审计 P2-4：
+        #: 原来 `finally` 无条件 `pool.put()`，死 worker 回池后一半请求裸 500）。
+        self.broken = False
         self._start()
 
     def _start(self) -> None:
@@ -138,32 +141,100 @@ class _Worker:
         self._start()
 
     def close(self) -> None:
+        """先 kill 再关管道（顺序是承重的，第 15 轮审计 P2-5）。
+
+        ⚠️ 反过来的话：另一个线程正阻塞在 `conn.poll(10)`，而**关闭父端 fd 不会
+        唤醒 `poll`**（macOS 实测；Linux 也不保证）→ 线程要等满硬超时才返回；
+        随后超时分支还会 `restart()`，在 `shutdown()` 之后又 spawn 一个孤儿进程。
+        kill 会让子进程退出 → 管道 EOF → `poll` 立刻返回 → 走结构化错误分支。
+        """
+        proc, conn = self.proc, self.conn
+        self.proc, self.conn = None, None
+        if proc is not None and proc.is_alive():
+            proc.kill()
+            proc.join(timeout=2.0)
         try:
-            if self.conn is not None:
-                self.conn.close()
+            if conn is not None:
+                conn.close()
         except Exception:  # noqa: BLE001
             pass
-        if self.proc is not None and self.proc.is_alive():
-            self.proc.kill()
-            self.proc.join(timeout=2.0)
-        self.proc, self.conn = None, None
 
 
 _lock = threading.Lock()
 _free: queue.Queue | None = None
 _all_workers: list[_Worker] = []
+#: 关闭中：`render_isolated` 不许再 `restart()`（否则会在 shutdown 之后留下孤儿进程）。
+_shutting_down = False
+
+#: 等一个空闲 worker 的上限。正常情况队列里总有 worker（池 = executor 线程数），
+#: 这个超时只是"worker 泄漏"时的安全网 —— 不能无限等（第 15 轮审计 P1-2）。
+_POOL_GET_TIMEOUT_S = RENDER_HARD_TIMEOUT_S + 5.0
 
 
 def _ensure_pool() -> queue.Queue:
-    global _free
+    """建池；**全部 worker 建成功之后**才把 `_free` 换上新队列。
+
+    ⚠️ 原来先 `_free = queue.Queue()` 再逐个 `_Worker()`：第一个 spawn 抛错
+    （cgroup pids / RLIMIT_NPROC / fd 耗尽）后，`_free` 是个**空队列**且不再为 None
+    → 后续 `pool.get()` 无超时 → 永久阻塞；阻塞发生在非 daemon 的 executor 线程里
+    → 解释器退出时 join 它 → **进程退不出**（第 15 轮审计 P1-2）。
+    """
+    global _free, _shutting_down
     with _lock:
         if _free is None:
-            _free = queue.Queue()
-            for _ in range(RENDER_WORKERS):
-                w = _Worker()
+            built: list[_Worker] = []
+            try:
+                for _ in range(RENDER_WORKERS):
+                    built.append(_Worker())
+            except BaseException:
+                for w in built:
+                    w.close()
+                raise                      # `_free` 保持 None → 下次重试
+            for w in built:
                 _all_workers.append(w)
-                _free.put(w)
+            q: queue.Queue = queue.Queue()
+            for w in built:
+                q.put(w)
+            _free = q
+            _shutting_down = False
         return _free
+
+
+def _restart_or_drop(worker: "_Worker") -> bool:
+    """重建 worker；失败就标记 broken（不再放回池）。返回是否重建成功。"""
+    if _shutting_down:
+        # 关闭中重建 = 造一个不在任何列表里的**孤儿进程**（第 15 轮审计 P2-5）。
+        worker.broken = True
+        logger.warning("渲染子进程在关闭过程中不可用，不再重建")
+        return False
+    try:
+        worker.restart()
+        return True
+    except Exception as e:  # noqa: BLE001 —— 资源耗尽时 spawn 会抛 OSError
+        worker.broken = True
+        logger.error(
+            "渲染子进程重建失败（%s: %s），该 worker 已丢弃", type(e).__name__, e
+        )
+        return False
+
+
+def _drop_worker(worker: "_Worker", pool: queue.Queue) -> None:
+    """丢弃坏 worker，并**尽力**补一个新 worker 回池（补不上就少一个）。"""
+    worker.close()
+    with _lock:
+        if worker in _all_workers:
+            _all_workers.remove(worker)
+        shutting = _shutting_down
+    if shutting:
+        return
+    try:
+        fresh = _Worker()
+    except Exception as e:  # noqa: BLE001 —— 资源耗尽：池容量降级，别把请求打死
+        logger.error("补充渲染子进程失败（%s: %s），池容量降级", type(e).__name__, e)
+        return
+    with _lock:
+        _all_workers.append(fresh)
+    pool.put(fresh)
 
 
 def render_isolated(payload: dict[str, Any]) -> str:
@@ -175,14 +246,41 @@ def render_isolated(payload: dict[str, Any]) -> str:
     `payload["op"] == "text_batch"` 时改渲染 `{"templates": [str, ...]}`（响应头 value），
     返回**逐条**结果列表 —— 一条失败不影响其它条。
     """
-    pool = _ensure_pool()
-    worker: _Worker = pool.get()
+    try:
+        pool = _ensure_pool()
+    except Exception as e:  # noqa: BLE001 —— spawn 同步失败（cgroup pids / 内存 / fd）
+        logger.error("渲染子进程启动失败（%s: %s）", type(e).__name__, e)
+        raise TemplateRenderError(
+            "render_worker_error",
+            f"无法启动渲染子进程（{type(e).__name__}）：服务端资源不足"
+            "（进程数 / 内存 / fd）。请稍后重试或联系管理员。",
+        ) from None
+    try:
+        worker: _Worker = pool.get(timeout=_POOL_GET_TIMEOUT_S)
+    except queue.Empty:
+        logger.error("等待空闲渲染子进程超过 %.0fs，池已耗尽", _POOL_GET_TIMEOUT_S)
+        raise TemplateRenderError(
+            "render_busy",
+            "渲染服务繁忙（没有空闲的渲染进程），请稍后重试。",
+        ) from None
     try:
         if not worker.alive():
-            worker.restart()
+            if not _restart_or_drop(worker):
+                raise TemplateRenderError(
+                    "render_worker_error",
+                    "渲染进程不可用且重建失败（服务端资源不足），请稍后重试。",
+                )
         try:
             try:
                 worker.conn.send(payload)
+            except RecursionError:
+                # pickle 的递归上限 ≈ 4996 层（`sys.getrecursionlimit()` 是 1000，
+                # C pickler 有自己的栈）。值本身**可序列化**，只是太深 ——
+                # 别用"不可序列化"的文案误导（第 15 轮审计 P3-8）。
+                raise TemplateRenderError(
+                    "render_worker_error",
+                    "渲染参数嵌套过深，无法传给渲染进程（超过 pickle 递归上限）。",
+                ) from None
             except Exception as e:  # noqa: BLE001 —— 含 PicklingError / TypeError
                 # ⚠️ **payload 不可序列化也要结构化**（2026-10-17 自查）：`conn.send` 用的是
                 # pickle，`vars` 里若混进不可 pickle 的值（Lock / lambda / 连接对象…）会抛
@@ -200,7 +298,7 @@ def render_isolated(payload: dict[str, Any]) -> str:
                     "渲染超过 %.0fs 未返回，已 kill 渲染子进程并重建（模板长度 %d）",
                     RENDER_HARD_TIMEOUT_S, len(payload.get("template") or ""),
                 )
-                worker.restart()
+                _restart_or_drop(worker)
                 raise TemplateRenderError(
                     "render_timeout",
                     f"模板渲染超过 {RENDER_HARD_TIMEOUT_S:.0f}s，已中止（进程已强制终止）。"
@@ -209,10 +307,17 @@ def render_isolated(payload: dict[str, Any]) -> str:
             msg = worker.conn.recv()
         except TemplateRenderError:
             raise
-        except (EOFError, OSError, BrokenPipeError) as e:
-            # 子进程死了（OOM / 段错误 / 被 kill）—— 父进程照常活着
-            logger.error("渲染子进程异常退出（%s），已重建", type(e).__name__)
-            worker.restart()
+        except Exception as e:  # noqa: BLE001
+            # 子进程死了（OOM / 段错误 / 被 kill）—— 父进程照常活着。
+            # ⚠️ 必须**宽捕**（第 15 轮审计 P1-3）：子进程在 `send` 中途被带走时，
+            # `poll()` 因"已收到首字节"返回 True，`recv()` 读到**截断的 pickle 帧**
+            # 抛 `pickle.UnpicklingError`（Exception 子类，**不是 OSError**）——
+            # 原来只捕 EOFError/OSError/BrokenPipeError，它会逃出 `mock_entry`
+            # → 裸 500、不写调用日志、worker 还被原样放回池。
+            logger.error(
+                "渲染子进程异常（%s: %s），已重建", type(e).__name__, e
+            )
+            _restart_or_drop(worker)
             raise TemplateRenderError(
                 "render_worker_error",
                 "渲染进程异常退出（可能是内存不足），已重建；请简化模板后重试。",
@@ -221,14 +326,26 @@ def render_isolated(payload: dict[str, Any]) -> str:
             return msg[1]
         raise TemplateRenderError(msg[1], msg[2], path=msg[3])
     finally:
-        pool.put(worker)
+        # 坏 worker **不许回池**（第 15 轮审计 P2-4）：放回去后下一个请求
+        # 拿到的是死进程 → 一半请求裸 500，而且日志已经说过"已重建"。
+        if worker.broken:
+            _drop_worker(worker, pool)
+        else:
+            pool.put(worker)
 
 
 def shutdown() -> None:
-    """关掉所有渲染子进程（测试与优雅退出用）。"""
-    global _free
+    """关掉所有渲染子进程（测试与优雅退出用）。
+
+    ⚠️ 先置 `_shutting_down`（第 15 轮审计 P2-5）：在飞渲染的 `poll` 会因为子进程
+    被 kill 而立刻返回，然后走"重建"分支 —— 没有这个标志，它会在 shutdown 之后
+    **再 spawn 一个孤儿进程**。关闭放在锁外：`close()` 里 `join(2.0)` 不该阻塞建池。
+    """
+    global _free, _shutting_down
     with _lock:
-        for w in _all_workers:
-            w.close()
+        _shutting_down = True
+        workers = list(_all_workers)
         _all_workers.clear()
         _free = None
+    for w in workers:
+        w.close()
