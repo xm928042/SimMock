@@ -41,6 +41,7 @@ from app.template import (
 from app.template import faker_locales
 from app.template.budget import begin_render, end_render
 from app.template.context import build_default_context
+from app.services.render_isolated import render_isolated
 from app.services.render_pool import run_render
 from app.template.engine import _scan_placeholders, strip_leading_invisibles  # 内部 API：复用占位符扫描
 from app.template.functions.faker_fns import find_bare_member_use
@@ -186,7 +187,17 @@ def _build_ctx(req: _RequestCtx, faker_locale: str | None = None) -> dict[str, A
     后果是 **en_US 项目的用户在预览里看到中文假数据、真跑却拿到英文** ——
     预览会对用户撒谎（2026-10-15 实测确认）。
     """
-    return build_default_context(
+    return build_default_context(**_ctx_payload(req, faker_locale))
+
+
+def _ctx_payload(req: _RequestCtx, faker_locale: str | None = None) -> dict[str, Any]:
+    """预览/试用的 ctx **原料** —— 全是普通数据，可跨进程传。
+
+    ⚠️ 预览也要进**子进程**渲染（2026-10-17 第 15 轮审计的同一个洞）：ctx 里是
+    faker 命名空间 / `_RequestNs` 对象，跨不了进程；原料才能。
+    单一真源：`_build_ctx` 从它派生，隔离路径也用它，不再手抄两份。
+    """
+    return dict(
         method=req.method,
         path=req.path,
         headers=req.headers,
@@ -196,6 +207,10 @@ def _build_ctx(req: _RequestCtx, faker_locale: str | None = None) -> dict[str, A
         client_ip=req.client_ip,
         faker_locale=faker_locale,
     )
+
+
+def _ctx_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    return build_default_context(**payload)
 
 
 # 模板里引用到的**两个**命名空间：`${vars.global.X}` 与 `${vars.interface.X}`。
@@ -296,8 +311,11 @@ async def _build_ctx_with_vars(
     req: _RequestCtx, session: AsyncSession, user: Any,
     project_id: int | None, template: str,
     api_id: int | None = None,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """构造预览上下文，把变量表里的**持久值**喂进 ``vars.global`` / ``vars.interface``。
+
+    返回 ``(ctx, payload)``：`ctx` 给父进程（普查归因用），`payload` 是**可跨进程**的
+    原料 —— 渲染在子进程里做，子进程用它重建 ctx。两者从同一份 payload 派生。
 
     **预览仍然不执行前置步骤** —— 每敲一个键就真打一次库既慢又有副作用。
     它喂的是变量表里的持久值，也就是真跑时被**本次请求期捕获**覆盖前的那个
@@ -326,9 +344,11 @@ async def _build_ctx_with_vars(
     """
     # locale 与真跑（mock.py 传 project.faker_locale）对齐，否则预览与真跑在
     # faker 函数上给出不同结果。它不敏感（授权闸本身也要读这一行）。
-    ctx = _build_ctx(req, faker_locale=await _project_faker_locale(session, project_id))
+    payload = _ctx_payload(
+        req, faker_locale=await _project_faker_locale(session, project_id)
+    )
     if project_id is None:
-        return ctx
+        return _ctx_from_payload(payload), payload
     # ---- 授权闸：变量表里是**真值**。project_id 是客户端传的，不设闸就等于
     # 任何登录用户换一个数字就能读到**别的项目**的变量表 —— 那是实打实的
     # 跨项目信息泄露，与「变量表要成员才能看」（bank 路由 require_member）不一致。
@@ -337,13 +357,13 @@ async def _build_ctx_with_vars(
     # 就让用户连普通模板都预览不了；他也没有合法理由看到这份值）。
     if not await _may_read_project_vars(session, user, project_id):
         logger.warning("无权读取项目 %s 的持久值，预览降级为无变量", project_id)
-        return ctx
+        return _ctx_from_payload(payload), payload
     wanted_by_ns = _referenced_vars_by_ns(template)
     wanted = wanted_by_ns["global"]
     iface_wanted = wanted_by_ns["interface"]
     if not wanted and not iface_wanted:
         # 模板没引用任何 ${vars.*}：读了变量表也用不上，不做无用功
-        return ctx
+        return _ctx_from_payload(payload), payload
     # ---- ① 项目级：只能读 api_id IS NULL 的行 ----
     # ⚠️ 这道谓词是承重的：漏了它，接口级行会被当项目级值渲染（见 docstring）。
     # 口径与变量页**故意不同**（变量页用并集 `scope=='global' OR api_id IS NULL`，
@@ -409,20 +429,22 @@ async def _build_ctx_with_vars(
         census["global"] = await _namespace_has_rows(session, project_id, None)
     if api_id is not None and iface_wanted and not iface_bank:
         census["interface"] = await _namespace_has_rows(session, project_id, api_id)
+    # 变量表里一个都没查到时仍然给空命名空间，让 `friendly_undefined_error`
+    # 走「还没记录到调用值，去点试一试」那句 —— 除非上面的普查说这个命名空间
+    # 其实有行（那就是"名字对不上"而不是"空"）。
+    if bank or iface_bank:
+        vars_ctx: dict[str, Any] = {"global": {}, "interface": {}}
+        if bank:
+            vars_ctx["global"] = bank
+        if iface_bank:
+            vars_ctx["interface"] = iface_bank
+        payload["vars"] = vars_ctx
+    # ctx 从**同一份原料**派生（变量也走原料）—— 不再对 ctx 就地打补丁，
+    # 否则父进程 ctx 与子进程重建的 ctx 会分叉（正是 `_ctx_payload` 要消灭的）。
+    ctx = _ctx_from_payload(payload)
     if census:
         ctx[_VARS_CENSUS_KEY] = census
-    if not bank and not iface_bank:
-        # 变量表里一个都没查到：仍然返回空命名空间，让
-        # friendly_undefined_error 走「还没记录到调用值，去点试一试」那句 ——
-        # 除非上面的普查说这个命名空间其实有行（那就是"名字对不上"而不是"空"）。
-        return ctx
-    vars_ctx = dict(ctx["vars"])
-    if bank:
-        vars_ctx["global"] = bank
-    if iface_bank:
-        vars_ctx["interface"] = iface_bank
-    ctx["vars"] = vars_ctx
-    return ctx
+    return ctx, payload
 
 
 async def _may_read_project_vars(session: AsyncSession, user: Any, project_id: int) -> bool:
@@ -714,14 +736,25 @@ async def preview(
     （两个命名空间各读各的表，见 ``_build_ctx_with_vars``）。
     """
     mode = _detect_mode(payload.template, payload.mode)
-    ctx = await _build_ctx_with_vars(
+    ctx, ctx_payload = await _build_ctx_with_vars(
         payload.request, session, user, payload.project_id, payload.template,
         payload.api_id,
     )
     try:
-        # ⚠️ 丢线程池（见 `_render_preview_sync` 的说明）：别在事件循环里跑 CPU 密集的渲染
+        # ⚠️ **在子进程里渲染**（2026-10-17 第 15 轮审计）：预览吃的是任意用户输入，
+        # 而 `run_render` 只是线程池 —— 线程杀不掉。`${10**100000000}` 这类单步计算
+        # 会在一次 C 调用里占住 GIL 数分钟，**所有用户**一起卡。进程边界才有硬超时。
         output, mode = await run_render(
-            _render_preview_sync, payload.template, ctx, mode, payload.mode
+            render_isolated,
+            {
+                "op": "preview",
+                "template": payload.template,
+                "mode": mode,
+                "declared_mode": payload.mode,
+                "ctx": ctx_payload,
+                # 普查是**父进程**的归因元数据（不是渲染输入），单独带过去。
+                "census": ctx.get(_VARS_CENSUS_KEY),
+            },
         )
     except Exception as e:  # noqa: BLE001 - 预览要把所有错误返回给前端
         return PreviewResponse(ok=False, mode=mode, error=_err_dict(e))
@@ -1133,7 +1166,7 @@ async def try_expression(
     # （`vars.global.bcd`，没有 ${}），而占位符扫描只认 `${...}` 形式 —— 直接传会
     # 提取到空集、早早退成 "没有变量"，hover 照样取不到值。这里包一层 ${} 再传。
     if payload.project_id is not None:
-        ctx = await _build_ctx_with_vars(
+        ctx, _ctx_payload_ignored = await _build_ctx_with_vars(
             payload.request, session, user, payload.project_id,
             '${' + payload.expression + '}',
             payload.api_id,

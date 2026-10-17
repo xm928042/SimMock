@@ -781,3 +781,77 @@ async def test_validate_repeat_without_template_element(session):
     assert not any(
         i["code"] == "repeat_missing_template" for i in ok.json()["issues"]
     )
+
+
+# ---------------------------------------------------------------------------
+# 预览的**进程隔离**（2026-10-17 第 15 轮审计的同一个洞）
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_preview_renders_in_subprocess(session, monkeypatch):
+    """预览的渲染必须在**子进程**里，不许在进程内调 `render_json`/`render_text`。
+
+    守卫方式：把父进程的两个渲染函数换成一调就炸，预览仍能出结果 ⇒ 走的是子进程。
+    （spawn 子进程重新 import 模块，不受 monkeypatch 影响。）
+    """
+    from app.routers import template_tools as tt
+
+    def _boom(*a, **k):  # noqa: ANN002, ANN003
+        raise AssertionError("预览在进程内渲染了")
+
+    monkeypatch.setattr(tt, "render_json", _boom)
+    monkeypatch.setattr(tt, "render_text", _boom)
+
+    headers = await _auth_headers(session)
+    async with await _client() as c:
+        r = await c.post(
+            "/api/v1/template/preview",
+            headers=headers,
+            json={"template": '{"x": "${1+1}"}', "mode": "json"},
+        )
+    body = r.json()
+    assert body["ok"] is True, body
+    assert body["output"] == '{"x": 2}'
+
+
+@pytest.mark.asyncio
+async def test_preview_bomb_is_killed_and_does_not_block_event_loop(session, monkeypatch):
+    """预览炸弹：到点 kill 子进程，且事件循环全程可响应。
+
+    `${faker.lexify('?'*10000000)}` 实测 6.0 s（全程持 GIL）；`run_render` 的线程池
+    只保住事件循环、**杀不掉**线程，只有进程边界能中止。
+    """
+    import asyncio
+    import time
+
+    from app.services import render_isolated as ri
+
+    monkeypatch.setattr(ri, "RENDER_HARD_TIMEOUT_S", 1.0)
+    headers = await _auth_headers(session)
+    ticks = 0
+
+    async def _heartbeat() -> None:
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.05)
+            ticks += 1
+
+    async with await _client() as c:
+        hb = asyncio.create_task(_heartbeat())
+        try:
+            t0 = time.perf_counter()
+            r = await c.post(
+                "/api/v1/template/preview",
+                headers=headers,
+                json={"template": '{"a": "${faker.lexify(\'?\'*10000000)}"}',
+                      "mode": "json"},
+            )
+            elapsed = time.perf_counter() - t0
+        finally:
+            hb.cancel()
+    body = r.json()
+    assert body["ok"] is False
+    assert body["error"]["code"] == "render_timeout", body
+    assert elapsed < 5.0, f"没有被硬超时中止（{elapsed:.1f}s）"
+    assert ticks >= 5, f"事件循环被占住了（1s 内只跳了 {ticks} 次）"

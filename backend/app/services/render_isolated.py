@@ -93,6 +93,24 @@ def _worker_main(conn) -> None:
         if payload is None:            # 父进程要关掉我们
             return
         try:
+            if payload.get("op") == "preview":
+                # 预览：`_render_preview_sync` 原样复用（模式分流 + auto 回退的语义
+                # 只有一处实现，不在子进程里重写一遍）。
+                from app.template.errors import _VARS_CENSUS_KEY
+                from app.routers.template_tools import _render_preview_sync
+
+                ctx = build_default_context(**payload["ctx"])
+                census = payload.get("census")
+                if census:
+                    ctx[_VARS_CENSUS_KEY] = census
+                conn.send((
+                    "ok",
+                    _render_preview_sync(
+                        payload["template"], ctx,
+                        payload["mode"], payload["declared_mode"],
+                    ),
+                ))
+                continue
             if payload.get("op") == "lint":
                 # AI 链的 lint 也必须在子进程里跑：`find_syntax_error` 会
                 # `compile_expression`，而 **Jinja 编译期常量折叠真的会执行表达式**
@@ -262,7 +280,7 @@ def _drop_worker(worker: "_Worker", pool: queue.Queue) -> None:
     pool.put(fresh)
 
 
-def lint_isolated(template: str, mode: str = "json") -> str | None:
+def lint_isolated(template: str, mode: str) -> str | None:
     """在**子进程**里跑 `ai_assist.lint_template`，返回错误文案或 None。
 
     为什么需要单独的 op（2026-10-17 第 15 轮审计 + 并行会话实测）：lint 内部会
@@ -274,7 +292,8 @@ def lint_isolated(template: str, mode: str = "json") -> str | None:
     只能保住事件循环，**杀不掉**卡住的线程；只有进程边界能 kill。
 
     `mode` 会改变结果（`json` 模式才判得出"值位置裸表达式"；`text` 模式只看原文），
-    默认 `"json"`，与 `lint_template` 自己的默认一致。
+    所以**故意不给默认值**：漏传会立刻 `TypeError`，而不是静默按 json 判
+    （text 模板里的 `${1+1}` 会被误报 `lint_unquoted_expression`）。
 
     调用方：`await run_render(lint_isolated, template, mode)`。
     """
@@ -290,7 +309,8 @@ def render_isolated(payload: dict[str, Any]) -> Any:
     `payload["op"]` 选语义：
       - 缺省：按 `is_json_mode` 渲染 body（`render_body_with_fallback`，**含回退**）；
       - `"text_batch"`：渲染 `{"templates": [str, ...]}`（响应头 value），返回逐条结果；
-      - `"lint"`：只跑 `ai_assist.lint_template`，返回 `str | None`（不需要 ctx）。
+      - `"lint"`：只跑 `ai_assist.lint_template`，返回 `str | None`（不需要 ctx）；
+      - `"preview"`：编辑器实时预览（`_render_preview_sync`），返回 `(输出, 实际模式)`。
     ⚠️ "严格 JSON"与"回退"是**两个语义**：`validate_template` 要的是前者，不能直接用
     缺省 op 的 fallback 行为（并行会话实测：`not json at all` 会被回退成 200 绿）。
     """

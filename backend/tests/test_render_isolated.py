@@ -513,9 +513,9 @@ def test_output_too_large_recycles_the_worker(monkeypatch) -> None:
 
 def test_lint_runs_in_the_subprocess_and_returns_str_or_none() -> None:
     """`op="lint"`：合法模板 → None，非法 → 错误文案（plumbing）。"""
-    assert ri.lint_isolated('{"a": "${1+1}"}') is None
+    assert ri.lint_isolated('{"a": "${1+1}"}', "json") is None
     # 用**静态可判**的错误（未定义变量是运行期的，lint 不该报）
-    msg = ri.lint_isolated('{"$iff": 1}')
+    msg = ri.lint_isolated('{"$iff": 1}', "json")
     assert isinstance(msg, str) and msg
     # `mode` 会改变结果：值位置裸表达式只有 json 模式才判得出
     assert ri.lint_isolated("${1+1}", "json")
@@ -532,8 +532,8 @@ def test_lint_bomb_is_killed(monkeypatch) -> None:
     monkeypatch.setattr(ri, "RENDER_HARD_TIMEOUT_S", 0.3)
     t0 = time.perf_counter()
     with pytest.raises(TemplateRenderError) as ei:
-        ri.lint_isolated('{"a": "${\'a\' * (10**8 if true else 1)}"}')
+        ri.lint_isolated('{"a": "${\'a\' * (10**8 if true else 1)}"}', "json")
     assert ei.value.code == "render_timeout"
     assert time.perf_counter() - t0 < 6.0
     # worker 已重建 → 正常 lint 照旧
-    assert ri.lint_isolated('{"a": "${1+1}"}') is None
+    assert ri.lint_isolated('{"a": "${1+1}"}', "json") is None
