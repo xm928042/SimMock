@@ -166,6 +166,12 @@ class _Worker:
 
 
 _lock = threading.Lock()
+#: **运行时黑名单**（第 24 轮跨会话）：触发过超时的 pattern 记下来，TTL 内直接拒，
+#: 不再占 worker —— 否则攻击者并发打同一个病态 path 会把 2 个 worker 拖进重建循环。
+#: 漏网不是"自然概率"，是"是否存在可利用的 pattern"；黑名单让代价从"每次"变成"一次"。
+_poisoned: dict[str, float] = {}
+_POISON_TTL_S = 300.0
+_POISON_MAX = 256
 _free: queue.Queue | None = None
 _all_workers: list[_Worker] = []
 _shutting_down = False
@@ -204,6 +210,28 @@ def _release(worker: _Worker) -> None:
         pool.put(worker)
 
 
+def _eval_one(item: dict[str, Any]) -> dict[str, Any]:
+    """求值单项（黑名单未命中时走批处理；命中时其余项走这里）。"""
+    res = regex_eval([item])
+    return res[0] if res else {"error": "no result"}
+
+
+def _poison(patterns: list[str]) -> None:
+    """把一个 pattern 记入黑名单（TTL + 容量上限，按插入顺序淘汰最旧的）。"""
+    with _lock:
+        now = time.monotonic()
+        _poisoned.update({p: now + _POISON_TTL_S for p in patterns if p})
+        if len(_poisoned) > _POISON_MAX:
+            for k in sorted(_poisoned, key=_poisoned.get)[: len(_poisoned) - _POISON_MAX]:
+                _poisoned.pop(k, None)
+
+
+def _clear_poison() -> None:
+    """清空黑名单（测试与运维排障用）。"""
+    with _lock:
+        _poisoned.clear()
+
+
 def regex_eval(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """在**子进程**里求值一批正则；返回与 `items` 等长的结果列表。
 
@@ -212,6 +240,20 @@ def regex_eval(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """
     if not items:
         return []
+    # ---- 运行时黑名单：TTL 内直接拒，不占 worker ----
+    now = time.monotonic()
+    poisoned: set[str] = set()
+    with _lock:
+        if _poisoned:
+            for k in [k for k, exp in _poisoned.items() if exp <= now]:
+                _poisoned.pop(k, None)
+            poisoned = {i.get("pattern") for i in items} & _poisoned.keys()
+    if poisoned:
+        return [
+            {"error": "regex_poisoned"}
+            if item.get("pattern") in poisoned else _eval_one(item)
+            for item in items
+        ]
     try:
         pool = _ensure_pool()
     except Exception as e:  # noqa: BLE001
@@ -262,6 +304,17 @@ def regex_eval(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 received += 1
         if timed_out or crashed:
             if timed_out:
+                # 子进程按顺序执行：**第一条未完成**的就是拖垮整批的那条 → 拉黑。
+                for idx, r in enumerate(results):
+                    if r is None:
+                        pat = items[idx].get("pattern")
+                        if pat:
+                            logger.warning(
+                                "正则 pattern 触发硬超时，已加入运行时黑名单（%.0fs）：%.80s",
+                                _POISON_TTL_S, pat,
+                            )
+                            _poison([pat])
+                        break
                 logger.warning(
                     "正则求值超过 %.2fs（已完成 %d/%d 条），已 kill 子进程并重建",
                     deadline - time.monotonic() + REGEX_HARD_TIMEOUT_S,

@@ -13,6 +13,14 @@ import pytest
 from app.services import regex_isolated as ri
 
 
+@pytest.fixture(autouse=True)
+def _clean_poison():
+    """黑名单是模块级状态：每个用例前后都清空，避免互相污染。"""
+    ri._clear_poison()
+    yield
+    ri._clear_poison()
+
+
 def test_fullmatch_search_finditer_work() -> None:
     out = ri.regex_eval([
         {"pattern": r"/u/(?P<id>\d+)", "text": "/u/42", "kind": "fullmatch"},
@@ -72,3 +80,24 @@ def test_partial_batch_keeps_completed_items(monkeypatch) -> None:
     assert out[0]["matched"] is True and out[0]["group0"] == "1"
     assert out[1].get("error") == "regex_timeout"
     assert out[2].get("error") == "regex_timeout"   # 炸弹之后的条目没轮到
+
+
+def test_timed_out_pattern_is_blacklisted_and_cheap_on_retry(monkeypatch) -> None:
+    """超时的 pattern 进运行时黑名单：第二次**零 worker 占用**直接拒（第 24 轮跨会话）。
+
+    否则攻击者并发打同一个病态 path，会把 2 个 worker 拖进重建循环。
+    """
+    monkeypatch.setattr(ri, "REGEX_HARD_TIMEOUT_S", 0.2)
+    ri._clear_poison()
+    bomb = {"pattern": r"(a+)+$", "text": "a" * 40 + "!", "kind": "search"}
+    first = ri.regex_eval([bomb])
+    assert first[0].get("error") == "regex_timeout"
+    t0 = time.perf_counter()
+    second = ri.regex_eval([bomb])
+    elapsed = time.perf_counter() - t0
+    assert second[0].get("error") == "regex_poisoned"
+    assert elapsed < 0.05, f"黑名单命中仍走了子进程（{elapsed:.3f}s）"
+    # 其它 pattern 不受影响
+    ok = ri.regex_eval([{"pattern": r"\d+", "text": "x1", "kind": "search"}])
+    assert ok[0]["matched"] is True
+    ri._clear_poison()
