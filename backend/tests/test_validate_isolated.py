@@ -308,3 +308,38 @@ def test_every_run_render_call_site_is_guarded() -> None:
                 "没包住会逃出端点变成 500"
             )
     assert checked >= 5, f"只找到 {checked} 个 run_render 调用点，预期至少 5（改名了？）"
+
+
+@pytest.mark.parametrize("expr", ["${now}", "${uuid_v4}", "${random_int}", "${faker}", "${request}"])
+def test_json_single_placeholder_bare_name_is_rejected(expr: str) -> None:
+    """json 模式**单占位符**也不许把裸函数名渲染成堆地址。
+
+    回归（第 24 轮 ② 的漏网路径）：`engine._to_string` 加了 callable 检查，
+    但 `json_ast._eval_string` 的单占位符分支是：
+
+        if is_single and expr is not None:
+            return eval_expression(expr, ctx)     # ← 直接返回原生值，绕过 _to_string
+
+    所以 `{"t":"${now}"}` 仍然 `render_ok=True` 且 sample 带 `0x...`，
+    而 `{"t":"${now} 后缀"}`（混合拼接）已经正确报 `method_not_called`。
+    **单占位符保留原生类型**是正确设计（`${1+1}` → 数字 2），
+    但 callable 不是"合法原生值"，必须拒。
+    """
+    from app.services.ai_assist import validate_template
+
+    ok, out, err = validate_template('{"t":"' + expr + '"}', "json", {})
+    assert not ok, f"{expr} 仍被判为通过，sample={out!r}"
+    assert out is None or "0x" not in out, f"{expr} 仍泄漏堆地址：{out!r}"
+    assert (
+        "method_not_called" in (err or "")
+        or "括号" in (err or "")
+        or "对象" in (err or "")          # `${request}` 这类命名空间对象
+    ), f"文案不对：{err!r}"
+
+
+def test_json_single_placeholder_legit_value_still_works() -> None:
+    """反方向：合法原生值仍保留类型（`${1+1}` → 数字 2，不是字符串 "2"）。"""
+    from app.services.ai_assist import validate_template
+
+    ok, out, err = validate_template('{"t":"${1+1}"}', "json", {})
+    assert ok and out == '{"t": 2}', f"原生类型丢失：{out!r} err={err!r}"
