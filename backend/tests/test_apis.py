@@ -615,3 +615,15 @@ def test_template_params_must_be_separated_by_slash():
     # 合法形态照旧放行
     validate_template_path("/u/{id}/posts/{slug}")
     validate_template_path("/u/{id}")
+
+
+def test_template_separator_error_message_offers_rewrite():
+    """第 33 轮 D：文案必须给替代写法，不只是说"不行"。"""
+    from app.schemas.api import validate_template_path
+
+    with pytest.raises(ValueError) as e:
+        validate_template_path("/files/{name}.{ext}")
+    msg = str(e.value)
+    # 三个要素：哪个参数、当前分隔符、怎么改
+    assert "name" in msg and "ext" in msg
+    assert "/{a}/{b}" in msg or "/{name}/{ext}" in msg, msg

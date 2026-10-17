@@ -345,7 +345,7 @@ def _eval_batch(
         # 第 32 轮 A6：这条分支对非黑名单项逐条求值，原来**没有任何预算** ——
         # 一条已毒 + k 条不同炸弹时线性增长（实测 k=10 → 3.0s，k=100 外推 30s）。
         out: list[dict[str, Any]] = []
-        deadline = time.monotonic() + _BATCH_RETRY_BUDGET_S
+        deadline = time.monotonic() + _POISONED_BRANCH_BUDGET_S
         for item in items:
             if (item.get("pattern"), item.get("flags", 0)) in poisoned:
                 out.append({"error": "regex_poisoned"})
@@ -443,7 +443,12 @@ def _eval_batch(
         _release(worker)
 
 
-_BATCH_RETRY_BUDGET_S = 2.0
+#: 黑名单分支的逐条求值预算（第 33 轮 C：与重试预算拆开并对半）。
+#: 两者共用同一个常量时，一次 HTTP 请求里"path 批匹配 + capture 逐条"两条
+#: 路径各跑一次就能各触 2s（实测 2260ms / 2253ms），叠加后失去上界意义。
+_POISONED_BRANCH_BUDGET_S = 1.0
+#: 整批超时后逐条重试的总预算。同理对半，保证单次 regex_eval 的墙钟上界可算。
+_RETRY_BUDGET_S = 1.0
 
 
 def regex_eval(
@@ -457,14 +462,14 @@ def regex_eval(
     ⚠️ **整批超时会误伤后面的正常项**（第 31 轮 P1）：父进程只有一个整批
     deadline，kill 时炸弹之后的条目都还没回传。逐条回传只保住炸弹**之前**的。
     所以超时后对未完成项**逐条重试**（每条自己的 250ms），并给总重试预算
-    `_BATCH_RETRY_BUDGET_S`——超出预算的按 fail-closed 处理，避免被 N 条
+    `_RETRY_BUDGET_S`——超出预算的按 fail-closed 处理，避免被 N 条
     不同炸弹放大成 N × 重建成本。
     """
     if not items:
         return []
     results, unfinished, err = _eval_batch(items, pool_timeout=_pool_timeout)
     if err == "regex_timeout" and len(items) > 1 and unfinished:
-        budget = time.monotonic() + _BATCH_RETRY_BUDGET_S
+        budget = time.monotonic() + _RETRY_BUDGET_S
         # 第 32 轮 A3：**反向**重试 —— 炸弹通常在前部（它导致了首次超时），
         # 尾部的正常项先被救回来；多炸弹时至少保住后半批。
         for idx in reversed(unfinished):

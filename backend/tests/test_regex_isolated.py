@@ -254,7 +254,7 @@ def test_retry_budget_is_a_wall_clock_bound(monkeypatch) -> None:
     import queue as _queue
 
     monkeypatch.setattr(ri, "REGEX_HARD_TIMEOUT_S", 0.1)
-    monkeypatch.setattr(ri, "_BATCH_RETRY_BUDGET_S", 0.3)
+    monkeypatch.setattr(ri, "_RETRY_BUDGET_S", 0.3)
     seen: list[float | None] = []
     real_get = _queue.Queue.get
 
@@ -286,7 +286,7 @@ def test_retry_is_reversed_to_save_trailing_items(monkeypatch) -> None:
     反向 → 尾部 **10/10** 救回；改回正向 → **0/10**。
     """
     monkeypatch.setattr(ri, "REGEX_HARD_TIMEOUT_S", 0.1)
-    monkeypatch.setattr(ri, "_BATCH_RETRY_BUDGET_S", 0.15)
+    monkeypatch.setattr(ri, "_RETRY_BUDGET_S", 0.15)
     ri._clear_poison()
     items = [
         {"pattern": rf"(?:{c}+)+$", "text": c * 40 + "!", "kind": "search"}
@@ -309,7 +309,7 @@ def test_poisoned_branch_has_a_budget(monkeypatch) -> None:
     import time as _time
 
     monkeypatch.setattr(ri, "REGEX_HARD_TIMEOUT_S", 0.1)
-    monkeypatch.setattr(ri, "_BATCH_RETRY_BUDGET_S", 0.3)
+    monkeypatch.setattr(ri, "_POISONED_BRANCH_BUDGET_S", 0.3)
     ri._clear_poison()
     ri._poison([r"victim\d"])
     items = [
@@ -323,3 +323,28 @@ def test_poisoned_branch_has_a_budget(monkeypatch) -> None:
     total = _time.perf_counter() - t0
     assert out[0].get("error") == "regex_poisoned"
     assert total < 1.0, f"黑名单分支没有墙钟预算：{total:.2f}s（无预算实测 3.4s）"
+
+
+def test_batch_deadline_is_capped(monkeypatch) -> None:
+    """第 33 轮 P2-E：`0.002*N` 必须封顶（否则 capture 的 N 无上限时被放大）。
+
+    判别力实测（炸弹在批首 + 尾部 10 条正常项，默认常量）：
+    N=2000 → 封顶 **1.41s** / 不封顶 **4.40s**（3.1 倍）。
+    N=600 时两者只差 0.3s（1.47 vs 1.74），测不出来，必须用 2000。
+    """
+    import time as _time
+
+    ri._clear_poison()
+    n = 2000
+    items = [
+        {"pattern": r"(a+)+$", "text": "a" * 40 + "!", "kind": "search"},
+    ] + [
+        {"pattern": rf"q{i}[0-9]", "text": f"q{i}7", "kind": "search"}
+        for i in range(n - 1)
+    ]
+    t0 = _time.perf_counter()
+    out = ri.regex_eval(items)
+    total = _time.perf_counter() - t0
+    assert total < 2.0, f"deadline 没有封顶：{total:.2f}s（不封顶实测 4.4s）"
+    # 尾部正常项仍应被逐条重试救回
+    assert sum(1 for o in out[-10:] if o.get("matched")) == 10
