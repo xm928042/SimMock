@@ -74,3 +74,93 @@ def test_ungated_bomb_is_killed_and_worker_recovers(monkeypatch) -> None:
 def test_shutdown_is_idempotent() -> None:
     ri.shutdown()
     ri.shutdown()
+
+
+#: 真跑链的 ctx **原料**（`mock.py` 的 `_ctx_payload` 就是这一组）。
+_CTX_PAYLOAD = {
+    "method": "POST",
+    "path": "/api/items/42",
+    "headers": {"X-Tag": "vip", "Content-Type": "application/json"},
+    "query": {"x": "1", "multi": ["a", "b"], "flag": "true"},
+    "body": json.dumps({"n": 7, "s": "hi", "nested": {"k": [1, 2]}, "items": 9}),
+    "path_params": {"id": "42"},
+    "client_ip": "10.1.2.3",
+    "vars": {"interface": {"tok": "ITOK"}, "global": {"base": "https://x"}},
+    "faker_locale": "en_US",
+}
+
+_EQUIV_CASES = [
+    ('{"m": "${request.method}"}', True),
+    ('{"p": "${request.path}"}', True),
+    ("{\"h\": \"${request.headers['X-Tag']}\"}", True),
+    ('{"q": "${request.query.x}"}', True),
+    ('{"qm": "${request.query.multi}"}', True),
+    ('{"b": "${request.json.n}"}', True),
+    ('{"bs": "${request.json.s}"}', True),
+    ('{"bn": "${request.json.nested.k[1]}"}', True),
+    ('{"items": "${request.json.items}"}', True),
+    ('{"path": "${path.id}"}', True),
+    ('{"pp": "${path_params.id}"}', True),
+    ('{"ip": "${request.client_ip}"}', True),
+    ('{"vi": "${vars.interface.tok}"}', True),
+    ('{"vg": "${vars.global.base}"}', True),
+    ("""{"if": {"$if": "request.query.x == '1'", "yes": 1}}""", True),
+    ('{"r": ["${repeat(3)}", {"i": "${index}"}]}', True),
+    ('{"fk": "${faker.name() != \'\'}"}', True),
+    ('{"t": "文本 ${request.json.s}"}', False),
+    # ⚠️ 非 JSON 但可 pickle 的值（SQL 捕获的 DATETIME / 数值）也要一致
+    ('{"dt": "${vars.interface.dt}"}', True),
+    ('{"dec": "${vars.interface.dec}"}', True),
+    ('{"nil": "${vars.interface.nil}"}', True),
+]
+
+
+@pytest.mark.parametrize("tpl,is_json", _EQUIV_CASES)
+def test_isolated_ctx_is_equivalent_to_in_process(tpl: str, is_json: bool) -> None:
+    """**必验 1**：子进程重建的 ctx 必须与 `build_default_context` **逐字段等价**。
+
+    ⚠️ 这是进程隔离引入的最大风险（并行会话在心跳里点名要求验证）：真跑链改成
+    "父进程备原料 → 子进程重建 ctx"，而 AI 自验证（预览）仍是进程内 —— 一旦重建出来的
+    ctx 与 `build_default_context` 不等价，"预览通过"就不能信（前几轮反复踩的
+    "预览绿、真跑错"）。
+
+    本守卫用**同一份 payload** 两条路径各渲染一遍，输出必须逐字相同（错误码也要相同）。
+    faker / random 类只取**确定性的比较结果**（如 `faker.name() != ''`）避免随机值。
+    """
+    import datetime
+    import decimal
+
+    from app.routers.mock import render_body_with_fallback
+    from app.template.context import build_default_context
+
+    payload = dict(_CTX_PAYLOAD)
+    payload["vars"] = {
+        "interface": {
+            "tok": "ITOK",
+            "dt": datetime.datetime(2026, 10, 17, 3, 14, 15),
+            "dec": decimal.Decimal("12.34"),
+            "nil": None,
+        },
+        "global": {"base": "https://x"},
+    }
+
+    try:
+        in_process = render_body_with_fallback(
+            tpl, build_default_context(**payload), is_json_mode=is_json
+        )
+        err_in = None
+    except TemplateRenderError as e:
+        in_process, err_in = None, e.code
+    try:
+        isolated = ri.render_isolated(
+            {"template": tpl, "is_json_mode": is_json, "ctx": payload}
+        )
+        err_iso = None
+    except TemplateRenderError as e:
+        isolated, err_iso = None, e.code
+
+    assert (err_in, in_process) == (err_iso, isolated), (
+        f"子进程 ctx 与 in-process 不等价：\n"
+        f"  in-process: {err_in} {in_process!r}\n"
+        f"  isolated:   {err_iso} {isolated!r}"
+    )

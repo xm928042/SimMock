@@ -711,3 +711,48 @@ def _assert_render_is_threaded(fn) -> None:
     assert not direct, (
         f"{fn.__name__} 直接调了 {sorted(direct)} —— 必须包在 asyncio.to_thread 里"
     )
+
+
+@pytest.mark.asyncio
+async def test_bomb_template_is_killed_end_to_end(session, monkeypatch):
+    """端到端：**闸拦不住**的炸弹必须被进程硬界中止，且服务随后仍可用。
+
+    ⚠️ 第 14 轮审计的架构结论：静态判据不可 sound（第 12–14 轮合计 8 条 P0，且
+    `"x" * request.json.n` 这类变量参数**关不掉**），唯一能中断 GIL 内 C 调用的是
+    kill 一个进程。这条用例走**真实的 mock 端点**（免认证公开）：
+
+    1. 存一份 `request.json.a ** request.json.b`（`_pow_bomb_reason` 对"变量底数 ×
+       变量指数"判不出来 → 返回 None）；
+    2. 请求它 → 必须在硬超时内返回 500（而不是把整个服务/测试卡死）；
+    3. 再请求一个正常模板 → 必须 200（worker 已被重建）。
+    """
+    import time
+
+    from app.services import render_isolated as ri
+
+    # 只在这条用例里把硬超时压到 1 s：走真实的 kill 路径，又不用等满 10 s。
+    monkeypatch.setattr(ri, "RENDER_HARD_TIMEOUT_S", 1.0)
+
+    p = await _seed_project(session, code="bomb")
+    api = await _seed_api(session, p, method="POST", path="/bomb")
+    session.add(ApiExample(
+        api_id=api.id, is_default=True,
+        response_body='{"a": "${request.json.a ** request.json.b}"}',
+    ))
+    api_ok = await _seed_api(session, p, path="/ok")
+    session.add(ApiExample(
+        api_id=api_ok.id, is_default=True, response_body='{"a": "${1+1}"}',
+    ))
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        t0 = time.perf_counter()
+        r = await c.post("/mock/bomb/bomb", json={"a": 10**400, "b": 10**6})
+        elapsed = time.perf_counter() - t0
+        assert r.status_code == 500, r.text
+        assert elapsed < 10.0, f"没有被硬超时中止（{elapsed:.1f}s）"
+        # worker 已重建 → 正常模板照旧 200
+        r2 = await c.get("/mock/bomb/ok")
+        assert r2.status_code == 200, r2.text
+        assert r2.json() == {"a": 2}
