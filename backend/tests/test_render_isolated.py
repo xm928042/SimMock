@@ -185,3 +185,60 @@ def test_unpicklable_payload_is_a_structured_error() -> None:
         {"template": '{"a": "${1+1}"}', "is_json_mode": True, "ctx": _ctx()}
     )
     assert json.loads(out) == {"a": 2}
+
+
+def test_ctx_payload_keys_match_build_default_context_kwargs() -> None:
+    """**父进程备的原料**必须与 `build_default_context` 的入参**同名同数**。
+
+    ⚠️ 这是 `test_isolated_ctx_is_equivalent_to_in_process` 的盲区（第 15 轮实测）：
+    那条守卫用**测试自己构造的 payload**，不走 `mock.py` 的 `_ctx_payload` ——
+    所以"父进程漏传一个字段"它抓不到。实测把 `_ctx_payload` 里的
+    `client_ip=_client_ip(request)` 删掉后，那条守卫 **21 条全绿**，
+    而真实渲染 `${request.client_ip}` 从 `"1.2.3.4"` 变成 `null`
+    （真跑错、预览对 —— 正是前几轮反复踩的"预览绿、真跑错"）。
+
+    本守卫直接读源码比对两侧的 keyword 集合，不依赖运行时构造。
+    """
+    import ast
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "app/routers/mock.py").read_text("utf-8")
+    tree = ast.parse(src)
+
+    # 1) 找 `_ctx_payload = dict(...)`，取其 keyword 名
+    payload_keys = None
+    payload_end = -1
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign):
+            continue
+        if not any(isinstance(t, ast.Name) and t.id == "_ctx_payload" for t in node.targets):
+            continue
+        call = node.value
+        assert isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "dict", (
+            "_ctx_payload 必须写成 dict(**kwargs) 形式，本守卫才能静态比对"
+        )
+        payload_keys = {kw.arg for kw in call.keywords}
+        payload_end = node.end_lineno
+        break
+
+    assert payload_keys is not None, "没找到 `_ctx_payload = dict(...)` —— 渲染原料的构造点被改名/搬走了？"
+
+    # 2) 找紧随其后的 `build_default_context(...)`，取其 keyword 名
+    ctx_keys = None
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if not (isinstance(node.func, ast.Name) and node.func.id == "build_default_context"):
+            continue
+        if node.lineno <= payload_end:
+            continue
+        ctx_keys = {kw.arg for kw in node.keywords}
+        break
+
+    assert ctx_keys is not None, "没找到 `_ctx_payload` 之后的 `build_default_context(...)` 调用"
+
+    assert payload_keys == ctx_keys, (
+        "子进程渲染原料与进程内 ctx 的入参不一致 —— 真跑与预览会分歧：\n"
+        f"  只在 _ctx_payload 里: {sorted(payload_keys - ctx_keys)}\n"
+        f"  只在 build_default_context 里: {sorted(ctx_keys - payload_keys)}"
+    )
