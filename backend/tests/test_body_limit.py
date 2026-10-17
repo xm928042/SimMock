@@ -169,3 +169,44 @@ async def test_production_app_allows_normal_body():
     assert r.status_code != 413, f"正常 body 被 413 误杀：{r.text}"
     # 没有 token：应走到鉴权（401），证明 body 已放行到 app
     assert r.status_code == 401, r.text
+
+
+@pytest.mark.asyncio
+async def test_limit_text_readable_below_one_mb():
+    """413 文案里的上限必须是**人类可读**的，不许在小上限时念出"0MB"。
+
+    `template_max_body_mb` 是可配置的，运维设成 0.5MB（524288 字节）时
+    `f"{limit/1024/1024:.0f}MB"` 会格式化成 "0MB" —— 用户看到
+    "请求体超过上限 0MB"，比不报错更难查。这条钉住 KB/MB 分界。
+
+    变异验证：把 `_limit_text` 改回 `f"{limit/1024/1024:.0f}MB"` → 本条红
+    （512KB 分支断言 512KB，实得 0MB）。
+    """
+    from app.body_limit import BodyLimitMiddleware
+
+    assert BodyLimitMiddleware._limit_text(8 * 1024 * 1024) == "8MB"
+    assert BodyLimitMiddleware._limit_text(512 * 1024) == "512KB"
+    assert BodyLimitMiddleware._limit_text(1024) == "1KB"
+
+
+@pytest.mark.asyncio
+async def test_url_encoded_path_does_not_bypass_limit():
+    """URL 编码路径**不能**绕过上限（`scope["path"]` 已解码）。
+
+    2026-10-18 第 2 轮自查：直接调 `_limit_for('/api/v1/%74emplate/preview')`
+    返回 None，看着像编码绕过。但 ASGI 交给中间件的 `scope["path"]` 已经
+    解码，所以两个写法在中间件眼里是同一条路径、同样吃 413。
+    这条把实测结论钉住，并防止有人"为了防绕过"而在这里加 unquote（重复解码）。
+
+    变异验证：把 `_setup_body_limit` 的前缀改成不匹配的字符串 → 第一条红。
+    """
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        # 直写
+        r1 = await c.post("/api/v1/template/preview", content=b"x" * (9 * 1024 * 1024))
+        # %74 = 't'：编码写法
+        r2 = await c.post("/api/v1/%74emplate/preview", content=b"x" * (9 * 1024 * 1024))
+    assert r1.status_code == 413, r1.text
+    assert r2.status_code == 413, f"编码路径绕过了上限：{r2.status_code}"
+    assert r2.json()["error"] == "payload_too_large"

@@ -56,6 +56,17 @@ class BodyLimitMiddleware:
         self.default_limit = default_limit
 
     def _limit_for(self, path: str) -> int | None:
+        """按路径前缀取上限。`path` 是 ASGI 的 `scope["path"]`。
+
+        ⚠️ **URL 编码绕过不存在**（2026-10-18 第 2 轮自查）：直接调本函数时
+        `/api/v1/%74emplate/preview`（`%74`=`t`）确实不匹配前缀，看着像洞。
+        但 ASGI 管线交给中间件的 `scope["path"]` **已解码** —— 实测同一个请求
+        在中间件眼里就是 `/api/v1/template/preview`，编码写法同样吃 413。
+        所以不要为了"防编码绕过"在这里加 unquote，那会重复解码造成新的分叉。
+
+        同理大小写敏感、无尾斜杠不匹配：HTTP 路径本身大小写敏感，
+        而 `/api/v1/template`（无斜杠）不是这个前缀下的合法端点路径。
+        """
         for prefix, limit in self.path_limits:
             if path.startswith(prefix):
                 return limit
@@ -158,13 +169,25 @@ class BodyLimitMiddleware:
                 await self._reject(send, limit)
 
     @staticmethod
+    def _limit_text(limit: int) -> str:
+        """上限的人类可读形态：>=1MB 用 MB，否则用 KB。
+
+        ⚠️ `:.0f` 的 MB 格式化在 limit < 1MB 时会显示"上限 0MB" ——
+        `template_max_body_mb` 是**可配置**的，运维设成 0.5MB 时 413 文案
+        会念出"超过上限 0MB"，比不报错更难查（2026-10-18 第 2 轮自查实测）。
+        """
+        if limit >= 1024 * 1024:
+            return f"{limit / 1024 / 1024:.0f}MB"
+        return f"{limit / 1024:.0f}KB"
+
+    @staticmethod
     async def _reject(send: Send, limit: int) -> None:
         body = json.dumps(
             {
                 "error": "payload_too_large",
                 "message": (
-                    f"请求体超过上限 {limit / 1024 / 1024:.0f}MB，已拒绝"
-                    "（请在服务端配置 MOCKAPI_TEMPLATE_MAX_BODY_MB 调整）"
+                    f"请求体超过上限 {BodyLimitMiddleware._limit_text(limit)}，"
+                    "已拒绝（请在服务端配置 MOCKAPI_TEMPLATE_MAX_BODY_MB 调整）"
                 ),
             },
             ensure_ascii=False,
