@@ -338,7 +338,8 @@ def suggest_apis(
     `sub_path` 由请求方控制（8KB URL 在 uvicorn/h11 下可达），而
     `SequenceMatcher.ratio()` 是 O(len1×len2) —— 实测 1000 个接口 × 8KB 路径
     **3.4s**，全程在事件循环里同步跑（所有用户一起卡）。
-    现在：路径截到 200 字符、候选最多 500 条，并先用 `quick_ratio()` 上界预筛。
+    现在：路径与候选路径都截到 200 字符、候选最多 **1000** 条，然后**直接算精确
+    `ratio()`**（限长后 1000 次实测 0.05s；成本在长度不在次数）。
     """
     sub_path = (sub_path or "")[:_MAX_SUGGEST_PATH]
     # ⚠️ **限长之后直接算精确 ratio**（第 18 轮审计 P3-3）：
