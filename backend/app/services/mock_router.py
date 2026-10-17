@@ -139,7 +139,13 @@ def _compiled_safe_regex(pattern: str):
     try:
         ensure_safe_regex(pattern)
     except RegexRejected as e:
-        logger.warning("跳过不安全的正则 path（可能是存量数据）：%s", e)
+        # ⚠️ **error 级**（第 21 轮自查）：这是**存量数据**被运行时闸拒绝 —— 用户看到的是
+        # "接口莫名不匹配（404）"，warning 在日志洪流里会丢。按"拒绝必须可观测"的原则，
+        # 至少要让运维在日志里一眼看到"哪条 path 被拒、为什么"。
+        logger.error(
+            "接口的 regex path 被安全闸拒绝（多为存量数据），该接口将**永不匹配**：%s；"
+            "请改成可证明线性的写法（保存入口会给出同样的原因）", e,
+        )
         return None
     except Exception:  # noqa: BLE001 —— 体检自身异常：保守视为不安全
         logger.warning("正则 path 体检异常，按不匹配处理", exc_info=True)

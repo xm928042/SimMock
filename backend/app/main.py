@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -50,6 +51,8 @@ from app.routers import (
     tree,
     users,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class SecurityHeadersMiddleware:
@@ -200,6 +203,35 @@ def _setup_spa_fallback(app: FastAPI, static_dir: Path) -> None:
         return JSONResponse({"error": "not_found"}, status_code=404)
 
 
+async def audit_existing_regex_paths(session) -> list[tuple[int, str, str, str]]:
+    """扫一遍存量 `match_type=regex` 的 path，返回被安全闸拒绝的清单。
+
+    返回 `[(api_id, method, path, reason), ...]`。**只做静态体检**（AST 解析，
+    不执行正则），单条成本 O(pattern 长度)；上限 5000 条防启动被拖住。
+    解析/DB 异常一律由调用方兜住（体检失败不该拦住启动）。
+    """
+    from sqlalchemy import select
+
+    from app.models.api import Api
+    from app.services.regex_guard import RegexRejected, ensure_safe_regex
+
+    rows = (
+        await session.execute(
+            select(Api.id, Api.method, Api.path)
+            .where(Api.match_type == "regex")
+            .order_by(Api.id)
+            .limit(5000)
+        )
+    ).all()
+    bad: list[tuple[int, str, str, str]] = []
+    for api_id, method, path in rows:
+        try:
+            ensure_safe_regex(path or "")
+        except RegexRejected as e:
+            bad.append((api_id, method, path or "", str(e)))
+    return bad
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # schema 演进统一走 alembic（**手动**执行：`backend/README.md` 的部署第 4 步
@@ -213,6 +245,27 @@ async def lifespan(app: FastAPI):
     # 100% 不可用，而且是**静默**的（用户只看到"确认票据无效或已失效"）。
     # 宁可启动失败也不要静默半坏。Docker 部署由 docker-entrypoint.sh 落
     # /app/data/confirm_secret 解决（与 jwt_secret 同一套逻辑）。
+    # ---- 存量 regex path 的安全体检（第 20/21 轮审计）----
+    # 运行时闸会拒绝不安全的 regex path（该接口永不匹配），但"首次命中才报"意味着
+    # 低频接口可能几周无人发现。启动时扫一遍、打一份**可审计的清单** ——
+    # "误杀是响亮的"要真的响亮，而不是等用户发现接口莫名 404。
+    try:
+        from app.db import SessionLocal
+
+        async with SessionLocal() as _s:
+            _bad = await audit_existing_regex_paths(_s)
+        if _bad:
+            logger.error(
+                "[SECURITY] %d 条 regex path 被安全闸拒绝（存量数据，需人工处理；"
+                "这些接口将**永不匹配**）：", len(_bad),
+            )
+            for _id, _m, _p, _why in _bad[:50]:
+                logger.error("  api#%s %s %s —— %s", _id, _m, _p, _why)
+    except Exception as _e:  # noqa: BLE001 —— 体检失败不该拦住启动
+        logger.warning(
+            "启动期 regex path 安全体检跳过（%s: %s）", type(_e).__name__, _e
+        )
+
     from app.services import confirm_token as _ct
 
     workers = _ct.detected_worker_count()

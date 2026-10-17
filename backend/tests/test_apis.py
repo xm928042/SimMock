@@ -492,3 +492,37 @@ async def test_example_hits_counts(session):
         r = await c.get(f"/api/v1/apis/{api.id}/example-hits", headers=_bearer("alice"))
     assert r.status_code == 200, r.text
     assert r.json() == {str(e1.id): 2}
+
+
+@pytest.mark.asyncio
+async def test_startup_audit_lists_rejected_regex_paths(session):
+    """启动期体检要能列出**存量**里被安全闸拒绝的 regex path（第 21 轮自查）。
+
+    运行时闸拒绝这些 path（接口永不匹配），但"首次命中才报"对低频接口太晚 ——
+    启动时打一份可审计清单。
+    """
+    from app.main import audit_existing_regex_paths
+    from app.models.api import Api
+    from app.models.project import Project
+    from app.models.user import User
+    from app.security import hash_password
+
+    u = User(username="audit-rx", password_hash=hash_password("p"))
+    session.add(u)
+    await session.commit()
+    await session.refresh(u)
+    p = Project(code="audit-rx", name="audit-rx", owner_id=u.id)
+    session.add(p)
+    await session.commit()
+    await session.refresh(p)
+    # 直接入库（绕过保存入口的校验，模拟"存量数据"）
+    session.add(Api(project_id=p.id, method="GET", path="/(?:a+a)+",
+                    match_type="regex"))
+    session.add(Api(project_id=p.id, method="GET", path="/u/(?P<id>\\d+)",
+                    match_type="regex"))
+    await session.commit()
+
+    bad = await audit_existing_regex_paths(session)
+    paths = [b[2] for b in bad]
+    assert "/(?:a+a)+" in paths
+    assert "/u/(?P<id>\\d+)" not in paths
