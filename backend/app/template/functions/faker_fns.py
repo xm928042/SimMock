@@ -992,6 +992,15 @@ class _FakerNamespace:
     def last_name(self) -> str:
         return _call_(self, "last_name")
 
+    def time_series(self, *args, **kwargs):
+        """返回**列表**（原生 faker 是生成器）。
+
+        ⚠️ 生成器在模板里只能渲染成 `<generator object ... at 0x...>` —— 内存地址进
+        响应体，而且 `validate_template` 判它"通过"（第 24 轮并行会话实测）。
+        物化成 list 后是正常的 JSON 数组（元素是 `[datetime, value]`）。
+        """
+        return list(_call_(self, "time_series", *args, **kwargs))
+
     def phone(self) -> str:
         return _call_(self, "phone_number")
 

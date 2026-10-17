@@ -23,6 +23,8 @@ import logging
 import re
 import unicodedata
 import uuid
+
+import dateutil.tz
 from typing import Any
 
 from app.template.budget import begin_render, check_budget, end_render
@@ -114,6 +116,10 @@ def _json_default(value: Any) -> Any:
         return sorted(value, key=str)
     if isinstance(value, uuid.UUID):
         return str(value)
+    if isinstance(value, dateutil.tz.tzfile):
+        # `faker.pytimezone()` 返回它；`str()` 是 `tzfile('/usr/share/zoneinfo/…')`
+        # —— 稳定、无内存地址（第 24 轮并行会话实测的误杀）。
+        return str(value)
     # 嵌套在容器里的未定义变量走到了**序列化边界**。
     #
     # 为什么单独拦它（2026-10-16 对抗验证实测）：`${nope_var}` 这种**顶层**未定义
@@ -143,6 +149,7 @@ _JSON_SAFE_TYPES = (
     type(None), bool, int, float, str, list, tuple, dict,
     datetime.date, datetime.time, datetime.timedelta,
     decimal.Decimal, bytes, bytearray, set, frozenset, uuid.UUID,
+    dateutil.tz.tzfile,
 )
 
 #: 深检查的节点预算：超过就 fail-closed（这种规模的输出本来也会撞 1e6 字符上限）。
