@@ -1154,6 +1154,56 @@ def validate(
     )
 
 
+def _try_expression_sync(expression: str, ctx: dict) -> dict[str, Any]:
+    """单表达式求值的**唯一实现**（端点与隔离子进程共用）。
+
+    返回 `TryResponse` 的 dict 形态。⚠️ 不要在端点里再写一遍：预算、序列化兜底、
+    "未定义值嵌在容器里"的归因，每一处都是审计踩出来的（见行内注释）。
+
+    ⚠️ 必须在**子进程**里跑（`render_isolated` 的 `op="try"`）：表达式是任意用户
+    输入，`${faker.lexify('?'*10000000)}` 这类单步计算会持 GIL 数秒。
+    """
+    # R2 红队 D2：裸 eval 无预算，range(1e8) 可卡死事件循环；压入 5s 渲染预算
+    #（协作式 deadline，超时抛 render_timeout，经 _err_dict 脱敏返回）。
+    begin_render()
+    try:
+        try:
+            value = eval_expression(expression, ctx)
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": _err_dict(e)}
+        # 转为可 JSON 化的形式：datetime / set 等会兜底转 str
+        try:
+            serialized = json.loads(json.dumps(value, default=str, ensure_ascii=False))
+        except Exception:  # noqa: BLE001
+            # ⚠️ 这里的兜底**自己也可能抛**：值里嵌了未定义值时，`str(容器)` 走元素的
+            # `repr`，而 `_LoudUndefined.__repr__` 是**故意**抛的（为了让静默错值变大声）。
+            # 不接住的话裸异常会逃出 endpoint —— `app/errors.py` 只注册了 `AppError`
+            # 的 handler，于是变成 FastAPI 默认 500，连 `_err_dict` 的友好文案都没有。
+            # 2026-10-16 实测（对抗验证 R1）：`${[request.json.zzz]}` 这类表达式
+            # 在预览里从"静默返回 '[Undefined]'"变成"裸 500"。
+            try:
+                serialized = str(value)
+            except UndefinedError as e:
+                return {"ok": False, "error": _err_dict(TemplateRenderError(
+                    "undefined_variable",
+                    "表达式里引用了不存在的变量，而它嵌在数组/对象里 —— 求值那一步不会报错。"
+                    "请检查名字拼写，或用 default() 兜底。",
+                    original=e,
+                ))}
+            except Exception as e:  # noqa: BLE001 —— 兜底再失败也要给结构化错误，不许裸逃
+                return {"ok": False, "error": _err_dict(e)}
+        # R2 红队 D2：try 是成员网关但仍需输出上限（'x'*1e8 可产出百 MB 响应）
+        if len(json.dumps(serialized, ensure_ascii=False)) > 1_000_000:
+            return {"ok": False, "error": {
+                "code": "output_too_large",
+                "message": "试运行输出超过上限 1000000 字符",
+                "path": None,
+            }}
+        return {"ok": True, "value": serialized, "type": type(value).__name__}
+    finally:
+        end_render()
+
+
 @router.post("/try", response_model=TryResponse)
 async def try_expression(
     payload: TryRequest,
@@ -1166,53 +1216,30 @@ async def try_expression(
     # （`vars.global.bcd`，没有 ${}），而占位符扫描只认 `${...}` 形式 —— 直接传会
     # 提取到空集、早早退成 "没有变量"，hover 照样取不到值。这里包一层 ${} 再传。
     if payload.project_id is not None:
-        ctx, _ctx_payload_ignored = await _build_ctx_with_vars(
+        ctx, ctx_payload = await _build_ctx_with_vars(
             payload.request, session, user, payload.project_id,
             '${' + payload.expression + '}',
             payload.api_id,
         )
     else:
         # 无 project_id 就没有项目 locale 可读，用默认（与真跑无项目时一致）
-        ctx = _build_ctx(payload.request)
-    # R2 红队 D2：裸 eval 无预算，range(1e8) 可卡死事件循环；压入 5s 渲染预算
-    #（协作式 deadline，超时抛 render_timeout，经 _err_dict 脱敏返回）。
-    begin_render()
+        ctx_payload = _ctx_payload(payload.request)
+        ctx = _ctx_from_payload(ctx_payload)
+    # ⚠️ **在子进程里求值**（2026-10-17 第 15 轮审计的同一个洞）：表达式是任意
+    # 用户输入，而 `run_render` 只是线程池 —— 线程杀不掉。
     try:
-        try:
-            value = eval_expression(payload.expression, ctx)
-        except Exception as e:  # noqa: BLE001
-            return TryResponse(ok=False, error=_err_dict(e))
-        # 转为可 JSON 化的形式：datetime / set 等会兜底转 str
-        try:
-            serialized = json.loads(json.dumps(value, default=str, ensure_ascii=False))
-        except Exception:
-            # ⚠️ 这里的兜底**自己也可能抛**：值里嵌了未定义值时，`str(容器)` 走元素的
-            # `repr`，而 `_LoudUndefined.__repr__` 是**故意**抛的（为了让静默错值变大声）。
-            # 不接住的话裸异常会逃出 endpoint —— `app/errors.py` 只注册了 `AppError`
-            # 的 handler，于是变成 FastAPI 默认 500，连 `_err_dict` 的友好文案都没有。
-            # 2026-10-16 实测（对抗验证 R1）：`${[request.json.zzz]}` 这类表达式
-            # 在预览里从"静默返回 '[Undefined]'"变成"裸 500"。
-            try:
-                serialized = str(value)
-            except UndefinedError as e:
-                return TryResponse(ok=False, error=_err_dict(TemplateRenderError(
-                    "undefined_variable",
-                    "表达式里引用了不存在的变量，而它嵌在数组/对象里 —— 求值那一步不会报错。"
-                    "请检查名字拼写，或用 default() 兜底。",
-                    original=e,
-                )))
-            except Exception as e:  # noqa: BLE001 —— 兜底再失败也要给结构化错误，不许裸逃
-                return TryResponse(ok=False, error=_err_dict(e))
-        # R2 红队 D2：try 是成员网关但仍需输出上限（'x'*1e8 可产出百 MB 响应）
-        if len(json.dumps(serialized, ensure_ascii=False)) > 1_000_000:
-            return TryResponse(ok=False, error={
-                "code": "output_too_large",
-                "message": "试运行输出超过上限 1000000 字符",
-                "path": None,
-            })
-        return TryResponse(ok=True, value=serialized, type=type(value).__name__)
-    finally:
-        end_render()
+        res = await run_render(
+            render_isolated,
+            {
+                "op": "try",
+                "expression": payload.expression,
+                "ctx": ctx_payload,
+                "census": ctx.get(_VARS_CENSUS_KEY),
+            },
+        )
+    except Exception as e:  # noqa: BLE001 —— 试用要把所有错误返回给前端
+        return TryResponse(ok=False, error=_err_dict(e))
+    return TryResponse(**res)
 
 
 @router.get("/faker/locales")

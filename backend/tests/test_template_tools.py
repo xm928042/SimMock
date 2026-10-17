@@ -855,3 +855,61 @@ async def test_preview_bomb_is_killed_and_does_not_block_event_loop(session, mon
     assert body["error"]["code"] == "render_timeout", body
     assert elapsed < 5.0, f"没有被硬超时中止（{elapsed:.1f}s）"
     assert ticks >= 5, f"事件循环被占住了（1s 内只跳了 {ticks} 次）"
+
+
+@pytest.mark.asyncio
+async def test_try_runs_in_subprocess(session, monkeypatch):
+    """`/template/try` 的求值也必须在子进程里（表达式是任意用户输入）。"""
+    from app.routers import template_tools as tt
+
+    def _boom(*a, **k):  # noqa: ANN002, ANN003
+        raise AssertionError("try 在进程内求值了")
+
+    monkeypatch.setattr(tt, "eval_expression", _boom)
+    headers = await _auth_headers(session)
+    async with await _client() as c:
+        r = await c.post(
+            "/api/v1/template/try",
+            headers=headers,
+            json={"expression": "1 + 2"},
+        )
+    body = r.json()
+    assert body["ok"] is True, body
+    assert body["value"] == 3
+
+
+@pytest.mark.asyncio
+async def test_try_bomb_is_killed_and_does_not_block_event_loop(session, monkeypatch):
+    """try 炸弹：到点 kill 子进程，事件循环全程可响应。"""
+    import asyncio
+    import time
+
+    from app.services import render_isolated as ri
+
+    monkeypatch.setattr(ri, "RENDER_HARD_TIMEOUT_S", 1.0)
+    headers = await _auth_headers(session)
+    ticks = 0
+
+    async def _heartbeat() -> None:
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.05)
+            ticks += 1
+
+    async with await _client() as c:
+        hb = asyncio.create_task(_heartbeat())
+        try:
+            t0 = time.perf_counter()
+            r = await c.post(
+                "/api/v1/template/try",
+                headers=headers,
+                json={"expression": "faker.lexify('?'*10000000)"},
+            )
+            elapsed = time.perf_counter() - t0
+        finally:
+            hb.cancel()
+    body = r.json()
+    assert body["ok"] is False
+    assert body["error"]["code"] == "render_timeout", body
+    assert elapsed < 5.0, f"没有被硬超时中止（{elapsed:.1f}s）"
+    assert ticks >= 5, f"事件循环被占住了（1s 内只跳了 {ticks} 次）"

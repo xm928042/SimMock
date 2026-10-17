@@ -93,6 +93,17 @@ def _worker_main(conn) -> None:
         if payload is None:            # 父进程要关掉我们
             return
         try:
+            if payload.get("op") == "try":
+                # 单表达式试用：与预览同一条取数链路，只是求值对象是裸表达式。
+                from app.template.errors import _VARS_CENSUS_KEY
+                from app.routers.template_tools import _try_expression_sync
+
+                ctx = build_default_context(**payload["ctx"])
+                census = payload.get("census")
+                if census:
+                    ctx[_VARS_CENSUS_KEY] = census
+                conn.send(("ok", _try_expression_sync(payload["expression"], ctx)))
+                continue
             if payload.get("op") == "preview":
                 # 预览：`_render_preview_sync` 原样复用（模式分流 + auto 回退的语义
                 # 只有一处实现，不在子进程里重写一遍）。
@@ -310,7 +321,8 @@ def render_isolated(payload: dict[str, Any]) -> Any:
       - 缺省：按 `is_json_mode` 渲染 body（`render_body_with_fallback`，**含回退**）；
       - `"text_batch"`：渲染 `{"templates": [str, ...]}`（响应头 value），返回逐条结果；
       - `"lint"`：只跑 `ai_assist.lint_template`，返回 `str | None`（不需要 ctx）；
-      - `"preview"`：编辑器实时预览（`_render_preview_sync`），返回 `(输出, 实际模式)`。
+      - `"preview"`：编辑器实时预览（`_render_preview_sync`），返回 `(输出, 实际模式)`；
+      - `"try"`：单表达式试用（`_try_expression_sync`），返回 TryResponse 的 dict。
     ⚠️ "严格 JSON"与"回退"是**两个语义**：`validate_template` 要的是前者，不能直接用
     缺省 op 的 fallback 行为（并行会话实测：`not json at all` 会被回退成 200 绿）。
     """
