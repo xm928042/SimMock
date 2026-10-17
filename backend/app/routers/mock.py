@@ -76,6 +76,7 @@ from app.template import (
     render_text,
     scan_placeholders,
 )
+from app.services.render_isolated import render_isolated
 from app.services.render_pool import run_render
 from app.template.engine import strip_leading_invisibles
 from app.template.context import build_default_context
@@ -1121,6 +1122,20 @@ async def mock_entry(
             pre_phase_ms = int((time.perf_counter() - t_pre) * 1000)
 
     # 构造模板上下文：把路径参数 / headers / query / body 透传给表达式
+    # ⚠️ 渲染在**子进程**里做（`render_isolated`），所以这里要留一份**原料**：
+    # ctx 里是 request/faker 等对象，跨不了进程；原料全是普通数据（见 render_isolated
+    # 的模块 docstring：静态闸不可 sound，唯一能中断 GIL 内 C 调用的是 kill 进程）。
+    _ctx_payload = dict(
+        method=request.method,
+        path=full_sub_path,
+        headers=headers,
+        query=query,
+        body=body_text,
+        path_params=result.path_params,
+        client_ip=_client_ip(request),
+        vars=vars_ctx,
+        faker_locale=getattr(result.project, "faker_locale", None),
+    )
     ctx = build_default_context(
         method=request.method,
         path=full_sub_path,
@@ -1212,8 +1227,15 @@ async def mock_entry(
             # 列是 MEDIUMTEXT，上限 16 MB）会把**整个事件循环**占住几秒，所有用户的请求
             # 一起卡。`asyncio.to_thread` 是本仓库既有模式（`step_runner` / `ai_assist` 都这么用）。
             # 线程池不提升吞吐（CPU 密集），但**不再阻塞事件循环** —— 这是要点。
+            # ⚠️ **在子进程里渲染**（硬超时可 kill）：静态闸拦不住 `"x" * request.json.n`
+            # 这类"变量参数"的炸弹 —— 第 14 轮审计的结论是"静态判据不可 sound"。
             body_out = await run_render(
-                render_body_with_fallback, raw_body, ctx, is_json_mode=is_json_mode
+                render_isolated,
+                {
+                    "template": raw_body,
+                    "is_json_mode": is_json_mode,
+                    "ctx": _ctx_payload,
+                },
             )
         except TemplateRenderError as e:
             render_failed = e
