@@ -517,6 +517,9 @@ def test_lint_runs_in_the_subprocess_and_returns_str_or_none() -> None:
     # 用**静态可判**的错误（未定义变量是运行期的，lint 不该报）
     msg = ri.lint_isolated('{"$iff": 1}')
     assert isinstance(msg, str) and msg
+    # `mode` 会改变结果：值位置裸表达式只有 json 模式才判得出
+    assert ri.lint_isolated("${1+1}", "json")
+    assert ri.lint_isolated("${1+1}", "text") is None
 
 
 def test_lint_bomb_is_killed(monkeypatch) -> None:

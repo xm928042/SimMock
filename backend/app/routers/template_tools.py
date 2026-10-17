@@ -44,7 +44,7 @@ from app.template.context import build_default_context
 from app.services.render_pool import run_render
 from app.template.engine import _scan_placeholders, strip_leading_invisibles  # 内部 API：复用占位符扫描
 from app.template.functions.faker_fns import find_bare_member_use
-from app.template.json_ast import looks_like_directive_typo
+from app.template.json_ast import _parse_repeat_directive, looks_like_directive_typo
 from app.template.sandbox import find_syntax_error
 from app.template.manual import (
     list_categories,
@@ -1015,6 +1015,24 @@ def _walk_validate(
             else:
                 _walk_validate(v, f"{path}.{k}", issues)
     elif isinstance(node, list):
+        # 数组首元素是整串 `"${repeat(...)}"` 时，后面必须至少跟一个模板元素 ——
+        # 引擎会抛 `repeat_missing_template`（`json_ast._expand_repeat`），而静态侧
+        # 原来一条都不报：编辑器不画线、AI lint 也说 OK、真跑 500
+        # （第 15 轮审计 P3-10 的假阴性）。
+        if (
+            len(node) < 2
+            and node
+            and isinstance(node[0], str)
+            and _parse_repeat_directive(node[0]) is not None
+        ):
+            issues.append(
+                ValidateIssue(
+                    level="error",
+                    code="repeat_missing_template",
+                    message='${repeat(...)} 后面必须跟至少一个模板元素',
+                    path=f"{path}[0]",
+                )
+            )
         for i, v in enumerate(node):
             _walk_validate(v, f"{path}[{i}]", issues)
 

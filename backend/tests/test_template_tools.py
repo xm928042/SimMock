@@ -756,3 +756,28 @@ def test_lint_and_validate_agree_on_raw_with_unknown_directive() -> None:
     assert [i.code for i in issues] == ["unknown_directive"]
     # 反方向：`$raw` 的**值**里是数据，两侧都不许报
     assert lint_template('{"$raw": {"$swtich": 1}}') is None
+
+
+@pytest.mark.asyncio
+async def test_validate_repeat_without_template_element(session):
+    """`["${repeat(2)}"]` 缺模板元素：引擎 500，静态必须报（第 15 轮审计 P3-10）。
+
+    原来 `_walk_validate` 对数组只递归，不判这条 → 编辑器一条红线都不画，
+    而真跑抛 `repeat_missing_template`。
+    """
+    headers = await _auth_headers(session)
+    async with await _client() as c:
+        r = await c.post(
+            "/api/v1/template/validate",
+            headers=headers,
+            json={"template": '{"a": ["${repeat(2)}"]}', "mode": "json"},
+        )
+        ok = await c.post(
+            "/api/v1/template/validate",
+            headers=headers,
+            json={"template": '{"a": ["${repeat(2)}", 1]}', "mode": "json"},
+        )
+    assert any(i["code"] == "repeat_missing_template" for i in r.json()["issues"])
+    assert not any(
+        i["code"] == "repeat_missing_template" for i in ok.json()["issues"]
+    )

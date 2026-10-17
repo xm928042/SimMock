@@ -33,6 +33,10 @@
 - 渲染**串行**在 2 个 worker 上：CPU 密集 + GIL，并行没有收益（实测 4 个 worker 时
   并发请求集体撞预算）。
 - 超时值 = 渲染预算 + 余量；超时的那次计算**真的被 kill 了**（这是与线程池的本质区别）。
+- **`set` / `frozenset` 跨进程迭代顺序可能不同**（子进程有自己的 `PYTHONHASHSEED`）。
+  第 15 轮审计 P3-9 实测：同一个 set 在父/子进程里渲染出的数组顺序不同。实际不可达
+  —— `vars` 全部来自 JSON（没有 set），`request.*` 是 str/dict/list。但这是"父/子 ctx
+  逐字段等价"这条守卫的一个**理论上**不成立的角落，写在这里以免以后有人把它当保证。
 """
 
 from __future__ import annotations
@@ -96,7 +100,12 @@ def _worker_main(conn) -> None:
                 # 这里不需要 ctx（lint 只看模板文本）。
                 from app.services.ai_assist import lint_template
 
-                conn.send(("ok", lint_template(payload["template"])))
+                conn.send((
+                    "ok",
+                    lint_template(
+                        payload["template"], mode=payload.get("mode", "json")
+                    ),
+                ))
                 continue
             ctx = build_default_context(**payload["ctx"])
             if payload.get("op") == "text_batch":
@@ -253,7 +262,7 @@ def _drop_worker(worker: "_Worker", pool: queue.Queue) -> None:
     pool.put(fresh)
 
 
-def lint_isolated(template: str) -> str | None:
+def lint_isolated(template: str, mode: str = "json") -> str | None:
     """在**子进程**里跑 `ai_assist.lint_template`，返回错误文案或 None。
 
     为什么需要单独的 op（2026-10-17 第 15 轮审计 + 并行会话实测）：lint 内部会
@@ -264,9 +273,12 @@ def lint_isolated(template: str) -> str | None:
     这类模板在 AI 链（`/ai/*`，登录用户可调）上同样能冻住事件循环。`to_thread`
     只能保住事件循环，**杀不掉**卡住的线程；只有进程边界能 kill。
 
-    调用方：`await run_render(lint_isolated, template)`。
+    `mode` 会改变结果（`json` 模式才判得出"值位置裸表达式"；`text` 模式只看原文），
+    默认 `"json"`，与 `lint_template` 自己的默认一致。
+
+    调用方：`await run_render(lint_isolated, template, mode)`。
     """
-    return render_isolated({"op": "lint", "template": template})
+    return render_isolated({"op": "lint", "template": template, "mode": mode})
 
 
 def render_isolated(payload: dict[str, Any]) -> Any:
