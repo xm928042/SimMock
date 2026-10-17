@@ -194,6 +194,14 @@ def _worker_main(conn) -> None:
             conn.send(("err", "render_worker_error", f"{type(e).__name__}: {e}", None))
 
 
+class _WorkerStartupError(RuntimeError):
+    """子进程**启动**失败（import 应用失败 / ready 超时 / 握手异常）。
+
+    单独一个类型是为了让 `render_isolated` 给出**部署/启动环境**的文案 ——
+    它和"渲染时崩溃（内存不足）"是两回事（第 16/17 轮审计）。
+    """
+
+
 class _Worker:
     """一个常驻渲染子进程 + 与它的双向管道。"""
 
@@ -209,7 +217,20 @@ class _Worker:
     def _start(self) -> None:
         parent_conn, child_conn = self._ctx.Pipe()
         proc = self._ctx.Process(target=_worker_main, args=(child_conn,), daemon=True)
-        proc.start()
+        try:
+            proc.start()
+        except BaseException:
+            # `proc.start()` 抛错时两个 fd 都要关（第 17 轮审计 P3-5：原来会泄漏）。
+            try:
+                parent_conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                child_conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self.proc, self.conn = None, None
+            raise
         child_conn.close()             # 父进程不持有子端
         self.proc, self.conn = proc, parent_conn
         # 等子进程 import 完成（见 `_worker_main` 的 ready 握手）。启动失败/超时
@@ -217,16 +238,16 @@ class _Worker:
         # 把 import 时间算进渲染预算更准确。
         if not parent_conn.poll(_READY_TIMEOUT_S):
             self.close()
-            raise RuntimeError(
-                f"渲染子进程启动超时（{_READY_TIMEOUT_S:.0f}s 内没有 ready）"
+            raise _WorkerStartupError(
+                f"渲染子进程 {_READY_TIMEOUT_S:.0f}s 内没有 ready（import 过慢或资源不足）"
             )
         msg = parent_conn.recv()
         if isinstance(msg, tuple) and msg and msg[0] == "startup":
             self.close()
-            raise RuntimeError(f"渲染子进程启动失败：{msg[1]}")
+            raise _WorkerStartupError(str(msg[1]))
         if not (isinstance(msg, tuple) and msg and msg[0] == "ready"):
             self.close()
-            raise RuntimeError(f"渲染子进程启动握手异常：{msg!r}")
+            raise _WorkerStartupError(f"启动握手异常：{msg!r}")
 
     def alive(self) -> bool:
         return self.proc is not None and self.proc.is_alive() and self.conn is not None
@@ -256,10 +277,15 @@ class _Worker:
 
 
 _lock = threading.Lock()
+#: 只串行化"建池"；不与 `_lock` 的锁序反转（先 `_lock` 后 `_build_lock` 的路径不存在）。
+_build_lock = threading.Lock()
 _free: queue.Queue | None = None
 _all_workers: list[_Worker] = []
 #: 关闭中：`render_isolated` 不许再 `restart()`（否则会在 shutdown 之后留下孤儿进程）。
 _shutting_down = False
+#: 关闭**代数**：每次 `shutdown()` +1。建池期间若代数变了，说明构建出来的进程属于
+#: 一次已经结束的关闭，必须立刻丢弃（布尔标志会被"建池即复活"的语义覆盖掉）。
+_shutdown_gen = 0
 
 #: 子进程从 spawn 到 ready（import 完应用）的上限。实测 ~0.6s，留足冷启动余量。
 _READY_TIMEOUT_S = 15.0
@@ -279,26 +305,44 @@ def _ensure_pool() -> queue.Queue:
     （cgroup pids / RLIMIT_NPROC / fd 耗尽）后，`_free` 是个**空队列**且不再为 None
     → 后续 `pool.get()` 无超时 → 永久阻塞；阻塞发生在非 daemon 的 executor 线程里
     → 解释器退出时 join 它 → **进程退不出**（第 15 轮审计 P1-2）。
+
+    ⚠️ **建池在 `_lock` 之外**（第 17 轮审计 P2-4）：ready 握手最多等 15s × 2 个 worker，
+    持锁建池会让 `shutdown()` 与所有渲染线程一起串行阻塞 30s。
+    `_build_lock` 只串行化"建池"这件事本身；登记/交接仍在 `_lock` 内。
     """
     global _free, _shutting_down
     with _lock:
-        if _free is None:
-            built: list[_Worker] = []
-            try:
-                for _ in range(RENDER_WORKERS):
-                    built.append(_Worker())
-            except BaseException:
-                for w in built:
-                    w.close()
-                raise                      # `_free` 保持 None → 下次重试
-            for w in built:
-                _all_workers.append(w)
-            q: queue.Queue = queue.Queue()
-            for w in built:
-                q.put(w)
-            _free = q
+        if _free is not None:
+            return _free
+    with _build_lock:
+        with _lock:
+            if _free is not None:          # 双重检查：别的线程已经建好
+                return _free
+            # 建池即"复活"（测试需要 shutdown 后复用），同时记下当前代数。
             _shutting_down = False
-        return _free
+            gen = _shutdown_gen
+        built: list[_Worker] = []
+        try:
+            for _ in range(RENDER_WORKERS):
+                built.append(_Worker())
+        except BaseException:
+            for w in built:
+                w.close()
+            raise                          # `_free` 保持 None → 下次重试
+        with _lock:
+            shutting = _shutdown_gen != gen
+            if not shutting:
+                for w in built:
+                    _all_workers.append(w)
+                q: queue.Queue = queue.Queue()
+                for w in built:
+                    q.put(w)
+                _free = q
+                return _free
+        # 构建期间被 shutdown：不登记、立刻关掉（避免无跟踪的孤儿进程）。
+        for w in built:
+            w.close()
+        raise _WorkerStartupError("渲染池在构建期间被关闭")
 
 
 def _restart_or_drop(worker: "_Worker") -> bool:
@@ -356,6 +400,43 @@ def _drop_worker(worker: "_Worker", pool: queue.Queue) -> None:
     pool.put(fresh)
 
 
+def _acquire_worker() -> tuple[queue.Queue, "_Worker"]:
+    """取一个空闲 worker；池被降到 0 时重建一次，别的线程重建好就改用它。
+
+    ⚠️ **并发自愈**（第 17 轮审计 P2-1）：N 个线程同时 `get` 超时时，只有第一个能
+    看到"`_all_workers` 为空"并重建；其余线程随后拿锁时池已健康，但它们手里的
+    `pool` 是**旧队列** → 直接报 `render_busy`，明明池已经恢复（实测 4 线程 3 个假繁忙）。
+    现在：锁内同时读出当前 `_free`；若已被别人换掉，就对**新池**再 `get` 一次。
+    """
+    global _free
+    for attempt in (0, 1):
+        pool = _ensure_pool()
+        try:
+            return pool, pool.get(timeout=_POOL_GET_TIMEOUT_S)
+        except queue.Empty:
+            with _lock:
+                current = _free
+                rebuild = (
+                    current is pool and not _all_workers and not _shutting_down
+                )
+                if rebuild:
+                    _free = None
+            # attempt 0：还有机会等一次 —— 三种情况都值得重试：
+            #   rebuild（自己拆了池，下一步重建）、`current is None`（**别人正在建**，
+            #   等 `_build_lock` 就好）、`current is not pool`（别人已经换好新池）。
+            if attempt == 0 and (rebuild or current is None or current is not pool):
+                continue
+            break
+    logger.error(
+        "等待空闲渲染子进程超时（%.0fs），池已耗尽（%d 个 worker）",
+        _POOL_GET_TIMEOUT_S, len(_all_workers),
+    )
+    raise TemplateRenderError(
+        "render_busy",
+        "渲染服务繁忙（没有空闲的渲染进程），请稍后重试。",
+    )
+
+
 def lint_isolated(template: str, mode: str) -> str | None:
     """在**子进程**里跑 `ai_assist.lint_template`，返回错误文案或 None。
 
@@ -393,7 +474,20 @@ def render_isolated(payload: dict[str, Any]) -> Any:
     缺省 op 的 fallback 行为（并行会话实测：`not json at all` 会被回退成 200 绿）。
     """
     try:
-        pool = _ensure_pool()
+        pool, worker = _acquire_worker()
+    except TemplateRenderError:
+        raise
+    except _WorkerStartupError as e:
+        # ⚠️ **启动失败 ≠ 内存不足**（第 17 轮审计 P2-3）：ready 握手把子进程的
+        # `startup` 帧消费掉了，原来这条会落进下面的"资源不足"分支，把人引向
+        # 加内存/加进程数，而真正要修的是启动方式。
+        logger.error("渲染子进程启动失败：%s", e)
+        raise TemplateRenderError(
+            "render_worker_error",
+            f"渲染子进程启动失败（{e}）。这是**部署/启动环境**问题，不是模板问题："
+            "spawn 子进程会重新 import 应用，要求从 backend/ 目录启动，或把配置"
+            "export 成环境变量（只写在 .env 文件里、没 export 时子进程读不到）。",
+        ) from None
     except Exception as e:  # noqa: BLE001 —— spawn 同步失败（cgroup pids / 内存 / fd）
         logger.error("渲染子进程启动失败（%s: %s）", type(e).__name__, e)
         raise TemplateRenderError(
@@ -401,39 +495,6 @@ def render_isolated(payload: dict[str, Any]) -> Any:
             f"无法启动渲染子进程（{type(e).__name__}）：服务端资源不足"
             "（进程数 / 内存 / fd）。请稍后重试或联系管理员。",
         ) from None
-    try:
-        worker: _Worker = pool.get(timeout=_POOL_GET_TIMEOUT_S)
-    except queue.Empty:
-        # ⚠️ **池容量可能已被降到 0**（补位失败）—— 不重建的话永远自愈不了
-        # （第 16 轮审计 P2-1：资源恢复后仍然一直 render_busy）。
-        global _free
-        with _lock:
-            rebuild = not _all_workers and not _shutting_down
-            if rebuild:
-                _free = None
-        if rebuild:
-            try:
-                pool = _ensure_pool()
-                worker = pool.get(timeout=_POOL_GET_TIMEOUT_S)
-            except queue.Empty:
-                worker = None
-            except Exception as e:  # noqa: BLE001 —— 重建失败：结构化
-                logger.error("重建渲染池失败（%s: %s）", type(e).__name__, e)
-                worker = None
-            if worker is not None:
-                pass                      # 走下面的正常路径
-            else:
-                logger.error("渲染池重建后仍无可用 worker")
-                raise TemplateRenderError(
-                    "render_busy",
-                    "渲染服务繁忙（没有空闲的渲染进程），请稍后重试。",
-                ) from None
-        else:
-            logger.error("等待空闲渲染子进程超过 %.0fs，池已耗尽", _POOL_GET_TIMEOUT_S)
-            raise TemplateRenderError(
-                "render_busy",
-                "渲染服务繁忙（没有空闲的渲染进程），请稍后重试。",
-            ) from None
     # ⚠️ 把 conn 取成**局部引用**（第 16 轮审计 P3-4）：`close()` 会把 `worker.conn`
     # 置 None，而 `poll()` 与 `recv()` 两次读它 → 在飞线程拿到 `AttributeError`。
     conn = worker.conn
@@ -460,11 +521,12 @@ def render_isolated(payload: dict[str, Any]) -> Any:
                 # 管道写不进去 = 子进程已死（OOM / 段错误 / 被 kill），**不是**参数问题。
                 # 原来它落进下面的宽捕，报成"数据银行变量里可能有不可序列化的值"，
                 # 而且死 worker 还原样回池（第 16 轮审计 P3-2）。
-                logger.error("渲染子进程不可写（%s），已重建", type(e).__name__)
-                _restart_or_drop(worker)
+                logger.error("渲染子进程不可写（%s）", type(e).__name__)
+                rebuilt = _restart_or_drop(worker)
                 raise TemplateRenderError(
                     "render_worker_error",
-                    "渲染进程异常退出（写管道失败），已重建；请简化模板后重试。",
+                    "渲染进程异常退出（写管道失败），"
+                    + ("已重建；请稍后重试。" if rebuilt else "重建失败，该进程已丢弃；请稍后重试。"),
                 ) from None
             except Exception as e:  # noqa: BLE001 —— 含 PicklingError / TypeError
                 # ⚠️ **payload 不可序列化也要结构化**（2026-10-17 自查）：`conn.send` 用的是
@@ -499,14 +561,14 @@ def render_isolated(payload: dict[str, Any]) -> Any:
             # 抛 `pickle.UnpicklingError`（Exception 子类，**不是 OSError**）——
             # 原来只捕 EOFError/OSError/BrokenPipeError，它会逃出 `mock_entry`
             # → 裸 500、不写调用日志、worker 还被原样放回池。
-            logger.error(
-                "渲染子进程异常（%s: %s），已重建", type(e).__name__, e
-            )
-            _restart_or_drop(worker)
+            logger.error("渲染子进程异常（%s: %s）", type(e).__name__, e)
+            rebuilt = _restart_or_drop(worker)
             raise TemplateRenderError(
                 "render_worker_error",
-                "渲染进程异常退出（可能是内存不足或子进程崩溃），已重建；请简化模板后重试。"
-                "若**所有**请求都报这一条，先检查启动环境（从 backend/ 目录启动、配置已 export）。",
+                "渲染进程异常退出（可能是内存不足或子进程崩溃），"
+                + ("已重建；" if rebuilt else "重建失败，该进程已丢弃；")
+                + "请简化模板后重试。若**所有**请求都报这一条，先检查启动环境"
+                "（从 backend/ 目录启动、配置已 export）。",
             ) from None
         if not isinstance(msg, tuple) or len(msg) < 2:
             # 未知帧（子进程半崩溃 / 版本不一致）：先判形状再取下标 ——
@@ -515,15 +577,6 @@ def render_isolated(payload: dict[str, Any]) -> Any:
             _restart_or_drop(worker)
             raise TemplateRenderError(
                 "render_worker_error", "渲染进程返回了无法识别的结果，已重建。"
-            )
-        if msg[0] == "startup":
-            logger.error("渲染子进程启动失败：%s", msg[1])
-            _restart_or_drop(worker)
-            raise TemplateRenderError(
-                "render_worker_error",
-                f"渲染子进程启动失败（{msg[1]}）。这是**部署/启动环境**问题，不是模板问题："
-                "spawn 子进程会重新 import 应用，要求从 backend/ 目录启动，或把配置"
-                "export 成环境变量（只写在 .env 文件里、没 export 时子进程读不到）。",
             )
         if msg[0] == "ok":
             return msg[1]
@@ -556,9 +609,10 @@ def shutdown() -> None:
     被 kill 而立刻返回，然后走"重建"分支 —— 没有这个标志，它会在 shutdown 之后
     **再 spawn 一个孤儿进程**。关闭放在锁外：`close()` 里 `join(2.0)` 不该阻塞建池。
     """
-    global _free, _shutting_down
+    global _free, _shutting_down, _shutdown_gen
     with _lock:
         _shutting_down = True
+        _shutdown_gen += 1
         workers = list(_all_workers)
         _all_workers.clear()
         _free = None

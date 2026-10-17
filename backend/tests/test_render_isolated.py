@@ -540,20 +540,32 @@ def test_lint_bomb_is_killed(monkeypatch) -> None:
 
 
 def test_worker_startup_failure_is_reported_as_environment_issue(monkeypatch) -> None:
-    """子进程**启动失败**（spawn 重新 import 应用时 `Settings()` 失败）必须单独报。
+    """子进程**启动失败**必须报"部署/启动环境"，不能伪装成"内存不足"。
 
-    跨会话复核的形态：原来它会被当成"渲染进程异常退出（可能是内存不足）" ——
-    文案把人引向调模板 / 加内存，而真正要修的是启动方式（从 backend/ 启动、配置 export）。
+    ⚠️ 第 17 轮审计 P2-3：ready 握手会消费子进程的 `startup` 帧，所以真正会走到
+    用户的路径是 `_ensure_pool` → `_WorkerStartupError` → `render_isolated` 的
+    `except _WorkerStartupError`。守卫必须测**这条**，不能往 recv 里塞 `startup` 帧
+    （那是死代码，测了也永远是绿的）。
     """
-    w = _FakeWorker()
-    w.conn.recv = lambda: ("startup", "RuntimeError: Settings() 读不到配置")
-    _pool_with(monkeypatch, w)
-    with pytest.raises(TemplateRenderError) as ei:
-        ri.render_isolated({"template": "x", "is_json_mode": False, "ctx": _ctx()})
-    assert ei.value.code == "render_worker_error"
-    assert "启动环境" in str(ei.value)
-    assert "内存不足" not in str(ei.value)
-    assert w.restarts == 1, "启动失败的 worker 必须重建"
+    ri.shutdown()
+
+    class _Boom:
+        def __init__(self) -> None:
+            raise ri._WorkerStartupError("RuntimeError: Settings() 读不到配置")
+
+    monkeypatch.setattr(ri, "_Worker", _Boom)
+    monkeypatch.setattr(ri, "_shutting_down", False)
+    try:
+        with pytest.raises(TemplateRenderError) as ei:
+            ri.render_isolated(
+                {"template": "x", "is_json_mode": False, "ctx": _ctx()}
+            )
+        assert ei.value.code == "render_worker_error"
+        assert "启动环境" in str(ei.value)
+        assert "内存不足" not in str(ei.value)
+    finally:
+        ri.shutdown()
+
 
 
 def test_pool_recovers_after_capacity_drops_to_zero(monkeypatch) -> None:
@@ -633,3 +645,42 @@ def test_single_element_frame_is_a_structured_error(monkeypatch) -> None:
         ri.render_isolated({"template": "x", "is_json_mode": False, "ctx": _ctx()})
     assert ei.value.code == "render_worker_error"
     assert "无法识别" in str(ei.value)
+
+
+def test_concurrent_waiters_recover_when_pool_is_rebuilt(monkeypatch) -> None:
+    """池降到 0 时，**多个**等待线程不能只有 1 个恢复（第 17 轮审计 P2-1）。
+
+    旧逻辑：第一个线程重建池后，其余线程拿锁时 `_all_workers` 已非空 →
+    `rebuild=False` → 直接 `render_busy`，明明池已经健康（审计实测 4 线程 3 个假繁忙）。
+    新逻辑：锁内同时读出当前 `_free`，若已被别人换掉就对**新池**再取一次。
+    """
+    import queue as _queue
+    import threading
+
+    ri.shutdown()
+    empty: _queue.Queue = _queue.Queue()
+    monkeypatch.setattr(ri, "_free", empty)
+    monkeypatch.setattr(ri, "_shutting_down", False)
+    # 1.0s：冷 worker 的**首次**渲染要约 0.4s（faker/context 懒加载），
+    # 0.2s 会把"正常的首次渲染"误判成繁忙 —— 这正是审计 P3-4 说的冷启动成本。
+    monkeypatch.setattr(ri, "_POOL_GET_TIMEOUT_S", 1.0)
+    results: list[tuple[str, str]] = []
+
+    def _run() -> None:
+        try:
+            out = ri.render_isolated(
+                {"template": '{"a": "${1+1}"}', "is_json_mode": True, "ctx": _ctx()}
+            )
+            results.append(("ok", out))
+        except TemplateRenderError as e:  # noqa: PERF203
+            results.append(("err", e.code))
+
+    try:
+        threads = [threading.Thread(target=_run) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+        assert [r[0] for r in results].count("ok") == 4, results
+    finally:
+        ri.shutdown()
