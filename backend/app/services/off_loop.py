@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import os
+from contextvars import copy_context
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
@@ -50,17 +51,27 @@ _long_pool = ThreadPoolExecutor(
 
 
 async def run(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-    """在专用有界池里跑同步函数（语义与 `asyncio.to_thread` 一致）。"""
+    """在专用有界池里跑同步函数。
+
+    ⚠️ **必须显式传播 context**（第 35 轮 P0）：`loop.run_in_executor` 直接
+    `executor.submit(func)`，**不复制当前 context** —— 于是 ContextVar 在
+    worker 线程里读到的是默认值。实测：`begin_request_budget()` 在协程里设的
+    请求预算，worker 里 `request_budget_left()` 恒返回 None，请求级预算
+    在生产路径**完全失效**（200 个炸弹 7.84s / 0 次短路；同线程 4.02s / 26 次）。
+    对照 `asyncio.to_thread` 用 `contextvars.copy_context().run(...)`，所以穿透成功。
+    """
     loop = asyncio.get_running_loop()
     call = functools.partial(fn, *args, **kwargs)
-    return await loop.run_in_executor(_pool, call)
+    ctx = copy_context()
+    return await loop.run_in_executor(_pool, ctx.run, call)
 
 
 async def run_long(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     """长任务专用池（与热路径隔离；池满排队，不占用 `/mock` 的 worker）。"""
     loop = asyncio.get_running_loop()
     call = functools.partial(fn, *args, **kwargs)
-    return await loop.run_in_executor(_long_pool, call)
+    ctx = copy_context()
+    return await loop.run_in_executor(_long_pool, ctx.run, call)
 
 
 def worker_count() -> int:

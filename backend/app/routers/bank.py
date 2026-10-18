@@ -61,6 +61,7 @@ from app.services.project_var_writeback import (
     upsert_project_writes,
 )
 from app.services import off_loop
+from app.services.regex_isolated import request_budget
 from app.services.secret_box import encrypt_secret
 from app.services.step_runner import (
     apply_capture_regex,
@@ -827,7 +828,9 @@ async def run_operation(
         result = await execute_operation(op, None, None, session=session)
     # 第 26 轮 P1-1：`regex_isolated` 把正则求值放进了子进程，但父进程的
     # `conn.poll` 仍是同步等待 —— 不丢线程就还是在事件循环里等。
-    capture = await off_loop.run(capture_values, result, op.capture_rules)
+    # 第 35 轮 P2：包上请求预算（JSONPath 命中值数无上限，原先线性叠加无界）。
+    with request_budget():
+        capture = await off_loop.run(capture_values, result, op.capture_rules)
     # 写回变量：两件事各由调用方决定（spec §5.2 的 4 路径矩阵）——
     #   ① api_id 非 None 才写接口级变量（带了 api 上下文 = 这个捕获有所属接口）；
     #   ② write_project_vars 才写全局变量（缺省 false，见 OpRunRequest 的说明）。
@@ -1056,7 +1059,8 @@ async def preview_operation(
             # 界面报错」。所以坏正则在 schema 层（CaptureRule._check_regex
             # 同时查 ReDoS 与可编译性）就 422，压根走不到这里。
             # 运行期的「正则非法」400 仍保留：存量脏数据还会走到。
-            capture = await off_loop.run(capture_values, result, rules)
+            with request_budget():
+                capture = await off_loop.run(capture_values, result, rules)
             return PreviewResult(
                 op_type=body.op_type, result=result,
                 capture=capture, need_confirm=False)
@@ -1117,7 +1121,10 @@ async def preview_operation(
     # 逃成 500 —— 编辑器里点「试运行」永远跑不了这两种格式，且报的是句废话。
     result = await execute_operation(
         op_fields, datasource, body.request_ctx or None, session=session)
-    capture = await off_loop.run(capture_values, result, rules)
+    # 第 35 轮 P2：capture 也调 regex_eval（JSONPath 命中值数无上限），
+    # 但没有请求预算 —— 实测 50 条不同炸弹 1.37s 且线性叠加。
+    with request_budget():
+        capture = await off_loop.run(capture_values, result, rules)
     return PreviewResult(
         op_type=body.op_type, result=result, capture=capture)
 

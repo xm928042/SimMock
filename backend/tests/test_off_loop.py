@@ -49,3 +49,41 @@ def test_long_tasks_use_a_separate_pool():
     name = asyncio.run(main())
     assert name.startswith("offload-long"), name
     assert off_loop.long_worker_count() >= 2
+
+
+def test_off_loop_propagates_contextvars():
+    """第 35 轮 P0：`run_in_executor` **不复制 context**，ContextVar 会静默失效。
+
+    实测（复现脚本 /tmp/verify_ctx.py）：修复前 off_loop 路径读到 None、
+    请求级预算 0 次短路；同线程 26 次短路。这个守卫钉住传播本身。
+    """
+    from contextvars import ContextVar
+
+    var: ContextVar[str] = ContextVar("probe_ctx", default="<unset>")
+
+    async def main():
+        var.set("from-loop")
+        return await off_loop.run(var.get)
+
+    assert asyncio.run(main()) == "from-loop", (
+        "off_loop.run 没有传播 context —— 依赖 ContextVar 的逻辑（请求级预算）"
+        "在 worker 线程里读到的会是默认值"
+    )
+
+
+def test_off_loop_long_pool_also_propagates_contextvars():
+    """第 35 轮 P0：长任务池同样要传播（热池守卫覆盖不到这条路径）。
+
+    变异验证：只把 `run_long` 的 `ctx.run` 删掉，热池那条仍绿 —— 本用例红。
+    """
+    from contextvars import ContextVar
+
+    var: ContextVar[str] = ContextVar("probe_ctx_long", default="<unset>")
+
+    async def main():
+        var.set("from-loop-long")
+        return await off_loop.run_long(var.get)
+
+    assert asyncio.run(main()) == "from-loop-long", (
+        "off_loop.run_long 没有传播 context"
+    )

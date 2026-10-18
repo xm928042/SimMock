@@ -37,6 +37,7 @@ import os
 import queue
 import threading
 import time
+from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
@@ -210,13 +211,31 @@ _REQUEST_BUDGET_S = _env_float("MOCKAPI_REGEX_REQUEST_BUDGET_S", 4.0)
 _request_deadline: ContextVar[float] = ContextVar("regex_request_deadline", default=0.0)
 
 
-def begin_request_budget(now: float | None = None) -> None:
+def begin_request_budget(now: float | None = None, budget_s: float | None = None) -> None:
     """给当前逻辑请求开启总面积算窗口（由路由入口调用）。"""
-    _request_deadline.set((now if now is not None else time.monotonic()) + _REQUEST_BUDGET_S)
+    span = _REQUEST_BUDGET_S if budget_s is None else budget_s
+    if not span or span <= 0:
+        span = _REQUEST_BUDGET_S
+    _request_deadline.set((now if now is not None else time.monotonic()) + span)
 
 
 def end_request_budget() -> None:
     _request_deadline.set(0.0)
+
+
+@contextmanager
+def request_budget(budget_s: float | None = None):
+    """给一段同步/异步代码开启请求级预算（with 语法，保证成对）。
+
+    第 35 轮：`bank` capture / `apply_capture_regex` 等路径也调 `regex_eval`，
+    但一直没有请求预算（实测 50 条不同炸弹 1.37s 且线性叠加）。用 with 包住，
+    异常路径也会归还（`begin/end` 手工配对容易漏）。
+    """
+    begin_request_budget(budget_s=budget_s)
+    try:
+        yield
+    finally:
+        end_request_budget()
 
 
 def request_budget_left() -> float | None:

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 
 import pytest
@@ -427,3 +428,76 @@ def test_request_budget_caps_total_eval_time():
     )
     # 至少有一部分被短路（说明是预算在起作用，不是恰好跑完）
     assert errors.get("regex_request_budget", 0) > 0, errors
+
+
+def test_request_budget_reaches_off_loop_workers():
+    """第 35 轮 P0：请求预算必须**在生产路径**（off_loop worker 线程）生效。
+
+    前一条守卫在自己的线程里同步调 `regex_eval`，ContextVar 有值 → 通过；
+    它无法区分"预算在工作"和"预算只在调用方线程工作"。审计实测：
+    删掉 `begin_request_budget()` 生产调用，20 条测试全绿。
+    """
+    from app.services import off_loop
+
+    from app.services.regex_isolated import (
+        begin_request_budget,
+        end_request_budget,
+        request_budget_left,
+    )
+
+    bombs = [
+        {"pattern": rf"(?:{chr(97 + i % 26)}+)+$",
+         "text": chr(97 + i % 26) * 40 + "!", "kind": "search"}
+        for i in range(40)
+    ]
+
+    def work():
+        left = request_budget_left()
+        shorted = 0
+        for b in bombs:
+            out = ri.regex_eval([b])
+            if out[0].get("error") == "regex_request_budget":
+                shorted += 1
+        return left, shorted
+
+    async def scenario():
+        ri._clear_poison()
+        begin_request_budget()
+        try:
+            return await off_loop.run(work)
+        finally:
+            end_request_budget()
+
+    left, shorted = asyncio.run(scenario())
+    # 1) worker 里必须看得见预算（不是 None）
+    assert left is not None, "off_loop 没传播 context，请求预算在 worker 里读不到"
+    # 2) 预算必须真的在工作者里生效（至少短路一次）
+    assert shorted > 0, f"请求预算在生产路径没有生效（短路 {shorted} 次）"
+
+
+def test_request_budget_context_manager_is_paired_and_scoped():
+    """第 35 轮 P2(e)：`request_budget()` 这个新 helper 本身要成对、可定制、异常安全。
+
+    审计实测的缺口（M4/M5/M7）：`begin_request_budget` / `end_request_budget` /
+    `_env_float` 都零守卫 —— 删掉 begin 调用 20 条测试全绿。这个守卫直接钉住
+    with 语义（含异常路径），比钉 begin/end 更稳。
+    """
+    import pytest
+
+    from app.services.regex_isolated import request_budget
+
+    ri.end_request_budget()
+    assert ri.request_budget_left() is None, "初始状态应为'未开启'"
+    with request_budget(2.0):
+        left = ri.request_budget_left()
+        assert left is not None and 0 < left <= 2.0
+    assert ri.request_budget_left() is None, "with 退出后必须归还（否则泄漏到下一请求）"
+    # 异常路径也要归还
+    with pytest.raises(RuntimeError):
+        with request_budget(2.0):
+            raise RuntimeError("boom")
+    assert ri.request_budget_left() is None, "异常路径没有归还预算"
+    # 默认值用模块常量
+    with request_budget():
+        left = ri.request_budget_left()
+        assert left is not None and left <= ri._REQUEST_BUDGET_S
