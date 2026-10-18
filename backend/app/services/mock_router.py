@@ -1127,7 +1127,18 @@ async def match_request(
     # 直接在事件循环里调，一次超时就把整个 loop 冻 250ms+。丢线程后只占一个 worker。
     import asyncio
 
-    matched = await off_loop.run(_match_all)
+    # 第 34 轮 A2：请求级预算。一次 /mock 会调 N 次 regex_eval
+    # （path 批 1 次 + 每个 example 的 matches 条件各 1 次），单次上界 2.25s
+    # 线性叠加后无界。这里给整次请求一个总额度，超支的部分 fail-closed。
+    from app.services.regex_isolated import begin_request_budget
+
+    begin_request_budget()
+    try:
+        matched = await off_loop.run(_match_all)
+    finally:
+        from app.services.regex_isolated import end_request_budget
+
+        end_request_budget()
     if not matched:
         return None
 

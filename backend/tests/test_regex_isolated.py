@@ -348,3 +348,82 @@ def test_batch_deadline_is_capped(monkeypatch) -> None:
     assert total < 2.0, f"deadline 没有封顶：{total:.2f}s（不封顶实测 4.4s）"
     # 尾部正常项仍应被逐条重试救回
     assert sum(1 for o in out[-10:] if o.get("matched")) == 10
+
+
+def test_default_budgets_are_pinned_without_monkeypatch() -> None:
+    """第 34 轮 D-1：**模块默认值**本身要有守卫（三个相关测试都 monkeypatch 自设值，
+    与默认常量解耦 —— 审计实测把常量改回 2.0/3.0，375 个测试全绿）。
+
+    判别力实测（审计探针， poisoned 分支、1 条已毒 + 20 条炸弹）：
+    默认 1.0 → 876ms；改成 3.0 → **2024ms**。阈值 1.5s 有约 2 倍分离度。
+    """
+    import time as _time
+
+    from app.services.regex_isolated import (
+        _POISONED_BRANCH_BUDGET_S,
+        _RETRY_BUDGET_S,
+    )
+
+    # 数值本身就是契约：两个预算各 1s，保证单次 regex_eval ≤ ~2.25s
+    assert _POISONED_BRANCH_BUDGET_S == 1.0, (
+        "黑名单分支的预算被改了 —— 它与重试预算会跨调用叠加，"
+        "改大前先确认单次 regex_eval 的墙钟上界仍然可接受"
+    )
+    assert _RETRY_BUDGET_S == 1.0, "重试预算被改了，同上"
+
+    ri._clear_poison()
+    ri._poison([r"victim\d"])
+    items = [
+        {"pattern": r"victim\d", "text": "victim7", "kind": "search"},
+    ] + [
+        {"pattern": rf"(?:{c}+)+$", "text": c * 40 + "!", "kind": "search"}
+        for c in "abcdefghijklmnopqrst"
+    ]
+    t0 = _time.perf_counter()
+    out = ri.regex_eval(items)
+    total = _time.perf_counter() - t0
+    assert out[0].get("error") == "regex_poisoned"
+    assert total < 1.5, (
+        f"黑名单分支用了 {total:.2f}s（预算 1.0s 时实测 0.87s，"
+        "改成 3.0s 时实测 2.02s）—— 预算常量被调大了？"
+    )
+
+
+def test_request_budget_caps_total_eval_time():
+    """第 34 轮 A2：请求级预算 —— M 次调用的 2.25s 上界会线性叠加。
+
+    判别力实测（200 个不同炸弹，逐个 regex_eval）：
+    不开请求预算 **7.60s**；开启（4s）**4.06s**，其中 88 次直接
+    `regex_request_budget` 短路，不再进子进程。
+    """
+    import time as _time
+
+    from app.services.regex_isolated import (
+        _REQUEST_BUDGET_S,
+        begin_request_budget,
+        end_request_budget,
+    )
+
+    bombs = [
+        {"pattern": rf"(?:{chr(97 + i % 26)}+)+$",
+         "text": chr(97 + i % 26) * 40 + "!", "kind": "search"}
+        for i in range(200)
+    ]
+    ri._clear_poison()
+    begin_request_budget()
+    t0 = _time.perf_counter()
+    errors: dict[str, int] = {}
+    try:
+        for b in bombs:
+            out = ri.regex_eval([b])
+            key = out[0].get("error") or "ok"
+            errors[key] = errors.get(key, 0) + 1
+    finally:
+        total = _time.perf_counter() - t0
+        end_request_budget()
+    # 未开启时实测 7.60s；开启后不得超过 预算 + 一次的余量
+    assert total < _REQUEST_BUDGET_S + 1.5, (
+        f"请求预算没有生效：{total:.2f}s（未开启实测 7.60s）"
+    )
+    # 至少有一部分被短路（说明是预算在起作用，不是恰好跑完）
+    assert errors.get("regex_request_budget", 0) > 0, errors

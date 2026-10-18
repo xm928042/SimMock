@@ -33,9 +33,11 @@ from __future__ import annotations
 
 import logging
 import multiprocessing as mp
+import os
 import queue
 import threading
 import time
+from contextvars import ContextVar
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -186,6 +188,43 @@ _lock = threading.Lock()
 _poisoned: dict[tuple[str, int], float] = {}
 _POISON_TTL_S = 300.0
 _POISON_MAX = 256
+
+#: **请求级**总预算（第 34 轮 A2）：单次 `regex_eval` 的上界能算出来（2.25s），
+#: 但一次 HTTP 请求会调 N 次（path 批 1 次 + 每个 example 的每个 matches 条件 1
+#: 次，M 无显式上限）—— 各次 2.25s 线性疊加后仍无界。
+#: 这里给每个**逻辑请求**一个总额度：同一线程内累计超支就直接 fail-closed，
+#: 不再逐次付 2.25s。用 ContextVar 传播，跨协程/跨 to_thread 都带着走。
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if not raw:
+        return default
+    try:
+        v = float(raw)
+    except ValueError:
+        logger.warning("环境变量 %s=%r 不是数字，回退默认 %s", name, raw, default)
+        return default
+    return v if v > 0 else default
+
+
+_REQUEST_BUDGET_S = _env_float("MOCKAPI_REGEX_REQUEST_BUDGET_S", 4.0)
+_request_deadline: ContextVar[float] = ContextVar("regex_request_deadline", default=0.0)
+
+
+def begin_request_budget(now: float | None = None) -> None:
+    """给当前逻辑请求开启总面积算窗口（由路由入口调用）。"""
+    _request_deadline.set((now if now is not None else time.monotonic()) + _REQUEST_BUDGET_S)
+
+
+def end_request_budget() -> None:
+    _request_deadline.set(0.0)
+
+
+def request_budget_left() -> float | None:
+    """剩余请求预算秒数；未开启窗口返回 None（不限）。"""
+    d = _request_deadline.get()
+    if d <= 0.0:
+        return None
+    return d - time.monotonic()
 _free: queue.Queue | None = None
 _all_workers: list[_Worker] = []
 _shutting_down = False
@@ -362,10 +401,19 @@ def _eval_batch(
         logger.error("正则子进程启动失败（%s: %s）", type(e).__name__, e)
         return [{"error": "regex_worker_error"} for _ in items], [], None
     get_timeout = _POOL_GET_TIMEOUT_S
+    # 第 34 轮 A2：请求级预算优先于调用级预算（取更紧的那个）
+    _req_left = request_budget_left()
+    if _req_left is not None:
+        get_timeout = min(get_timeout, max(0.01, _req_left))
     if pool_timeout is not None:
         # 第 32 轮 A2：重试预算必须是**墙钟上界** —— 否则一次 pool 等待
         # 就能吃满 4s，2s 预算名不副实。
         get_timeout = max(0.01, min(get_timeout, pool_timeout))
+    _req_left0 = request_budget_left()
+    if _req_left0 is not None and _req_left0 <= 0:
+        # 第 34 轮 A2：请求预算已用完 —— 不再进子进程，直接 fail-closed。
+        # 否则 M 次调用各付 2.25s，叠加后仍无界（审计实测 3.6s 且线性增长）。
+        return [{"error": "regex_request_budget"} for _ in items], [], None
     try:
         worker: _Worker = pool.get(timeout=get_timeout)
     except queue.Empty:
