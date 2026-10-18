@@ -64,6 +64,7 @@ from app.services.regex_guard import (
 from app.services.json_canonical import CanonicalTextError, canonical_text
 from app.services import off_loop
 from app.services.regex_isolated import request_budget
+from app.schemas.bank import MAX_CAPTURE_RULES
 from app.services.secret_box import decrypt_secret
 from app.services.outbound_guard import (
     OutboundBlocked,
@@ -1367,14 +1368,17 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
     # 2000 条互异 path 实测 4.3s、20k 条 54s（未认证 `/mock` 可达）。
     # 超出部分按未命中（None）填充，保证模板变量存在（渲染成 null 而不是
     # undefined_variable），同时把最坏成本钉成常数。
-    _MAX_CAPTURE_RULES = 200
-    _overflow: list = []
-    if len(capture_rules) > _MAX_CAPTURE_RULES:
-        _overflow = list(capture_rules[_MAX_CAPTURE_RULES:])
-        capture_rules = capture_rules[:_MAX_CAPTURE_RULES]
-        logger.warning(
-            "capture_rules 超过上限 %d（实际 %d），超出部分按未命中处理",
-            _MAX_CAPTURE_RULES, len(_overflow) + _MAX_CAPTURE_RULES,
+    # ⚠️ 第 43 轮 P2-2：超限**直接 400**，不再静默截断。
+    # 截断后溢出变量在 `/mock` 里会被 None 过滤掉 → 模板 `undefined_variable`
+    # 500（与"渲染成 null"的承诺相反）；而且截断会绕过校验（P3-3）、
+    # 重复变量名跨边界时还会把已捕获的值覆盖成 None（P3-2）。
+    if not isinstance(capture_rules, list):
+        raise AppError(ErrorCode.BAD_REQUEST, "capture_rules 必须是数组")
+    if len(capture_rules) > MAX_CAPTURE_RULES:
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"capture_rules 超过上限 {MAX_CAPTURE_RULES} 条"
+            f"（实际 {len(capture_rules)} 条），请拆分到多个操作",
         )
 
     _budget_skipped = [0]
@@ -1495,11 +1499,6 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
             bank[str(var)] = values[0]
         else:
             bank[str(var)] = values
-    for _rule in _overflow:
-        _v = _rule.get("var") if isinstance(_rule, dict) else None
-        if _v:
-            bank[str(_v)] = None
-
     if _budget_skipped[0]:
         # 第 40 轮 P3：短路必须可观测 —— 否则用户无法区分"没捕获到"与"被截断"。
         # 第 41 轮 P3：按 60s 限流（20 步请求会打 20 条几乎相同的日志）。

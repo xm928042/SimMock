@@ -221,13 +221,10 @@ class OperationBase(BaseModel):
     http_raw_type: Literal["json", "text", "xml"] | None = None
     http_urlencoded: list[HttpFormRow] | None = None
     http_form_data: list[HttpFormRow] | None = None
-    #: 第 42 轮：**硬上限**。`capture_values` 每条规则都有固定开销
-    #: （JSONPath 解析 ~2.2ms），且预算只计正则求值、不覆盖这部分 ——
-    #: 2000 条互异 path 实测 4.3s、20k 条 54s（未认证 `/mock` 可达）。
-    #: 200 条足够覆盖真实用法，同时把最坏成本钉成常数。
-    capture_rules: list[CaptureRule] | None = Field(
-        None, max_length=MAX_CAPTURE_RULES,
-    )
+    #: ⚠️ 上限**不在这里**（第 43 轮 P2-1）：`OperationRead` / `OperationEditRead`
+    #: 继承本类，把 `max_length` 加在基类上会让存量 >200 条的操作**读不出来**
+    #: （列表接口 500）。上限只加在三个输入模型上。
+    capture_rules: list[CaptureRule] | None = None
     timeout_ms: int = Field(5000, ge=100, le=30_000)
     # 2026-09-30：默认 100 → 1000（用户决定）。执行器里两处 `max_rows or 1000`
     # 的硬编码兜底**必须同步**，否则 max_rows 传 0/None 时会静默按 100 走。
@@ -238,6 +235,10 @@ class OperationBase(BaseModel):
 
 
 class OperationCreate(OperationBase):
+    #: 第 42/43 轮：硬上限只加在**输入**模型上（读模型不受限）。
+    capture_rules: list[CaptureRule] | None = Field(
+        None, max_length=MAX_CAPTURE_RULES,
+    )
     # 显式 null 穿透到路由守卫转 400（与 update 路径同文案），避免 422/500 口径分叉
     is_write: bool | None = Field(default=False, description="写入开关；null 直接 400")
 

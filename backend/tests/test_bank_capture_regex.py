@@ -1134,45 +1134,60 @@ def test_capture_call_sites_are_inside_request_budget():
     assert checked >= 5, f"只检查到 {checked} 处 capture 调用，预期 ≥5"
 
 
-def test_capture_short_circuits_after_budget_exhausted():
-    """第 39/42 轮 P2：预算耗尽 + **互异 path** 时不能逐条解析。
+def test_capture_distinct_paths_are_bounded_by_cap():
+    """第 42/43 轮 P2：**互异 path** 不能逐条无限解析（20k 条旧版 45s）。
 
-    第 42 轮审计发现原守卫用同一个 path（`$.a`）—— 全部命中 lru_cache，
-    20k 条只要 0.31s，**假绿**；真实互异 path 是 54s。
-    现在：运行期硬上限 200 条（超出按 None），200 条互异 path 解析 ~0.44s。
+    现在运行期硬上限 200 → 超限直接 400（不再静默截断）。
     """
     import time as _time
+
+    import pytest as _pytest
 
     from app.services import regex_isolated as ri
     from app.services.step_runner import capture_values
 
     ri._clear_poison()
-    rules = [
-        {"var": f"v{i}", "path": f"$.a{i}", "regex": rf"(?:a+)+{i}$"}
-        for i in range(20000)
-    ]
-    with ri.request_budget(0.5):
+    # 恰好 200 条互异 path：允许，且耗时有界
+    rules = [{"var": f"v{i}", "path": f"$.a{i}"} for i in range(200)]
+    with ri.request_budget(4.0):
         t0 = _time.perf_counter()
-        out = capture_values({"a": "a" * 40 + "!"}, rules)
+        out = capture_values({"a": 1}, rules)
         total = _time.perf_counter() - t0
-    assert len(out) == 20000, "超出上限的变量仍要存在（渲染成 null，不是 undefined）"
-    assert out["v19999"] is None
-    assert total < 1.5, (
-        f"互异 path 没有被上限/短路挡住：{total:.2f}s（无上限实测 54s）"
-    )
+    assert len(out) == 200
+    assert total < 2.0, f"200 条互异 path 耗时异常：{total:.2f}s"
+
+    # 201 条：显式 400（旧版静默截断 → /mock 里 undefined_variable 500）
+    with _pytest.raises(Exception) as e:
+        capture_values({"a": 1}, rules + [{"var": "v200", "path": "$.a"}])
+    assert "超过上限" in str(e.value)
 
 
-def test_capture_rules_over_cap_are_truncated():
-    """第 42 轮 P2：运行期硬上限 200 条（schema 只保护新数据）。"""
+def test_capture_rules_over_cap_are_rejected():
+    """第 43 轮 P2-2：超限直接 400，不静默截断。"""
+    import pytest as _pytest
+
     from app.services.step_runner import capture_values
 
     rules = [{"var": f"v{i}", "path": "$.a"} for i in range(1000)]
-    out = capture_values({"a": 42}, rules)
-    assert len(out) == 1000
-    assert out["v0"] == 42
-    assert out["v199"] == 42
-    assert out["v200"] is None, "第 201 条起应按未命中处理"
-    assert out["v999"] is None
+    with _pytest.raises(Exception) as e:
+        capture_values({"a": 42}, rules)
+    assert "超过上限 200" in str(e.value)
+
+
+def test_capture_budget_exhausted_legal_rule_is_none():
+    """第 43 轮 P3-5：预算耗尽后**合法**规则也返回 None（此前只有间接覆盖）。"""
+    from app.services import regex_isolated as ri
+    from app.services.step_runner import capture_values
+
+    ri.end_request_budget()
+    ri._clear_poison()
+    with ri.request_budget(0.01):
+        ri.regex_eval([{
+            "pattern": r"(?:z+)+$", "text": "z" * 40 + "!", "kind": "search",
+        }])
+        assert ri.request_budget_left() is not None and ri.request_budget_left() <= 0
+        out = capture_values({"a": 42}, [{"var": "v", "path": "$.a"}])
+    assert out == {"v": None}
 
 
 def test_invalid_rules_still_400_when_budget_exhausted():
@@ -1199,3 +1214,34 @@ def test_invalid_rules_still_400_when_budget_exhausted():
         with _pytest.raises(Exception) as e2:
             capture_values({"a": 1}, [{"var": "v", "regex": "[unclosed"}])
         assert "正则非法" in str(e2.value)
+
+
+def test_schema_cap_only_on_input_models():
+    """第 43 轮 P2-1：上限只在输入模型上，读模型不受限。
+
+    上一版加在 `OperationBase`（读模型继承它）→ 存量 >200 条的操作
+    **读接口 500**（整个列表不可用）。
+    """
+    import pytest as _pytest
+    from pydantic import ValidationError
+
+    from app.schemas.bank import (
+        OperationCreate,
+        OperationPreviewRequest,
+        OperationRead,
+        OperationUpdate,
+    )
+
+    rules = [{"var": f"v{i}", "path": "$.a"} for i in range(201)]
+    for model in (OperationCreate, OperationUpdate, OperationPreviewRequest):
+        assert model.model_fields["capture_rules"].metadata, (
+            f"{model.__name__} 缺少 200 条上限"
+        )
+    # 读模型必须没有上限（否则存量读 500）
+    assert not OperationRead.model_fields["capture_rules"].metadata, (
+        "OperationRead 继承了输入上限 —— 存量 >200 条会读不出来"
+    )
+    with _pytest.raises(ValidationError):
+        OperationCreate(
+            name="x", op_type="http_request", capture_rules=rules,
+        )
