@@ -720,7 +720,12 @@ async def match_test(
         )
         return matches_self, selected, reason, candidates
 
-    matches_self, selected, reason, candidates = await off_loop.run_long(_compute)
+    # 第 36 轮 P1：match-test 会对每个 example 的 matches 求值（实测 61 条 9.1s，
+    # `_build_candidates` 还会二次求值）—— 必须包进请求预算。
+    from app.services.regex_isolated import request_budget
+
+    with request_budget():
+        matches_self, selected, reason, candidates = await off_loop.run_long(_compute)
 
     return MatchTestResponse(
         matches=matches_self,

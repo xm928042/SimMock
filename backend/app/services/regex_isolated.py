@@ -231,11 +231,14 @@ def request_budget(budget_s: float | None = None):
     但一直没有请求预算（实测 50 条不同炸弹 1.37s 且线性叠加）。用 with 包住，
     异常路径也会归还（`begin/end` 手工配对容易漏）。
     """
+    prev = _request_deadline.get()
     begin_request_budget(budget_s=budget_s)
     try:
         yield
     finally:
-        end_request_budget()
+        # 第 36 轮 P3：可重入 —— 恢复外层预算而不是直接清零，
+        # 否则嵌套时内层退出会把外层窗口一起关掉（实测 outer=10 → None）。
+        _request_deadline.set(prev)
 
 
 def request_budget_left() -> float | None:
@@ -414,6 +417,11 @@ def _eval_batch(
                 continue
             out.append(_eval_one(item, pool_timeout=remaining))
         return out, [], None
+    # 第 36 轮 f-1：预算检查必须在 `_ensure_pool()` **之前** —— 冷池时即使
+    # 预算已耗尽也要先付 ~0.15s 起进程，那是纯浪费。
+    _req_left0 = request_budget_left()
+    if _req_left0 is not None and _req_left0 <= 0:
+        return [{"error": "regex_request_budget"} for _ in items], [], None
     try:
         pool = _ensure_pool()
     except Exception as e:  # noqa: BLE001
@@ -428,11 +436,6 @@ def _eval_batch(
         # 第 32 轮 A2：重试预算必须是**墙钟上界** —— 否则一次 pool 等待
         # 就能吃满 4s，2s 预算名不副实。
         get_timeout = max(0.01, min(get_timeout, pool_timeout))
-    _req_left0 = request_budget_left()
-    if _req_left0 is not None and _req_left0 <= 0:
-        # 第 34 轮 A2：请求预算已用完 —— 不再进子进程，直接 fail-closed。
-        # 否则 M 次调用各付 2.25s，叠加后仍无界（审计实测 3.6s 且线性增长）。
-        return [{"error": "regex_request_budget"} for _ in items], [], None
     try:
         worker: _Worker = pool.get(timeout=get_timeout)
     except queue.Empty:
@@ -457,6 +460,11 @@ def _eval_batch(
         # 第 32 轮 G1：`0.002*N` 不封顶时，capture 的 N 无上限（实测 N=2000 →
         # 4.4s，更大可到分钟级）。封顶 1s，超出部分靠逐条重试兜住。
         deadline = started + REGEX_HARD_TIMEOUT_S + min(0.002 * len(items), 1.0)
+        # 第 36 轮 f-1：批内 deadline 也要按请求剩余预算裁剪，否则单次可超支
+        # ~1.35s（批）+ 1.0s（重试），"4s 上界"变成 ~6.4s。
+        _req_left_b = request_budget_left()
+        if _req_left_b is not None:
+            deadline = min(deadline, time.monotonic() + max(0.05, _req_left_b))
         results: list[dict[str, Any] | None] = [None] * len(items)
         received = 0
         timed_out = False
@@ -537,6 +545,9 @@ def regex_eval(
     results, unfinished, err = _eval_batch(items, pool_timeout=_pool_timeout)
     if err == "regex_timeout" and len(items) > 1 and unfinished:
         budget = time.monotonic() + _RETRY_BUDGET_S
+        _req_left_r = request_budget_left()
+        if _req_left_r is not None:
+            budget = min(budget, time.monotonic() + max(0.0, _req_left_r))
         # 第 32 轮 A3：**反向**重试 —— 炸弹通常在前部（它导致了首次超时），
         # 尾部的正常项先被救回来；多炸弹时至少保住后半批。
         for idx in reversed(unfinished):

@@ -797,3 +797,44 @@ async def test_candidate_matching_batches_regex_eval(session, monkeypatch):
     assert calls[0] == 20
     # 第 31 轮：匹配在**专用有界池**里跑，不占默认执行器
     assert threads[0].startswith("offload"), f"没走专用池：{threads[0]}"
+
+
+@pytest.mark.asyncio
+async def test_match_request_budget_covers_select_example(session):
+    """第 36 轮 P1：预算窗口必须包住 `select_example`（不只是 `_match_all`）。
+
+    审计实测：上一版 `finally` 只包住第一跳，`select_example` 在窗口外，
+    40 条互异炸弹 example 实测 5.876s（与未加预算逐点等价）；80 条 11.735s。
+    修复后请求预算 4s 封顶。阈值 5.0s：未修复时 5.9s 会红。
+    """
+    import time as _time
+
+    p = await _seed_project(session, code="reqbudget")
+    api = Api(project_id=p.id, method="GET", path="/b", match_type="exact")
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    # ⚠️ 必须全部与 text 的字符族**真正交互**：上一版用 26 个字母轮换，
+    # 只有首字符匹配 text 的那几条会炸，实测只 1.47s（假绿）。
+    bombs = []
+    for i in range(40):
+        bombs.append(ApiExample(
+            api_id=api.id, name=f"b{i}", is_default=False,
+            # 互不相同、且都灾难：`(?:a+)+<数字>$` 在 "aaa…!" 上枚举所有切分
+            match_query={"q": {"operator": "matches", "value": rf"(?:a+)+{i}$"}},
+            response_body="x",
+        ))
+    session.add_all(bombs)
+    await session.commit()
+
+    from app.services.regex_isolated import _clear_poison
+    _clear_poison()
+    t0 = _time.perf_counter()
+    r = await match_request(
+        session, "reqbudget", "GET", "/b", {}, {"q": "a" * 40 + "!"}
+    )
+    total = _time.perf_counter() - t0
+    assert r is not None
+    assert total < 5.0, (
+        f"请求预算没有覆盖 select_example：{total:.2f}s（未修复实测 5.88s）"
+    )

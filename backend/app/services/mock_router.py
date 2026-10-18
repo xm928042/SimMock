@@ -1127,55 +1127,54 @@ async def match_request(
     # 直接在事件循环里调，一次超时就把整个 loop 冻 250ms+。丢线程后只占一个 worker。
     import asyncio
 
-    # 第 34 轮 A2：请求级预算。一次 /mock 会调 N 次 regex_eval
-    # （path 批 1 次 + 每个 example 的 matches 条件各 1 次），单次上界 2.25s
-    # 线性叠加后无界。这里给整次请求一个总额度，超支的部分 fail-closed。
-    from app.services.regex_isolated import begin_request_budget
+    # 第 34 轮 A2 / 第 36 轮 P1：请求级预算。一次 /mock 会调 N 次 regex_eval：
+    #   · `_match_all` 内部合并成 **1 次**（有自带上界）；
+    #   · `select_example` 对每个 example 的每个 matches 条件各 **1 次**（N 无显式
+    #     上限，只受 `_MAX_MATCH_EXAMPLES=200` 约束）—— 实测 N=80 时 11.7s，
+    #     理论最坏 ~50s，且是**未认证**路径。
+    # 所以预算窗口必须同时包住这两跳（第 36 轮审计：上一版 finally 只包住第一跳，
+    # 生产路径实测与未加预算逐点等价）。
+    from app.services.regex_isolated import request_budget
 
-    begin_request_budget()
-    try:
+    with request_budget():
         matched = await off_loop.run(_match_all)
-    finally:
-        from app.services.regex_isolated import end_request_budget
+        if not matched:
+            return None
 
-        end_request_budget()
-    if not matched:
-        return None
+        # 按排序键取最佳
+        matched.sort(key=lambda pair: _rank_key(pair[0], pair[1]), reverse=True)
+        best_api, path_params = matched[0]
 
-    # 按排序键取最佳
-    matched.sort(key=lambda pair: _rank_key(pair[0], pair[1]), reverse=True)
-    best_api, path_params = matched[0]
+        examples, examples_truncated = await load_match_examples(
+            session, best_api.id
+        )
+        if examples_truncated:
+            # 第 28 轮 B5：这是未认证热路径，告警必须限流（同候选截断）。
+            _warn_throttled(("examples", str(best_api.id)), (
+                "响应模板超过上限 %d（api=%s），只评估前 %d 条（按 default 优先、"
+                "sort_order/创建时间排序；实际条数未统计）",
+                _MAX_MATCH_EXAMPLES, best_api.id, _MAX_MATCH_EXAMPLES,
+            ))
+        # ⚠️ 丢线程（第 26 轮 P0-1）：`select_example` 会对每个 example 的
+        # `matches` 条件求值（子进程，但 `conn.poll` 同步）。
+        chosen = await off_loop.run(
+            select_example, examples, headers, query, body, path_params
+        )
+        if chosen is None:
+            # 命中了接口但没有可用 example：返回 example=None 的结果，
+            # 让路由器区分「未命中接口」与「未命中响应模板」两种场景。
+            return MatchResult(
+                project=project,
+                api=best_api,
+                example=None,
+                path_params=path_params,
+                matched_rule=best_api.match_type,
+            )
 
-    examples, examples_truncated = await load_match_examples(
-        session, best_api.id
-    )
-    if examples_truncated:
-        # 第 28 轮 B5：这是未认证热路径，告警必须限流（同候选截断）。
-        _warn_throttled(("examples", str(best_api.id)), (
-            "响应模板超过上限 %d（api=%s），只评估前 %d 条（按 default 优先、"
-            "sort_order/创建时间排序；实际条数未统计）",
-            _MAX_MATCH_EXAMPLES, best_api.id, _MAX_MATCH_EXAMPLES,
-        ))
-    # ⚠️ 丢线程（第 26 轮 P0-1）：`select_example` 会对每个 example 的 `matches`
-    # 条件求值（子进程，但 `conn.poll` 同步）—— 5 条存量炸弹条件一次请求冻 6.5s。
-    chosen = await off_loop.run(
-        select_example, examples, headers, query, body, path_params
-    )
-    if chosen is None:
-        # 命中了接口但没有可用 example：返回 example=None 的结果，
-        # 让路由器区分「未命中接口」与「未命中响应模板」两种场景。
         return MatchResult(
             project=project,
             api=best_api,
-            example=None,
+            example=chosen,
             path_params=path_params,
             matched_rule=best_api.match_type,
         )
-
-    return MatchResult(
-        project=project,
-        api=best_api,
-        example=chosen,
-        path_params=path_params,
-        matched_rule=best_api.match_type,
-    )

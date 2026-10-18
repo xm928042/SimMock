@@ -903,9 +903,13 @@ async def _write_project_vars(
     # split_captures 的第二个返回值与第一个同内容（内存桶 vs 落库桶），这里用
     # 不上 —— 故意不优化掉：口径必须与 mock 链路同源，自己过滤规则就是第二份真相。
     # 迁移 0051 已把存量 scope=project 逐行改名成 global。
-    _, iface_values, global_values = await off_loop.run(
-        split_captures, op.capture_rules, result
-    )
+    # 第 36 轮 P1：`split_captures` 内部跑两次 capture_values（interface + global），
+    # 每条规则一次 regex_eval —— 实测 100 条规则 16.7s，且不在 run_operation 的
+    # 预算窗口内（那处只包了 capture 本身）。
+    with request_budget():
+        _, iface_values, global_values = await off_loop.run(
+            split_captures, op.capture_rules, result
+        )
     # 🚨 None **必须在这里滤掉**（spec §5.1 裁决 3 的第三处滤除点，2026-10-14 一期
     # 返工）：`split_captures`/`capture_values` 对**零命中**的规则给的是
     # `{name: None}`（不是"没有这一项"），下面组 writes 时不过滤就等于：一条语法

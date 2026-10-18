@@ -1045,3 +1045,39 @@ def test_capture_trial_accepts_dicts_and_degrades_beyond_cap(monkeypatch):
     monkeypatch.setattr(mr, "_CAPTURE_TRIAL_MAX", 0)
     # 不抛：超出上限的部分只做静态检查
     mr.validate_capture_regexes([{"var": "v", "regex": "a*aa*b"}])
+
+
+def test_capture_call_sites_are_inside_request_budget():
+    """第 36 轮 P2：capture 的每个 `off_loop.run(...)` 都必须在预算窗内。
+
+    审计实测：删掉任意一处 `with request_budget()`，600 个测试全绿 ——
+    但行为差异是 4.2s vs 15.2s（50 条互异炸弹规则）。行为测试太重，
+    这里用**源码级守卫**钉住"包住"这个结构（配变异验证）。
+    """
+    import inspect
+
+    from app.routers import bank as bank_mod
+
+    src = inspect.getsource(bank_mod).splitlines()
+    markers = (
+        "off_loop.run(capture_values",
+        "off_loop.run(\n",
+        "split_captures,",
+    )
+    checked = 0
+    for i, line in enumerate(src):
+        stripped = line.strip()
+        if "off_loop.run(" not in stripped:
+            continue
+        # 找到这个调用的完整片段（可能跨行）
+        snippet = "\n".join(src[i:i + 4])
+        if "capture_values" not in snippet and "split_captures" not in snippet:
+            continue
+        checked += 1
+        # 向上找 4 行内是否有 `with request_budget():`
+        window = "\n".join(src[max(0, i - 4):i])
+        assert "with request_budget():" in window, (
+            f"第 {i + 1} 行的 capture 调用不在 request_budget 窗口内：\n"
+            f"{snippet}\n—— 没有它，N 条互异炸弹规则会从 4.2s 放大到 15.2s"
+        )
+    assert checked >= 4, f"只检查到 {checked} 处 capture 调用，预期 ≥4"

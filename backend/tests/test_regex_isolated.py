@@ -501,3 +501,44 @@ def test_request_budget_context_manager_is_paired_and_scoped():
     with request_budget():
         left = ri.request_budget_left()
         assert left is not None and left <= ri._REQUEST_BUDGET_S
+
+
+def test_request_budget_is_reentrant() -> None:
+    """第 36 轮 P3：嵌套 `with request_budget()` 退出时恢复外层，而不是清零。"""
+    from app.services.regex_isolated import request_budget
+
+    ri.end_request_budget()
+    with request_budget(10.0):
+        outer = ri.request_budget_left()
+        assert outer is not None and outer > 5.0
+        with request_budget(2.0):
+            inner = ri.request_budget_left()
+            assert inner is not None and inner <= 2.0
+        after = ri.request_budget_left()
+        assert after is not None and after > 2.0, "内层退出把外层预算关掉了"
+    assert ri.request_budget_left() is None
+
+
+def test_batch_deadline_is_clipped_by_request_budget() -> None:
+    """第 36 轮 f-1：批内 deadline 必须按请求剩余预算裁剪。
+
+    否则单次可超支 ~1.35s（批）+ 1.0s（重试），"4s 上界"变成 ~6.4s。
+    判别力实测：预算 0.5s 时，裁剪后 **0.542s**；不裁剪 **1.383s**。
+    阈值取 0.9s（两端分离 2.5 倍）。
+    """
+    import time as _time
+
+    from app.services.regex_isolated import request_budget
+
+    ri._clear_poison()
+    items = [{"pattern": r"(a+)+$", "text": "a" * 40 + "!", "kind": "search"}]
+    items += [
+        {"pattern": rf"q{i}[0-9]", "text": f"q{i}7", "kind": "search"}
+        for i in range(500)
+    ]
+    with request_budget(0.5):
+        t0 = _time.perf_counter()
+        out = ri.regex_eval(items)
+        total = _time.perf_counter() - t0
+    assert total < 0.9, f"批内 deadline 没按请求预算裁剪：{total:.2f}s（不裁剪实测 1.38s）"
+    assert out[0].get("error") in ("regex_timeout", "regex_poisoned")
