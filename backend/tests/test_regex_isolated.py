@@ -625,3 +625,43 @@ def test_slow_non_regex_work_does_not_consume_budget() -> None:
         after = ri.request_budget_left()
         assert after is not None and after <= 1.0
         assert after < left, "求值后墙钟没有启动"
+
+
+def test_budget_accumulates_across_windows_and_off_loop() -> None:
+    """第 40 轮 P1：预算必须**跨窗口、跨 off_loop** 累计。
+
+    上一版把 deadline 存在 ContextVar 里，`copy_context()` 复制的是值 ——
+    worker 里启动的墙钟不回传父上下文，每个窗口都拿到全新满额：
+    20 步 × 100 炸弹实测 9.2s → **81.2s**（未认证 /mock）。
+    修法：ContextVar 里放**可变对象**，复制的是同一引用。
+
+    判别力实测（6 窗口 × 20 条不同炸弹）：共享对象 **1.03s**；
+    每个 context 独立对象 **6.30s**。
+    """
+    import time as _time
+
+    from app.services import off_loop
+    from app.services.regex_isolated import request_budget
+
+    ri._clear_poison()
+    windows = [
+        [{"pattern": rf"(?:{chr(97 + w)}+)+{i}$",
+          "text": chr(97 + w) * 40 + "!", "kind": "search"}
+         for i in range(20)]
+        for w in range(6)
+    ]
+
+    async def main():
+        t0 = _time.perf_counter()
+        with request_budget(1.0):
+            for batch in windows:
+                with request_budget():
+                    await off_loop.run(
+                        lambda b=batch: [ri.regex_eval([x]) for x in b]
+                    )
+        return _time.perf_counter() - t0
+
+    total = asyncio.run(main())
+    assert total < 3.0, (
+        f"预算没有跨窗口累计：{total:.2f}s（独立状态实测 6.30s，共享对象 1.03s）"
+    )

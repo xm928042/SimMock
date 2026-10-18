@@ -1359,6 +1359,8 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
     if not capture_rules:
         return bank
 
+    _budget_skipped = [0]
+
     def _budget_gone() -> bool:
         from app.services.regex_isolated import request_budget_left
 
@@ -1366,14 +1368,6 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
         return left is not None and left <= 0
 
     for rule in capture_rules:
-        if _budget_gone():
-            # 第 39 轮 P1-2：预算耗尽后每条规则仍有 ~2.2ms 固定开销
-            # （JSONPath 解析 + 规范化），20k 规则实测 50.9s。直接 fail-closed：
-            # 剩余变量给 None，不再做任何解析。
-            var = rule.get("var") if isinstance(rule, dict) else None
-            if var:
-                bank[str(var)] = None
-            continue
         if not isinstance(rule, dict):
             raise AppError(ErrorCode.BAD_REQUEST, "capture_rules 元素必须是对象")
         var = rule.get("var")
@@ -1404,6 +1398,14 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
                 ErrorCode.BAD_REQUEST,
                 f"capture_rules[{var}] 的路径和正则至少要填一个",
             )
+        if _budget_gone():
+            # 第 39 轮 P1-2：预算耗尽后每条规则仍有固定开销（JSONPath 解析 +
+            # 规范化），20k 规则实测 50.9s。直接 fail-closed。
+            # ⚠️ 第 40 轮 P3：短路必须放在**校验之后** —— 否则同一份非法规则
+            # 会因机器负载不同而 400/200 摇摆。
+            bank[str(var)] = None
+            _budget_skipped[0] += 1
+            continue
         if not has_path:
             # ---- 只填正则：输入是零缩进规范文本 T（用户预览里看到的那段）----
             try:
@@ -1458,6 +1460,14 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
             bank[str(var)] = values[0]
         else:
             bank[str(var)] = values
+    if _budget_skipped[0]:
+        # 第 40 轮 P3：短路必须可观测 —— 否则用户无法区分"没捕获到"与"被截断"。
+        logger.warning(
+            "capture 预算耗尽：%d 条规则按未命中（None）处理；"
+            "如需完整结果请拆分规则或调大 MOCKAPI_REGEX_REQUEST_BUDGET_S",
+            _budget_skipped[0],
+        )
+
     return bank
 
 

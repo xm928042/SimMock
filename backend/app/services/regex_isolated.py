@@ -208,77 +208,117 @@ def _env_float(name: str, default: float) -> float:
 
 
 _REQUEST_BUDGET_S = _env_float("MOCKAPI_REGEX_REQUEST_BUDGET_S", 4.0)
-#: 预算**额度**（span）与**已启动**后的截止时刻。第 39 轮 P1-1：
-#: 原来是"请求开始后墙钟 4s" —— 慢 DB（`SELECT SLEEP(4.5)`）或人工延迟会把
-#: 预算吃光，导致后面的**合法捕获**全部 fail-closed（实测 500，修复前 200）。
-#: 现在**惰性启动**：第一次真正求值正则时才把 deadline 设上；慢的非正则工作
-#: 不消耗预算。
-_request_span: ContextVar[float] = ContextVar("regex_request_span", default=0.0)
-_request_deadline: ContextVar[float] = ContextVar("regex_request_deadline", default=0.0)
+
+
+class _BudgetState:
+    """请求级预算状态：**可变对象**，放进 ContextVar 让 `copy_context()` 共享。
+
+    第 40 轮 P1：上一版把 `deadline` 直接存在 ContextVar 里 —— `copy_context()`
+    复制的是**值**，worker 线程里 `_ensure_budget_started()` 的写入不回传父上下文。
+    于是每个 `off_loop.run` 都从 `deadline=0` 出发，拿到一个全新满额预算：
+    20 步 × 100 炸弹实测从 9.2s 回到 **81.2s**（未认证 `/mock`）。
+
+    现在 ContextVar 里存的是**同一个对象引用**：子上下文与父上下文看到的是
+    同一份 `span`/`deadline`，惰性启动的写入对双方都可见。
+
+    语义（三者同时成立）：
+    - **惰性启动**：第一次真正求值正则时才设 deadline（慢 DB/延迟不消耗预算）；
+    - **请求级共享**：整个请求只有一个对象，跨 with / 跨 off_loop 不重置；
+    - **内层只收紧**：内层窗口只能把 span/deadline 调小。
+    """
+
+    __slots__ = ("span", "deadline")
+
+    def __init__(self, span: float) -> None:
+        self.span = span
+        self.deadline = 0.0  # 0 = 尚未启动
+
+
+_request_state: ContextVar[_BudgetState | None] = ContextVar(
+    "regex_request_state", default=None
+)
 
 
 def begin_request_budget(
     now: float | None = None, budget_s: float | None = None
 ) -> None:
-    """开启/收窄请求级预算。内层只能收紧（第 37 轮 F4）。"""
+    """开启/收窄请求级预算（内层只能收紧）。"""
     span = _REQUEST_BUDGET_S if budget_s is None else budget_s
     if not span or span <= 0:
         span = _REQUEST_BUDGET_S
-    prev_span = _request_span.get()
-    prev_deadline = _request_deadline.get()
-    if prev_span > 0.0:
-        left = (
-            prev_deadline - time.monotonic()
-            if prev_deadline > 0.0 else prev_span
-        )
-        span = min(span, max(0.0, left))
-    _request_span.set(span)
-    if prev_deadline > 0.0:
-        # 外层已启动：沿用同一个截止时刻（只收紧，不重开）
-        _request_deadline.set(prev_deadline)
-    elif now is not None:
-        # 显式传了起点（测试/内部调用）→ 立即启动
-        _request_deadline.set(now + span)
+    state = _request_state.get()
+    if state is None:
+        state = _BudgetState(span)
+        if now is not None:
+            state.deadline = now + span
+        _request_state.set(state)
+        return
+    # 外层已存在：**原地收紧同一个对象**（子上下文也看得到）
+    if state.deadline > 0.0:
+        state.deadline = min(state.deadline, time.monotonic() + span)
     else:
-        # 惰性：等第一次正则求值再启动
-        _request_deadline.set(0.0)
+        state.span = min(state.span, span)
+        if now is not None:
+            state.deadline = now + state.span
 
 
 def end_request_budget() -> None:
-    _request_span.set(0.0)
-    _request_deadline.set(0.0)
+    _request_state.set(None)
 
 
 def _ensure_budget_started() -> None:
-    """第一次真正求值正则时才启动墙钟（第 39 轮 P1-1）。"""
-    span = _request_span.get()
-    if span > 0.0 and _request_deadline.get() <= 0.0:
-        _request_deadline.set(time.monotonic() + span)
+    """第一次真正求值正则时才启动墙钟（第 39 轮 P1-1）。
+
+    ⚠️ 写的是 `_BudgetState` 对象的字段（不是 ContextVar 的值）——所以
+    跨 `copy_context()` 可见，不会在每个 worker 线程里重新满额。
+    """
+    state = _request_state.get()
+    if state is not None and state.deadline <= 0.0:
+        state.deadline = time.monotonic() + state.span
 
 
 def request_budget_left() -> float | None:
     """剩余请求预算秒数；未开启返回 None（不限）。"""
-    span = _request_span.get()
-    if span <= 0.0:
+    state = _request_state.get()
+    if state is None:
         return None
-    d = _request_deadline.get()
-    if d <= 0.0:
-        return span
-    return d - time.monotonic()
+    if state.deadline <= 0.0:
+        return state.span
+    return state.deadline - time.monotonic()
 
 
 @contextmanager
 def request_budget(budget_s: float | None = None):
-    """给一段同步/异步代码开启请求级预算（with 语法，保证成对）。"""
-    prev_span = _request_span.get()
-    prev_deadline = _request_deadline.get()
-    begin_request_budget(budget_s=budget_s)
+    """给一段代码开启/收窄请求级预算（with 语法，保证成对）。
+
+    外层不存在 → 新建一个状态对象，退出时清掉；
+    外层已存在 → **原地收紧**，退出时只恢复 `span`；`deadline` 一旦启动就
+    保留（请求级只启动一次，否则每个内层窗口都会重新计时 —— 第 40 轮 P1）。
+    """
+    prev = _request_state.get()
+    if prev is None:
+        state = _BudgetState(_REQUEST_BUDGET_S if not budget_s or budget_s <= 0 else budget_s)
+        _request_state.set(state)
+        try:
+            yield
+        finally:
+            _request_state.set(None)
+        return
+
+    old_span = prev.span
+    old_deadline = prev.deadline
+    span = _REQUEST_BUDGET_S if not budget_s or budget_s <= 0 else budget_s
+    if prev.deadline > 0.0:
+        prev.deadline = min(prev.deadline, time.monotonic() + span)
+    else:
+        prev.span = min(prev.span, span)
     try:
         yield
     finally:
-        # 可重入：恢复外层（span + deadline 一起），不是直接清零。
-        _request_span.set(prev_span)
-        _request_deadline.set(prev_deadline)
+        prev.span = old_span
+        if old_deadline > 0.0:
+            prev.deadline = old_deadline
+        # 外层原本未启动 → 保留内层启动的 deadline（请求级只启动一次）
 
 
 _free: queue.Queue | None = None

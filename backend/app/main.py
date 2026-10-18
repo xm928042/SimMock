@@ -427,9 +427,9 @@ def create_app() -> FastAPI:
     # 整个请求共享一个正则求值预算（第 38 轮 P1）。
     # ⚠️ 第 39 轮 P3-5：Starlette 0.38 的 `add_middleware` 是 `insert(0)`，
     # 所以**先 add 的在更外层**；这里第一条 add 反而落在 user middleware 的
-    # **最内层**（实测链：SecurityHeaders → BodyLimit → RequestBudget →
-    # Exception → Router）。功能上仍覆盖 handler（这正是需要的），但别再按
-    # "后加的更外层"去调顺序。
+    # **最内层**（实测链：BaseHTTPMiddleware → SecurityHeaders → BodyLimit →
+    # RequestBudget → Exception → Router）。功能上仍覆盖 handler（这正是需要的），
+    # 但别再按"后加的更外层"去调顺序。
     app.add_middleware(RequestBudgetMiddleware)
     _setup_body_limit(app)
     _setup_security_headers(app)
