@@ -1301,3 +1301,40 @@ def test_read_models_accept_dirty_legacy_rules():
             "capture_rules": dirty,
         })
         assert len(m.capture_rules) == 3
+
+
+def test_result_size_counts_dict_keys():
+    """第 45 轮 P1：体积估算必须计入 dict 的 key。
+
+    绕过实测：60000 个 500 字符的 key + None value，旧估算只有 1.92MB（放行），
+    实际规范文本 30.9MB；path-only 规则 20 步外推 503s。
+    """
+    from app.services.step_runner import _result_size_exceeds
+
+    obj = {("k" * 500) + str(i): None for i in range(60000)}
+    assert _result_size_exceeds(obj, 2_000_000) is True
+    # 纯标量宽结构不该被高估（62500 个 int ≈ 426KB，旧估算 1MB+）
+    assert _result_size_exceeds({"a": list(range(62500))}, 2_000_000) is False
+
+
+def test_capture_work_counts_into_request_budget():
+    """第 45 轮 P1：canonical_text / expr.find 也要计入请求预算。
+
+    原来预算只计 regex_eval；path-only 规则一次都不调，永远不触发短路
+    （200 条 × 20 步实测 218s）。现在每条规则的耗时都记账。
+    """
+    import time as _time
+
+    from app.services import regex_isolated as ri
+    from app.services.step_runner import capture_values
+
+    big = {"rows": [{"v": i} for i in range(20000)]}
+    rules = [{"var": f"v{i}", "path": "$..*"} for i in range(200)]
+    ri._clear_poison()
+    ri.end_request_budget()
+    with ri.request_budget(1.0):
+        t0 = _time.perf_counter()
+        out = capture_values(big, rules)
+        total = _time.perf_counter() - t0
+    assert total < 2.5, f"capture 工作没有计入预算：{total:.2f}s"
+    assert any(v is None for v in out.values()), "预算耗尽后应有规则被短路"

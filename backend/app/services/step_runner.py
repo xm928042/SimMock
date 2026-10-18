@@ -64,6 +64,7 @@ from app.services.regex_guard import (
 from app.services.json_canonical import CanonicalTextError, canonical_text
 from app.services import off_loop
 from app.services.regex_isolated import request_budget
+from app.services.regex_isolated import account_request_work
 from app.schemas.bank import MAX_CAPTURE_RULES
 from app.services.secret_box import decrypt_secret
 from app.services.outbound_guard import (
@@ -1361,7 +1362,11 @@ def _result_size_exceeds(obj: Any, limit: int) -> bool:
         elif isinstance(cur, (bytes, bytearray)):
             size += len(cur)
         elif isinstance(cur, dict):
-            size += 16 * len(cur)
+            # 第 45 轮 P1：**key 也要计入** —— 原来只数 value，30.9MB 的
+            # "长 key + None value" 对象估算只有 1.92MB，直接绕过上限。
+            size += 16 * len(cur) + sum(
+                len(k) for k in cur if isinstance(k, str)
+            )
             if size > limit:
                 return True
             stack.extend(cur.values())
@@ -1371,7 +1376,9 @@ def _result_size_exceeds(obj: Any, limit: int) -> bool:
                 return True
             stack.extend(cur)
         else:
-            size += 16
+            # 标量（int/float/bool/None）：按 8 字节估，别用 16 —— 纯标量宽结构
+            # （`range(62500)`）实际只有 426KB，用 16 会高估到 1MB 以上而误杀。
+            size += 8
         if size > limit:
             return True
     return False
@@ -1424,10 +1431,16 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
         raise AppError(
             ErrorCode.BAD_REQUEST,
             f"捕获结果过大（超过 {_MAX_CAPTURE_RESULT_BYTES // 1_000_000}MB），"
-            "已跳过捕获；请缩小查询结果（加 LIMIT / 只选需要的列）",
+            "本次请求失败；请缩小查询结果（加 LIMIT / 只选需要的列）",
         )
 
     _budget_skipped = [0]
+    _text_cache: list[str | None] = [None]
+
+    def _canonical_text() -> str:
+        if _text_cache[0] is None:
+            _text_cache[0] = canonical_text(result_json)
+        return _text_cache[0]
 
     def _budget_gone() -> bool:
         from app.services.regex_isolated import request_budget_left
@@ -1510,10 +1523,19 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
             bank[str(var)] = None
             _budget_skipped[0] += 1
             continue
+        # 第 45 轮 P1：**capture 的非正则工作也要计入请求预算** ——
+        # `canonical_text` / `expr.find` 原来完全在预算外，200 条 × 20 步实测
+        # 218s（path-only）/ 129s（regex-only），未认证可达。
+        _rule_start = time.monotonic()
         if not has_path:
             # ---- 只填正则：输入是零缩进规范文本 T（用户预览里看到的那段）----
             try:
-                text_t = canonical_text(result_json)
+                text_t = _canonical_text()
+            except RecursionError:
+                raise AppError(
+                    ErrorCode.BAD_REQUEST,
+                    f"capture_rules[{var}] 的结果嵌套过深，无法规范化，请简化",
+                ) from None
             except CanonicalTextError as e:
                 # 结果里有非法 UTF-8 的二进制列（MySQL VARBINARY / BLOB 的驱动映射）。
                 # 转 4xx 而不是让它逃成 500：这条正则是「路径与正则至少填一个」里的
@@ -1545,6 +1567,7 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
             bank[str(var)] = values[0]
         else:
             bank[str(var)] = values
+        account_request_work(time.monotonic() - _rule_start)
     if _budget_skipped[0]:
         # 第 40 轮 P3：短路必须可观测 —— 否则用户无法区分"没捕获到"与"被截断"。
         # 第 41 轮 P3：按 60s 限流（20 步请求会打 20 条几乎相同的日志）。

@@ -1538,17 +1538,10 @@ async def mock_entry(
     error_payload: dict | None = None
     error_rule: str | None = None
     if pre_steps_error is not None:
-        # 第 44 轮 P2：`bad_request` 是**用户配置错**（例如 capture_rules 超限），
-        # 文案本身就是面向用户的；照旧吞成 500 会让用户只看到"详情见日志"。
-        # 其它错误码（内部/数据源）仍脱敏。
-        _bad_req = pre_steps_error.code == "bad_request"
         error_payload = {
             "error": "pre_steps_failed",
             # 对外脱敏：只给通用文案与错误码，细节（数据源名/内部路径）留在调用日志
-            "message": (
-                pre_steps_error.message if _bad_req
-                else "前置步骤执行失败，详情见调用日志或到数据银行试运行对应操作"
-            ),
+            "message": "前置步骤执行失败，详情见调用日志或到数据银行试运行对应操作",
             "code": pre_steps_error.code,
             "api_id": result.api.id,
             "example_id": example.id,
@@ -1618,9 +1611,7 @@ async def mock_entry(
             steps_detail=steps_detail,
         )
         return Response(
-            status_code=(
-                400 if (error_payload or {}).get("code") == "bad_request" else 500
-            ),
+            status_code=500,
             content=resp_body,
             headers=err_headers,
         )

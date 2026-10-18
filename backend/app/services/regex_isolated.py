@@ -278,6 +278,15 @@ def end_request_budget() -> None:
     _request_state.set(None)
 
 
+def account_request_work(dt: float) -> None:
+    """把**非正则**的 capture 工作（canonical_text / expr.find）计入请求预算。
+
+    第 45 轮 P1：预算原来只计 `regex_eval`，而 capture 的两项主要成本都不在
+    其中 —— path-only 规则甚至一次 `regex_eval` 都不调，永远不触发短路。
+    """
+    _account_eval(dt)
+
+
 def _account_eval(dt: float) -> None:
     """把一次正则求值的耗时记进请求预算。"""
     state = _request_state.get()
