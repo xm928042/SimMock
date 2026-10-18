@@ -498,9 +498,12 @@ async def test_jsonpath(
         # 两处各写一遍必然漂移；AppError 由全局异常处理转成对应响应码。
         # label="测试"：默认前缀 capture_rules[] 在此语境错位（用户只是在测
         # 变量，并没有在配捕获规则），规格 §8 要求文案面向用户。
-        values = await off_loop.run(
-            apply_capture_regex, values, body.regex, "", "测试"
-        )
+        # 第 39 轮 P3-3：这条路径原来只靠中间件兜底，没有显式预算窗；
+        # 且不在 AST 守卫的旧覆盖清单里（现在已纳入）。
+        with request_budget():
+            values = await off_loop.run(
+                apply_capture_regex, values, body.regex, "", "测试"
+            )
         if not values:
             hint = missing_literal_hint(body.regex, raw_values) or None
     return JsonPathTestResult(values=values, hint=hint)

@@ -27,6 +27,7 @@ from __future__ import annotations
 from datetime import datetime
 
 import asyncio
+from functools import lru_cache
 import json
 import logging
 import re
@@ -36,6 +37,17 @@ from typing import Any, Literal, NamedTuple
 
 import httpx
 from jsonpath_ng import parse as jsonpath_parse
+
+
+@lru_cache(maxsize=512)
+def _cached_jsonpath_parse(expr: str):
+    """JSONPath 解析缓存（第 39 轮 P1-2）。
+
+    `jsonpath_ng.parse` 每次都要跑 PLY 建表，实测 ~2.2ms/条；capture 规则
+    每条都重新解析，预算耗尽后仍线性增长（20k 规则实测 50.9s）。解析结果
+    是只读表达式对象，可安全复用。
+    """
+    return jsonpath_parse(expr)
 from jsonpath_ng.exceptions import JsonPathLexerError, JsonPathParserError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -1346,7 +1358,22 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
     bank: dict[str, Any] = {}
     if not capture_rules:
         return bank
+
+    def _budget_gone() -> bool:
+        from app.services.regex_isolated import request_budget_left
+
+        left = request_budget_left()
+        return left is not None and left <= 0
+
     for rule in capture_rules:
+        if _budget_gone():
+            # 第 39 轮 P1-2：预算耗尽后每条规则仍有 ~2.2ms 固定开销
+            # （JSONPath 解析 + 规范化），20k 规则实测 50.9s。直接 fail-closed：
+            # 剩余变量给 None，不再做任何解析。
+            var = rule.get("var") if isinstance(rule, dict) else None
+            if var:
+                bank[str(var)] = None
+            continue
         if not isinstance(rule, dict):
             raise AppError(ErrorCode.BAD_REQUEST, "capture_rules 元素必须是对象")
         var = rule.get("var")
@@ -1403,7 +1430,7 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
                     f"capture_rules[{var}] 的 JSONPath 过长（{len(_jp)} 字符，上限 2000）",
                 )
             try:
-                expr = jsonpath_parse(_jp)
+                expr = _cached_jsonpath_parse(_jp)
             except (JsonPathLexerError, JsonPathParserError) as e:
                 raise AppError(
                     ErrorCode.BAD_REQUEST,

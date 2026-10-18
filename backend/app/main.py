@@ -424,7 +424,12 @@ def create_app() -> FastAPI:
     """构造并返回 FastAPI 应用实例。"""
     app = FastAPI(title="易摹 SimMock", version="0.1.0", lifespan=lifespan)
 
-    # 最外层：整个请求共享一个正则求值预算（第 38 轮 P1）
+    # 整个请求共享一个正则求值预算（第 38 轮 P1）。
+    # ⚠️ 第 39 轮 P3-5：Starlette 0.38 的 `add_middleware` 是 `insert(0)`，
+    # 所以**先 add 的在更外层**；这里第一条 add 反而落在 user middleware 的
+    # **最内层**（实测链：SecurityHeaders → BodyLimit → RequestBudget →
+    # Exception → Router）。功能上仍覆盖 handler（这正是需要的），但别再按
+    # "后加的更外层"去调顺序。
     app.add_middleware(RequestBudgetMiddleware)
     _setup_body_limit(app)
     _setup_security_headers(app)

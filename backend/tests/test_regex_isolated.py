@@ -586,10 +586,42 @@ def test_request_budget_middleware_wraps_each_request() -> None:
 
     mw = RequestBudgetMiddleware(downstream)
     ri.end_request_budget()
-    asyncio.run(mw({"type": "http"}, None, None))
+
+    async def run_and_check():
+        await mw({"type": "http"}, None, None)
+        # ⚠️ 第 39 轮 P3-1：必须在**同一个 task/context** 里检查归还 ——
+        # `asyncio.run` 用的是复制上下文，在外面断言 None 恒真（泄漏也能通过）。
+        return ri.request_budget_left()
+
+    assert asyncio.run(run_and_check()) is None, "请求结束后预算没有归还"
     assert seen["left"] is not None, "中间件没有开预算窗"
-    assert ri.request_budget_left() is None, "请求结束后预算没有归还"
     # 非 http scope 不应开窗
     seen.clear()
     asyncio.run(mw({"type": "lifespan"}, None, None))
     assert seen["left"] is None
+
+
+def test_slow_non_regex_work_does_not_consume_budget() -> None:
+    """第 39 轮 P1-1：预算必须**惰性启动**，慢 DB/人工延迟不能吃掉它。
+
+    修复前：中间件在请求一开始就开 4s 墙钟窗口，`SELECT SLEEP(4.5)` 或
+    `delay_strategy=fixed 4500ms` 会把预算耗尽 → 后面的**合法捕获**全部
+    fail-closed（实测 `/mock` 500，修复前 200）。
+    修复后：第一次真正求值正则时才启动墙钟。
+    """
+    import time as _time
+
+    from app.services.regex_isolated import request_budget
+
+    ri.end_request_budget()
+    with request_budget(1.0):
+        _time.sleep(0.6)  # 模拟慢的非正则工作
+        left = ri.request_budget_left()
+        assert left is not None and left > 0.9, (
+            f"慢工作消耗了预算：剩余 {left:.2f}s（应仍是全额 ~1.0s）"
+        )
+        # 第一次正则求值才启动墙钟
+        ri.regex_eval([{"pattern": r"a+", "text": "aaa", "kind": "fullmatch"}])
+        after = ri.request_budget_left()
+        assert after is not None and after <= 1.0
+        assert after < left, "求值后墙钟没有启动"

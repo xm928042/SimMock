@@ -208,52 +208,79 @@ def _env_float(name: str, default: float) -> float:
 
 
 _REQUEST_BUDGET_S = _env_float("MOCKAPI_REGEX_REQUEST_BUDGET_S", 4.0)
+#: 预算**额度**（span）与**已启动**后的截止时刻。第 39 轮 P1-1：
+#: 原来是"请求开始后墙钟 4s" —— 慢 DB（`SELECT SLEEP(4.5)`）或人工延迟会把
+#: 预算吃光，导致后面的**合法捕获**全部 fail-closed（实测 500，修复前 200）。
+#: 现在**惰性启动**：第一次真正求值正则时才把 deadline 设上；慢的非正则工作
+#: 不消耗预算。
+_request_span: ContextVar[float] = ContextVar("regex_request_span", default=0.0)
 _request_deadline: ContextVar[float] = ContextVar("regex_request_deadline", default=0.0)
 
 
-def begin_request_budget(now: float | None = None, budget_s: float | None = None) -> None:
-    """给当前逻辑请求开启总面积算窗口（由路由入口调用）。"""
+def begin_request_budget(
+    now: float | None = None, budget_s: float | None = None
+) -> None:
+    """开启/收窄请求级预算。内层只能收紧（第 37 轮 F4）。"""
     span = _REQUEST_BUDGET_S if budget_s is None else budget_s
     if not span or span <= 0:
         span = _REQUEST_BUDGET_S
-    base = now if now is not None else time.monotonic()
-    deadline = base + span
-    # 第 37 轮 F4：内层**只能收紧、不能放宽** —— 否则嵌套时内层默认 4s 会把
-    # 外层只剩 1s 的窗口延长回 4s（实测 outer=1.0 → 内层 left=4.0）。
-    prev = _request_deadline.get()
-    if prev > 0.0:
-        deadline = min(deadline, prev)
-    _request_deadline.set(deadline)
+    prev_span = _request_span.get()
+    prev_deadline = _request_deadline.get()
+    if prev_span > 0.0:
+        left = (
+            prev_deadline - time.monotonic()
+            if prev_deadline > 0.0 else prev_span
+        )
+        span = min(span, max(0.0, left))
+    _request_span.set(span)
+    if prev_deadline > 0.0:
+        # 外层已启动：沿用同一个截止时刻（只收紧，不重开）
+        _request_deadline.set(prev_deadline)
+    elif now is not None:
+        # 显式传了起点（测试/内部调用）→ 立即启动
+        _request_deadline.set(now + span)
+    else:
+        # 惰性：等第一次正则求值再启动
+        _request_deadline.set(0.0)
 
 
 def end_request_budget() -> None:
+    _request_span.set(0.0)
     _request_deadline.set(0.0)
+
+
+def _ensure_budget_started() -> None:
+    """第一次真正求值正则时才启动墙钟（第 39 轮 P1-1）。"""
+    span = _request_span.get()
+    if span > 0.0 and _request_deadline.get() <= 0.0:
+        _request_deadline.set(time.monotonic() + span)
+
+
+def request_budget_left() -> float | None:
+    """剩余请求预算秒数；未开启返回 None（不限）。"""
+    span = _request_span.get()
+    if span <= 0.0:
+        return None
+    d = _request_deadline.get()
+    if d <= 0.0:
+        return span
+    return d - time.monotonic()
 
 
 @contextmanager
 def request_budget(budget_s: float | None = None):
-    """给一段同步/异步代码开启请求级预算（with 语法，保证成对）。
-
-    第 35 轮：`bank` capture / `apply_capture_regex` 等路径也调 `regex_eval`，
-    但一直没有请求预算（实测 50 条不同炸弹 1.37s 且线性叠加）。用 with 包住，
-    异常路径也会归还（`begin/end` 手工配对容易漏）。
-    """
-    prev = _request_deadline.get()
+    """给一段同步/异步代码开启请求级预算（with 语法，保证成对）。"""
+    prev_span = _request_span.get()
+    prev_deadline = _request_deadline.get()
     begin_request_budget(budget_s=budget_s)
     try:
         yield
     finally:
-        # 第 36 轮 P3：可重入 —— 恢复外层预算而不是直接清零，
-        # 否则嵌套时内层退出会把外层窗口一起关掉（实测 outer=10 → None）。
-        _request_deadline.set(prev)
+        # 可重入：恢复外层（span + deadline 一起），不是直接清零。
+        _request_span.set(prev_span)
+        _request_deadline.set(prev_deadline)
 
 
-def request_budget_left() -> float | None:
-    """剩余请求预算秒数；未开启窗口返回 None（不限）。"""
-    d = _request_deadline.get()
-    if d <= 0.0:
-        return None
-    return d - time.monotonic()
 _free: queue.Queue | None = None
 _all_workers: list[_Worker] = []
 _shutting_down = False
@@ -429,6 +456,8 @@ def _eval_batch(
                 continue
             out.append(_eval_one(item, pool_timeout=remaining))
         return out, [], None
+    # 第 39 轮 P1-1：惰性启动 —— 到这里才真正要跑正则，墙钟从此刻开始算。
+    _ensure_budget_started()
     # 第 36 轮 f-1：预算检查必须在 `_ensure_pool()` **之前** —— 冷池时即使
     # 预算已耗尽也要先付 ~0.15s 起进程，那是纯浪费。
     _req_left0 = request_budget_left()

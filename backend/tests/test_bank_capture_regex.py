@@ -1103,8 +1103,10 @@ def test_capture_call_sites_are_inside_request_budget():
 
     import pathlib as _pathlib
 
+    # 第 39 轮 P3-4：不要依赖 cwd（从仓库根跑会扫到 0 个文件）
+    app_dir = _pathlib.Path(__file__).resolve().parents[1] / "app"
     checked = 0
-    for path in sorted(_pathlib.Path("app").rglob("*.py")):
+    for path in sorted(app_dir.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         parents = {}
         for node in ast.walk(tree):
@@ -1117,7 +1119,11 @@ def test_capture_call_sites_are_inside_request_budget():
             if name not in ("run", "run_long"):
                 continue
             dumped = ast.dump(node)
-            if "capture_values" not in dumped and "split_captures" not in dumped:
+            if (
+                "capture_values" not in dumped
+                and "split_captures" not in dumped
+                and "apply_capture_regex" not in dumped
+            ):
                 continue
             checked += 1
             assert in_budget_scope(node, parents), (
@@ -1126,3 +1132,27 @@ def test_capture_call_sites_are_inside_request_budget():
                 "从 4.2s 放大到 15-86s"
             )
     assert checked >= 5, f"只检查到 {checked} 处 capture 调用，预期 ≥5"
+
+
+def test_capture_short_circuits_after_budget_exhausted():
+    """第 39 轮 P1-2：预算耗尽后 20k 规则不能继续线性跑。
+
+    判别力实测：有短路 0.55s / 无短路 1.09s（JSONPath 缓存已把每规则成本
+    从 2.2ms 降到 ~0.05ms；缓存前同场景 50.9s）。
+    """
+    import time as _time
+
+    from app.services import regex_isolated as ri
+    from app.services.step_runner import capture_values
+
+    ri._clear_poison()
+    rules = [
+        {"var": f"v{i}", "path": "$.a", "regex": rf"(?:a+)+{i}$"}
+        for i in range(20000)
+    ]
+    with ri.request_budget(0.5):
+        t0 = _time.perf_counter()
+        out = capture_values({"a": "a" * 40 + "!"}, rules)
+        total = _time.perf_counter() - t0
+    assert len(out) == 20000
+    assert total < 1.0, f"预算耗尽后仍在逐条解析：{total:.2f}s（无短路实测 1.09s）"
