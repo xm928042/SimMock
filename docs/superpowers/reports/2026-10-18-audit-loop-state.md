@@ -178,11 +178,6 @@
 - **`/mock` 渲染期间占着 DB 连接**：结构上无法提前释放（渲染后置步骤 / write_log /
   asset 查询都要用 session）。
 
-- **`/mock` 免认证端点无频率闸门**：与模板工具共用 2-worker 渲染池。机制与
-  幅度见上。修法：按 IP 限流（需先定免认证端点的限流键与阈值语义，
-  属功能决策）。
-- **`/mock` 渲染期间占着 DB 连接**：结构上无法像 preview 那样提前释放 ——
-  渲染后 `:1480` 后置步骤、`:1592` write_log、`:1649` asset 查询都要用 session。
 - **`ai_assist.template_assist` 在整条 LLM 调用期间持有 session**，且不在限流
   桶内（需登录 + 项目写权限，未实测到池耗尽）。
 - **`_check_template_limit` 的 IP 回落分支是死防御**：`get_current_user` 对
