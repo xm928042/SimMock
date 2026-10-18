@@ -123,6 +123,29 @@ eq(/} catch \(e: any\) \{/.test(fnOnRun), true,
   '★ onRun 有 catch（只有 finally 时 429/网络错会让 result 留着上一次的旧值）')
 eq(/result\.value = /.test(fnOnRun.split('} catch ')[1] ?? ''), true,
   '★ catch 里给 result 写了错误态（否则用户看到的是上一次的旧结果）')
+// ⚠️ catch 里的写入**也必须被序号守着**（2026-10-18 第 5 轮审计 M33）：
+// 变异把 `if (mySeq === resultSeq)` 换成 `if (true)` 时，上面那条仍然全绿 ——
+// 原守卫只查"catch 里有 result.value ="，不钉丢弃条件。后果：迟到的错误
+// 响应会覆盖新一轮的成功结果（用户看到的是旧 round 的报错）。
+eq(
+  /\} catch \(e: any\)[\s\S]*?if \(mySeq === resultSeq\)[\s\S]*?result\.value = /.test(fnLib), true,
+  '★ catch 里的 result 写入同样被 mySeq === resultSeq 守着（迟到的错误不许覆盖新结果）',
+)
+// 反向：catch 里不许出现无守卫的写入。
+// ⚠️ 判据不能写成 `^\s*result\.value = /m`：`m` 标志让 `^` 匹配任意行首，
+// 而 `result.value = {` 那行本身也满足 `^\s*`（本轮踩过，恒假失败）。
+// 正确形态是"result.value 的正前方就是 if 守卫"。
+const catchCode = fnOnRun
+  .slice(fnOnRun.indexOf('} catch (e: any) {'))
+  .replace(/^\s*\/\/.*$/gm, '')
+eq(
+  /if \(mySeq === resultSeq\)\s*\{\s*result\.value = /.test(catchCode), true,
+  '★ catch 里 result.value 的正前方必须紧邻 if (mySeq === resultSeq) 守卫',
+)
+eq(
+  /(?<!if \(mySeq === resultSeq\)\s*\{\s*)result\.value = /.test(catchCode), false,
+  '★ catch 里不许有裸写的 result.value（没有序号守卫就是迟到的错误能覆盖新结果）',
+)
 
 // ---- 6) FunctionLibrary「试运行」的**迟到的旧响应不许覆盖新响应**（P1-3）----
 // 连点三次「试运行」时完成顺序不一定是点击顺序（晚发先至）。若 `result.value`

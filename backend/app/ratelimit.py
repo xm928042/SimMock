@@ -63,12 +63,28 @@ class _WindowLimiter:
     每 N 次访问一次 O(条目数)，N=1024 时均摊可忽略）。
     """
 
-    #: 每这么多次 `allow()` 做一次全表惰性清理。1024：既让清理足够及时
-    #: （1024 次请求内过期 key 一定被扫掉），又让 O(条目数) 的均摊成本可忽略。
+    #: 每这么多次 `allow()` 做一次全表惰性清理。
+    #:
+    #: ⚠️ 原注释写"1024 次请求内过期 key 一定被扫掉"，**实测错 60 倍**
+    #: （2026-10-18 第 5 轮审计 P2-1）：那时的 `_sweep` 用全局上界
+    #: `_MAX_WINDOW_SEC`(3600) 判过期，所以回收时效实际是"最后活动后
+    #: 3600 秒 + hits 跨触发点"，与请求次数无关。现在 `_sweep` 按每个 key
+    #: **自己的窗口**判（窗口长度记在 bucket 里），这句话才重新成立：
+    #: 一个 key 过了自己的窗口后，最多再等 `_SWEEP_EVERY` 次全局限流访问即被回收。
+    #:
+    #: 1024 同时让 O(条目数) 的均摊成本可忽略（实测 1 万条 sweep 0.63ms，
+    #: 折到每次 allow 约 0.6µs）。
     _SWEEP_EVERY = 1024
 
     def __init__(self) -> None:
-        self._buckets: dict[str, list[float]] = defaultdict(list)
+        #: key -> `(命中时间戳列表, 该 key 的窗口长度)`。
+        #: ⚠️ 第二个分量是承重的（2026-10-18 第 5 轮审计 P2-1）：没有它，
+        #: `_sweep` 就只能用一个全局上界判过期，于是"过了自己的窗口"
+        #: 与"还在窗口内"无法区分 —— 洪水灌入的短窗口 key 会被留一小时，
+        #: 而长窗口 key 又可能被误删。
+        self._buckets: dict[str, tuple[list[float], float]] = defaultdict(
+            lambda: ([], 0.0)
+        )
         self._hits = 0
         self._lock = Lock()
 
@@ -76,12 +92,13 @@ class _WindowLimiter:
         now = time.monotonic()
         cutoff = now - window_sec
         with self._lock:
-            bucket = [t for t in self._buckets[key] if t > cutoff]
+            hits, _old_window = self._buckets[key]
+            bucket = [t for t in hits if t > cutoff]
             if len(bucket) >= limit:
-                self._buckets[key] = bucket
+                self._buckets[key] = (bucket, window_sec)
                 return False
             bucket.append(now)
-            self._buckets[key] = bucket
+            self._buckets[key] = (bucket, window_sec)
             self._hits += 1
             if self._hits % self._SWEEP_EVERY == 0:
                 self._sweep(now)
@@ -100,15 +117,20 @@ class _WindowLimiter:
     def _sweep(self, now: float) -> int:
         """惰性清理：删掉所有条目都已过期的 key。
 
-        ⚠️ **每个 key 用它自己的窗口判过期**做不到 —— 字典里没记每个 key 的
-        窗口长度。这里取一个保守的全局上界：清理时用的窗口 = 见过的最大窗口
-        （登录限流最长为 hour，模板限流最长为 minute）。比真实窗口长的 key 会被
-        多留一会儿，但**绝不会误删还在用窗口内的 key** —— 误删会让限流静默失效，
-        比漏删危险得多。
+        过期的定义：**该 key 自己的窗口长度**已过完，且桶里没有任何一条命中
+        还在窗口内。窗口长度在 `allow()` 写入时一并记进 bucket，所以这里能
+        逐 key 精确判 —— 既不漏（过了自己的窗口就回收，洪水灌入的短窗口 key
+        不会被留一小时），也不误删（判据就是它的真实窗口）。
+
+        ⚠️ 与第 4 轮实现的区别：那时字典只存时间戳列表，取全局上界
+        `_MAX_WINDOW_SEC` 判过期，导致"宣称 1024 次请求内扫掉、实测要 3600 秒"
+        （差 60 倍），对洪水灌入这一原始动机几乎无效。
         """
-        window = _MAX_WINDOW_SEC
-        cutoff = now - window
-        dead = [k for k, v in self._buckets.items() if not v or v[-1] <= cutoff]
+        dead = [
+            k
+            for k, (hits, window) in self._buckets.items()
+            if not hits or hits[-1] <= now - (window or _MAX_WINDOW_SEC)
+        ]
         for k in dead:
             del self._buckets[k]
         if dead:
@@ -121,9 +143,15 @@ class _WindowLimiter:
             self._hits = 0
 
 
-#: 惰性清理用的窗口上界：所有限流表达式里可能出现的最长窗口
-#: （second/minute/hour 三种单位，hour 最长）。清理时按这个上界判过期，
-#: 保证"绝不会误删还在用窗口内的 key" —— 误删会让限流静默失效。
+#: 清理的**兜底**窗口：只在 bucket 里没记窗口长度（`window == 0`，例如测试
+#: 直接构造的内部数据）时使用。正常路径下每个 key 都在 `allow()` 里记下了
+#: 自己的窗口，`_sweep` 按那个判过期（见 `_WindowLimiter.__init__` 的说明）。
+#:
+#: ⚠️ 它的值必须 >= 所有限流表达式里可能出现的最长窗口
+#: （second/minute/hour 三种单位，hour 最长 = 3600s）。取小了会让长窗口下的
+#: 活跃 key 被误删 → **限流静默失效**。这条不变量由
+#: `tests/test_security.py::test_max_window_sec_covers_every_parseable_window`
+#: 守着：改小它、或将来给 `_parse` 加 `day` 单位却忘了抬它，测试会红。
 _MAX_WINDOW_SEC = 3600.0
 
 logger = logging.getLogger(__name__)
