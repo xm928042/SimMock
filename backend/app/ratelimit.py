@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import ipaddress
+import logging
 import time
 from collections import defaultdict
 from threading import Lock
@@ -45,10 +46,30 @@ def _client_ip(request: Request) -> str:
 
 
 class _WindowLimiter:
-    """进程内滑动窗口计数器。"""
+    """进程内滑动窗口计数器。
+
+    ⚠️ **惰性清理**（2026-10-18 第 4 轮审计 P2-1）：`allow()` 以前只清理
+    **被本次访问的** key，不活跃的 key 永不删 —— `_buckets` 单调增长。
+    实测灌 20000 个 key 后 `len(_buckets)` 恒为 20000（415KB），即使窗口早已
+    过去；10 万 key ≈ 11.6MB。
+
+    可达路径真实：`_client_ip` 在 peer 为回环时信任 `X-Forwarded-For`
+    （见该函数），从 127.0.0.1 打带伪造 XFF 的登录即可灌 key，而这个
+    `_LIMITER` 实例与 `login_rate_limit` 共用。
+
+    做法：每 `_SWEEP_EVERY` 次访问扫一遍全表，删掉**所有**条目都已过期的 key。
+    取"惰性"而不是后台线程：这里没有常駐线程可用（uvicorn 的 lifespan 里加一个
+    daemon 清理线程是可行的，但那会让测试与信号处理复杂化；惰性扫描的成本是
+    每 N 次访问一次 O(条目数)，N=1024 时均摊可忽略）。
+    """
+
+    #: 每这么多次 `allow()` 做一次全表惰性清理。1024：既让清理足够及时
+    #: （1024 次请求内过期 key 一定被扫掉），又让 O(条目数) 的均摊成本可忽略。
+    _SWEEP_EVERY = 1024
 
     def __init__(self) -> None:
         self._buckets: dict[str, list[float]] = defaultdict(list)
+        self._hits = 0
         self._lock = Lock()
 
     def allow(self, key: str, limit: int, window_sec: float) -> bool:
@@ -61,11 +82,51 @@ class _WindowLimiter:
                 return False
             bucket.append(now)
             self._buckets[key] = bucket
+            self._hits += 1
+            if self._hits % self._SWEEP_EVERY == 0:
+                self._sweep(now)
             return True
+
+    def sweep(self) -> int:
+        """**显式**惰性清理：删掉所有条目都已过期的 key，返回删了几条。
+
+        公开这个方法是为了让测试不必灌满 `_SWEEP_EVERY` 次就能验清理逻辑
+        （第 4 轮第一版把清理藏在计数阈值后面，测试灌 101 次不触发，
+        判据变得不可测）。
+        """
+        with self._lock:
+            return self._sweep(time.monotonic())
+
+    def _sweep(self, now: float) -> int:
+        """惰性清理：删掉所有条目都已过期的 key。
+
+        ⚠️ **每个 key 用它自己的窗口判过期**做不到 —— 字典里没记每个 key 的
+        窗口长度。这里取一个保守的全局上界：清理时用的窗口 = 见过的最大窗口
+        （登录限流最长为 hour，模板限流最长为 minute）。比真实窗口长的 key 会被
+        多留一会儿，但**绝不会误删还在用窗口内的 key** —— 误删会让限流静默失效，
+        比漏删危险得多。
+        """
+        window = _MAX_WINDOW_SEC
+        cutoff = now - window
+        dead = [k for k, v in self._buckets.items() if not v or v[-1] <= cutoff]
+        for k in dead:
+            del self._buckets[k]
+        if dead:
+            logger.debug("限流器惰性清理 %d 个过期 key", len(dead))
+        return len(dead)
 
     def reset(self) -> None:
         with self._lock:
             self._buckets.clear()
+            self._hits = 0
+
+
+#: 惰性清理用的窗口上界：所有限流表达式里可能出现的最长窗口
+#: （second/minute/hour 三种单位，hour 最长）。清理时按这个上界判过期，
+#: 保证"绝不会误删还在用窗口内的 key" —— 误删会让限流静默失效。
+_MAX_WINDOW_SEC = 3600.0
+
+logger = logging.getLogger(__name__)
 
 
 _LIMITER = _WindowLimiter()

@@ -64,14 +64,37 @@ eq(
   /abort\.signal\.aborted/.test(previewTernary), true,
   '★ previewData 的三元里有 abort 判定分支',
 )
+// ⚠️ 第 4 轮审计 P1-1：原守卫只钉 `error: null` 与"不含 preview.value"两条，
+// **假绿**。实测变异 M-Q（把 abort 分支改成
+// `{ ok: true, mode:'auto', output: preview.value?.output ?? '', error: null }`）
+// → 19/19 全绿、退出码 0。也就是说：只要 error 是 null，`ok` 和 `output`
+// 可以任意引用上一轮的旧值。那比红线残留更坏 —— 没有错误，用户以为新模板
+// 已经渲染出来了。判据因此升级为**逐字段全钉**（四个字段都只能是字面量）。
 eq(
-  /error:\s*null/.test(previewTernary), true,
-  '★ abort 分支显式给 error: null —— 否则上一轮的红线跨轮残留（P1-2）',
+  /\{\s*ok:\s*false\s*,\s*mode:\s*'auto'\s*,\s*error:\s*null\s*\}/.test(previewTernary), true,
+  '★ abort 分支必须是**完整的字面量对象** { ok:false, mode:\'auto\', error:null } —— 四个字段全钉（第 4 轮 P1-1 升级）',
+)
+// ⚠️ 下面两条必须只看 **abort 分支内部**：`previewTernary` 整体含最后那行
+// `preview.value = previewData`，拿整体判"不许出现 preview.value"会恒假失败
+// （本轮踩过：切错了范围，红线报的是自己造成的）。
+// 先把 `//` 行注释剥掉再取分支：注释里为了讲清楚"不能沿用旧值"会**提到**
+// `preview.value` 这个词，拿原文做否定断言必然撞自己的注释（本轮踩过）。
+const codeOnly = previewTernary.replace(/^\s*\/\/.*$/gm, '')
+const abortBranch = codeOnly.slice(
+  codeOnly.indexOf('abort.signal.aborted'),
+  codeOnly.lastIndexOf(': ('),
+)
+eq(abortBranch.length > 0, true, '前置：取到了 abort 分支这段（否则两条否定断言永真）')
+eq(
+  /output:/.test(abortBranch), false,
+  '★ abort 分支**不许**出现 output 字段：有它就能把上一轮的成功输出当成本轮结果（M-Q 变异下原守卫全绿）',
 )
 eq(
-  /preview\.value\s*as\s*PreviewResult/.test(previewTernary), false,
-  '★ abort 分支**不许**沿用旧 preview.value：旧值可能是上一轮的失败态',
+  /preview\.value/.test(abortBranch), false,
+  '★ abort 分支**不许**引用 preview.value：旧值可能是上一轮的失败态',
 )
+// 反向自证：否定式断言要有正样本，否则"切片没取到"也会让它永真。
+//   这里正样本就是上面那条（字面量对象真的匹配上了）。
 
 // ---- 2) runPreview 里真的 new AbortController 并 abort 上一个 ----
 const runPreview = sliceOrFail(example, 'async function runPreview(', 'preview.value = previewData', 'runPreview')
@@ -119,7 +142,31 @@ eq(
   || /<el-button[^>]*@click="onTry[^>]*:disabled="running"/.test(fnLib), true,
   '★ 「试运行」按钮在运行中禁用（只有「运行」按钮原本就有 :loading）')
 
-// ---- 7) 报告 ----
+// ---- 7) 序号必须跟着**表达式**变，不只是跟着请求变（P1-2，第 4 轮）----
+// 第 3 轮加的序号只在 `onRun()` 里 `++resultSeq`。而 `expr` 是 `v-model` 绑定的
+// —— 用户**只改输入框、不点运行**时序号不变，在途请求返回后
+// `mySeq === resultSeq` 成立 → 写入。实测：结果区显示
+// `RESULT-FOR[$random_int(1,100)]`，表达式框里是 `USER_TYPED_EXPR`
+// —— 结果与表达式不属于同一轮，而序号守卫以为它是最新的。
+// 判据要对准真正的语义：**推进序号的语句必须出现在写 expr 之前**。
+// 第 4 轮第一版我写成"两行不许相邻"，那是错的判据 —— 加一行序号后两行仍
+// 相邻，断言照旧失败（而代码是对的）。
+// ⚠️ **必须先剥掉行注释**：第 4 轮 M24/M25 两个变异假绿，就是因为注释里
+// 为了解释"序号原本只在 onRun() 里 ++resultSeq"而出现了同一个标识符 ——
+// `search()` 命中注释（idx 118）早于真代码（idx 402），于是"序号在 expr 之前"
+// 恒成立，删掉/挪后代码里的序号都抓不到。同一个坑本轮在 P1-1 已经踩过一次。
+const onTryFn = sliceOrFail(fnLib, 'async function onTry(', 'async function onRun(', 'onTry')
+  .replace(/^\s*\/\/.*$/gm, '')
+const idxSeq = onTryFn.search(/resultSeq\s*\+=|\+\+resultSeq/)
+const idxExpr = onTryFn.indexOf('expr.value = snippet')
+eq(idxSeq >= 0, true, '前置：onTry 里出现了推进序号的语句')
+eq(idxExpr >= 0, true, '前置：onTry 里出现了写表达式')
+eq(
+  idxSeq >= 0 && idxExpr >= 0 && idxSeq < idxExpr, true,
+  '★ 推进序号必须**先于**写 expr —— 否则表达式变了而序号没变，在途响应照样写入（第 4 轮 P1-2）',
+)
+
+// ---- 8) 报告 ----
 if (fails === 0) {
   console.log(`全部通过（preview-abort-wiring：${checks} 条断言）`)
   process.exit(0)

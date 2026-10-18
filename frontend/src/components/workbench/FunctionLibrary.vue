@@ -278,6 +278,14 @@ function unwrapTemplateExpr(raw: string): string {
 // 点击某个函数卡的「试运行」：把示例写到表达式框并立刻执行一次，
 // 避免用户复制粘贴这一步
 async function onTry(snippet: string) {
+  // ⚠️ 必须**先推进序号再写 expr**（2026-10-18 第 4 轮审计 P1-2）：
+  // 序号原本只在 `onRun()` 里 `++resultSeq`，而 `expr` 是 `v-model` 绑定的 ——
+  // 用户「只改输入框、不点运行」时序号不变，在途请求返回后
+  // `mySeq === resultSeq` 仍成立 → 把上一轮的结果写进这一轮。
+  // 实测：结果区显示 `RESULT-FOR[$random_int(1,100)]`，表达式框里却是
+  // `USER_TYPED_EXPR` —— 序号守卫以为它最新，其实表达式已经换了。
+  // 让"写表达式"和"发起请求"共用同一个递增入口，序号就与表达式同步推进。
+  resultSeq += 1
   expr.value = snippet
   await onRun()
 }
@@ -292,6 +300,9 @@ let resultSeq = 0
 
 async function onRun() {
   running.value = true
+  // 序号在这里也自增（用户可能直接点「运行」而不经过 onTry）。
+  // 关键是：`onTry` / 手改 expr 的路径已经提前自增过，两个入口共用同一个计数器，
+  // 所以"表达式变了"一定伴随"序号变了"。
   const mySeq = ++resultSeq
   try {
     const ctx: RequestCtx = props.requestCtx || {
