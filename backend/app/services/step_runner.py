@@ -1339,6 +1339,44 @@ def apply_capture_regex_document(
     return list(r.get("matches") or [])
 
 
+#: capture 的结果大小上限（第 44 轮 P1）。`canonical_text` 与 `expr.find` 的成本
+#: 与结果大小线性相关，而它们**不在请求预算内**（预算只计 regex_eval）——
+#: 实测 200 条 regex-only × 20 步 × 10MB 结果 = 73.4s，未认证可达。
+#: 2MB 覆盖真实用法（HTTP 响应体默认上限 8MB，DB 结果通常远小于此）。
+_MAX_CAPTURE_RESULT_BYTES = 2_000_000
+
+
+def _result_size_exceeds(obj: Any, limit: int) -> bool:
+    """**有界**遍历：估算序列化体积，超过 limit 立即返回 True。
+
+    不调用 `json.dumps`（那本身是 O(size) 且要完整物化）；只数字符串/字节
+    长度与容器元素数。超过 limit 后立刻返回，所以最坏成本是 O(limit)。
+    """
+    stack = [obj]
+    size = 0
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, str):
+            size += len(cur)
+        elif isinstance(cur, (bytes, bytearray)):
+            size += len(cur)
+        elif isinstance(cur, dict):
+            size += 16 * len(cur)
+            if size > limit:
+                return True
+            stack.extend(cur.values())
+        elif isinstance(cur, (list, tuple)):
+            size += 16 * len(cur)
+            if size > limit:
+                return True
+            stack.extend(cur)
+        else:
+            size += 16
+        if size > limit:
+            return True
+    return False
+
+
 def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[str, Any]:
     """按 capture_rules 从结果 JSON 提取变量值（三种填法，规格 §2）。
 
@@ -1379,6 +1417,14 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
             ErrorCode.BAD_REQUEST,
             f"capture_rules 超过上限 {MAX_CAPTURE_RULES} 条"
             f"（实际 {len(capture_rules)} 条），请拆分到多个操作",
+        )
+    # 第 44 轮 P1：结果大小也要有界 —— `canonical_text` / `expr.find` 的成本
+    # 与结果大小线性相关且不在请求预算内（实测 73.4s/请求）。
+    if _result_size_exceeds(result_json, _MAX_CAPTURE_RESULT_BYTES):
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"捕获结果过大（超过 {_MAX_CAPTURE_RESULT_BYTES // 1_000_000}MB），"
+            "已跳过捕获；请缩小查询结果（加 LIMIT / 只选需要的列）",
         )
 
     _budget_skipped = [0]
@@ -1524,8 +1570,23 @@ def split_captures(rules: list[dict] | None, result_json: Any) -> tuple[dict, di
     存量 JSON 的 bank/project 由迁移 0051 逐行改名为 interface/global，这里
     不再认旧值（守卫见 tests/test_bank_capture_regex.py 的两条缺省用例）。
     """
-    iface_rules = [r for r in (rules or []) if isinstance(r, dict) and r.get("scope", "interface") == "interface"]
-    global_rules = [r for r in (rules or []) if isinstance(r, dict) and r.get("scope") == "global"]
+    # 第 44 轮 P3：上限必须是**每操作**，不是每桶 —— 原来先分桶再各自调用，
+    # 200 interface + 200 global 会各处理 200（共 400），跨 scope 拆分就能绕过。
+    # 类型检查也放在这里：原来非 dict 元素被静默丢弃。
+    if rules is not None and not isinstance(rules, list):
+        raise AppError(ErrorCode.BAD_REQUEST, "capture_rules 必须是数组")
+    rules = rules or []
+    if len(rules) > MAX_CAPTURE_RULES:
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"capture_rules 超过上限 {MAX_CAPTURE_RULES} 条"
+            f"（实际 {len(rules)} 条），请拆分到多个操作",
+        )
+    for _r in rules:
+        if not isinstance(_r, dict):
+            raise AppError(ErrorCode.BAD_REQUEST, "capture_rules 元素必须是对象")
+    iface_rules = [r for r in rules if r.get("scope", "interface") == "interface"]
+    global_rules = [r for r in rules if r.get("scope") == "global"]
     bank = capture_values(result_json, iface_rules)
     return bank, dict(bank), capture_values(result_json, global_rules)
 

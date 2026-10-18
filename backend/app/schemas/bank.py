@@ -324,6 +324,10 @@ class OperationRead(OperationBase):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    #: 第 44 轮 P2：读模型**不做逐项校验**。存量脏规则（旧版允许的嵌套量词、
+    #: 超长 var/path/regex）会让 `CaptureRule` 校验失败 → 整个操作列表 500。
+    #: 读接口只负责把库里已有的内容原样返回；写入口才做校验。
+    capture_rules: list[Any] | None = None
 
     @field_validator("http_headers", mode="after")
     @classmethod
@@ -395,6 +399,8 @@ class OperationEditRead(OperationBase):
 
     model_config = ConfigDict(from_attributes=True)
 
+    #: 同 `OperationRead`：编辑读模型也不做逐项校验（存量脏规则不能打崩读接口）。
+    capture_rules: list[Any] | None = None
     id: int
 
 

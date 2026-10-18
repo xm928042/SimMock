@@ -1245,3 +1245,59 @@ def test_schema_cap_only_on_input_models():
         OperationCreate(
             name="x", op_type="http_request", capture_rules=rules,
         )
+
+
+def test_capture_rejects_oversized_result():
+    """第 44 轮 P1：结果大小要有界（canonical_text/JSONPath 不在请求预算内）。
+
+    实测：200 条 regex-only × 20 步 × 10MB 结果 = 73.4s，未认证可达。
+    """
+    import pytest as _pytest
+
+    from app.services.step_runner import capture_values
+
+    big = {"rows": [{"v": "x" * 10000} for _ in range(300)]}  # ~3MB
+    with _pytest.raises(Exception) as e:
+        capture_values(big, [{"var": "v", "path": "$.rows[0].v"}])
+    assert "结果过大" in str(e.value)
+    # 小结果照常
+    assert capture_values({"a": 1}, [{"var": "v", "path": "$.a"}]) == {"v": 1}
+
+
+def test_split_captures_caps_total_not_per_bucket():
+    """第 44 轮 P3：上限是**每操作**，不是每桶（200+200 原来会各处理 200）。"""
+    import pytest as _pytest
+
+    from app.services.step_runner import split_captures
+
+    rules = (
+        [{"var": f"i{i}", "path": "$.a", "scope": "interface"} for i in range(200)]
+        + [{"var": f"g{i}", "path": "$.a", "scope": "global"} for i in range(200)]
+    )
+    with _pytest.raises(Exception) as e:
+        split_captures(rules, {"a": 1})
+    assert "超过上限" in str(e.value)
+    # 非 list / 非 dict 元素也要 400（原来被静默丢弃）
+    with _pytest.raises(Exception) as e2:
+        split_captures({"var": "v"}, {"a": 1})
+    assert "必须是数组" in str(e2.value)
+    with _pytest.raises(Exception) as e3:
+        split_captures([{"var": "v", "path": "$.a"}, "bad"], {"a": 1})
+    assert "必须是对象" in str(e3.value)
+
+
+def test_read_models_accept_dirty_legacy_rules():
+    """第 44 轮 P2：读模型不做逐项校验（存量脏规则不能打崩列表接口）。"""
+    from app.schemas.bank import OperationEditRead, OperationRead
+
+    dirty = [
+        {"var": "1bad", "regex": "(a+)+$"},           # 旧版允许 / 体检演进误杀
+        {"var": "v" * 101, "path": "$.a"},             # 超长 var
+        {"var": "v", "path": "$." + "a" * 2100},       # 超长 path
+    ]
+    for model in (OperationRead, OperationEditRead):
+        m = model.model_validate({
+            "id": 1, "project_id": 1, "name": "x", "op_type": "http_request",
+            "capture_rules": dirty,
+        })
+        assert len(m.capture_rules) == 3
