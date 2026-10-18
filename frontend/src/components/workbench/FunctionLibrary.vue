@@ -57,7 +57,8 @@
                 v-else
                 class="fn-head-actions"
               >
-                <el-button size="small" plain @click="onTry(fn.example)">试运行</el-button>
+                <!-- 运行中禁用：连点会晚发先至（见 onRun 的 resultSeq 注释） -->
+                <el-button size="small" plain :disabled="running" @click="onTry(fn.example)">试运行</el-button>
                 <el-button size="small" type="primary" plain @click="onInsert(fn.example)">插入</el-button>
               </div>
             </div>
@@ -281,8 +282,17 @@ async function onTry(snippet: string) {
   await onRun()
 }
 
+// 试运行序号：**迟到的旧响应不许覆盖新结果**（2026-10-18 第 3 轮审计 P1-3）。
+// 连点「试运行」时，完成顺序不一定是点击顺序（晚发先至）。原来
+// `result.value = data` 是无条件写入，用户最终看到的是**第一次点**的那个
+// 表达式的结果 —— 而且不需要任何错误发生，正常 200 也能复现。
+// ⚠️ 为什么不用 abort：`tryExpression` 的签名**没有 config 参数**
+// （`api/template.ts`），这条路在 API 层就无法被中断，只能靠序号丢弃。
+let resultSeq = 0
+
 async function onRun() {
   running.value = true
+  const mySeq = ++resultSeq
   try {
     const ctx: RequestCtx = props.requestCtx || {
       method: 'GET', path: '/', headers: {}, query: {},
@@ -298,7 +308,8 @@ async function onRun() {
       projectId: props.projectId,
       apiId: props.apiId,
     })
-    result.value = data
+    // **迟到的旧响应直接丢弃**：只有最新一轮才允许写结果
+    if (mySeq === resultSeq) result.value = data
   } catch (e: any) {
     // ⚠️ **必须 catch**（2026-10-18 对抗审计 P2-8）：原来只有 `finally`，
     // 429（限流）/ 网络失败时异常逃逸成 unhandled rejection，而
@@ -306,15 +317,18 @@ async function onRun() {
     // 以为新的表达式算出来了。清成错误态，让文案说清是哪一轮失败的。
     const status = e?.response?.status
     const msg = e?.response?.data?.message || e?.message || '未知原因'
-    result.value = {
-      ok: false,
-      error: {
-        code: status ? `http_${status}` : 'request_failed',
-        message: status ? `试运行失败（HTTP ${status}）：${msg}` : `试运行失败：${msg}`,
-      },
+    if (mySeq === resultSeq) {
+      result.value = {
+        ok: false,
+        error: {
+          code: status ? `http_${status}` : 'request_failed',
+          message: status ? `试运行失败（HTTP ${status}）：${msg}` : `试运行失败：${msg}`,
+        },
+      }
     }
   } finally {
-    running.value = false
+    // 只有最新一轮负责解除运行态；迟到的那一轮不许把按钮提前解锁
+    if (mySeq === resultSeq) running.value = false
   }
 }
 

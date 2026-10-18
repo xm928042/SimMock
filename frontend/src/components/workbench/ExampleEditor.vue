@@ -2134,8 +2134,18 @@ async function runPreview() {
       previewRes.status === 'fulfilled'
         ? previewRes.value.data
         : abort.signal.aborted
-          // 被我们自己 abort：不是错误，别把"preview failed"画成一条红线
-          ? (preview.value as PreviewResult | null) ?? { ok: false, mode: 'auto', error: null }
+          // 被我们自己 abort：不是错误，别把"preview failed"画成一条红线。
+          //
+          // ⚠️ 这里**不能**沿用旧的 `preview.value`（2026-10-18 第 3 轮审计 P1-2）：
+          // 用户打字中途的预览几乎必然是失败态，于是上一轮的 `previewData.error`
+          // 会被原样交给 `syncCombinedMarkers`。而 `issues.value = validateIssues`
+          // 是**整体替换**（带行号的 validate marker 会正确清掉），唯独这条
+          // **无行号**的 preview 红线没人清 —— 用户已修好模板，只要不再打字，
+          // 那条"变量未定义 x"就一直钉在编辑器里。
+          // 清成"没有错误、也没有新输出"的中性态，等下一轮真实结果来覆盖。
+          // ok=false 且 error=null：预览区走"预览加载中…"分支，
+          // 而不是假装这一轮成功、给一个空输出。
+          ? { ok: false, mode: 'auto', error: null }
           : ({ ok: false, mode: 'auto', error: previewRejectError(previewRes.reason) } as PreviewResult)
     preview.value = previewData
 
