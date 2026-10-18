@@ -14,6 +14,9 @@ from app.services.regex_guard import (
     ensure_safe_regex,
 )
 
+#: 单个操作最多多少条捕获规则（第 42 轮 P2）。见 capture_rules 字段注释。
+MAX_CAPTURE_RULES = 200
+
 #: JSONPath 表达式长度上限（第 26 轮自查）：`jsonpath-ng` 是递归下降，
 #: 超长/超深的表达式会让解析占 CPU 甚至 RecursionError。2000 够表达实际需求。
 MAX_JSONPATH_LEN = 2000
@@ -218,7 +221,13 @@ class OperationBase(BaseModel):
     http_raw_type: Literal["json", "text", "xml"] | None = None
     http_urlencoded: list[HttpFormRow] | None = None
     http_form_data: list[HttpFormRow] | None = None
-    capture_rules: list[CaptureRule] | None = None
+    #: 第 42 轮：**硬上限**。`capture_values` 每条规则都有固定开销
+    #: （JSONPath 解析 ~2.2ms），且预算只计正则求值、不覆盖这部分 ——
+    #: 2000 条互异 path 实测 4.3s、20k 条 54s（未认证 `/mock` 可达）。
+    #: 200 条足够覆盖真实用法，同时把最坏成本钉成常数。
+    capture_rules: list[CaptureRule] | None = Field(
+        None, max_length=MAX_CAPTURE_RULES,
+    )
     timeout_ms: int = Field(5000, ge=100, le=30_000)
     # 2026-09-30：默认 100 → 1000（用户决定）。执行器里两处 `max_rows or 1000`
     # 的硬编码兜底**必须同步**，否则 max_rows 传 0/None 时会静默按 100 走。
@@ -246,7 +255,13 @@ class OperationUpdate(BaseModel):
     http_raw_type: Literal["json", "text", "xml"] | None = None
     http_urlencoded: list[HttpFormRow] | None = None
     http_form_data: list[HttpFormRow] | None = None
-    capture_rules: list[CaptureRule] | None = None
+    #: 第 42 轮：**硬上限**。`capture_values` 每条规则都有固定开销
+    #: （JSONPath 解析 ~2.2ms），且预算只计正则求值、不覆盖这部分 ——
+    #: 2000 条互异 path 实测 4.3s、20k 条 54s（未认证 `/mock` 可达）。
+    #: 200 条足够覆盖真实用法，同时把最坏成本钉成常数。
+    capture_rules: list[CaptureRule] | None = Field(
+        None, max_length=MAX_CAPTURE_RULES,
+    )
     timeout_ms: int | None = Field(None, ge=100, le=30_000)
     max_rows: int | None = Field(None, ge=1, le=1000)
     is_write: bool | None = Field(None, description="写入开关；开后仅允许自建源单条 DML")
@@ -277,7 +292,13 @@ class OperationPreviewRequest(BaseModel):
     http_raw_type: Literal["json", "text", "xml"] | None = None
     http_urlencoded: list[HttpFormRow] | None = None
     http_form_data: list[HttpFormRow] | None = None
-    capture_rules: list[CaptureRule] | None = None
+    #: 第 42 轮：**硬上限**。`capture_values` 每条规则都有固定开销
+    #: （JSONPath 解析 ~2.2ms），且预算只计正则求值、不覆盖这部分 ——
+    #: 2000 条互异 path 实测 4.3s、20k 条 54s（未认证 `/mock` 可达）。
+    #: 200 条足够覆盖真实用法，同时把最坏成本钉成常数。
+    capture_rules: list[CaptureRule] | None = Field(
+        None, max_length=MAX_CAPTURE_RULES,
+    )
     timeout_ms: int = Field(5000, ge=100, le=30_000)
     # 与 OperationBase 同默认值（1000）—— 草稿试运行与已存操作看到同一个数
     max_rows: int = Field(1000, ge=1, le=1000)

@@ -222,6 +222,12 @@ class _BudgetState:
 
     可变对象放进 ContextVar：`copy_context()` 复制的是同一引用，worker 线程里
     的 `add()` 对父上下文可见（第 40 轮 P1）。
+
+    ⚠️ **覆盖面（第 42 轮澄清）**：这个预算只计 `regex_eval` 的耗时，**不覆盖**
+    `capture_values` 每条规则的固定开销（JSONPath 解析等）。"单请求有界"因此是
+    两个独立命题：① 正则求值工作量有界（本类）；② 规则条数有界
+    （`MAX_CAPTURE_RULES=200`，见 `step_runner.capture_values`）。别再试图用
+    调 span 的方式去封第 ② 项 —— 那是结构性问题。
     """
 
     __slots__ = ("span", "consumed", "_lock")
@@ -242,6 +248,11 @@ class _BudgetState:
     def tighten(self, span: float) -> None:
         with self._lock:
             self.span = min(self.span, span)
+
+    def restore_span(self, span: float) -> None:
+        """恢复外层 span（第 42 轮 P3：与 tighten 一样持锁）。"""
+        with self._lock:
+            self.span = span
 
 
 _request_state: ContextVar[_BudgetState | None] = ContextVar(
@@ -265,11 +276,6 @@ def begin_request_budget(
 
 def end_request_budget() -> None:
     _request_state.set(None)
-
-
-def _ensure_budget_started() -> None:
-    """兼容旧调用点：累计语义下没有"启动"，这里是空操作。"""
-    return None
 
 
 def _account_eval(dt: float) -> None:
@@ -309,7 +315,7 @@ def request_budget(budget_s: float | None = None):
     try:
         yield
     finally:
-        prev.span = old_span
+        prev.restore_span(old_span)
 
 
 _free: queue.Queue | None = None
@@ -487,8 +493,6 @@ def _eval_batch(
                 continue
             out.append(_eval_one(item, pool_timeout=remaining))
         return out, [], None
-    # 第 39 轮 P1-1：惰性启动 —— 到这里才真正要跑正则，墙钟从此刻开始算。
-    _ensure_budget_started()
     # 第 36 轮 f-1：预算检查必须在 `_ensure_pool()` **之前** —— 冷池时即使
     # 预算已耗尽也要先付 ~0.15s 起进程，那是纯浪费。
     _req_left0 = request_budget_left()
@@ -621,9 +625,7 @@ def regex_eval(
     # 都不消耗预算；`_eval_one`（重试）传 `_account=False`，避免重复计。
     _t0 = time.monotonic()
     try:
-        return _regex_eval_inner(
-            items, pool_timeout=_pool_timeout, account=False
-        )
+        return _regex_eval_inner(items, pool_timeout=_pool_timeout)
     finally:
         if _account:
             _account_eval(time.monotonic() - _t0)
@@ -631,7 +633,6 @@ def regex_eval(
 
 def _regex_eval_inner(
     items: list[dict[str, Any]], *, pool_timeout: float | None = None,
-    account: bool = False,
 ) -> list[dict[str, Any]]:
     results, unfinished, err = _eval_batch(items, pool_timeout=pool_timeout)
     if err == "regex_timeout" and len(items) > 1 and unfinished:

@@ -1135,10 +1135,11 @@ def test_capture_call_sites_are_inside_request_budget():
 
 
 def test_capture_short_circuits_after_budget_exhausted():
-    """第 39 轮 P1-2：预算耗尽后 20k 规则不能继续线性跑。
+    """第 39/42 轮 P2：预算耗尽 + **互异 path** 时不能逐条解析。
 
-    判别力实测：有短路 0.55s / 无短路 1.09s（JSONPath 缓存已把每规则成本
-    从 2.2ms 降到 ~0.05ms；缓存前同场景 50.9s）。
+    第 42 轮审计发现原守卫用同一个 path（`$.a`）—— 全部命中 lru_cache，
+    20k 条只要 0.31s，**假绿**；真实互异 path 是 54s。
+    现在：运行期硬上限 200 条（超出按 None），200 条互异 path 解析 ~0.44s。
     """
     import time as _time
 
@@ -1147,15 +1148,31 @@ def test_capture_short_circuits_after_budget_exhausted():
 
     ri._clear_poison()
     rules = [
-        {"var": f"v{i}", "path": "$.a", "regex": rf"(?:a+)+{i}$"}
+        {"var": f"v{i}", "path": f"$.a{i}", "regex": rf"(?:a+)+{i}$"}
         for i in range(20000)
     ]
     with ri.request_budget(0.5):
         t0 = _time.perf_counter()
         out = capture_values({"a": "a" * 40 + "!"}, rules)
         total = _time.perf_counter() - t0
-    assert len(out) == 20000
-    assert total < 1.0, f"预算耗尽后仍在逐条解析：{total:.2f}s（无短路实测 1.09s）"
+    assert len(out) == 20000, "超出上限的变量仍要存在（渲染成 null，不是 undefined）"
+    assert out["v19999"] is None
+    assert total < 1.5, (
+        f"互异 path 没有被上限/短路挡住：{total:.2f}s（无上限实测 54s）"
+    )
+
+
+def test_capture_rules_over_cap_are_truncated():
+    """第 42 轮 P2：运行期硬上限 200 条（schema 只保护新数据）。"""
+    from app.services.step_runner import capture_values
+
+    rules = [{"var": f"v{i}", "path": "$.a"} for i in range(1000)]
+    out = capture_values({"a": 42}, rules)
+    assert len(out) == 1000
+    assert out["v0"] == 42
+    assert out["v199"] == 42
+    assert out["v200"] is None, "第 201 条起应按未命中处理"
+    assert out["v999"] is None
 
 
 def test_invalid_rules_still_400_when_budget_exhausted():
