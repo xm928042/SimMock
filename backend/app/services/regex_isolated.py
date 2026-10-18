@@ -216,7 +216,14 @@ def begin_request_budget(now: float | None = None, budget_s: float | None = None
     span = _REQUEST_BUDGET_S if budget_s is None else budget_s
     if not span or span <= 0:
         span = _REQUEST_BUDGET_S
-    _request_deadline.set((now if now is not None else time.monotonic()) + span)
+    base = now if now is not None else time.monotonic()
+    deadline = base + span
+    # 第 37 轮 F4：内层**只能收紧、不能放宽** —— 否则嵌套时内层默认 4s 会把
+    # 外层只剩 1s 的窗口延长回 4s（实测 outer=1.0 → 内层 left=4.0）。
+    prev = _request_deadline.get()
+    if prev > 0.0:
+        deadline = min(deadline, prev)
+    _request_deadline.set(deadline)
 
 
 def end_request_budget() -> None:

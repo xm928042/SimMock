@@ -51,6 +51,7 @@ from app.services.regex_guard import (
 )
 from app.services.json_canonical import CanonicalTextError, canonical_text
 from app.services import off_loop
+from app.services.regex_isolated import request_budget
 from app.services.secret_box import decrypt_secret
 from app.services.outbound_guard import (
     OutboundBlocked,
@@ -2783,9 +2784,13 @@ async def execute_steps_detailed(
         # 隔离由 upsert 的谓词保证），由调用方按 scope 分派写回目标。
         # ⚠️ 丢线程（第 25 轮 P1-1）：capture 正则求值在子进程里，但 `conn.poll`
         # 是同步的 —— 直接在事件循环里调，一次超时就把整个 loop 冻 250ms+。
-        bank_part, iface_part, global_part = await off_loop.run(
-            split_captures, op.capture_rules, result
-        )
+        # 第 37 轮 F1：`/mock` 的前置/后置步骤也走这里 —— 未认证入口。
+        # 100 条互异炸弹规则实测 34.1s（无预算，线性放大）；包上请求预算后
+        # 与 bank 路径同口径 4s 封顶。
+        with request_budget():
+            bank_part, iface_part, global_part = await off_loop.run(
+                split_captures, op.capture_rules, result
+            )
         bank.update(bank_part)
         # 顺序固定 interface → global：同名跨 scope 时后写覆盖先写（见函数 docstring）。
         for _name, _value in iface_part.items():

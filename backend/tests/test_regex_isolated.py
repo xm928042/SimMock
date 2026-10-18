@@ -542,3 +542,25 @@ def test_batch_deadline_is_clipped_by_request_budget() -> None:
         total = _time.perf_counter() - t0
     assert total < 0.9, f"批内 deadline 没按请求预算裁剪：{total:.2f}s（不裁剪实测 1.38s）"
     assert out[0].get("error") in ("regex_timeout", "regex_poisoned")
+
+
+def test_nested_request_budget_only_tightens() -> None:
+    """第 37 轮 F4：内层预算只能收紧，不能放宽。
+
+    实测缺陷：outer=1.0、0.2s 后进内层（默认 4s）→ left=4.0，外层窗口被延长。
+    现在 `begin_request_budget` 取 `min(now+span, prev)`。
+    """
+    from app.services.regex_isolated import request_budget
+
+    ri.end_request_budget()
+    with request_budget(1.0):
+        outer = ri.request_budget_left()
+        assert outer is not None and outer <= 1.0
+        with request_budget():  # 默认 4s，不得放宽
+            inner = ri.request_budget_left()
+            assert inner is not None and inner <= outer + 0.05, (
+                f"内层把预算放宽了：outer={outer:.2f}s inner={inner:.2f}s"
+            )
+        after = ri.request_budget_left()
+        assert after is not None and after <= outer + 0.05
+    assert ri.request_budget_left() is None

@@ -1048,36 +1048,55 @@ def test_capture_trial_accepts_dicts_and_degrades_beyond_cap(monkeypatch):
 
 
 def test_capture_call_sites_are_inside_request_budget():
-    """第 36 轮 P2：capture 的每个 `off_loop.run(...)` 都必须在预算窗内。
+    """第 36/37 轮：capture 的每个 `off_loop.run(...)` 都必须在预算窗内。
 
-    审计实测：删掉任意一处 `with request_budget()`，600 个测试全绿 ——
-    但行为差异是 4.2s vs 15.2s（50 条互异炸弹规则）。行为测试太重，
-    这里用**源码级守卫**钉住"包住"这个结构（配变异验证）。
+    第 37 轮 F2：第一版用**行邻近**判断（`src[i-4:i]`），审计把调用 dedent 出
+    `with`、上面留一个空的 `with request_budget(): pass` —— 守卫仍绿，而真实
+    行为 32.4s（正确版 8.6s）。改为 **AST 作用域**判断，并覆盖 `run_long`
+    与 `step_runner` 的 `/mock` 前后置步骤（F1）。
     """
+    import ast
     import inspect
 
     from app.routers import bank as bank_mod
+    from app.services import step_runner as step_mod
 
-    src = inspect.getsource(bank_mod).splitlines()
-    markers = (
-        "off_loop.run(capture_values",
-        "off_loop.run(\n",
-        "split_captures,",
-    )
+    def budget_ranges(tree):
+        out = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.With):
+                continue
+            for item in node.items:
+                call = item.context_expr
+                if (isinstance(call, ast.Call)
+                        and getattr(call.func, "id", None) == "request_budget"):
+                    out.append((node.lineno, node.end_lineno))
+        return out
+
+    def capture_calls(tree):
+        out = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
+            if name not in ("run", "run_long"):
+                continue
+            dumped = ast.dump(node)
+            if "capture_values" in dumped or "split_captures" in dumped:
+                out.append(node.lineno)
+        return out
+
     checked = 0
-    for i, line in enumerate(src):
-        stripped = line.strip()
-        if "off_loop.run(" not in stripped:
-            continue
-        # 找到这个调用的完整片段（可能跨行）
-        snippet = "\n".join(src[i:i + 4])
-        if "capture_values" not in snippet and "split_captures" not in snippet:
-            continue
-        checked += 1
-        # 向上找 4 行内是否有 `with request_budget():`
-        window = "\n".join(src[max(0, i - 4):i])
-        assert "with request_budget():" in window, (
-            f"第 {i + 1} 行的 capture 调用不在 request_budget 窗口内：\n"
-            f"{snippet}\n—— 没有它，N 条互异炸弹规则会从 4.2s 放大到 15.2s"
-        )
-    assert checked >= 4, f"只检查到 {checked} 处 capture 调用，预期 ≥4"
+    for mod in (bank_mod, step_mod):
+        tree = ast.parse(inspect.getsource(mod))
+        ranges = budget_ranges(tree)
+        calls = capture_calls(tree)
+        for line in calls:
+            checked += 1
+            inside = any(lo <= line <= hi for lo, hi in ranges)
+            assert inside, (
+                f"{mod.__name__} 第 {line} 行的 capture 调用不在 request_budget "
+                f"作用域内（预算窗：{ranges}）—— 没有它，N 条互异炸弹规则会"
+                "从 4.2s 放大到 15-34s"
+            )
+    assert checked >= 5, f"只检查到 {checked} 处 capture 调用，预期 ≥5"

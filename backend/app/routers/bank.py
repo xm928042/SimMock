@@ -829,8 +829,8 @@ async def run_operation(
     # 第 26 轮 P1-1：`regex_isolated` 把正则求值放进了子进程，但父进程的
     # `conn.poll` 仍是同步等待 —— 不丢线程就还是在事件循环里等。
     # 第 35 轮 P2：包上请求预算（JSONPath 命中值数无上限，原先线性叠加无界）。
-    with request_budget():
-        capture = await off_loop.run(capture_values, result, op.capture_rules)
+    # 第 37 轮 F3：capture 与写回必须共用**同一个**请求窗口 —— 原来两段各自
+    # 开 4s，/run 实测 8.6s（"请求级 4s"没兑现）。
     # 写回变量：两件事各由调用方决定（spec §5.2 的 4 路径矩阵）——
     #   ① api_id 非 None 才写接口级变量（带了 api 上下文 = 这个捕获有所属接口）；
     #   ② write_project_vars 才写全局变量（缺省 false，见 OpRunRequest 的说明）。
@@ -841,11 +841,13 @@ async def run_operation(
     iface_skipped: list[dict[str, str]] = []
     written: dict[str, Any] = {}
     skipped_vars: list[dict[str, str]] = []
-    if api_id is not None or write_global:
-        iface_written, iface_skipped, written, skipped_vars = await _write_project_vars(
-            session, project.id, op, result,
-            api_id=api_id, write_global=write_global,
-        )
+    with request_budget():
+        capture = await off_loop.run(capture_values, result, op.capture_rules)
+        if api_id is not None or write_global:
+            iface_written, iface_skipped, written, skipped_vars = await _write_project_vars(
+                session, project.id, op, result,
+                api_id=api_id, write_global=write_global,
+            )
     return OperationRunResult(
         op_type=op.op_type, result=result, capture=capture,
         written_vars=written, skipped_vars=skipped_vars,

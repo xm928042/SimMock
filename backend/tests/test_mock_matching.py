@@ -835,6 +835,8 @@ async def test_match_request_budget_covers_select_example(session):
     )
     total = _time.perf_counter() - t0
     assert r is not None
-    assert total < 5.0, (
-        f"请求预算没有覆盖 select_example：{total:.2f}s（未修复实测 5.88s）"
+    # 阈值 6.0：修复后实测 4.35-4.55s（CI 负载下到过 4.9s），
+    # 未修复实测 12.6-14.8s —— 两端仍有 2 倍以上分离度（第 37 轮 F7）。
+    assert total < 6.0, (
+        f"请求预算没有覆盖 select_example：{total:.2f}s（未修复实测 12.6s+）"
     )
