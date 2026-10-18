@@ -274,6 +274,28 @@ def test_every_run_render_call_site_is_guarded() -> None:
     import ast
     from pathlib import Path
 
+    #: 能接住 `TemplateRenderError` 的异常类型（它是 `Exception` 子类）。
+    _CATCHERS = {"Exception", "BaseException", "TemplateRenderError"}
+
+    def _handler_catches(handler: ast.ExceptHandler) -> bool:
+        """这个 `except` 能不能接住 `TemplateRenderError`？
+
+        ⚠️ **必须检查捕获类型**（第 37 轮并行会话的同型发现）：只判断"调用点在
+        `try` 里"是不够的 —— `except ValueError:` 也在 try 里，但捕不到
+        `TemplateRenderError`，异常照样逃出。实测把 `except TemplateRenderError`
+        改成 `except ValueError`，本守卫曾 **0 条红**。
+        """
+        if handler.type is None:            # 裸 `except:`
+            return True
+        t = handler.type
+        if isinstance(t, ast.Tuple):
+            names = [e.id for e in t.elts if isinstance(e, ast.Name)]
+        elif isinstance(t, ast.Name):
+            names = [t.id]
+        else:
+            names = []
+        return any(n in _CATCHERS for n in names)
+
     root = Path(__file__).resolve().parents[1]
     targets = [
         "app/services/ai_assist.py",
@@ -287,10 +309,12 @@ def test_every_run_render_call_site_is_guarded() -> None:
         if not p.exists():
             continue
         tree = ast.parse(p.read_text(encoding="utf-8"))
-        # 收集所有 try 块的 body 行号范围（不含 except/finally）
+        # 收集**有能接住的 handler** 的 try body 行号范围（不含 except/finally）
         guarded: list[tuple[int, int]] = []
         for node in ast.walk(tree):
-            if isinstance(node, ast.Try):
+            if isinstance(node, ast.Try) and any(
+                _handler_catches(h) for h in node.handlers
+            ):
                 for stmt in node.body:
                     guarded.append((stmt.lineno, stmt.end_lineno or stmt.lineno))
         for node in ast.walk(tree):
@@ -303,9 +327,10 @@ def test_every_run_render_call_site_is_guarded() -> None:
             checked += 1
             in_try = any(lo <= node.lineno <= hi for lo, hi in guarded)
             assert in_try, (
-                f"{rel}:{node.lineno} 的 `run_render(...)` 不在 try 块内 —— "
+                f"{rel}:{node.lineno} 的 `run_render(...)` 没有被能接住 "
+                "TemplateRenderError 的 `except` 保护 —— "
                 "`render_isolated` 抛的是 TemplateRenderError（不是 AppError），"
-                "没包住会逃出端点变成 500"
+                "没包住（或 except 写成了捕不到它的类型）会逃出端点变成 500"
             )
     assert checked >= 5, f"只找到 {checked} 个 run_render 调用点，预期至少 5（改名了？）"
 
