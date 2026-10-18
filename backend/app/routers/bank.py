@@ -845,11 +845,18 @@ async def run_operation(
     written: dict[str, Any] = {}
     skipped_vars: list[dict[str, str]] = []
     with request_budget():
-        capture = await off_loop.run(capture_values, result, op.capture_rules)
+        # 第 46 轮 P2：一次 `split_captures` 同时供**响应**与**写回** ——
+        # 原来先 `capture_values` 再让 `_write_project_vars` 内部再跑两次
+        # `split_captures`；预算被第一次吃掉后，后两次全部短路 → 写回 0 条
+        # （实测 path-only 200 条：第一捕获 52/200，写回 0/200）。
+        capture, _iface_bucket, _global_bucket = await off_loop.run(
+            split_captures, op.capture_rules, result
+        )
         if api_id is not None or write_global:
             iface_written, iface_skipped, written, skipped_vars = await _write_project_vars(
                 session, project.id, op, result,
                 api_id=api_id, write_global=write_global,
+                buckets=(_iface_bucket, _global_bucket),
             )
     return OperationRunResult(
         op_type=op.op_type, result=result, capture=capture,
@@ -862,6 +869,7 @@ async def run_operation(
 async def _write_project_vars(
     session, project_id: int, op, result: Any,
     *, api_id: int | None = None, write_global: bool = False,
+    buckets: tuple[dict[str, Any], dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, str]], dict[str, Any], list[dict[str, str]]]:
     """把捕获**按 scope** 写回 bank_variables，并回报成败（试运行专用）。
 
@@ -911,10 +919,15 @@ async def _write_project_vars(
     # 第 36 轮 P1：`split_captures` 内部跑两次 capture_values（interface + global），
     # 每条规则一次 regex_eval —— 实测 100 条规则 16.7s，且不在 run_operation 的
     # 预算窗口内（那处只包了 capture 本身）。
-    with request_budget():
-        _, iface_values, global_values = await off_loop.run(
-            split_captures, op.capture_rules, result
-        )
+    if buckets is not None:
+        # 第 46 轮 P2：调用方已经算过（同一个预算窗内），别再重算 ——
+        # 重算会在预算耗尽后全部短路，导致"捕获到了但一个都不写回"。
+        iface_values, global_values = buckets
+    else:
+        with request_budget():
+            _, iface_values, global_values = await off_loop.run(
+                split_captures, op.capture_rules, result
+            )
     # 🚨 None **必须在这里滤掉**（spec §5.1 裁决 3 的第三处滤除点，2026-10-14 一期
     # 返工）：`split_captures`/`capture_values` 对**零命中**的规则给的是
     # `{name: None}`（不是"没有这一项"），下面组 writes 时不过滤就等于：一条语法

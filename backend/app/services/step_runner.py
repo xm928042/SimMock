@@ -1482,6 +1482,10 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
         # 第 41 轮 P3：**便宜的语法体检放在预算短路之前** —— 否则非法
         # JSONPath/正则在预算耗尽时静默变成 None，同一输入会因负载不同而
         # 400/200 摇摆。解析结果缓存复用（第 39 轮已加 lru_cache）。
+        # 第 46 轮 P1：计时必须从**校验/解析之前**开始 —— 原来 `_rule_start`
+        # 在 JSONPath 解析与 re.compile 之后，这两项固定成本既不计预算、
+        # 短路也发生在它们之后：合法配置 20 步外推 ~62s，预算只记到 0.10s。
+        _rule_start = time.monotonic()
         _jp: str | None = None
         _expr = None
         if has_path:
@@ -1516,6 +1520,8 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
                     ErrorCode.BAD_REQUEST,
                     f"capture_rules[{var}] 的正则嵌套层数过深，请简化",
                 ) from None
+        # 校验/解析的固定成本先记账（第 46 轮 P1），再判预算。
+        account_request_work(time.monotonic() - _rule_start)
         if _budget_gone():
             # 第 39 轮 P1-2：预算耗尽后每条规则仍有固定开销（JSONPath 解析 +
             # 规范化），20k 规则实测 50.9s。直接 fail-closed。
@@ -1526,9 +1532,11 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
         # 第 45 轮 P1：**capture 的非正则工作也要计入请求预算** ——
         # `canonical_text` / `expr.find` 原来完全在预算外，200 条 × 20 步实测
         # 218s（path-only）/ 129s（regex-only），未认证可达。
-        _rule_start = time.monotonic()
+        # 第 46 轮 P2：只记**非正则部分** —— `regex_eval` 自己已经记过一次，
+        # 原来整段 rule 时长再记一次，ratio≈1.95（等效预算腰斩）。
         if not has_path:
             # ---- 只填正则：输入是零缩进规范文本 T（用户预览里看到的那段）----
+            _t_work = time.monotonic()
             try:
                 text_t = _canonical_text()
             except RecursionError:
@@ -1544,12 +1552,15 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
                     ErrorCode.BAD_REQUEST,
                     f"capture_rules[{var}] 无法在结果里匹配：{e}",
                 ) from e
+            account_request_work(time.monotonic() - _t_work)
+            # 下面的 regex_eval 自记账，这里不再重复
             values = apply_capture_regex_document(
                 text_t, str(pattern), str(var)
             )
         else:
             # 校验与解析已在预算短路之前完成（第 41 轮 P3）
             expr = _expr
+            _t_work = time.monotonic()
             try:
                 matches = expr.find(result_json) if result_json is not None else []
                 values = [m.value for m in matches]
@@ -1558,7 +1569,8 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
                     ErrorCode.BAD_REQUEST,
                     f"capture_rules[{var}] 的 JSONPath 求值嵌套过深，请简化",
                 ) from None
-            # 可选正则：放在 JSONPath 之后、0/1/多命中之前
+            account_request_work(time.monotonic() - _t_work)
+            # 可选正则：放在 JSONPath 之后、0/1/多命中之前（regex_eval 自记账）
             if pattern:
                 values = apply_capture_regex(values, str(pattern), str(var))
         if not values:
@@ -1567,7 +1579,6 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
             bank[str(var)] = values[0]
         else:
             bank[str(var)] = values
-        account_request_work(time.monotonic() - _rule_start)
     if _budget_skipped[0]:
         # 第 40 轮 P3：短路必须可观测 —— 否则用户无法区分"没捕获到"与"被截断"。
         # 第 41 轮 P3：按 60s 限流（20 步请求会打 20 条几乎相同的日志）。

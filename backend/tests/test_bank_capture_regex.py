@@ -1338,3 +1338,46 @@ def test_capture_work_counts_into_request_budget():
         total = _time.perf_counter() - t0
     assert total < 2.5, f"capture 工作没有计入预算：{total:.2f}s"
     assert any(v is None for v in out.values()), "预算耗尽后应有规则被短路"
+
+
+def test_capture_parse_cost_counts_into_budget():
+    """第 46 轮 P1：JSONPath 解析 / re.compile 的固定成本也要计入预算。
+
+    上一版 `_rule_start` 在解析之后、短路也在解析之后：合法配置
+    （200 条互异长 path × 20 步）外推 ~62s，预算只记到 0.10s。
+    """
+    import time as _time
+
+    from app.services import regex_isolated as ri
+    from app.services.step_runner import capture_values
+
+    rules = [
+        {"var": f"v{i}", "path": f"$.a{i}" + ".a" * 890} for i in range(200)
+    ]
+    ri.end_request_budget()
+    with ri.request_budget(1.0):
+        t0 = _time.perf_counter()
+        for _ in range(6):
+            capture_values({"a": 1}, rules)
+        total = _time.perf_counter() - t0
+        left = ri.request_budget_left()
+    assert total < 2.5, f"解析成本没有计入预算：{total:.2f}s"
+    assert left is not None and left <= 0, f"预算没被解析成本消耗：left={left}"
+
+
+def test_regex_capture_is_not_double_accounted():
+    """第 46 轮 P2：regex 工作只记一次（原来 ratio≈1.95，等效预算腰斩）。"""
+    import time as _time
+
+    from app.services import regex_isolated as ri
+    from app.services.step_runner import capture_values
+
+    rules = [{"var": f"r{i}", "regex": rf"x{i}(\d+)"} for i in range(100)]
+    ri.end_request_budget()
+    with ri.request_budget(120.0):
+        t0 = _time.perf_counter()
+        capture_values({"a": "x0 42 x1 43"}, rules)
+        wall = _time.perf_counter() - t0
+        consumed = 120.0 - ri.request_budget_left()
+    ratio = consumed / wall if wall else 1.0
+    assert ratio < 1.3, f"regex 工作被重复记账：ratio={ratio:.2f}（wall={wall:.3f}s）"
