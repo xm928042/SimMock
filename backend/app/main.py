@@ -396,10 +396,36 @@ async def lifespan(app: FastAPI):
     yield
 
 
+class RequestBudgetMiddleware:
+    """给每个 HTTP 请求开一个正则求值总预算（第 38 轮 P1）。
+
+    为什么是中间件而不是 FastAPI 依赖：本版本对 async generator 依赖报
+    `async_generator object is not iterable`，而 sync 依赖跑在线程池里，
+    ContextVar 传不回请求任务。ASGI 中间件与 handler 在同一个任务上下文里。
+
+    原来预算开在 `execute_steps_detailed` 的**每一步**：schema 允许 10 前置 +
+    10 后置，20 个互异 op × 4s 实测单次未认证 `/mock` 请求 **86.4s**。
+    内层窗口只收紧不放宽（`begin_request_budget` 取 `min`）。
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            return await self.app(scope, receive, send)
+        from app.services.regex_isolated import request_budget
+
+        with request_budget():
+            return await self.app(scope, receive, send)
+
+
 def create_app() -> FastAPI:
     """构造并返回 FastAPI 应用实例。"""
     app = FastAPI(title="易摹 SimMock", version="0.1.0", lifespan=lifespan)
 
+    # 最外层：整个请求共享一个正则求值预算（第 38 轮 P1）
+    app.add_middleware(RequestBudgetMiddleware)
     _setup_body_limit(app)
     _setup_security_headers(app)
     _setup_cors(app)

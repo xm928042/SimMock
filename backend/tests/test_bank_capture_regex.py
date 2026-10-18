@@ -1061,17 +1061,32 @@ def test_capture_call_sites_are_inside_request_budget():
     from app.routers import bank as bank_mod
     from app.services import step_runner as step_mod
 
-    def budget_ranges(tree):
-        out = []
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.With):
-                continue
-            for item in node.items:
-                call = item.context_expr
-                if (isinstance(call, ast.Call)
-                        and getattr(call.func, "id", None) == "request_budget"):
-                    out.append((node.lineno, node.end_lineno))
-        return out
+    def is_budget_with(node):
+        if not isinstance(node, ast.With):
+            return False
+        for item in node.items:
+            call = item.context_expr
+            if isinstance(call, ast.Call) and (
+                getattr(call.func, "id", None) == "request_budget"
+                or getattr(call.func, "attr", None) == "request_budget"
+            ):
+                return True
+        return False
+
+    def in_budget_scope(node, parents):
+        """调用是否**执行时**在预算窗内：向上找最近的 With，但跨函数边界即失效。
+
+        第 38 轮 P2：`with request_budget(): def f(): ...; f()` 这种形态，
+        行号落在 with 内但执行时预算已归还（实测 30.0s，正确版 4.5s）。
+        """
+        cur = node
+        while cur in parents:
+            cur = parents[cur]
+            if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                return False
+            if is_budget_with(cur):
+                return True
+        return False
 
     def capture_calls(tree):
         out = []
@@ -1086,17 +1101,28 @@ def test_capture_call_sites_are_inside_request_budget():
                 out.append(node.lineno)
         return out
 
+    import pathlib as _pathlib
+
     checked = 0
-    for mod in (bank_mod, step_mod):
-        tree = ast.parse(inspect.getsource(mod))
-        ranges = budget_ranges(tree)
-        calls = capture_calls(tree)
-        for line in calls:
+    for path in sorted(_pathlib.Path("app").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        parents = {}
+        for node in ast.walk(tree):
+            for child in ast.iter_child_nodes(node):
+                parents[child] = node
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
+            if name not in ("run", "run_long"):
+                continue
+            dumped = ast.dump(node)
+            if "capture_values" not in dumped and "split_captures" not in dumped:
+                continue
             checked += 1
-            inside = any(lo <= line <= hi for lo, hi in ranges)
-            assert inside, (
-                f"{mod.__name__} 第 {line} 行的 capture 调用不在 request_budget "
-                f"作用域内（预算窗：{ranges}）—— 没有它，N 条互异炸弹规则会"
-                "从 4.2s 放大到 15-34s"
+            assert in_budget_scope(node, parents), (
+                f"{path} 第 {node.lineno} 行的 capture 调用不在 request_budget "
+                "作用域内（跨函数边界也算失效）—— 没有它，N 条互异炸弹规则会"
+                "从 4.2s 放大到 15-86s"
             )
     assert checked >= 5, f"只检查到 {checked} 处 capture 调用，预期 ≥5"

@@ -564,3 +564,32 @@ def test_nested_request_budget_only_tightens() -> None:
         after = ri.request_budget_left()
         assert after is not None and after <= outer + 0.05
     assert ri.request_budget_left() is None
+
+
+def test_request_budget_middleware_wraps_each_request() -> None:
+    """第 38 轮 P1：整个 HTTP 请求共享一个预算（原来按步开，20 步实测 86.4s）。
+
+    两条都要钉：① 中间件确实注册到了 app；② 它在同一任务上下文里开窗，
+    下游能读到非 None；③ 请求结束归还。
+    """
+    from app.main import RequestBudgetMiddleware, app as fastapi_app
+
+    assert any(
+        getattr(m, "cls", None) is RequestBudgetMiddleware
+        for m in fastapi_app.user_middleware
+    ), "RequestBudgetMiddleware 没有注册到 app"
+
+    seen: dict[str, float | None] = {}
+
+    async def downstream(scope, receive, send):
+        seen["left"] = ri.request_budget_left()
+
+    mw = RequestBudgetMiddleware(downstream)
+    ri.end_request_budget()
+    asyncio.run(mw({"type": "http"}, None, None))
+    assert seen["left"] is not None, "中间件没有开预算窗"
+    assert ri.request_budget_left() is None, "请求结束后预算没有归还"
+    # 非 http scope 不应开窗
+    seen.clear()
+    asyncio.run(mw({"type": "lifespan"}, None, None))
+    assert seen["left"] is None

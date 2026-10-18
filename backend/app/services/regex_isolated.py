@@ -414,6 +414,11 @@ def _eval_batch(
         # 一条已毒 + k 条不同炸弹时线性增长（实测 k=10 → 3.0s，k=100 外推 30s）。
         out: list[dict[str, Any]] = []
         deadline = time.monotonic() + _POISONED_BRANCH_BUDGET_S
+        # 第 38 轮 P3：这条分支原来只看自己的 1s 预算，不看请求剩余 ——
+        # 是"请求预算没覆盖的一条求值面"。
+        _req_left_p = request_budget_left()
+        if _req_left_p is not None:
+            deadline = min(deadline, time.monotonic() + max(0.0, _req_left_p))
         for item in items:
             if (item.get("pattern"), item.get("flags", 0)) in poisoned:
                 out.append({"error": "regex_poisoned"})
