@@ -32,7 +32,6 @@
  */
 import type * as MonacoType from 'monaco-editor/esm/vs/editor/editor.api'
 import type { FunctionMeta } from '@/api/template'
-import { tryExpression } from '@/api/template'
 import {
   matchVarsPrefix,
   buildVarsNamespaceSeeds,

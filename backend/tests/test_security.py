@@ -299,3 +299,91 @@ def _age_bucket(lim, key: str, age: float) -> None:
 
     hits, window = lim._buckets[key]
     lim._buckets[key] = ([time.monotonic() - age], window)
+
+
+def test_rate_limited_key_records_its_window():
+    """被限流**早退**的那个 key 也必须记下自己的窗口。
+
+    2026-10-18 第 6 轮审计 P2-5：`allow()` 有两个写 bucket 的分支 ——
+    被限流时早退（`return False`）与成功时。第 6 轮实测：只把早退分支的
+    `(bucket, window_sec)` 改成 `(bucket, 0.0)`，**9 passed 全绿**。
+
+    后果不是理论上的：`window=0.0` 会让 `_sweep` 走 `0.0 or _MAX_WINDOW_SEC`
+    兜底，于是**限流正在生效的那个 key** 反而按 3600s 回收，而不是它真实的
+    60s / 1s 窗口。实测：打满 → 早退 → 把时间戳老化到 120s 前（真实窗口 60s
+    早已过）→ sweep 删 **0** 条，本该删 1。
+
+    这正是第 5 轮 P2-1 修掉的现象（洪水灌入的短窗口 key 被留一小时）在早退
+    分支上的残留。守卫抓不到它，因为所有既有测试都走 `allow()` 的**成功**
+    路径建桶，没有一条构造"早退之后、成功之前"的状态。
+
+    变异验证：只改早退分支为 `(bucket, 0.0)` → 本条红。
+    """
+    import time
+
+    from app.ratelimit import _WindowLimiter
+
+    lim = _WindowLimiter()
+    try:
+        # 打满，然后早退一次 —— 这一下才是被测路径
+        for _ in range(5):
+            assert lim.allow("login:9.9.9.9", 5, 60.0) is True
+        assert lim.allow("login:9.9.9.9", 5, 60.0) is False, "第 6 次应被限流"
+
+        _hits, window = lim._buckets["login:9.9.9.9"]
+        assert window == 60.0, (
+            f"早退分支把窗口记成了 {window}（应为 60.0）—— "
+            "sweep 会走 3600s 兜底，该 key 被多留近一小时"
+        )
+
+        # 行为层面再过一遍：真实窗口 60s 已过，sweep 必须回收它
+        lim._buckets["login:9.9.9.9"] = ([time.monotonic() - 120.0], 60.0)
+        assert lim.sweep() == 1, "已过自己 60s 窗口的 key 没被 sweep 回收"
+    finally:
+        lim.reset()
+
+
+def test_rejected_requests_drive_sweep_too():
+    """被**拦截**的请求也必须推动清理 —— 否则洪水灌入时清理永久停滞。
+
+    2026-10-18 第 6 轮审计 P2-3：`_hits` 只在 `allow()` 的**成功**分支自增
+    （`return False` 的早退分支不碰它）。而洪水灌入产生的请求**全部**被拦截
+    —— 实测同一个已打满的 key 打 5000 次，`_hits` 增加 **0**、sweep 触发
+    **0** 次。攻击者因此能用"已被限流的 key 刷拦截请求"让清理永远不跑。
+
+    低流量部署同样受害：一天 30 个请求要 **34 天**才触发一次 sweep，
+    注释宣称的"最多再等 `_SWEEP_EVERY` 次访问"把下界当成了 ∞。
+
+    修：触发条件从"成功次数"改成"**允许调用次数**"（含被拦截的）。
+
+    变异验证：把 `_calls += 1` 挪回成功分支（或改回 `_hits`）→ 本条红。
+    """
+    from app.ratelimit import _WindowLimiter
+
+    lim = _WindowLimiter()
+    real_sweep = _WindowLimiter._sweep
+    try:
+        calls = {"n": 0}
+
+        def counting_sweep(self, now):
+            calls["n"] += 1
+            return real_sweep(self, now)
+
+        _WindowLimiter._sweep = counting_sweep
+
+        # 先打满一个 key，之后的所有请求都会被拦截
+        for _ in range(5):
+            assert lim.allow("login:attacker", 5, 60.0) is True
+        calls["n"] = 0
+
+        # 5000 次**全部被拦截**的请求：也必须把 sweep 推过触发点
+        for _ in range(lim._SWEEP_EVERY * 2):
+            assert lim.allow("login:attacker", 5, 60.0) is False
+
+        assert calls["n"] >= 1, (
+            f"被拦截的请求没有推动 sweep（触发 {calls['n']} 次）—— "
+            "洪水灌入时清理会永久停滞"
+        )
+    finally:
+        _WindowLimiter._sweep = real_sweep
+        lim.reset()

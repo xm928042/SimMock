@@ -51,13 +51,22 @@ class _WindowLimiter:
     ⚠️ **惰性清理**（2026-10-18 第 4 轮审计 P2-1）：`allow()` 以前只清理
     **被本次访问的** key，不活跃的 key 永不删 —— `_buckets` 单调增长。
     实测灌 20000 个 key 后 `len(_buckets)` 恒为 20000（415KB），即使窗口早已
-    过去；10 万 key ≈ 11.6MB。
+    过去；10 万 key ≈ 24MB（2026-10-18 第 6 轮重测：新版 bucket 是
+    `(时间戳列表, 窗口长度)` 二元组，10 万 key 实测 24.16MB；第 4 版只存
+    时间戳列表时是 18.09MB —— 多一个 float 字段涨约 33%。早前注释写的
+    11.6MB 是更旧的结构，三个数都不对，以这个为准）。
 
     可达路径真实：`_client_ip` 在 peer 为回环时信任 `X-Forwarded-For`
     （见该函数），从 127.0.0.1 打带伪造 XFF 的登录即可灌 key，而这个
     `_LIMITER` 实例与 `login_rate_limit` 共用。
 
-    做法：每 `_SWEEP_EVERY` 次访问扫一遍全表，删掉**所有**条目都已过期的 key。
+    做法：每 `_SWEEP_EVERY` 次**调用**扫一遍全表，删掉所有条目都已过期的 key。
+
+    ⚠️ 计数器数的是**调用**（含被限流拦截的），不是"成功放行"次数
+    （2026-10-18 第 6 轮审计 P2-3）：洪水灌入产生的请求**全部**被拦截，
+    若只在成功分支自增，攻击者用一个已打满的 key 刷拦截请求就能让清理
+    永久停滞（实测同 key 打 5000 次全被拦，计数增加 0）。低流量部署同理
+    受害（一天 30 个请求要 34 天才触发一次）。
     取"惰性"而不是后台线程：这里没有常駐线程可用（uvicorn 的 lifespan 里加一个
     daemon 清理线程是可行的，但那会让测试与信号处理复杂化；惰性扫描的成本是
     每 N 次访问一次 O(条目数)，N=1024 时均摊可忽略）。
@@ -85,7 +94,7 @@ class _WindowLimiter:
         self._buckets: dict[str, tuple[list[float], float]] = defaultdict(
             lambda: ([], 0.0)
         )
-        self._hits = 0
+        self._calls = 0
         self._lock = Lock()
 
     def allow(self, key: str, limit: int, window_sec: float) -> bool:
@@ -96,11 +105,14 @@ class _WindowLimiter:
             bucket = [t for t in hits if t > cutoff]
             if len(bucket) >= limit:
                 self._buckets[key] = (bucket, window_sec)
+                self._calls += 1
+                if self._calls % self._SWEEP_EVERY == 0:
+                    self._sweep(now)
                 return False
             bucket.append(now)
             self._buckets[key] = (bucket, window_sec)
-            self._hits += 1
-            if self._hits % self._SWEEP_EVERY == 0:
+            self._calls += 1
+            if self._calls % self._SWEEP_EVERY == 0:
                 self._sweep(now)
             return True
 
@@ -140,7 +152,7 @@ class _WindowLimiter:
     def reset(self) -> None:
         with self._lock:
             self._buckets.clear()
-            self._hits = 0
+            self._calls = 0
 
 
 #: 清理的**兜底**窗口：只在 bucket 里没记窗口长度（`window == 0`，例如测试
