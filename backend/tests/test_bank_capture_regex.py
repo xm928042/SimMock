@@ -1156,3 +1156,29 @@ def test_capture_short_circuits_after_budget_exhausted():
         total = _time.perf_counter() - t0
     assert len(out) == 20000
     assert total < 1.0, f"预算耗尽后仍在逐条解析：{total:.2f}s（无短路实测 1.09s）"
+
+
+def test_invalid_rules_still_400_when_budget_exhausted():
+    """第 41 轮 P3：预算耗尽时，非法 JSONPath/正则仍必须 400（不能静默 None）。
+
+    上一版短路在校验之前 → 同一份非法规则会因机器负载不同而 400/200 摇摆。
+    """
+    import pytest as _pytest
+
+    from app.services import regex_isolated as ri
+    from app.services.step_runner import capture_values
+
+    ri.end_request_budget()
+    ri._clear_poison()
+    with ri.request_budget(0.01):
+        # 用一条**炸弹**把预算耗掉（250ms 硬超时 > 10ms 额度），确定性耗尽
+        ri.regex_eval([{
+            "pattern": r"(?:q+)+$", "text": "q" * 40 + "!", "kind": "search",
+        }])
+        assert ri.request_budget_left() is not None and ri.request_budget_left() <= 0
+        with _pytest.raises(Exception) as e:
+            capture_values({"a": 1}, [{"var": "v", "path": "$.[bad"}])
+        assert "JSONPath" in str(e.value)
+        with _pytest.raises(Exception) as e2:
+            capture_values({"a": 1}, [{"var": "v", "regex": "[unclosed"}])
+        assert "正则非法" in str(e2.value)

@@ -412,6 +412,9 @@ def bind_sql_params(
 
 logger = logging.getLogger(__name__)
 
+#: capture 预算耗尽告警的限流时间戳（第 41 轮 P3）。
+_capture_budget_warn_at = [0.0]
+
 # 只读闸门：SQL 必须以 SELECT 开头，且禁止出现写关键字（防注释夹带）
 _SQL_FORBIDDEN_RE = re.compile(
     r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE|CALL)\b",
@@ -1398,11 +1401,47 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
                 ErrorCode.BAD_REQUEST,
                 f"capture_rules[{var}] 的路径和正则至少要填一个",
             )
+        # 第 41 轮 P3：**便宜的语法体检放在预算短路之前** —— 否则非法
+        # JSONPath/正则在预算耗尽时静默变成 None，同一输入会因负载不同而
+        # 400/200 摇摆。解析结果缓存复用（第 39 轮已加 lru_cache）。
+        _jp: str | None = None
+        _expr = None
+        if has_path:
+            _jp = str(path)
+            if len(_jp) > 2000:
+                raise AppError(
+                    ErrorCode.BAD_REQUEST,
+                    f"capture_rules[{var}] 的 JSONPath 过长（{len(_jp)} 字符，上限 2000）",
+                )
+            try:
+                _expr = _cached_jsonpath_parse(_jp)
+            except (JsonPathLexerError, JsonPathParserError) as e:
+                raise AppError(
+                    ErrorCode.BAD_REQUEST,
+                    f"capture_rules[{var}] 的 JSONPath 非法：{path}（{e}）",
+                )
+            except RecursionError:
+                raise AppError(
+                    ErrorCode.BAD_REQUEST,
+                    f"capture_rules[{var}] 的 JSONPath 嵌套过深，无法解析，请简化",
+                ) from None
+        if has_regex:
+            try:
+                re.compile(str(pattern))
+            except re.error:
+                raise AppError(
+                    ErrorCode.BAD_REQUEST,
+                    f"capture_rules[{var}] 的正则非法：请检查括号、方括号与量词",
+                ) from None
+            except RecursionError:
+                raise AppError(
+                    ErrorCode.BAD_REQUEST,
+                    f"capture_rules[{var}] 的正则嵌套层数过深，请简化",
+                ) from None
         if _budget_gone():
             # 第 39 轮 P1-2：预算耗尽后每条规则仍有固定开销（JSONPath 解析 +
             # 规范化），20k 规则实测 50.9s。直接 fail-closed。
-            # ⚠️ 第 40 轮 P3：短路必须放在**校验之后** —— 否则同一份非法规则
-            # 会因机器负载不同而 400/200 摇摆。
+            # ⚠️ 第 40 轮 P3 / 第 41 轮 P3：短路必须在**全部校验之后**。
             bank[str(var)] = None
             _budget_skipped[0] += 1
             continue
@@ -1422,27 +1461,8 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
                 text_t, str(pattern), str(var)
             )
         else:
-            _jp = str(path)
-            # ⚠️ **表达式本身也要有界**（第 26 轮自查）：`jsonpath-ng` 是递归下降，
-            # 超长/超深表达式会占 CPU，极深还会 RecursionError（不是 AppError，
-            # 逃出去就是 500）。schema 的 max_length 只管新数据，存量在这里兜。
-            if len(_jp) > 2000:
-                raise AppError(
-                    ErrorCode.BAD_REQUEST,
-                    f"capture_rules[{var}] 的 JSONPath 过长（{len(_jp)} 字符，上限 2000）",
-                )
-            try:
-                expr = _cached_jsonpath_parse(_jp)
-            except (JsonPathLexerError, JsonPathParserError) as e:
-                raise AppError(
-                    ErrorCode.BAD_REQUEST,
-                    f"capture_rules[{var}] 的 JSONPath 非法：{path}（{e}）",
-                )
-            except RecursionError:
-                raise AppError(
-                    ErrorCode.BAD_REQUEST,
-                    f"capture_rules[{var}] 的 JSONPath 嵌套过深，无法解析，请简化",
-                ) from None
+            # 校验与解析已在预算短路之前完成（第 41 轮 P3）
+            expr = _expr
             try:
                 matches = expr.find(result_json) if result_json is not None else []
                 values = [m.value for m in matches]
@@ -1462,11 +1482,15 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
             bank[str(var)] = values
     if _budget_skipped[0]:
         # 第 40 轮 P3：短路必须可观测 —— 否则用户无法区分"没捕获到"与"被截断"。
-        logger.warning(
-            "capture 预算耗尽：%d 条规则按未命中（None）处理；"
-            "如需完整结果请拆分规则或调大 MOCKAPI_REGEX_REQUEST_BUDGET_S",
-            _budget_skipped[0],
-        )
+        # 第 41 轮 P3：按 60s 限流（20 步请求会打 20 条几乎相同的日志）。
+        _now = time.monotonic()
+        if _now - _capture_budget_warn_at[0] >= 60.0:
+            _capture_budget_warn_at[0] = _now
+            logger.warning(
+                "capture 预算耗尽：%d 条规则按未命中（None）处理；"
+                "如需完整结果请拆分规则或调大 MOCKAPI_REGEX_REQUEST_BUDGET_S",
+                _budget_skipped[0],
+            )
 
     return bank
 

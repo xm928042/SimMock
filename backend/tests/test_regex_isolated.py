@@ -665,3 +665,35 @@ def test_budget_accumulates_across_windows_and_off_loop() -> None:
     assert total < 3.0, (
         f"预算没有跨窗口累计：{total:.2f}s（独立状态实测 6.30s，共享对象 1.03s）"
     )
+
+
+def test_slow_work_between_evals_does_not_consume_budget() -> None:
+    """第 41 轮 P1：**已经求值过一次之后**的慢工作也不能吃掉预算。
+
+    上一版是墙钟 deadline：`regex → SELECT SLEEP(4.5) → regex` 时第二段
+    合法捕获被跳过（实测 `/mock` 500 或返回旧值）；期望只有正则本身计时。
+    判别力：墙钟语义下 sleep 0.8s 后 left≈0.2；累计语义下 left≈1.0。
+    """
+    import time as _time
+
+    from app.services.regex_isolated import request_budget
+
+    ri._clear_poison()
+    ri.end_request_budget()
+    with request_budget(1.0):
+        # 第一次求值（毫秒级）
+        first = ri.regex_eval(
+            [{"pattern": r"a+", "text": "aaa", "kind": "fullmatch"}]
+        )
+        assert first[0]["matched"] is True
+        # 慢的非正则工作（模拟慢 DB / 人工延迟）
+        _time.sleep(0.8)
+        left = ri.request_budget_left()
+        assert left is not None and left > 0.9, (
+            f"慢工作消耗了预算：剩余 {left:.2f}s（累计语义应仍≈1.0s）"
+        )
+        # 第二次求值仍有预算：炸弹应报 timeout（不是 request_budget）
+        out = ri.regex_eval(
+            [{"pattern": r"(a+)+$", "text": "a" * 40 + "!", "kind": "search"}]
+        )
+    assert out[0].get("error") in ("regex_timeout", "regex_poisoned"), out

@@ -211,27 +211,37 @@ _REQUEST_BUDGET_S = _env_float("MOCKAPI_REGEX_REQUEST_BUDGET_S", 4.0)
 
 
 class _BudgetState:
-    """请求级预算状态：**可变对象**，放进 ContextVar 让 `copy_context()` 共享。
+    """请求级预算：**累计正则求值耗时**，不是墙钟。
 
-    第 40 轮 P1：上一版把 `deadline` 直接存在 ContextVar 里 —— `copy_context()`
-    复制的是**值**，worker 线程里 `_ensure_budget_started()` 的写入不回传父上下文。
-    于是每个 `off_loop.run` 都从 `deadline=0` 出发，拿到一个全新满额预算：
-    20 步 × 100 炸弹实测从 9.2s 回到 **81.2s**（未认证 `/mock`）。
+    演进（三轮的教训，最终收敛到这个语义）：
+    - 第 38 轮：墙钟 deadline → 慢 DB/人工延迟把预算吃光，合法捕获 500；
+    - 第 39 轮：惰性启动 → 只修了"第一次求值之前"的慢工作；
+    - 第 40 轮：共享可变对象 → 跨窗口/跨 off_loop 能累计，但仍是墙钟；
+    - 第 41 轮：**只计正则求值本身的时间**。慢 DB、慢 HTTP、渲染、人工延迟
+      都不消耗预算；攻击者也无法用慢工作重置或拖长它。
 
-    现在 ContextVar 里存的是**同一个对象引用**：子上下文与父上下文看到的是
-    同一份 `span`/`deadline`，惰性启动的写入对双方都可见。
-
-    语义（三者同时成立）：
-    - **惰性启动**：第一次真正求值正则时才设 deadline（慢 DB/延迟不消耗预算）；
-    - **请求级共享**：整个请求只有一个对象，跨 with / 跨 off_loop 不重置；
-    - **内层只收紧**：内层窗口只能把 span/deadline 调小。
+    可变对象放进 ContextVar：`copy_context()` 复制的是同一引用，worker 线程里
+    的 `add()` 对父上下文可见（第 40 轮 P1）。
     """
 
-    __slots__ = ("span", "deadline")
+    __slots__ = ("span", "consumed", "_lock")
 
     def __init__(self, span: float) -> None:
         self.span = span
-        self.deadline = 0.0  # 0 = 尚未启动
+        self.consumed = 0.0
+        self._lock = threading.Lock()
+
+    def remaining(self) -> float:
+        with self._lock:
+            return self.span - self.consumed
+
+    def add(self, dt: float) -> None:
+        with self._lock:
+            self.consumed += max(0.0, dt)
+
+    def tighten(self, span: float) -> None:
+        with self._lock:
+            self.span = min(self.span, span)
 
 
 _request_state: ContextVar[_BudgetState | None] = ContextVar(
@@ -242,24 +252,15 @@ _request_state: ContextVar[_BudgetState | None] = ContextVar(
 def begin_request_budget(
     now: float | None = None, budget_s: float | None = None
 ) -> None:
-    """开启/收窄请求级预算（内层只能收紧）。"""
+    """开启/收窄请求级预算（`now` 保留兼容，累计语义下不使用）。"""
     span = _REQUEST_BUDGET_S if budget_s is None else budget_s
     if not span or span <= 0:
         span = _REQUEST_BUDGET_S
     state = _request_state.get()
     if state is None:
-        state = _BudgetState(span)
-        if now is not None:
-            state.deadline = now + span
-        _request_state.set(state)
-        return
-    # 外层已存在：**原地收紧同一个对象**（子上下文也看得到）
-    if state.deadline > 0.0:
-        state.deadline = min(state.deadline, time.monotonic() + span)
+        _request_state.set(_BudgetState(span))
     else:
-        state.span = min(state.span, span)
-        if now is not None:
-            state.deadline = now + state.span
+        state.tighten(span)
 
 
 def end_request_budget() -> None:
@@ -267,14 +268,15 @@ def end_request_budget() -> None:
 
 
 def _ensure_budget_started() -> None:
-    """第一次真正求值正则时才启动墙钟（第 39 轮 P1-1）。
+    """兼容旧调用点：累计语义下没有"启动"，这里是空操作。"""
+    return None
 
-    ⚠️ 写的是 `_BudgetState` 对象的字段（不是 ContextVar 的值）——所以
-    跨 `copy_context()` 可见，不会在每个 worker 线程里重新满额。
-    """
+
+def _account_eval(dt: float) -> None:
+    """把一次正则求值的耗时记进请求预算。"""
     state = _request_state.get()
-    if state is not None and state.deadline <= 0.0:
-        state.deadline = time.monotonic() + state.span
+    if state is not None:
+        state.add(dt)
 
 
 def request_budget_left() -> float | None:
@@ -282,23 +284,20 @@ def request_budget_left() -> float | None:
     state = _request_state.get()
     if state is None:
         return None
-    if state.deadline <= 0.0:
-        return state.span
-    return state.deadline - time.monotonic()
+    return state.remaining()
 
 
 @contextmanager
 def request_budget(budget_s: float | None = None):
     """给一段代码开启/收窄请求级预算（with 语法，保证成对）。
 
-    外层不存在 → 新建一个状态对象，退出时清掉；
-    外层已存在 → **原地收紧**，退出时只恢复 `span`；`deadline` 一旦启动就
-    保留（请求级只启动一次，否则每个内层窗口都会重新计时 —— 第 40 轮 P1）。
+    外层不存在 → 新建，退出清掉；外层已存在 → 原地收紧 `span`，退出恢复。
+    `consumed` 不因内层退出而回退（累计口径）。
     """
     prev = _request_state.get()
+    span = _REQUEST_BUDGET_S if not budget_s or budget_s <= 0 else budget_s
     if prev is None:
-        state = _BudgetState(_REQUEST_BUDGET_S if not budget_s or budget_s <= 0 else budget_s)
-        _request_state.set(state)
+        _request_state.set(_BudgetState(span))
         try:
             yield
         finally:
@@ -306,19 +305,11 @@ def request_budget(budget_s: float | None = None):
         return
 
     old_span = prev.span
-    old_deadline = prev.deadline
-    span = _REQUEST_BUDGET_S if not budget_s or budget_s <= 0 else budget_s
-    if prev.deadline > 0.0:
-        prev.deadline = min(prev.deadline, time.monotonic() + span)
-    else:
-        prev.span = min(prev.span, span)
+    prev.tighten(span)
     try:
         yield
     finally:
         prev.span = old_span
-        if old_deadline > 0.0:
-            prev.deadline = old_deadline
-        # 外层原本未启动 → 保留内层启动的 deadline（请求级只启动一次）
 
 
 _free: queue.Queue | None = None
@@ -437,7 +428,7 @@ def _eval_one(
     item: dict[str, Any], *, pool_timeout: float | None = None
 ) -> dict[str, Any]:
     """求值单项（黑名单未命中时走批处理；命中时其余项走这里）。"""
-    res = regex_eval([item], _pool_timeout=pool_timeout)
+    res = regex_eval([item], _pool_timeout=pool_timeout, _account=False)
     return res[0] if res else {"error": "no result"}
 
 
@@ -608,7 +599,10 @@ _RETRY_BUDGET_S = 1.0
 
 
 def regex_eval(
-    items: list[dict[str, Any]], *, _pool_timeout: float | None = None
+    items: list[dict[str, Any]],
+    *,
+    _pool_timeout: float | None = None,
+    _account: bool = True,
 ) -> list[dict[str, Any]]:
     """在**子进程**里求值一批正则；返回与 `items` 等长的结果列表。
 
@@ -623,7 +617,23 @@ def regex_eval(
     """
     if not items:
         return []
-    results, unfinished, err = _eval_batch(items, pool_timeout=_pool_timeout)
+    # 第 41 轮 P1：预算按**累计正则求值耗时**计，不是墙钟。慢 DB/渲染/延迟
+    # 都不消耗预算；`_eval_one`（重试）传 `_account=False`，避免重复计。
+    _t0 = time.monotonic()
+    try:
+        return _regex_eval_inner(
+            items, pool_timeout=_pool_timeout, account=False
+        )
+    finally:
+        if _account:
+            _account_eval(time.monotonic() - _t0)
+
+
+def _regex_eval_inner(
+    items: list[dict[str, Any]], *, pool_timeout: float | None = None,
+    account: bool = False,
+) -> list[dict[str, Any]]:
+    results, unfinished, err = _eval_batch(items, pool_timeout=pool_timeout)
     if err == "regex_timeout" and len(items) > 1 and unfinished:
         budget = time.monotonic() + _RETRY_BUDGET_S
         _req_left_r = request_budget_left()
