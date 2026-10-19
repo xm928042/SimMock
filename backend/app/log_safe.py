@@ -49,11 +49,11 @@ _ESCAPE_TABLE = str.maketrans(
 #: `formatMessage` —— 在这一层转义 \x1b 会把颜色码字面化（审计 O 的 P2-1）。
 #: ESC 不影响"伪造行"，它只影响终端观感，交给工厂层处理用户数据即可。
 _LINE_ESCAPE_TABLE = str.maketrans(
-    {k: v for k, v in {
+    {
         "\r": "\\r", "\n": "\\n", "\x0b": "\\x0b", "\x0c": "\\x0c",
         "\x1c": "\\x1c", "\x1d": "\\x1d", "\x1e": "\\x1e",
         "\u0085": "\\u0085", "\u2028": "\\u2028", "\u2029": "\\u2029",
-    }.items()}
+    }
 )
 
 
@@ -120,11 +120,17 @@ def install_log_hygiene() -> None:
     在 ``LogRecord`` 工厂层转义 ``msg`` 与 ``args``：不依赖任何具体 logger/handler，
     也不依赖 handler 在何时被添加（uvicorn 的 handler 晚于 import 也没关系）。
 
-    再在 ``Formatter.format`` 层兜一道：审计 M 第 54 轮实测，工厂只能看到 str
-    实参 —— `logger.warning("...%s", e)`（自定义 `__str__`）与
-    `logger.exception(...)` 的 **traceback** 都绕过工厂，仍可伪造日志行
-    （实测 500 兜底日志出现独立的伪造行）。Formatter 拿到的是**最终字符串**，
-    覆盖这两类。两层都是幂等的（转义后的文本不含真换行），可以安全叠加。
+    再在 **`formatMessage` / `formatException` / `formatStack`** 层兜一道：
+    审计 M 第 54 轮实测，工厂只能看到 str 实参 —— `logger.warning("...%s", e)`
+    （自定义 `__str__`）与 `logger.exception(...)` 的 **traceback** 都绕过工厂，
+    仍可伪造日志行（实测 500 兜底日志出现独立的伪造行）。
+    `formatMessage` 只转义 `record.message`（模板里的 `%(message)s`），
+    因此 uvicorn 的 `%(levelprefix)s` 颜色不受影响；`formatException` 用全量
+    转义（traceback 不含 uvicorn 颜色）。
+    两层都是幂等的（转义后的文本不含真换行），可以安全叠加。
+
+    注意：`logger.exception` 的物理输出是**两行**（message 一行 + traceback 一行）——
+    那是 stdlib `format()` 在两者之间插入的格式换行，不是用户数据，不能伪造行。
 
     幂等判据挂在**被替换的函数对象**上（而不是模块级 bool）：`importlib.reload`
     会把模块级 bool 重置，导致工厂链越套越深（审计 M 实测 51 层、10× 变慢）。
@@ -163,7 +169,13 @@ def install_log_hygiene() -> None:
     if not getattr(previous_format_message, mark, False):
 
         def _format_message(self: logging.Formatter, record: logging.LogRecord) -> str:
-            return _escape_lines(previous_format_message(self, record))
+            # 只转义 record.message（模板里的 %(message)s）：
+            # - uvicorn 的颜色在 %(levelprefix)s 里，不受影响；
+            # - 非 str 实参的渲染结果（含 ESC/换行）在这里被覆盖。
+            msg = getattr(record, "message", None)
+            if isinstance(msg, str):
+                record.message = _escape(msg)
+            return previous_format_message(self, record)
 
         setattr(_format_message, mark, True)
         logging.Formatter.formatMessage = _format_message  # type: ignore[method-assign]
@@ -172,7 +184,16 @@ def install_log_hygiene() -> None:
     if not getattr(previous_format_exception, mark, False):
 
         def _format_exception(self: logging.Formatter, ei: Any) -> str:
-            return _escape_lines(previous_format_exception(self, ei))
+            return _escape(previous_format_exception(self, ei))
 
         setattr(_format_exception, mark, True)
         logging.Formatter.formatException = _format_exception  # type: ignore[method-assign]
+
+    previous_format_stack = logging.Formatter.formatStack
+    if not getattr(previous_format_stack, mark, False):
+
+        def _format_stack(self: logging.Formatter, si: Any) -> str:
+            return _escape(previous_format_stack(self, si))
+
+        setattr(_format_stack, mark, True)
+        logging.Formatter.formatStack = _format_stack  # type: ignore[method-assign]

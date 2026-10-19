@@ -239,5 +239,6 @@ def validate_regex_path(path: str) -> None:
 
     if not _regex_trial_safe(path):
         raise ValueError(
-            "path 正则疑似灾难性回溯（试跑超时），请简化后重试"
+            "path 正则疑似灾难性回溯（或安全试跑超时），已拒绝"
+            "（请简化后重试；若是环境抖动，约 1 分钟后重试）"
         )

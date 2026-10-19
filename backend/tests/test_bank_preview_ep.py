@@ -781,6 +781,8 @@ async def test_preview_write_with_dangerous_regex_400_before_execute(session):
         )
     assert r.status_code == 400, f"首发就该拦下，实际 {r.status_code}：{r.text}"
     assert "灾难性回溯" in r.text, r.text
+    assert "安全试跑超时" in r.text, r.text
+
     assert "need_confirm" not in r.text, r.text
 
 

@@ -21,7 +21,7 @@
     "head_final": "adce257"
   },
   "loop": {
-    "round_completed": 55,
+    "round_completed": 56,
     "claude_pending_round": 48,
     "claude_pending_at": "2026-10-19T09:37:00+08:00",
     "dsh_first_round": 49,
@@ -52,7 +52,7 @@
         "P3 preview 路径无正则试跑闸（鉴权路径、不落库、子进程硬超时兜底）"
       ]
     },
-    "next_round": 56,
+    "next_round": 57,
     "round_49": {
       "verdict": "P2×1（preview 缺 JSONPath 闸）、P3×4（C 复核第48轮：0 条 P2）→ 计数归 0",
       "auditors": [
@@ -76,7 +76,7 @@
     "no_progress_ticks": 0,
     "no_progress_limit": 3,
     "max_round": 60,
-    "earliest_stop_round": 57,
+    "earliest_stop_round": 58,
     "status": "running",
     "stop_rule_notes": [
       "只有完整跑完的一轮才计入 clean_streak：审计 subagent 必须真正产出报告、基线必须在无并发 pytest 下跑过、所有修复必须带变异验证并单独 commit",
@@ -232,6 +232,25 @@
       "deferred": [
         "P3 缓存无 single-flight（事件循环内串行，真实并发面小）",
         "P3 422 判据收窄是 no-op（原缺陷不可达，保留）"
+      ]
+    },
+    "round_56": {
+      "verdict": "P2×1（Q: Formatter 层丢 ESC 覆盖）、P3×7、P4×10 → P2 已修，计数归 0",
+      "auditors": [
+        "5e687f7b 审计Q（日志卫生重构）",
+        "af2a2e9d 审计R（TTL 缓存/文案/守卫缺口）"
+      ],
+      "baseline": "18 文件 674 passed；vue-tsc 干净（本轮无前端改动）",
+      "fixed": [
+        "P2 Formatter 层丢 ESC 覆盖（traceback/非 str/extra 的 ANSI 原样进日志）→ formatException 全量转义、formatMessage 只转义 record.message、补 formatStack",
+        "P3 文案补「约 1 分钟内重试」，三处（capture/matches/path）同构",
+        "P3 TTL 常量与文案零断言 → 补守卫",
+        "P4 试跑后重取时钟算 TTL/purge、注释纠正炸弹落在瞬态、测试清缓存、docstring 更新、行表简化"
+      ],
+      "deferred": [
+        "P3 异常日志是两行（stdlib 格式换行，不可伪造，已写进 docstring）",
+        "P3 缓存无 single-flight",
+        "P4 monotonic 不跨系统挂起（方向安全）"
       ]
     }
   },

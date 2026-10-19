@@ -999,6 +999,8 @@ async def test_operation_save_trials_capture_regex(session):
         )
     assert r_bad.status_code == 400, r_bad.text
     assert "灾难性回溯" in r_bad.text and "v" in r_bad.text
+    # 第 56 轮 P3-4：文案必须同时覆盖"环境抖动"这种可能（否则用户被引导去改一条没问题的正则）
+    assert "安全试跑超时" in r_bad.text and "约 1 分钟后重试" in r_bad.text, r_bad.text
     assert r_ok.status_code == 201, r_ok.text
 
 
@@ -1022,6 +1024,7 @@ async def test_operation_update_trials_capture_regex(session):
         )
     assert r.status_code == 400, r.text
     assert "灾难性回溯" in r.text
+    assert "安全试跑超时" in r.text and "约 1 分钟后重试" in r.text, r.text
 
 
 def test_capture_trial_accepts_dicts_and_degrades_beyond_cap(monkeypatch):
@@ -1699,6 +1702,9 @@ def test_trial_cache_transient_failure_is_short_lived(monkeypatch):
     """
     from app.services import mock_router as mr
 
+    # P3-3：核心契约"瞬态只留 60s"必须被钉住（否则改成 0.001/3600 测试仍绿）
+    assert mr._TRIAL_TRANSIENT_TTL_S == 60.0
+
     calls = {"n": 0}
 
     def fake(pattern: str):
@@ -1734,3 +1740,51 @@ def test_trial_cache_transient_failure_is_short_lived(monkeypatch):
     assert mr._regex_trial_safe("^danger$") is False
     assert mr._regex_trial_safe("^danger$") is False
     assert calls["n"] == 1, "确定性结果应永久命中缓存"
+    # P4-3：清掉全局缓存，避免给同进程后续用例留下假结论
+    mr._TRIAL_CACHE.clear()
+
+
+def test_formatter_escapes_user_ansi_but_keeps_uvicorn_colors():
+    """第 56 轮 P2-1：Formatter 层必须转义**用户**的 ESC，同时保留 uvicorn 颜色。
+
+    第 55 轮为保颜色把 Formatter 层改成只转义行分隔符，副作用是 traceback /
+    非 str 实参里的 `\\x1b` 原样进日志（可清屏、OSC 52、伪造超链接）。
+    修法：`formatException` 用全量转义，`formatMessage` 只转义 `record.message`
+    （uvicorn 颜色在 `%(levelprefix)s` 里，不受影响）。
+    """
+    import io
+    import logging
+
+    from uvicorn.logging import DefaultFormatter
+
+    from app.log_safe import install_log_hygiene
+
+    install_log_hygiene()
+    buf = io.StringIO()
+    handler = logging.StreamHandler(buf)
+    handler.setFormatter(
+        DefaultFormatter("%(levelprefix)s %(message)s", use_colors=True)
+    )
+    log = logging.getLogger("ansi-user-esc-test")
+    log.handlers.clear()
+    log.addHandler(handler)
+    log.setLevel(logging.INFO)
+
+    class EvilEsc:
+        def __str__(self):  # noqa: D105
+            return "obj\x1b[35mMAGENTA\nNEXT"
+
+    log.warning("n=%s", EvilEsc())
+    try:
+        raise RuntimeError("exc\x1b[36mCYAN")
+    except RuntimeError:
+        log.exception("500")
+
+    out = buf.getvalue()
+    # 用户的 ESC 必须被字面化（35/36 是用户数据里的颜色码）
+    assert "\\x1b[35m" in out and "\x1b[35m" not in out, out
+    assert "\\x1b[36m" in out and "\x1b[36m" not in out, out
+    # uvicorn 自己的 levelprefix 颜色必须保留（WARNING=33 / ERROR=31）
+    assert "\x1b[33m" in out or "\x1b[31m" in out, out
+    # 非 str 实参里的换行也要转义
+    assert "\\nNEXT" in out, out

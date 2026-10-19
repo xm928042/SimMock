@@ -737,6 +737,8 @@ def _regex_trial_worker(pattern: str, inputs: list, queue) -> None:
 #:   - 完全缓存瞬态 → 炸弹的"危险"结论**只可能来自超时**（worker 只有
 #:     re.search 抛异常才给 False，语法错早被前置拦截），于是炸弹永不缓存、
 #:     每次保存都烧满 2s（P 实测 2005ms/次）。TTL 让炸弹每 60s 才重付一次。
+#: 注意：**实际炸弹全部落在"瞬态"分支**（超时），worker 给 False 的情形极罕见
+#: （re.search 自己抛异常）。所以"确定性永久"主要对 True 有意义（第 56 轮 P4-4）。
 _TRIAL_CACHE: dict[str, tuple[bool, float]] = {}
 _TRIAL_CACHE_MAX = 256
 _TRIAL_TRANSIENT_TTL_S = 60.0
@@ -774,6 +776,9 @@ def _regex_trial_verdict(pattern: str) -> bool | None:
             return hit[0]
 
     result = _regex_trial_safe_uncached(pattern)   # bool | None
+    # 第 56 轮 P4-2：试跑本身可能花 2s，用**试跑后**的时钟算过期与清理，
+    # 否则实际 TTL 会被试跑时长吃掉，且这 2s 内到期的键清不掉。
+    now = time.monotonic()
     if result is None:
         expires = now + _TRIAL_TRANSIENT_TTL_S
     else:
@@ -876,7 +881,7 @@ def validate_capture_regexes(rules: Any, where: str = "") -> None:
             # （第 55 轮审计 P 的 P3-1）。
             raise ValueError(
                 f"{prefix}捕获规则 {var} 的正则存在灾难性回溯风险（或安全试跑超时），"
-                "已拒绝（换等价写法、减小重复次数，或稍后重试）"
+                "已拒绝（换等价写法、减小重复次数；若是环境抖动，约 1 分钟后重试）"
             )
 
 
@@ -989,7 +994,7 @@ def validate_match_regexes(*match_dicts: Any, where: str = "") -> int:
                 # 同 capture：超时可能是回溯风险，也可能是环境繁忙，文案两者都提。
                 raise ValueError(
                     f"{prefix}匹配条件 {k} 的正则存在灾难性回溯风险（或安全试跑超时），"
-                    "已拒绝（换等价写法，如用 contains 或收紧量词，或稍后重试）"
+                    "已拒绝（换等价写法，如用 contains 或收紧量词；若是环境抖动，约 1 分钟后重试）"
                 )
     return checked
 
