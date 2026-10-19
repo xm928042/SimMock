@@ -1503,7 +1503,11 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
         account_request_work(time.monotonic() - _rule_start)
         if _budget_gone():
             # 第 39 轮 P1-2：预算耗尽后不再做任何解析/求值，直接 fail-closed。
-            bank[str(var)] = None
+            # 第 58 轮 P2-1：**不能覆盖**同 scope 内同名规则已捕获到的值 ——
+            # 第 43 轮否决"超限截断"的理由正是"重复变量名会把已捕获值覆盖成
+            # None"，短路路径不该重蹈。变量不存在时才补 None（保证模板有键）。
+            if str(var) not in bank:
+                bank[str(var)] = None
             _budget_skipped[0] += 1
             # 第 53 轮：把"被短路"的条数回报给客户端，否则它和"真没捕获到"同为 None。
             account_capture_skipped()
@@ -1582,8 +1586,11 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
                     f"capture_rules[{var}] 的 JSONPath 求值嵌套过深，请简化",
                 ) from None
             account_request_work(time.monotonic() - _t_work)
-            # 可选正则：放在 JSONPath 之后、0/1/多命中之前（regex_eval 自记账）
-            if pattern:
+            # 可选正则：放在 JSONPath 之后、0/1/多命中之前（regex_eval 自记账）。
+            # 第 58 轮 P3-1：用 `has_regex` 而不是裸 `if pattern:` —— 纯空白
+            # regex 在 docstring/廉价校验里已按"没填"处理（strip 后为空），
+            # 这里若仍当真正则执行，会与"空白串与 None 同义"的口径矛盾。
+            if has_regex:
                 values = apply_capture_regex(values, str(pattern), str(var))
         if not values:
             bank[str(var)] = None

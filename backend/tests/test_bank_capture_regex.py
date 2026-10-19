@@ -1788,3 +1788,49 @@ def test_formatter_escapes_user_ansi_but_keeps_uvicorn_colors():
     assert "\x1b[33m" in out or "\x1b[31m" in out, out
     # 非 str 实参里的换行也要转义
     assert "\\nNEXT" in out, out
+
+
+def test_short_circuit_does_not_overwrite_same_var(monkeypatch):
+    """第 58 轮 P2-1：预算耗尽短路时，不能把同 scope 同名规则已捕获的值抹成 None。
+
+    第 43 轮否决"超限截断"的理由正是"重复变量名跨边界会把已捕获值覆盖成 None"；
+    短路路径不该重蹈。schema/validate_capture_rules/前端都不查重，所以可达。
+    """
+    from app.services import regex_isolated as ri
+    from app.services import step_runner as sr
+
+    real_account = sr.account_request_work
+    calls = {"n": 0}
+
+    def fake_account(dt: float) -> None:
+        calls["n"] += 1
+        real_account(dt)
+        # 第一条规则的记账顺序：①廉价校验后 ②解析后。在第 2 次记账时耗尽，
+        # 第一条已经通过预算检查（能正常捕获），第二条才会被短路。
+        if calls["n"] == 2:
+            real_account(100.0)
+
+    monkeypatch.setattr(sr, "account_request_work", fake_account)
+    ri.end_request_budget()
+    with ri.request_budget(100.0):
+        got = sr.capture_values(
+            {"a": "keep"},
+            [
+                {"var": "x", "path": "$.a"},          # 先捕获 "keep"
+                {"var": "x", "path": "$.missing"},    # 被短路
+            ],
+        )
+        assert ri.capture_skipped_count() == 1
+    assert got == {"x": "keep"}, got
+
+
+def test_whitespace_only_regex_after_path_is_ignored():
+    """第 58 轮 P3-1：path + 纯空白 regex 与"没填 regex"同义，返回原值。
+
+    此前取值分支用裸 `if pattern:`，会把 "   " 当真正则执行，与 docstring
+    「空白串与 None 同义」矛盾（实测 "x   y" 会被正则吃成 "   "）。
+    """
+    from app.services.step_runner import capture_values
+
+    got = capture_values({"a": "x   y"}, [{"var": "v", "path": "$.a", "regex": "   "}])
+    assert got == {"v": "x   y"}, got

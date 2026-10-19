@@ -21,7 +21,7 @@
     "head_final": "adce257"
   },
   "loop": {
-    "round_completed": 56,
+    "round_completed": 58,
     "claude_pending_round": 48,
     "claude_pending_at": "2026-10-19T09:37:00+08:00",
     "dsh_first_round": 49,
@@ -52,7 +52,7 @@
         "P3 preview 路径无正则试跑闸（鉴权路径、不落库、子进程硬超时兜底）"
       ]
     },
-    "next_round": 57,
+    "next_round": 59,
     "round_49": {
       "verdict": "P2×1（preview 缺 JSONPath 闸）、P3×4（C 复核第48轮：0 条 P2）→ 计数归 0",
       "auditors": [
@@ -76,7 +76,7 @@
     "no_progress_ticks": 0,
     "no_progress_limit": 3,
     "max_round": 60,
-    "earliest_stop_round": 58,
+    "earliest_stop_round": 60,
     "status": "running",
     "stop_rule_notes": [
       "只有完整跑完的一轮才计入 clean_streak：审计 subagent 必须真正产出报告、基线必须在无并发 pytest 下跑过、所有修复必须带变异验证并单独 commit",
@@ -251,6 +251,45 @@
         "P3 异常日志是两行（stdlib 格式换行，不可伪造，已写进 docstring）",
         "P3 缓存无 single-flight",
         "P4 monotonic 不跨系统挂起（方向安全）"
+      ]
+    },
+    "last_no_progress": {
+      "round": 57,
+      "at": "2026-10-19T20:59:00+08:00",
+      "reason": "两名审计 subagent（S d3212514 / T 6df4d653）均中途失败、无结论",
+      "action": "按规则记 no-progress tick #1，重试审计（最多 3 次）"
+    },
+    "round_57": {
+      "verdict": "P0/P1/P2 = 0、P3×3 → **全清**，clean_streak=1（首次审计 S/T 失败记 tick#1，重试 U 成功）",
+      "auditors": [
+        "d3212514 审计S（失败）",
+        "6df4d653 审计T（失败）",
+        "c92d73d0 审计U（重试成功）"
+      ],
+      "baseline": "18 文件 674 passed（代码未变）",
+      "findings": [
+        "P3 extra= 字段绕过（机制存在，但仓库内零用法）",
+        "P3 _escape 不处理 \\x00（不影响伪造行，仅 grep/less 判 binary）",
+        "P3 bool() 折叠三态 → 瞬态误拒，但 60s TTL 后自动恢复（实测 after TTL: PASS）",
+        "P3 无 single-flight → 3 并发同 pattern spawn 3 次（无正确性偏差）"
+      ],
+      "deferred": [
+        "以上 4 条 P3 均记录不修：无仓库内用法 / 无安全影响 / 自动恢复 / 仅成本放大"
+      ]
+    },
+    "round_58": {
+      "verdict": "P2×1（短路覆盖已捕获值）、P3×2（纯空白 regex 口径、capture 与 written_vars 跨 scope 不一致）→ P2/P3-1 已修，计数归 0",
+      "auditors": [
+        "ce376a45 审计V（捕获/预览子系统整体）"
+      ],
+      "baseline": "18 文件 676 passed（+2 守卫）",
+      "fixed": [
+        "P2 预算耗尽短路时无条件写 None → 改为只在变量不存在时补 None（不覆盖已捕获值）",
+        "P3 纯空白 regex 与'没填'同义（取值分支用 has_regex 而非裸 if pattern:）"
+      ],
+      "deferred": [
+        "P3 跨 scope 同名时 capture（规则序）与 written_vars（interface→global）可能显示不同值——需产品口径，暂记录",
+        "P3 preview 写分支 capture_skipped / bank_variables 零写入 缺测试"
       ]
     }
   },
