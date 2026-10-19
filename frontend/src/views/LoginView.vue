@@ -1,5 +1,7 @@
 <template>
   <div class="login-page" @click="onBgClick">
+    <!-- 底层：3D 场景（WebGL2，纯装饰；不支持时自动隐藏，回落到 CSS 渐变） -->
+    <LoginBg3D />
     <canvas ref="netCanvas" class="net-bg" aria-hidden="true" />
     <div
       v-if="starTip"
@@ -106,6 +108,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { type FormInstance, type FormRules } from 'element-plus'
 import { User, Lock } from '@element-plus/icons-vue'
 
+import LoginBg3D from '@/components/LoginBg3D.vue'
 import { login } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
 
@@ -132,6 +135,12 @@ const rules: FormRules = {
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
 }
 
+let netReducedMq: MediaQueryList | null = null
+function onNetReducedChange() {
+  if (netReducedMq?.matches) stopNetBg()
+  else startNetBg()
+}
+
 onMounted(() => {
   // 记住我：只回填用户名；历史版本若存过明文密码，一次性清除
   try {
@@ -155,6 +164,9 @@ onMounted(() => {
   setTimeout(typeNext, 400)
   // 启动背景星尘粒子
   startNetBg()
+  // 系统「减弱动态效果」运行中切换时，2D 星尘与底层 3D 场景一起停/启
+  netReducedMq = window.matchMedia('(prefers-reduced-motion: reduce)')
+  netReducedMq.addEventListener('change', onNetReducedChange)
   // 被跳回登录页且带了 reason=expired（token 过期 / 被挤下线）：
   // 终端回填一条中性提示。延一拍出手，免得和开场动画抢首屏；
   // 文案不透露"别处登录"——后端同样只给中性 401。
@@ -163,7 +175,11 @@ onMounted(() => {
   }
 })
 
-onUnmounted(() => stopNetBg())
+onUnmounted(() => {
+  netReducedMq?.removeEventListener('change', onNetReducedChange)
+  netReducedMq = null
+  stopNetBg()
+})
 
 async function onSubmit() {
   if (!formRef.value) return
@@ -603,12 +619,11 @@ function startNetBg() {
     const w = window.innerWidth
     const h = window.innerHeight
     ctx.clearRect(0, 0, w, h)
-    // 鼠标辉光（平滑跟随）
     const k = 0.12
     netMouse.gx += (netMouse.x - netMouse.gx) * k
     netMouse.gy += (netMouse.y - netMouse.gy) * k
-    // 呼吸辉光：靛蓝（左上）+ 紫（右下）
-    const breathe = 0.22 + 0.07 * Math.sin(netT * 0.00045)
+    // 鼠标辉光（平滑跟随）。大面积的呼吸辉光已交给底层 3D 场景，
+    // 这一层只保留指针反馈，避免两层光晕叠加发灰。
     const orb = (x: number, y: number, r: number, col: string, a: number) => {
       const g = ctx.createRadialGradient(x, y, 0, x, y, r)
       g.addColorStop(0, col)
@@ -620,8 +635,6 @@ function startNetBg() {
       ctx.fill()
       ctx.globalAlpha = 1
     }
-    orb(w * 0.22, h * 0.26, Math.min(w, h) * 0.42, '#6366F1', breathe)
-    orb(w * 0.8, h * 0.74, Math.min(w, h) * 0.38, '#8B5CF6', breathe * 0.8)
     if (netMouse.inside) {
       orb(netMouse.gx, netMouse.gy, 260, '#818CF8', 0.16)
     }
