@@ -53,6 +53,11 @@ export interface LogStepDetail {
   captured?: Record<string, string | null>
   /** 该步实际生效的超时毫秒数（不是操作自身的 timeout_ms） */
   timeout_ms?: number
+  /**
+   * 第 55 轮：本步有多少条捕获规则因**请求预算耗尽**被短路（值按未命中处理）。
+   * 0 = 没发生短路。执行器明细为差值；解析失败/无权执行这类手工明细恒 0。
+   */
+  capture_skipped?: number
   /** db 步骤：SQL 前 500 字符 */
   sql_trunc?: string
   /** http 步骤：脱敏后的配置 URL */

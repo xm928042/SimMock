@@ -21,7 +21,7 @@
     "head_final": "adce257"
   },
   "loop": {
-    "round_completed": 54,
+    "round_completed": 55,
     "claude_pending_round": 48,
     "claude_pending_at": "2026-10-19T09:37:00+08:00",
     "dsh_first_round": 49,
@@ -52,7 +52,7 @@
         "P3 preview 路径无正则试跑闸（鉴权路径、不落库、子进程硬超时兜底）"
       ]
     },
-    "next_round": 55,
+    "next_round": 56,
     "round_49": {
       "verdict": "P2×1（preview 缺 JSONPath 闸）、P3×4（C 复核第48轮：0 条 P2）→ 计数归 0",
       "auditors": [
@@ -76,7 +76,7 @@
     "no_progress_ticks": 0,
     "no_progress_limit": 3,
     "max_round": 60,
-    "earliest_stop_round": 56,
+    "earliest_stop_round": 57,
     "status": "running",
     "stop_rule_notes": [
       "只有完整跑完的一轮才计入 clean_streak：审计 subagent 必须真正产出报告、基线必须在无并发 pytest 下跑过、所有修复必须带变异验证并单独 commit",
@@ -212,6 +212,26 @@
       ],
       "deferred": [
         "P3 缓存无 LRU（清空策略）/ 键不含 flags（当前无 flags）/ 步骤差值依赖串行（已注释钉住）"
+      ]
+    },
+    "round_55": {
+      "verdict": "P2×3（O: 颜色字面化 + 转义慢 23×；P: 炸弹结论永不缓存）、P3×9 → 全修，计数归 0",
+      "auditors": [
+        "8df4ef24 审计O（Formatter 补丁）",
+        "19ec54a3 审计P（缓存三态/明细/422）"
+      ],
+      "baseline": "18 文件 673 passed；vue-tsc 干净",
+      "fixed": [
+        "P2 uvicorn ANSI 颜色被字面化 → 拆表：Formatter 层只转义行分隔符，兜底挪到 formatMessage/formatException",
+        "P2 转义慢 23× → 正则预检快路径（5.24µs → 0.17µs）",
+        "P2 炸弹结论永不缓存（每次保存烧 2s）→ 瞬态结论入缓存带 60s TTL",
+        "P3 瞬态与炸弹不可区分 → 文案同时覆盖两种可能",
+        "P3 明细形状 → 前端 LogStepDetail 补 capture_skipped",
+        "P4 注释被插断 / 测试 docstring 与实现相反 → 修正"
+      ],
+      "deferred": [
+        "P3 缓存无 single-flight（事件循环内串行，真实并发面小）",
+        "P3 422 判据收窄是 no-op（原缺陷不可达，保留）"
       ]
     }
   },

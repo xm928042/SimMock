@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 #: Python `str.splitlines()` 认作行边界的字符 + ANSI 转义。
@@ -43,6 +44,24 @@ _ESCAPE_TABLE = str.maketrans(
     }
 )
 
+#: Formatter 层专用：**只转义行分隔符，不转义 \x1b**。
+#: uvicorn 的 ANSI 颜色是写在格式串里的 `%(levelprefix)s`，展开发生在基类
+#: `formatMessage` —— 在这一层转义 \x1b 会把颜色码字面化（审计 O 的 P2-1）。
+#: ESC 不影响"伪造行"，它只影响终端观感，交给工厂层处理用户数据即可。
+_LINE_ESCAPE_TABLE = str.maketrans(
+    {k: v for k, v in {
+        "\r": "\\r", "\n": "\\n", "\x0b": "\\x0b", "\x0c": "\\x0c",
+        "\x1c": "\\x1c", "\x1d": "\\x1d", "\x1e": "\\x1e",
+        "\u0085": "\\u0085", "\u2028": "\\u2028", "\u2029": "\\u2029",
+    }.items()}
+)
+
+
+#: 预检：绝大多数日志不含任何需要转义的字符。审计 O 第 55 轮实测
+#: `str.translate(dict)` 比 3×replace 慢 23 倍（5.24µs vs 0.23µs），而
+#: `re.search` 无命中只要 0.38µs —— 先预检、命中再 translate。
+_ESCAPE_NEEDLE = re.compile(r"[\r\n\x0b\x0c\x1c\x1d\x1e\x1b\u0085\u2028\u2029]")
+
 
 def _escape(text: str) -> str:
     """把换行/回车/ANSI/Unicode 行分隔符转义成可见文本（保留其余字符原样，含中文）。
@@ -53,8 +72,27 @@ def _escape(text: str) -> str:
       按它们断行，同样能伪造行 —— 第 54 轮审计 M 前主动补上。
 
     其余控制字符（如 `\\x00`）保留 —— 过度转义会牺牲诊断可读性。
+
+    非 str 原样返回：自定义 Formatter 返回 None/bytes 时若在这里抛错，
+    整条日志会被 handler 吞掉（审计 O 的 P3-3）。
     """
+    if not isinstance(text, str):
+        return text
+    if _ESCAPE_NEEDLE.search(text) is None:
+        return text
     return text.translate(_ESCAPE_TABLE)
+
+
+_LINE_NEEDLE = re.compile(r"[\r\n\x0b\x0c\x1c\x1d\x1e\u0085\u2028\u2029]")
+
+
+def _escape_lines(text: str) -> str:
+    """只转义**行分隔符**（保留 ANSI 颜色码）—— Formatter 层专用。"""
+    if not isinstance(text, str):
+        return text
+    if _LINE_NEEDLE.search(text) is None:
+        return text
+    return text.translate(_LINE_ESCAPE_TABLE)
 
 
 def log_safe(value: Any, limit: int = 200) -> str:
@@ -115,11 +153,26 @@ def install_log_hygiene() -> None:
         setattr(_factory, mark, True)
         logging.setLogRecordFactory(_factory)
 
-    previous_format = logging.Formatter.format
-    if not getattr(previous_format, mark, False):
+    # 兜底放在 formatMessage / formatException，而不是 format：
+    # uvicorn 的 ANSI 颜色是在 formatMessage 里**之后**注入的，若在 format
+    # 层转义会把颜色码字面化（审计 O 第 55 轮 P2-1 实测：TTY 下每条日志
+    # 出现 `\x1b[33m` 字面垃圾）。这两处覆盖同样的两类绕过：
+    #   - formatMessage：非 str 实参经 `%` 格式化后的结果；
+    #   - formatException：traceback（exc_info）全文。
+    previous_format_message = logging.Formatter.formatMessage
+    if not getattr(previous_format_message, mark, False):
 
-        def _format(self: logging.Formatter, record: logging.LogRecord) -> str:
-            return _escape(previous_format(self, record))
+        def _format_message(self: logging.Formatter, record: logging.LogRecord) -> str:
+            return _escape_lines(previous_format_message(self, record))
 
-        setattr(_format, mark, True)
-        logging.Formatter.format = _format  # type: ignore[method-assign]
+        setattr(_format_message, mark, True)
+        logging.Formatter.formatMessage = _format_message  # type: ignore[method-assign]
+
+    previous_format_exception = logging.Formatter.formatException
+    if not getattr(previous_format_exception, mark, False):
+
+        def _format_exception(self: logging.Formatter, ei: Any) -> str:
+            return _escape_lines(previous_format_exception(self, ei))
+
+        setattr(_format_exception, mark, True)
+        logging.Formatter.formatException = _format_exception  # type: ignore[method-assign]

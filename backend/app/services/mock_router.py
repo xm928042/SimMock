@@ -727,16 +727,19 @@ def _regex_trial_worker(pattern: str, inputs: list, queue) -> None:
         queue.put(False)
 
 
-#: 试跑结果缓存：pattern → 是否安全（**只存确定性结论**）。
+#: 试跑结果缓存：pattern → (结论, 过期时刻)。
 #: 第 53 轮 P2-1：每条正则 spawn 一次子进程，审计 L 实测安全模式 251–295ms/条、
 #: 10 条 2632ms、炸弹打满 2.0s；同一规则重复保存/试运行会反复付这笔钱。
 #:
-#: 第 54 轮 P2-1（审计 N）：试跑**超时/队列读取失败**返回的是"这次没跑完"，
-#: 不是"这个正则危险" —— 机器一次瞬时负载就把它永久固化成 False，会让合法正则
-#: 永远报"灾难性回溯风险"。所以瞬态结果（`None`）**不入缓存**，下次请求重试；
-#: 只有 worker 真正跑完给出的 True/False 才缓存。
-_TRIAL_CACHE: dict[str, bool] = {}
+#: 第 54/55 轮（审计 N、P）：**确定性结论永久缓存；瞬态结论（超时/队列失败）
+#: 只留 `_TRIAL_TRANSIENT_TTL_S`**。两个方向的教训都踩过：
+#:   - 永久缓存瞬态 → 一次机器抖动让合法正则永远报"灾难性回溯"（N）；
+#:   - 完全缓存瞬态 → 炸弹的"危险"结论**只可能来自超时**（worker 只有
+#:     re.search 抛异常才给 False，语法错早被前置拦截），于是炸弹永不缓存、
+#:     每次保存都烧满 2s（P 实测 2005ms/次）。TTL 让炸弹每 60s 才重付一次。
+_TRIAL_CACHE: dict[str, tuple[bool, float]] = {}
 _TRIAL_CACHE_MAX = 256
+_TRIAL_TRANSIENT_TTL_S = 60.0
 _trial_cache_lock = threading.Lock()
 
 
@@ -754,20 +757,36 @@ def _regex_trial_safe(pattern: str) -> bool:
       的确定函数；若将来支持独立 flags，键必须改成 `(pattern, flags)`（第 54 轮 P3-2）。
       异常路径不缓存 —— spawn 环境故障是瞬时的，缓存它会让后续请求永远失败。
     """
-    with _trial_cache_lock:
-        cached = _TRIAL_CACHE.get(pattern)
-        if cached is not None:
-            return cached
+    verdict = _regex_trial_verdict(pattern)
+    return bool(verdict)
 
-    # None = 瞬态（超时/队列失败）；True/False = 确定性结论
-    result = _regex_trial_safe_uncached(pattern)
+
+def _regex_trial_verdict(pattern: str) -> bool | None:
+    """试跑三态结论：True=安全 / False=危险 / None=瞬态（超时或队列失败）。
+
+    瞬态结果**也缓存**（短 TTL）：炸弹的"危险"只能由超时体现，不缓存就等于
+    每次保存都重新烧满 2s（审计 P 第 55 轮实测 2005ms/次）。
+    """
+    now = time.monotonic()
+    with _trial_cache_lock:
+        hit = _TRIAL_CACHE.get(pattern)
+        if hit is not None and hit[1] > now:
+            return hit[0]
+
+    result = _regex_trial_safe_uncached(pattern)   # bool | None
     if result is None:
-        # fail-closed（本次拒绝），但**不写缓存**：下次请求重新试跑
-        return False
+        expires = now + _TRIAL_TRANSIENT_TTL_S
+    else:
+        expires = float("inf")
     with _trial_cache_lock:
         if len(_TRIAL_CACHE) >= _TRIAL_CACHE_MAX:
-            _TRIAL_CACHE.clear()
-        _TRIAL_CACHE[pattern] = result
+            # 先清过期项，仍然满就全清（第 54 轮 P3-3：真实抖动可忽略）
+            expired = [k for k, (_, exp) in _TRIAL_CACHE.items() if exp <= now]
+            for k in expired:
+                _TRIAL_CACHE.pop(k, None)
+            if len(_TRIAL_CACHE) >= _TRIAL_CACHE_MAX:
+                _TRIAL_CACHE.clear()
+        _TRIAL_CACHE[pattern] = (bool(result), expires)
     return result
 
 
@@ -851,9 +870,13 @@ def validate_capture_regexes(rules: Any, where: str = "") -> None:
             )
             return
         if not _regex_trial_safe(str(regex)):
+            # 炸弹与"机器抖动"在实现上**不可区分**：worker 只有 re.search 抛异常
+            # 才给 False，语法错早被前置拦截，所以超时既可能是灾难性回溯，也可能
+            # 是试跑环境繁忙。文案同时覆盖两种可能，不把用户往"你的正则有毒"上带
+            # （第 55 轮审计 P 的 P3-1）。
             raise ValueError(
-                f"{prefix}捕获规则 {var} 的正则存在灾难性回溯风险，已拒绝"
-                "（换等价写法，或减小重复次数）"
+                f"{prefix}捕获规则 {var} 的正则存在灾难性回溯风险（或安全试跑超时），"
+                "已拒绝（换等价写法、减小重复次数，或稍后重试）"
             )
 
 
@@ -963,8 +986,10 @@ def validate_match_regexes(*match_dicts: Any, where: str = "") -> int:
                     f"{prefix}匹配条件 {k} 正则非法：请检查括号、方括号、量词、分组名与反斜杠转义（如 \\d、\\w）；后顾断言需定长"
                 ) from None
             if not _regex_trial_safe(v):
+                # 同 capture：超时可能是回溯风险，也可能是环境繁忙，文案两者都提。
                 raise ValueError(
-                    f"{prefix}匹配条件 {k} 正则存在灾难性回溯风险，已拒绝（换等价写法，如用 contains 或收紧量词）"
+                    f"{prefix}匹配条件 {k} 的正则存在灾难性回溯风险（或安全试跑超时），"
+                    "已拒绝（换等价写法，如用 contains 或收紧量词，或稍后重试）"
                 )
     return checked
 

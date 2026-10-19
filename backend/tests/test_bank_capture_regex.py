@@ -1653,38 +1653,84 @@ def test_log_hygiene_covers_traceback_and_non_str_args():
         log.exception("500 兜底")
 
     lines = buf.getvalue().splitlines()
-    assert len(lines) == 2, (lines, "traceback 未被压成单行")
+    # traceback 的**内部**换行必须被转义：否则会出现 `  File ...` 这类独立行。
+    # （`Formatter.format` 在 message 与 traceback 之间会补一个真实的 "\n"，
+    #  那是格式化换行、不是用户数据，所以不要求整个异常记录只占一行。）
     assert not any(ln.strip().startswith("2026-10-19 ERROR") for ln in lines), lines
-    assert "Traceback" in lines[1], lines[1]
+    assert not any(ln.strip().startswith("File ") for ln in lines), lines
+    assert sum("Traceback" in ln for ln in lines) == 1, lines
 
 
-def test_trial_cache_does_not_freeze_transient_failure(monkeypatch):
-    """第 54 轮 P2-1：试跑超时/队列失败是**瞬态**，不能永久缓存成"不安全"。
+def test_formatter_preserves_ansi_colors():
+    """第 55 轮 P2-1：Formatter 层兜底不能把 uvicorn 的 ANSI 颜色码字面化。
 
-    审计 N 实测：机器一次瞬时负载让试跑超时后，合法正则被永久判"灾难性回溯风险"
-    （保存与 preview 写分支都 400），直到进程重启。修法：瞬态结果只留 60s。
+    uvicorn 把颜色写在格式串的 `%(levelprefix)s` 里、由基类 formatMessage 展开；
+    若在该层转义 `\x1b`，TTY 下每条日志都会出现 `\x1b[33m` 字面垃圾。
+    """
+    import io
+    import logging
+
+    from uvicorn.logging import DefaultFormatter
+
+    from app.log_safe import install_log_hygiene
+
+    install_log_hygiene()
+    buf = io.StringIO()
+    handler = logging.StreamHandler(buf)
+    handler.setFormatter(
+        DefaultFormatter("%(levelprefix)s %(message)s", use_colors=True)
+    )
+    log = logging.getLogger("ansi-color-test")
+    log.handlers.clear()
+    log.addHandler(handler)
+    log.setLevel(logging.INFO)
+    log.warning("hello")
+    out = buf.getvalue()
+    assert "\x1b[" in out, "颜色码被字面化（应为真实 ESC）"
+    assert "hello" in out
+
+
+def test_trial_cache_transient_failure_is_short_lived(monkeypatch):
+    """第 54/55 轮：瞬态结论**入缓存但只留 60s**（两个方向都踩过）。
+
+    - 永久缓存瞬态 → 一次机器抖动让合法正则永远报"灾难性回溯"（审计 N）；
+    - 完全不缓存 → 炸弹的"危险"只能由超时体现（worker 只有 re.search 抛异常
+      才给 False，语法错早被前置拦截），于是每次保存都烧满 2s（审计 P 实测 2005ms/次）。
     """
     from app.services import mock_router as mr
 
-    mr._TRIAL_CACHE.clear()
     calls = {"n": 0}
 
-    def fake_uncached(pattern: str):
+    def fake(pattern: str):
         calls["n"] += 1
         return None if calls["n"] == 1 else True
 
-    monkeypatch.setattr(mr, "_regex_trial_safe_uncached", fake_uncached)
-    # 首次瞬态 → fail-closed（返回 False），但**不**写死
-    assert mr._regex_trial_safe("^x$") is False
-    # 第二次必须重新试跑（不命中瞬态缓存），拿到 True
-    assert mr._regex_trial_safe("^x$") is True
-    assert calls["n"] == 2
+    monkeypatch.setattr(mr, "_regex_trial_safe_uncached", fake)
 
-    # 确定性 False（真的危险）应当被缓存
+    # TTL 内命中缓存：不重复 spawn（炸弹不会每次保存都烧 2s）
+    mr._TRIAL_CACHE.clear()
+    calls["n"] = 0
+    monkeypatch.setattr(mr, "_TRIAL_TRANSIENT_TTL_S", 60.0)
+    assert mr._regex_trial_safe("^x$") is False
+    assert mr._regex_trial_safe("^x$") is False
+    assert calls["n"] == 1, "TTL 内应命中缓存"
+
+    # TTL 过期后必须重试（不能被一次抖动永久固化）
+    mr._TRIAL_CACHE.clear()
+    calls["n"] = 0
+    monkeypatch.setattr(mr, "_TRIAL_TRANSIENT_TTL_S", 0.0)
+    assert mr._regex_trial_safe("^x$") is False
+    assert mr._regex_trial_safe("^x$") is True
+    assert calls["n"] == 2, "TTL 过期后应重新试跑"
+
+    # 确定性 False（真危险）永久缓存
+    mr._TRIAL_CACHE.clear()
     calls["n"] = 0
     monkeypatch.setattr(
-        mr, "_regex_trial_safe_uncached", lambda p: (calls.__setitem__("n", calls["n"] + 1), False)[1]
+        mr,
+        "_regex_trial_safe_uncached",
+        lambda p: (calls.__setitem__("n", calls["n"] + 1), False)[1],
     )
     assert mr._regex_trial_safe("^danger$") is False
     assert mr._regex_trial_safe("^danger$") is False
-    assert calls["n"] == 1, "确定性结果应命中缓存"
+    assert calls["n"] == 1, "确定性结果应永久命中缓存"
