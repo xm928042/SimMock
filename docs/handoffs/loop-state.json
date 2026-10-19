@@ -21,7 +21,7 @@
     "head_final": "adce257"
   },
   "loop": {
-    "round_completed": 58,
+    "round_completed": 59,
     "claude_pending_round": 48,
     "claude_pending_at": "2026-10-19T09:37:00+08:00",
     "dsh_first_round": 49,
@@ -52,7 +52,7 @@
         "P3 preview 路径无正则试跑闸（鉴权路径、不落库、子进程硬超时兜底）"
       ]
     },
-    "next_round": 59,
+    "next_round": 60,
     "round_49": {
       "verdict": "P2×1（preview 缺 JSONPath 闸）、P3×4（C 复核第48轮：0 条 P2）→ 计数归 0",
       "auditors": [
@@ -290,6 +290,21 @@
       "deferred": [
         "P3 跨 scope 同名时 capture（规则序）与 written_vars（interface→global）可能显示不同值——需产品口径，暂记录",
         "P3 preview 写分支 capture_skipped / bank_variables 零写入 缺测试"
+      ]
+    },
+    "round_59": {
+      "verdict": "P2×1（布尔写成 \"True\"/\"False\"）、P3×3 → P2 与 P3-2 已修，计数归 0",
+      "auditors": [
+        "057d4719 审计W（写回/变量作用域整体）"
+      ],
+      "baseline": "18 文件 676 passed + 新文件 test_project_var_writeback_values.py 2 passed",
+      "fixed": [
+        "P2 布尔按 JSON 字面量 true/false 序列化（原 str() → \"True\"，模板渲染错/裸插入 500）",
+        "P3-2 非 dict 写入项改为 loud ValueError（原被重试块吞掉、整批静默回滚却报成功）"
+      ],
+      "deferred": [
+        "P3-1 None 未在 upsert 内统一滤（靠两个调用方各自滤）",
+        "P3-3 值未变但 source=手动也会翻自动（手册未写）"
       ]
     }
   },

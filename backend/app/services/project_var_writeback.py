@@ -58,6 +58,13 @@ def serialize_write_value(value):
     """
     if value is None or isinstance(value, str):
         return value
+    if isinstance(value, bool):
+        # 第 59 轮 P2：布尔必须写成 JSON 字面量 true/false。
+        # 原来落到 `str(value)` → "True"/"False"：模板里
+        # `{"a": "${vars.global.f}"}` 渲染成字符串 "True"；
+        # `{"a": ${vars.global.f}}` 直接产出非法 JSON → 500。
+        # 注意 bool 是 int 的子类，必须排在数字处理之前。
+        return "true" if value else "false"
     if isinstance(value, datetime):
         return to_local_text(value)
     if isinstance(value, (dict, list)):
@@ -155,7 +162,7 @@ async def upsert_project_writes(
     并发同名撞唯一约束/死锁等 DB 异常时回滚重试一次，仍失败则 best-effort
     放弃（记 warning），写回是增值语义，**绝不打断 mock 响应**。
 
-    ## 已知局限：非 dict 项会被**静默丢弃**（本轮只记录，未改）
+    ## 非 dict 项：第 59 轮起改为**调用方编程错误、loud 失败**（原为静默丢弃）
 
     `project_writes` 的值若**不是 dict**（例如 `{"tok": "裸值"}`），守卫放行它 ——
     守卫用 `isinstance(item, dict)` 判断，不是 dict 就按 `scope="global"` 放过去；
@@ -163,9 +170,9 @@ async def upsert_project_writes(
     has no attribute 'get'），被下面重试块的 `except Exception` 吞掉 → 该项**无声消失**
     （实测：函数返回 `[]`，只留两条服务端 warning，调用方会以为写成功了）。
 
-    这是**既有行为**（改动前逐字相同），本批刻意不动。要点是别把它误当成"已被守卫覆盖"：
-    守卫与 `_apply` 目前对"项是什么类型"用的是**两套判据**，真正的修法是统一判据，
-    属行为变更，需要单独立项 + 变异验证。
+    第 59 轮审计 W 复测确认后已修：守卫现在对"项必须是 dict"与 `_apply` 用**同一判据**，
+    非 dict 在 try 之外直接 `ValueError`（与 scope/api_id 两条守卫同口径），
+    不会再出现"整批回滚却返回成功"。
 
     ## source 为什么不再存操作名（2026-10-12）
 
@@ -218,7 +225,17 @@ async def upsert_project_writes(
     # "绝不打断响应"），ValueError 若落在里面会被吞掉、重试、再吞掉 → 退化成静默，
     # 守卫就白设了。放外面才真的抛到调用方。
     for name, item in (project_writes or {}).items():
-        scope = (item or {}).get("scope", "global") if isinstance(item, dict) else "global"
+        # 第 59 轮 P3-2：非 dict 项此前被当 global 放行，到 _apply 里
+        # `(item or {}).get("value")` 抛 AttributeError、被重试块 `except Exception`
+        # 吞掉 → **整批**回滚却返回 []（调用方以为写成功）。这同样是调用方编程
+        # 错误，与 scope/api_id 两条守卫同口径：放在 try 之外 loud 失败。
+        if not isinstance(item, dict):
+            raise ValueError(
+                f"upsert_project_writes：变量「{name}」的写入项必须是 dict"
+                f"（形如 {{'value': ..., 'scope': ...}}），实际是 "
+                f"{type(item).__name__} —— 放过去会让整批写回静默回滚。"
+            )
+        scope = item.get("scope", "global")
         if scope not in _WRITE_SCOPES:
             raise ValueError(
                 f"upsert_project_writes：变量「{name}」的 scope={scope!r} 不是合法值"
