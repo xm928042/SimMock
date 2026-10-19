@@ -1834,3 +1834,23 @@ def test_whitespace_only_regex_after_path_is_ignored():
 
     got = capture_values({"a": "x   y"}, [{"var": "v", "path": "$.a", "regex": "   "}])
     assert got == {"v": "x   y"}, got
+
+
+def test_dirty_scope_warning_is_rate_limited(caplog):
+    """第 60 轮：脏 scope 告警要限流（/mock 每步都调 split_captures）。
+
+    一条存量脏行会让每个匿名请求都打一行日志；与 `capture_values` 的预算告警
+    同口径按 60s 限流。
+    """
+    import logging
+
+    from app.services import step_runner as sr
+
+    sr._scope_warn_at[0] = 0.0
+    with caplog.at_level(logging.WARNING, logger="app.services.step_runner"):
+        for _ in range(5):
+            sr.split_captures(
+                [{"var": "x", "path": "$.a", "scope": "project"}], {"a": 1}
+            )
+    hits = [r for r in caplog.records if "scope 非法" in r.getMessage()]
+    assert len(hits) == 1, f"限流失效，打了 {len(hits)} 行"

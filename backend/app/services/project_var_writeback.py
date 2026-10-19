@@ -254,7 +254,12 @@ async def upsert_project_writes(
     async def _apply() -> None:
         skipped.clear()
         for name, item in (project_writes or {}).items():
-            value = serialize_write_value((item or {}).get("value"))
+            value = serialize_write_value(item.get("value"))
+            # 第 60 轮：未捕获（None）**不落库**。调用方（bank.py / step_runner）
+            # 通常已各自滤掉 None，但直调本函数时会把旧值写成 NULL 并把 source
+            # 翻成「自动写入」—— 统一在这里兜住，口径不再分散。
+            if value is None:
+                continue
             # scope 随 item 走，缺省 global：老调用方（不传 scope）逐字等价。
             scope = (item or {}).get("scope", "global")
             # 判据走 value_fits_column（内部 try 住 UnicodeEncodeError）：

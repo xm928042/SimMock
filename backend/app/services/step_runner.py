@@ -419,6 +419,9 @@ logger = logging.getLogger(__name__)
 
 #: capture 预算耗尽告警的限流时间戳（第 41 轮 P3）。
 _capture_budget_warn_at = [0.0]
+#: 脏 scope 告警的限流时间戳（第 60 轮：/mock 每步都会调 split_captures，
+#: 一条存量脏行会让每个匿名请求都打一行日志）。
+_scope_warn_at = [0.0]
 
 # 只读闸门：SQL 必须以 SELECT 开头，且禁止出现写关键字（防注释夹带）
 _SQL_FORBIDDEN_RE = re.compile(
@@ -1649,11 +1652,14 @@ def split_captures(rules: list[dict] | None, result_json: Any) -> tuple[dict, di
         if r.get("scope", "interface") not in ("interface", "global")
     ]
     if _unknown_scope:
-        logger.warning(
-            "capture_rules 有 %d 条 scope 非法（只认 interface/global），已忽略：%r",
-            len(_unknown_scope),
-            [str(r.get("var"))[:40] for r in _unknown_scope][:10],
-        )
+        _now = time.monotonic()
+        if _now - _scope_warn_at[0] >= 60.0:
+            _scope_warn_at[0] = _now
+            logger.warning(
+                "capture_rules 有 %d 条 scope 非法（只认 interface/global），已忽略：%r",
+                len(_unknown_scope),
+                [str(r.get("var"))[:40] for r in _unknown_scope][:10],
+            )
     bank = capture_values(result_json, iface_rules)
     return bank, dict(bank), capture_values(result_json, global_rules)
 

@@ -39,3 +39,26 @@ async def test_upsert_rejects_non_dict_item():
     """
     with pytest.raises(ValueError, match="写入项必须是 dict"):
         await upsert_project_writes(None, 1, {"tok": "裸值"})
+
+
+async def test_upsert_skips_none_value():
+    """第 60 轮：`value=None`（未捕获）不落库。
+
+    调用方通常已各自滤掉 None，但直调本函数会把旧值写成 NULL 并把 source
+    翻成「自动写入」。用一个"任何 DB 操作都报错"的假 session 钉住：
+    None 项必须在触库之前被跳过。
+    """
+
+    class _NoDbSession:
+        async def execute(self, *args, **kwargs):  # noqa: D401
+            raise AssertionError("value=None 不应触发任何 DB 操作")
+
+        async def commit(self):
+            # 函数末尾会无条件 commit（空批次也提交），这本身无害；
+            # 要钉的是"没有 execute"（即没有读写 bank_variables）。
+            return None
+
+    skipped = await upsert_project_writes(
+        _NoDbSession(), 1, {"v": {"value": None, "scope": "global"}}
+    )
+    assert skipped == []
