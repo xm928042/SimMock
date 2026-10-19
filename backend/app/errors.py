@@ -11,7 +11,11 @@ from enum import Enum
 import logging
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
+
+from app.log_safe import log_safe
 
 logger = logging.getLogger("app.errors")
 
@@ -64,6 +68,31 @@ def register_handlers(app: FastAPI) -> None:
 
     在 main.py 的 create_app() 里调用一次即可。
     """
+    @app.exception_handler(RequestValidationError)
+    async def _validation_handler(request: Request, exc: RequestValidationError):
+        """422 也做 vendor-neutral（第 52/53 轮）。
+
+        只处理一处框架文案：pydantic 给**自定义** `ValueError` 加的前缀
+        "Value error, " —— 前缀之后是我们自己的中文 reason。
+
+        **不**翻译 pydantic 内置校验器的 msg（`Field required` 等）：
+        那些 msg 里带边界值（`at most 100 characters` / `greater than 0`），
+        翻译会丢诊断信息；而前端 `errorText.ts` 本来就按 `type` + `ctx` 自己
+        映射成中文。服务端再翻一遍既重复又会损失 API 消费者可见的信息
+        （第 53 轮审计 K 的 P3-2）。保留 `detail` 结构与 `type`/`loc`/`ctx`。
+        """
+        detail = []
+        for err in exc.errors():
+            item = dict(err)
+            msg = str(item.get("msg") or "")
+            prefix = "Value error, "
+            if msg.startswith(prefix):
+                # 自定义校验器：前缀之后是我们自己的中文 reason，原样保留。
+                msg = msg[len(prefix):]
+            item["msg"] = msg
+            detail.append(item)
+        return JSONResponse(status_code=422, content={"detail": jsonable_encoder(detail)})
+
     @app.exception_handler(AppError)
     async def _handler(request: Request, exc: AppError):
         return JSONResponse(
@@ -79,7 +108,7 @@ def register_handlers(app: FastAPI) -> None:
             logger.exception(
                 "Unhandled exception: %s %s",
                 request.method,
-                request.url.path,
+                log_safe(request.url.path),
             )
             return JSONResponse(
                 status_code=500,

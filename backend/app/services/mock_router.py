@@ -726,15 +726,37 @@ def _regex_trial_worker(pattern: str, inputs: list, queue) -> None:
         queue.put(False)
 
 
+#: 试跑结果缓存（pattern → 是否安全）。第 53 轮 P2-1：每条正则 spawn 一次子进程，
+#: 审计 L 实测安全模式 251–295ms/条、10 条 2632ms、炸弹打满 2.0s；同一规则重复
+#: 保存/试运行会反复付这笔钱。结果是确定的，可安全缓存。
+_TRIAL_CACHE: dict[str, bool] = {}
+_TRIAL_CACHE_MAX = 256
+
+
 def _regex_trial_safe(pattern: str) -> bool:
     """试跑 battery，全部在预算内完成返回 True，超时/异常返回 False。
 
     设计（线程试跑曾把测试进程自己拖死，见 R2 修复记录）：
     - spawn 子进程试跑，超时 terminate + join，绝无流浪线程烧 CPU。
     - spawn 全平台一致行为（Linux 不用 fork，避开 fork+锁死锁面）。
-    - 开销约 0.7s（mac 实测，Linux 更快），只发生在含 matches 的保存操作，
-      请求热路径永不调用。
+    - **开销 251–295ms/条（mac 实测），炸弹打满 `_REGEX_TRIAL_TIMEOUT_S=2.0s`**
+      （第 53 轮审计 L 实测；原注释的"0.7s"与"毫秒级"都不准）。调用点：matches
+      保存期（create/update）与 capture 的 create/update/**preview 写分支**。
+    - 结果按 pattern 缓存（上限 256，满了清空）：重复保存/试运行降到 ~0ms。
+      异常路径不缓存 —— spawn 环境故障是瞬时的，缓存它会让后续请求永远失败。
     """
+    cached = _TRIAL_CACHE.get(pattern)
+    if cached is not None:
+        return cached
+    result = _regex_trial_safe_uncached(pattern)
+    if len(_TRIAL_CACHE) >= _TRIAL_CACHE_MAX:
+        _TRIAL_CACHE.clear()
+    _TRIAL_CACHE[pattern] = result
+    return result
+
+
+def _regex_trial_safe_uncached(pattern: str) -> bool:
+    """真正 spawn 子进程试跑（无缓存）。"""
 
     import multiprocessing
 

@@ -52,6 +52,7 @@ from jsonpath_ng.exceptions import JsonPathLexerError, JsonPathParserError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.errors import AppError, ErrorCode
+from app.log_safe import log_safe
 from app.models.bank_operation import BankOperation
 from app.models.data_source import DataSource
 from app.services.http_body import HttpBodyPlan, apply_body_kwargs, build_http_body_plan
@@ -64,6 +65,8 @@ from app.services.regex_guard import (
 from app.services.json_canonical import CanonicalTextError, canonical_text
 from app.services import off_loop
 from app.services.regex_isolated import request_budget
+from app.services.regex_isolated import account_capture_skipped
+from app.services.regex_isolated import capture_skipped_count
 from app.services.regex_isolated import account_request_work
 from app.schemas.bank import MAX_CAPTURE_RULES
 from app.services.secret_box import decrypt_secret
@@ -1502,6 +1505,8 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
             # 第 39 轮 P1-2：预算耗尽后不再做任何解析/求值，直接 fail-closed。
             bank[str(var)] = None
             _budget_skipped[0] += 1
+            # 第 53 轮：把"被短路"的条数回报给客户端，否则它和"真没捕获到"同为 None。
+            account_capture_skipped()
             continue
         # ---- 昂贵校验：预算还有余量才做（做完要记账，第 47 轮 P1）----
         _expr = None
@@ -1628,6 +1633,20 @@ def split_captures(rules: list[dict] | None, result_json: Any) -> tuple[dict, di
             raise AppError(ErrorCode.BAD_REQUEST, "capture_rules 元素必须是对象")
     iface_rules = [r for r in rules if r.get("scope", "interface") == "interface"]
     global_rules = [r for r in rules if r.get("scope") == "global"]
+    # 第 53 轮：未知 scope 的规则两个桶都不收（既有语义，**不改写回口径** ——
+    # 历史 `project` 曾被 0051 改名为 global，贸然归 interface 会把变量写错层级），
+    # 但**不能静默**：审计 D/B 都指出这类脏行零日志消失，模板里表现为静默 undefined。
+    # 每次调用最多一行、最多列 10 个变量名，便于运维定位脏数据。
+    _unknown_scope = [
+        r for r in rules
+        if r.get("scope", "interface") not in ("interface", "global")
+    ]
+    if _unknown_scope:
+        logger.warning(
+            "capture_rules 有 %d 条 scope 非法（只认 interface/global），已忽略：%r",
+            len(_unknown_scope),
+            [str(r.get("var"))[:40] for r in _unknown_scope][:10],
+        )
     bank = capture_values(result_json, iface_rules)
     return bank, dict(bank), capture_values(result_json, global_rules)
 
@@ -1796,7 +1815,7 @@ async def _run_mysql_write(
         return {"rows": [], "row_count": int(affected or 0)}
     except asyncio.TimeoutError:
         logger.warning(
-            "数据源写入超时（%ss）：%s sql=%.200s", timeout_s, target, clean_sql
+            "数据源写入超时（%ss）：%s sql=%s", timeout_s, target, log_safe(clean_sql)
         )
         raise AppError(
             ErrorCode.BAD_REQUEST, f"写入超时（{timeout_s}s），请调大 timeout_ms"
@@ -1805,8 +1824,8 @@ async def _run_mysql_write(
         raise
     except Exception as e:  # noqa: BLE001
         logger.warning(
-            "数据源写入执行失败：%s sql=%.200s err=%s: %s",
-            target, clean_sql, type(e).__name__, e,
+            "数据源写入执行失败：%s sql=%s err=%s: %s",
+            target, log_safe(clean_sql), type(e).__name__, log_safe(e, 300),
         )
         raise AppError(ErrorCode.BAD_REQUEST, "写入执行失败（详情见服务端日志）")
     finally:
@@ -1858,7 +1877,7 @@ async def _run_pg_write(
             )
         except asyncio.TimeoutError:
             logger.warning(
-                "数据源写入超时（%ss）：%s sql=%.200s", timeout_s, target, clean_sql
+                "数据源写入超时（%ss）：%s sql=%s", timeout_s, target, log_safe(clean_sql)
             )
             raise AppError(
                 ErrorCode.BAD_REQUEST, f"写入超时（{timeout_s}s），请调大 timeout_ms"
@@ -1872,8 +1891,8 @@ async def _run_pg_write(
         raise
     except Exception as e:  # noqa: BLE001
         logger.warning(
-            "数据源写入执行失败：%s sql=%.200s err=%s: %s",
-            target, clean_sql, type(e).__name__, e,
+            "数据源写入执行失败：%s sql=%s err=%s: %s",
+            target, log_safe(clean_sql), type(e).__name__, log_safe(e, 300),
         )
         raise AppError(ErrorCode.BAD_REQUEST, "写入执行失败（详情见服务端日志）")
     finally:
@@ -1948,8 +1967,8 @@ async def _run_sqlite_write(
         raise
     except Exception as e:  # noqa: BLE001
         logger.warning(
-            "数据源写入执行失败：%s sql=%.200s err=%s: %s",
-            target, clean_sql, type(e).__name__, e,
+            "数据源写入执行失败：%s sql=%s err=%s: %s",
+            target, log_safe(clean_sql), type(e).__name__, log_safe(e, 300),
         )
         raise AppError(ErrorCode.BAD_REQUEST, "写入执行失败（详情见服务端日志）")
 
@@ -2007,7 +2026,7 @@ async def _run_mysql_query(
         return {"rows": rows, "row_count": len(rows)}
     except asyncio.TimeoutError:
         logger.warning(
-            "数据源查询超时（%ss）：%s sql=%.200s", timeout_s, target, clean_sql
+            "数据源查询超时（%ss）：%s sql=%s", timeout_s, target, log_safe(clean_sql)
         )
         raise AppError(
             ErrorCode.BAD_REQUEST, f"查询超时（{timeout_s}s），请优化 SQL 或调大 timeout_ms"
@@ -2016,8 +2035,8 @@ async def _run_mysql_query(
         raise
     except Exception as e:  # noqa: BLE001
         logger.warning(
-            "数据源查询执行失败：%s sql=%.200s err=%s: %s",
-            target, clean_sql, type(e).__name__, e,
+            "数据源查询执行失败：%s sql=%s err=%s: %s",
+            target, log_safe(clean_sql), type(e).__name__, log_safe(e, 300),
         )
         raise AppError(ErrorCode.BAD_REQUEST, "查询执行失败（详情见服务端日志）")
     finally:
@@ -2073,7 +2092,7 @@ async def _run_pg_query(
             )
         except asyncio.TimeoutError:
             logger.warning(
-                "数据源查询超时（%ss）：%s sql=%.200s", timeout_s, target, clean_sql
+                "数据源查询超时（%ss）：%s sql=%s", timeout_s, target, log_safe(clean_sql)
             )
             raise AppError(
                 ErrorCode.BAD_REQUEST, f"查询超时（{timeout_s}s），请优化 SQL 或调大 timeout_ms"
@@ -2085,8 +2104,8 @@ async def _run_pg_query(
         raise
     except Exception as e:  # noqa: BLE001
         logger.warning(
-            "数据源查询执行失败：%s sql=%.200s err=%s: %s",
-            target, clean_sql, type(e).__name__, e,
+            "数据源查询执行失败：%s sql=%s err=%s: %s",
+            target, log_safe(clean_sql), type(e).__name__, log_safe(e, 300),
         )
         raise AppError(ErrorCode.BAD_REQUEST, "查询执行失败（详情见服务端日志）")
     finally:
@@ -2226,7 +2245,7 @@ def _sqlite_timeout_error(
         f"{action_part}{shared}{advice}"
     )
     logger.warning(
-        "%s sql=%.200s target=%s", body, clean_sql, target,
+        "%s sql=%s target=%s", body, log_safe(clean_sql), target,
     )
     return AppError(ErrorCode.BAD_REQUEST, body)
 
@@ -2293,8 +2312,8 @@ async def _run_sqlite_query(
         raise
     except Exception as e:  # noqa: BLE001
         logger.warning(
-            "数据源查询执行失败：%s sql=%.200s err=%s: %s",
-            target, clean_sql, type(e).__name__, e,
+            "数据源查询执行失败：%s sql=%s err=%s: %s",
+            target, log_safe(clean_sql), type(e).__name__, log_safe(e, 300),
         )
         raise AppError(ErrorCode.BAD_REQUEST, "查询执行失败（详情见服务端日志）")
 
@@ -2902,6 +2921,9 @@ async def execute_steps_detailed(
             "status": "ok",
             "captured_vars": [],
             "captured": {},
+            # 第 53 轮：本步因预算耗尽被短路的规则条数。先置 0 保证**每一步**
+            # 都有这个键（失败/optional 跳过步也有，形状一致）。
+            "capture_skipped": 0,
             "timeout_ms": step_timeout_ms,
         }
         # 明细只记形状：db 记 SQL 前 500 字符（绑定值走驱动转义，永不拼进
@@ -2969,10 +2991,15 @@ async def execute_steps_detailed(
         # 第 37 轮 F1：`/mock` 的前置/后置步骤也走这里 —— 未认证入口。
         # 100 条互异炸弹规则实测 34.1s（无预算，线性放大）；包上请求预算后
         # 与 bank 路径同口径 4s 封顶。
+        # 第 53 轮 P2-3：请求级预算由中间件在**整个请求**上开，步骤级的
+        # `with request_budget()` 是嵌套（同一个 `_BudgetState`），所以直接读
+        # `capture_skipped_count()` 拿到的是**请求累计**而非本步。取差值。
+        _skipped_base = capture_skipped_count()
         with request_budget():
             bank_part, iface_part, global_part = await off_loop.run(
                 split_captures, op.capture_rules, result
             )
+            entry["capture_skipped"] = capture_skipped_count() - _skipped_base
         bank.update(bank_part)
         # 顺序固定 interface → global：同名跨 scope 时后写覆盖先写（见函数 docstring）。
         for _name, _value in iface_part.items():

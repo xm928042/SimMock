@@ -241,11 +241,13 @@ class _BudgetState:
     往返量级；第 52 轮审计 I 用仓库自己的「20 步」注释核对补正）。
     """
 
-    __slots__ = ("span", "consumed", "_lock")
+    __slots__ = ("span", "consumed", "capture_skipped", "_lock")
 
     def __init__(self, span: float) -> None:
         self.span = span
         self.consumed = 0.0
+        # 第 53 轮：预算耗尽被短路（按未命中 None 处理）的规则条数，供响应体回报。
+        self.capture_skipped = 0
         self._lock = threading.Lock()
 
     def remaining(self) -> float:
@@ -255,6 +257,10 @@ class _BudgetState:
     def add(self, dt: float) -> None:
         with self._lock:
             self.consumed += max(0.0, dt)
+
+    def add_capture_skipped(self, n: int = 1) -> None:
+        with self._lock:
+            self.capture_skipped += max(0, n)
 
     def tighten(self, span: float) -> None:
         with self._lock:
@@ -303,6 +309,24 @@ def _account_eval(dt: float) -> None:
     state = _request_state.get()
     if state is not None:
         state.add(dt)
+
+
+def account_capture_skipped(n: int = 1) -> None:
+    """记一条（或 n 条）**因预算耗尽被短路**的捕获规则。
+
+    第 53 轮：短路此前只有 60s 限流的服务端 warning，客户端拿到的值同为 None，
+    与"真的没捕获到"不可区分（审计 D 的 P3-1）。这里把条数挂在请求状态上，
+    由响应体 `capture_skipped` 回报，前端可提示"本次 N 条规则因预算耗尽未处理"。
+    """
+    state = _request_state.get()
+    if state is not None:
+        state.add_capture_skipped(n)
+
+
+def capture_skipped_count() -> int:
+    """当前请求被短路跳过的规则条数；未开启预算返回 0。"""
+    state = _request_state.get()
+    return 0 if state is None else state.capture_skipped
 
 
 def request_budget_left() -> float | None:

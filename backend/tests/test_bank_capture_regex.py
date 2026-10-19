@@ -1531,3 +1531,82 @@ def test_budget_bounds_wall_clock_after_exhaustion():
     assert total < 6.0, (
         f"预算耗尽后仍在解析：{total:.2f}s（修复前 2000 条约 20s）"
     )
+
+
+def test_log_safe_escapes_newlines_and_truncates():
+    """第 53 轮：日志片段必须单行、限长（防换行伪造日志行 + 控体积）。"""
+    from app.log_safe import log_safe
+
+    out = log_safe("a\nb\r\t\x1b[31m", 100)
+    assert "\n" not in out and "\r" not in out and "\t" not in out
+    assert "\\n" in out and "\\r" in out
+    assert len(log_safe("x" * 500, 200)) <= 210
+    assert log_safe(None) == repr("None")
+
+
+def test_split_captures_warns_on_unknown_scope(caplog):
+    """第 53 轮：脏 scope 的规则仍被忽略（语义不变），但**不再静默**。"""
+    import logging
+
+    from app.services.step_runner import split_captures
+
+    with caplog.at_level(logging.WARNING, logger="app.services.step_runner"):
+        bank, iface, glob = split_captures(
+            [{"var": "x", "path": "$.a", "scope": "project"}], {"a": 1}
+        )
+    assert bank == {} and iface == {} and glob == {}
+    assert any("scope 非法" in r.getMessage() for r in caplog.records), [
+        r.getMessage() for r in caplog.records
+    ]
+
+
+def test_capture_skipped_counter_reports_short_circuited_rules():
+    """第 53 轮：预算耗尽被短路的条数要能被响应体读到（否则与真没捕获到同形）。"""
+    from app.services import regex_isolated as ri
+    from app.services.step_runner import capture_values
+
+    ri.end_request_budget()
+    with ri.request_budget(0.001):
+        ri.account_request_work(10.0)  # 先把预算耗尽
+        got = capture_values({"a": 1}, [{"var": "v", "path": "$.a"}])
+        assert got == {"v": None}
+        assert ri.capture_skipped_count() == 1
+    # 退出预算窗口后归零
+    assert ri.capture_skipped_count() == 0
+
+
+def test_log_safe_survives_broken_str():
+    """第 53 轮 P2-1：`log_safe` 常在 except 块里调用，自己绝不能抛。
+
+    审计 K 实测：`__str__` 抛异常的异常对象会让 log_safe 顶掉原异常，
+    `raise AppError(...)` 永不执行 → 裸 500。
+    """
+
+    class Bad(Exception):
+        def __str__(self):  # noqa: D105
+            raise RuntimeError("boom in __str__")
+
+    from app.log_safe import log_safe
+
+    out = log_safe(Bad(), 50)
+    assert "str() 不可用" in out
+
+
+def test_global_log_hygiene_escapes_raw_newlines(caplog):
+    """第 53 轮 P1-1 的兜底：即使调用方写 `%s`，换行也被全局转义。
+
+    审计 K 实测还有 40+ 处 `logger.warning("... %s", 用户输入)`（ai_assist 27 处、
+    step_runner 的 target、mock 的 `_safe_exc_detail` 兜底行…）。逐点改不可收敛，
+    所以用 LogRecord 工厂兜底；这条钉住"普通 %s 也不会伪造日志行"。
+    """
+    import logging
+
+    # 不在这里显式安装：conftest 会 import app.main，而 app.main 在模块级调用
+    # install_log_hygiene()。这样这条用例同时钉住"装配真的生效"，而不只是函数本身。
+    with caplog.at_level(logging.WARNING, logger="app.services.step_runner"):
+        logging.getLogger("app.services.step_runner").warning(
+            "raw=%s", "a\nFAKE-LOG-LINE"
+        )
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    assert "\\nFAKE-LOG-LINE" in text, text
+    assert "\nFAKE-LOG-LINE" not in text, "全局兜底失效：换行未被转义"

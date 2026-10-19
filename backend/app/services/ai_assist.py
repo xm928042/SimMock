@@ -24,6 +24,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.log_safe import log_safe
 from app.config import get_settings
 from app.errors import AppError, ErrorCode
 from app.models.ai_config import AIConfig
@@ -1473,14 +1474,14 @@ async def generate_sql(
             if attempt_logger is not None:
                 attempt_logger(attempts, e.message, _last_usage.copy(), dict(_last_raw_output))
             logger.warning(
-                "AI SQL 试运行失败（第 %s/%s 轮）：sql=%.200s err=%s",
-                attempts, max_attempts, last_sql, e.message,
+                "AI SQL 试运行失败（第 %s/%s 轮）：sql=%s err=%s",
+                attempts, max_attempts, log_safe(last_sql), log_safe(e.message, 300),
             )
             last_error = e.message
         except Exception as e:  # noqa: BLE001
             logger.warning(
-                "AI SQL 试运行异常（第 %s/%s 轮）：sql=%.200s err=%s",
-                attempts, max_attempts, last_sql, e,
+                "AI SQL 试运行异常（第 %s/%s 轮）：sql=%s err=%s",
+                attempts, max_attempts, log_safe(last_sql), log_safe(e, 300),
             )
             last_error = f"{type(e).__name__}: {e}"
         messages.append({"role": "assistant", "content": content})

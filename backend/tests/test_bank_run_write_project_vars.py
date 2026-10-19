@@ -344,3 +344,33 @@ async def test_cross_scope_later_miss_is_not_overwritten_by_stale_value(
         )
     assert r.status_code == 200, r.text
     assert r.json()["capture"] == {"x": None}, r.json()["capture"]
+
+
+async def test_run_reports_capture_skipped_when_budget_exhausted(
+    session, monkeypatch
+):
+    """第 53 轮：预算耗尽时响应体要报 `capture_skipped`（审计 L 的 P3-2）。
+
+    没有这条，把 `bank.py` 里取数挪到 `with request_budget()` 块外（恒 0）
+    现有测试全绿 —— 可观测性等于没有回归保护。
+    """
+    from app.services import regex_isolated as ri
+
+    monkeypatch.setattr(ri, "_REQUEST_BUDGET_S", 1e-9)
+    headers, pid, ds_id = await _seed(session)
+    op_id = await _seed_op(
+        session, pid,
+        [{"var": "x", "path": "$.a"}, {"var": "y", "path": "$.g"}],
+        ds_id,
+    )
+    _patch_exec(monkeypatch, {"a": "v1", "g": "v2"})
+
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/projects/{pid}/bank-operations/{op_id}/run",
+            headers=headers, json={},
+        )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["capture"] == {"x": None, "y": None}, body["capture"]
+    assert body["capture_skipped"] == 2, body

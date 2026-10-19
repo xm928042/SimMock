@@ -478,3 +478,9 @@ def create_app() -> FastAPI:
 
 # 模块级 app 对象，uvicorn 通过路径 app.main:app 找到它
 app = create_app()
+
+# 第 53 轮：全局日志单行化（LogRecord 工厂层转义换行）。幂等，且不依赖 handler
+# 何时被添加；放模块级即可覆盖所有请求与后台任务的日志。
+from app.log_safe import install_log_hygiene as _install_log_hygiene  # noqa: E402
+
+_install_log_hygiene()

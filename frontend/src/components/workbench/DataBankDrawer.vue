@@ -163,6 +163,10 @@
                 {{ k }} = {{ JSON.stringify(v) }}
               </el-tag>
               <span v-if="!Object.keys(runResult.capture || {}).length" class="db-hint">（无新增变量或全部未命中）</span>
+              <!-- 第 53 轮：区分"真的没捕获到"与"预算耗尽、根本没跑" -->
+              <span v-if="(runResult.capture_skipped || 0) > 0" class="db-hint">
+                （本次 {{ runResult.capture_skipped }} 条规则因请求预算耗尽，按未命中处理）
+              </span>
             </div>
             <!-- 状态摘要：措辞与前后置步骤的步骤预览头一致（成功 + 状态 + 耗时） -->
             <div class="db-run-head">

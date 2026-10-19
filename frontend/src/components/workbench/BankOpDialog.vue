@@ -276,6 +276,10 @@
                     {{ c.name }} = {{ c.value }}
                   </el-tag>
                 </div>
+                <!-- 第 53 轮：预算耗尽被短路的规则条数（否则与"真没捕获到"不可区分） -->
+                <div v-if="runCaptureSkipped > 0" class="cc-capture">
+                  <span class="cc-dim">注意：本次 {{ runCaptureSkipped }} 条规则因请求预算耗尽，按未命中处理</span>
+                </div>
               </template>
             </template>
           </code-template-card>
@@ -502,6 +506,10 @@
                   <el-tag v-for="c in captureEntries" :key="c.name" size="small" type="info">
                     {{ c.name }} = {{ c.value }}
                   </el-tag>
+                </div>
+                <!-- 第 53 轮：预算耗尽被短路的规则条数（否则与"真没捕获到"不可区分） -->
+                <div v-if="runCaptureSkipped > 0" class="cc-capture">
+                  <span class="cc-dim">注意：本次 {{ runCaptureSkipped }} 条规则因请求预算耗尽，按未命中处理</span>
                 </div>
               </template>
             </template>
@@ -1461,6 +1469,8 @@ const runElapsed = ref(0)
 const runLoading = ref(false)
 /** 捕获结果（预览区下方展示）。取不到就空着，不编。 */
 const runCapture = ref<Record<string, unknown> | null>(null)
+/** 第 53 轮：本次因请求预算耗尽被短路的规则条数（0 = 没有发生短路）。 */
+const runCaptureSkipped = ref(0)
 /**
  * 请求序号。每次 ▶ 自增；响应回来时序号对不上就整份丢弃。
  *
@@ -1720,6 +1730,7 @@ function applyPreview(data: OperationPreviewResult, t0: number) {
   runElapsed.value = view.ms
   lastResult.value = data.result
   runCapture.value = data.capture && Object.keys(data.capture).length ? data.capture : null
+  runCaptureSkipped.value = data.capture_skipped || 0
 }
 
 /**
@@ -1757,6 +1768,7 @@ function clearRun() {
   runElapsed.value = 0
   lastResult.value = null
   runCapture.value = null
+  runCaptureSkipped.value = 0
   // 每行「测试」的结论是**对某个样例**的判断。样例没了（被替换或被清空），
   // 结论就必须一起没 —— 留着 = 让「通过」活得比它度量的东西更久。
   // 变量**不**清：试运行结果与变量是**分开的**两件事

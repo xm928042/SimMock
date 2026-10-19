@@ -297,6 +297,8 @@ async def test_preview_write_with_bad_regex_422_and_zero_write(session):
     # 也不许漏出 re 引擎英文原文（规格 §8 vendor-neutral）
     assert "unterminated" not in r1.text, r1.text
     assert "语法有误" in r1.text, r1.text
+    # 第 53 轮：422 也做 vendor-neutral —— pydantic 的 "Value error, " 前缀已去掉
+    assert "Value error" not in r1.text, r1.text
 
 
 async def test_preview_write_with_bad_jsonpath_400_and_zero_write(session):
@@ -377,6 +379,7 @@ async def test_preview_readonly_with_bad_regex_also_422(session):
         )
     assert r.status_code == 422, r.text
     assert "语法有误" in r.text, r.text
+    assert "Value error" not in r.text, r.text
 
 
 # ---------------------------------------------------------------------------
@@ -753,3 +756,55 @@ async def test_preview_sql_gate_rejects_write_without_switch(session):
         )
     assert r.status_code == 400
     assert await _names() == ["u1", "u2", "u3"], "只读闸门被绕过了"
+
+
+async def test_preview_write_with_dangerous_regex_400_before_execute(session):
+    """第 53 轮：preview 也接正则试跑闸。
+
+    此前草稿可带「静态放行、试跑拒绝」的灾难性回溯正则（如 `a*aa*b`）直达
+    `regex_eval`，只靠子进程 250ms 硬超时兜底（实测首次 ~459ms、之后黑名单
+    9–14ms）。接闸后首发即 400，且发生在 `execute_operation` 之前。
+    """
+    await _mk_table(("u1",))
+    _, p = await _seed(session)
+    ds = await _mk_ds(session, p, "alice")
+    body = {
+        "op_type": "db_query", "datasource_id": ds,
+        "sql_text": f"UPDATE `{TBL}` SET name = 'DONE' WHERE name = 'u1'",
+        "timeout_ms": 5000, "max_rows": 10, "is_write": True,
+        "capture_rules": [{"var": "tok", "path": "$.rows[0].name", "regex": "a*aa*b"}],
+    }
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/preview",
+            headers=_bearer("alice"), json=body,
+        )
+    assert r.status_code == 400, f"首发就该拦下，实际 {r.status_code}：{r.text}"
+    assert "灾难性回溯" in r.text, r.text
+    assert "need_confirm" not in r.text, r.text
+
+
+async def test_preview_readonly_with_bomb_regex_still_200(session):
+    """第 53 轮 P2-2 回归：只读预览**不**接试跑闸，存量炸弹规则仍可试运行。
+
+    写预览必须拦（execute 已提交、capture 才报错）；只读没有落库风险，运行期本就有
+    250ms 子进程硬超时兜底。对只读也拦会让迁移前的存量炸弹规则永久无法预览。
+    """
+    await _mk_table(("u1",))
+    _, p = await _seed(session)
+    ds = await _mk_ds(session, p, "alice")
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/preview",
+            headers=_bearer("alice"),
+            json={
+                "op_type": "db_query", "datasource_id": ds,
+                "sql_text": f"SELECT name FROM `{TBL}`",
+                "timeout_ms": 5000, "max_rows": 10, "is_write": False,
+                "capture_rules": [
+                    {"var": "tok", "path": "$.rows[0].name", "regex": "a*aa*b"}
+                ],
+            },
+        )
+    assert r.status_code == 200, r.text
+    assert r.json()["need_confirm"] is False, r.text

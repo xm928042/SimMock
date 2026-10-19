@@ -29,6 +29,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Response
 
+from app.log_safe import log_safe
 from app.db import get_session
 from app.errors import AppError, ErrorCode
 from app.models.asset import Asset
@@ -745,7 +746,7 @@ def _header_name_gate(ks: str, example_id: Any) -> bool:
     都走这一个入口。
     """
     if "\r" in ks or "\n" in ks:
-        logger.warning("响应头 key 含换行已跳过：example=%s key=%s", example_id, ks)
+        logger.warning("响应头 key 含换行已跳过：example=%s key=%s", example_id, log_safe(ks, 100))
         return False
     if len(ks) > _HEADER_NAME_MAX_CHARS:
         logger.warning(
@@ -1262,8 +1263,8 @@ async def mock_entry(
         except AppError as e:
             # 生产排障主入口：对外 500 已脱敏，细节只在这里与调用日志
             logger.warning(
-                "前置步骤执行失败：project=%s api=%s example=%s code=%s detail=%.500s",
-                project.id, result.api.id, example.id, e.code, e.message,
+                "前置步骤执行失败：project=%s api=%s example=%s code=%s detail=%s",
+                project.id, result.api.id, example.id, e.code, log_safe(e.message, 500),
             )
             pre_steps_error = e
         except Exception as e:  # noqa: BLE001 —— 兜底：非 AppError 不许逃逸
@@ -1435,9 +1436,9 @@ async def mock_entry(
             render_failed = e
             # 生产排障主入口：对外 500 已脱敏（不回显模板），细节只在这里
             logger.warning(
-                "模板渲染失败：project=%s api=%s example=%s code=%s path=%s detail=%.500s",
+                "模板渲染失败：project=%s api=%s example=%s code=%s path=%s detail=%s",
                 project.id, result.api.id, example.id,
-                e.code, e.path, str(e),
+                e.code, log_safe(e.path, 200), log_safe(e, 500),
             )
             body_out = ""  # 失败时不回显原始模板，避免泄露内部表达式
 
@@ -1492,8 +1493,8 @@ async def mock_entry(
                 )
         except AppError as e:
             logger.warning(
-                "后置步骤执行失败：project=%s api=%s example=%s code=%s detail=%.500s",
-                project.id, result.api.id, example.id, e.code, e.message,
+                "后置步骤执行失败：project=%s api=%s example=%s code=%s detail=%s",
+                project.id, result.api.id, example.id, e.code, log_safe(e.message, 500),
             )
             post_steps_error = e
         except Exception as e:  # noqa: BLE001 —— 兜底：非 AppError 不许逃逸

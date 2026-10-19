@@ -61,7 +61,7 @@ from app.services.project_var_writeback import (
     upsert_project_writes,
 )
 from app.services import off_loop
-from app.services.regex_isolated import request_budget
+from app.services.regex_isolated import capture_skipped_count, request_budget
 from app.services.secret_box import encrypt_secret
 from app.services.step_runner import (
     apply_capture_regex,
@@ -896,8 +896,13 @@ async def run_operation(
                 api_id=api_id, write_global=write_global,
                 buckets=(_iface_bucket, _global_bucket),
             )
+        # 第 53 轮：在块**内**取。`RequestBudgetMiddleware` 给整个请求开了外层预算，
+        # 所以块外读也能读到累计值（实测变异挪到块外，API 用例仍绿）；
+        # 但直接调用（无中间件）时退出块会清空状态 —— 块内取在两种情况下都对。
+        _capture_skipped = capture_skipped_count()
     return OperationRunResult(
         op_type=op.op_type, result=result, capture=capture,
+        capture_skipped=_capture_skipped,
         written_vars=written, skipped_vars=skipped_vars,
         interface_written_vars=iface_written,
         interface_skipped_vars=iface_skipped,
@@ -1095,6 +1100,17 @@ async def preview_operation(
             await asyncio.to_thread(
                 validate_capture_rules, body.capture_rules, "操作"
             )
+            # 第 53 轮：正则试跑闸**只对写预览生效**。
+            # - 写的风险是"execute_operation 已提交、capture 才报错"（重试即二次
+            #   写入），所以必须在执行前拦；代价实测 251–295ms/条、炸弹 2.0s
+            #   （审计 L；此前的"毫秒级/≤0.5s"注释是错的）。
+            # - 只读预览没有落库风险，运行期本就有 250ms 子进程硬超时兜底
+            #   （炸弹规则 200 + capture:null，首次 ~460ms、之后黑名单 ~10ms）。
+            #   对只读也拦会让**存量炸弹规则永久无法试运行**（审计 L 的 P2-2）。
+            if body.is_write:
+                await asyncio.to_thread(
+                    validate_capture_regexes, body.capture_rules, "操作"
+                )
         except ValueError as e:
             raise AppError(ErrorCode.BAD_REQUEST, str(e))
 
@@ -1139,9 +1155,12 @@ async def preview_operation(
             # 运行期的「正则非法」400 仍保留：存量脏数据还会走到。
             with request_budget():
                 capture = await off_loop.run(capture_values, result, rules)
+                # 第 53 轮：块内取（无外层预算时退出块会清空；有中间件时两种取法等价）
+                _capture_skipped = capture_skipped_count()
             return PreviewResult(
                 op_type=body.op_type, result=result,
-                capture=capture, need_confirm=False)
+                capture=capture, capture_skipped=_capture_skipped,
+                need_confirm=False)
 
         # 首次：只计数，绝不执行
         # try 只包 derive_count_sql 这一行 —— 它是「这条语句计不了行数」
@@ -1203,8 +1222,11 @@ async def preview_operation(
     # 但没有请求预算 —— 实测 50 条不同炸弹 1.37s 且线性叠加。
     with request_budget():
         capture = await off_loop.run(capture_values, result, rules)
+        # 第 53 轮：块内取（同上）
+        _capture_skipped = capture_skipped_count()
     return PreviewResult(
-        op_type=body.op_type, result=result, capture=capture)
+        op_type=body.op_type, result=result, capture=capture,
+        capture_skipped=_capture_skipped)
 
 
 class OpCountRequest(BaseModel):

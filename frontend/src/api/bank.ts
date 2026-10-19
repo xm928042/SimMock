@@ -98,6 +98,12 @@ export interface OperationRunResult {
   result: unknown
   capture: Record<string, unknown>
   /**
+   * 第 53 轮：本次有多少条捕获规则因**请求预算耗尽**被短路（值按未命中处理）。
+   * 0 / 缺省 = 没有发生短路。用于区分"真的没捕获到"与"预算不够、根本没跑"
+   * —— 两者在 capture 里都是 null。
+   */
+  capture_skipped?: number
+  /**
    * 本次写入的**全局**变量名 → 值。**仅当调用 runOperation 时传了
    * `write_project_vars: true` 才可能有值**；否则恒为空对象。
    */
@@ -328,6 +334,8 @@ export interface OperationPreviewResult {
   /** 写操作确认前是 null（只回计数，不回结果） */
   result: unknown
   capture: Record<string, unknown>
+  /** 第 53 轮：本次因请求预算耗尽被短路的规则条数（0 = 没有发生短路）。 */
+  capture_skipped?: number
   need_confirm: boolean
   /** 写操作预估影响行数；count_unavailable 时为 null */
   affected_rows: number | null

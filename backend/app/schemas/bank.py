@@ -501,6 +501,13 @@ class OperationRunResult(BaseModel):
     op_type: str
     result: dict[str, Any] | Any
     capture: dict[str, Any]
+    # 第 53 轮：本次有多少条规则因请求预算耗尽被短路（值按未命中 None 处理）。
+    # 没有这个字段时，客户端分不清"真的没捕获到"与"预算不够、根本没跑"
+    # —— 两者在 capture 里都是 null（审计 D 的 P3-1）。
+    capture_skipped: int = Field(
+        0,
+        description="因请求预算耗尽而按未命中处理的规则条数（0 = 没有发生短路）",
+    )
     # 以下四项只在 `/run` 上有意义，且分成**两个命名空间**（2026-10-14 二期）。
     # 草稿 `/preview` 一律是空值（契约"不落库"）。
     # 试运行不产生调用日志，所以"哪个变量没写进去"没法像 mock 链路那样挂
