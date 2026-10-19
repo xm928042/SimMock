@@ -86,7 +86,10 @@ def register_handlers(app: FastAPI) -> None:
             item = dict(err)
             msg = str(item.get("msg") or "")
             prefix = "Value error, "
-            if msg.startswith(prefix):
+            # 判据钉在 type 上：只有 pydantic 的 value_error 才会被加上该前缀；
+            # 只看文本的话，一条恰好以 "Value error, " 开头的**内置**消息会被误剥
+            # （审计 M 第 54 轮 P3-3）。assertion_error 等其它类型保持原文。
+            if item.get("type") == "value_error" and msg.startswith(prefix):
                 # 自定义校验器：前缀之后是我们自己的中文 reason，原样保留。
                 msg = msg[len(prefix):]
             item["msg"] = msg

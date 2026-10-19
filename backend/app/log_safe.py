@@ -24,21 +24,37 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-_installed = False
+#: Python `str.splitlines()` 认作行边界的字符 + ANSI 转义。
+#: 审计 M 实测：只转义 \r\n 时，\x0b/\x0c/\x1c/\x1d/\x1e/\u0085/\u2028/\u2029
+#: 仍能让 splitlines() 断成两行（下游 SIEM / 日志页会当成新日志行）。
+_ESCAPE_TABLE = str.maketrans(
+    {
+        "\r": "\\r",
+        "\n": "\\n",
+        "\x0b": "\\x0b",
+        "\x0c": "\\x0c",
+        "\x1c": "\\x1c",
+        "\x1d": "\\x1d",
+        "\x1e": "\\x1e",
+        "\x1b": "\\x1b",
+        "\u0085": "\\u0085",
+        "\u2028": "\\u2028",
+        "\u2029": "\\u2029",
+    }
+)
 
 
 def _escape(text: str) -> str:
-    """把换行/回车/ANSI 转义成可见文本（保留其余字符原样，含中文）。
+    """把换行/回车/ANSI/Unicode 行分隔符转义成可见文本（保留其余字符原样，含中文）。
 
-    只转义这三类：它们能伪造日志行（\\r\\n）或污染终端（\\x1b 序列）。
-    其余控制字符（如 \\x00）保留 —— 审计 K 的 P3 只要求"不能伪造行 / 不能刷终端"，
-    过度转义会牺牲诊断可读性。
+    - `\\r`/`\\n`：能伪造日志行；
+    - `\\x1b`：ANSI 序列能刷终端；
+    - `\\u2028`/`\\u2029`/`\\u0085`：部分日志管道（JSON-lines / 某些 syslog 解析器）
+      按它们断行，同样能伪造行 —— 第 54 轮审计 M 前主动补上。
+
+    其余控制字符（如 `\\x00`）保留 —— 过度转义会牺牲诊断可读性。
     """
-    return (
-        text.replace("\r", "\\r")
-        .replace("\n", "\\n")
-        .replace("\x1b", "\\x1b")
-    )
+    return text.translate(_ESCAPE_TABLE)
 
 
 def log_safe(value: Any, limit: int = 200) -> str:
@@ -53,7 +69,7 @@ def log_safe(value: Any, limit: int = 200) -> str:
     try:
         text = value if isinstance(value, str) else str(value)
     except Exception:  # noqa: BLE001 —— 兜底函数自身不许抛
-        return f"<{type(value).__name__} 的 str() 不可用>"
+        return f"<{type(value).__name__} 无法转成文本>"
     try:
         return repr(text[:limit])
     except Exception:  # noqa: BLE001
@@ -65,28 +81,45 @@ def install_log_hygiene() -> None:
 
     在 ``LogRecord`` 工厂层转义 ``msg`` 与 ``args``：不依赖任何具体 logger/handler，
     也不依赖 handler 在何时被添加（uvicorn 的 handler 晚于 import 也没关系）。
+
+    再在 ``Formatter.format`` 层兜一道：审计 M 第 54 轮实测，工厂只能看到 str
+    实参 —— `logger.warning("...%s", e)`（自定义 `__str__`）与
+    `logger.exception(...)` 的 **traceback** 都绕过工厂，仍可伪造日志行
+    （实测 500 兜底日志出现独立的伪造行）。Formatter 拿到的是**最终字符串**，
+    覆盖这两类。两层都是幂等的（转义后的文本不含真换行），可以安全叠加。
+
+    幂等判据挂在**被替换的函数对象**上（而不是模块级 bool）：`importlib.reload`
+    会把模块级 bool 重置，导致工厂链越套越深（审计 M 实测 51 层、10× 变慢）。
     """
-    global _installed
-    if _installed:
-        return
-    _installed = True
+    mark = "__dsh_log_hygiene__"
 
     previous = logging.getLogRecordFactory()
+    if not getattr(previous, mark, False):
 
-    def _factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
-        record = previous(*args, **kwargs)
-        if isinstance(record.msg, str):
-            record.msg = _escape(record.msg)
-        if record.args:
-            if isinstance(record.args, dict):
-                record.args = {
-                    k: (_escape(v) if isinstance(v, str) else v)
-                    for k, v in record.args.items()
-                }
-            elif isinstance(record.args, tuple):
-                record.args = tuple(
-                    _escape(a) if isinstance(a, str) else a for a in record.args
-                )
-        return record
+        def _factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
+            record = previous(*args, **kwargs)
+            if isinstance(record.msg, str):
+                record.msg = _escape(record.msg)
+            if record.args:
+                if isinstance(record.args, dict):
+                    record.args = {
+                        k: (_escape(v) if isinstance(v, str) else v)
+                        for k, v in record.args.items()
+                    }
+                elif isinstance(record.args, tuple):
+                    record.args = tuple(
+                        _escape(a) if isinstance(a, str) else a for a in record.args
+                    )
+            return record
 
-    logging.setLogRecordFactory(_factory)
+        setattr(_factory, mark, True)
+        logging.setLogRecordFactory(_factory)
+
+    previous_format = logging.Formatter.format
+    if not getattr(previous_format, mark, False):
+
+        def _format(self: logging.Formatter, record: logging.LogRecord) -> str:
+            return _escape(previous_format(self, record))
+
+        setattr(_format, mark, True)
+        logging.Formatter.format = _format  # type: ignore[method-assign]

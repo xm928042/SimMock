@@ -39,6 +39,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -726,11 +727,17 @@ def _regex_trial_worker(pattern: str, inputs: list, queue) -> None:
         queue.put(False)
 
 
-#: 试跑结果缓存（pattern → 是否安全）。第 53 轮 P2-1：每条正则 spawn 一次子进程，
-#: 审计 L 实测安全模式 251–295ms/条、10 条 2632ms、炸弹打满 2.0s；同一规则重复
-#: 保存/试运行会反复付这笔钱。结果是确定的，可安全缓存。
+#: 试跑结果缓存：pattern → 是否安全（**只存确定性结论**）。
+#: 第 53 轮 P2-1：每条正则 spawn 一次子进程，审计 L 实测安全模式 251–295ms/条、
+#: 10 条 2632ms、炸弹打满 2.0s；同一规则重复保存/试运行会反复付这笔钱。
+#:
+#: 第 54 轮 P2-1（审计 N）：试跑**超时/队列读取失败**返回的是"这次没跑完"，
+#: 不是"这个正则危险" —— 机器一次瞬时负载就把它永久固化成 False，会让合法正则
+#: 永远报"灾难性回溯风险"。所以瞬态结果（`None`）**不入缓存**，下次请求重试；
+#: 只有 worker 真正跑完给出的 True/False 才缓存。
 _TRIAL_CACHE: dict[str, bool] = {}
 _TRIAL_CACHE_MAX = 256
+_trial_cache_lock = threading.Lock()
 
 
 def _regex_trial_safe(pattern: str) -> bool:
@@ -742,20 +749,29 @@ def _regex_trial_safe(pattern: str) -> bool:
     - **开销 251–295ms/条（mac 实测），炸弹打满 `_REGEX_TRIAL_TIMEOUT_S=2.0s`**
       （第 53 轮审计 L 实测；原注释的"0.7s"与"毫秒级"都不准）。调用点：matches
       保存期（create/update）与 capture 的 create/update/**preview 写分支**。
-    - 结果按 pattern 缓存（上限 256，满了清空）：重复保存/试运行降到 ~0ms。
+    - 结果按 pattern 缓存：重复保存/试运行降到 ~0ms。**键只有 pattern** ——
+      当前 capture/matches 规则都不带 flags（恒 0），`_trial_inputs` 也是 pattern
+      的确定函数；若将来支持独立 flags，键必须改成 `(pattern, flags)`（第 54 轮 P3-2）。
       异常路径不缓存 —— spawn 环境故障是瞬时的，缓存它会让后续请求永远失败。
     """
-    cached = _TRIAL_CACHE.get(pattern)
-    if cached is not None:
-        return cached
+    with _trial_cache_lock:
+        cached = _TRIAL_CACHE.get(pattern)
+        if cached is not None:
+            return cached
+
+    # None = 瞬态（超时/队列失败）；True/False = 确定性结论
     result = _regex_trial_safe_uncached(pattern)
-    if len(_TRIAL_CACHE) >= _TRIAL_CACHE_MAX:
-        _TRIAL_CACHE.clear()
-    _TRIAL_CACHE[pattern] = result
+    if result is None:
+        # fail-closed（本次拒绝），但**不写缓存**：下次请求重新试跑
+        return False
+    with _trial_cache_lock:
+        if len(_TRIAL_CACHE) >= _TRIAL_CACHE_MAX:
+            _TRIAL_CACHE.clear()
+        _TRIAL_CACHE[pattern] = result
     return result
 
 
-def _regex_trial_safe_uncached(pattern: str) -> bool:
+def _regex_trial_safe_uncached(pattern: str) -> bool | None:
     """真正 spawn 子进程试跑（无缓存）。"""
 
     import multiprocessing
@@ -779,7 +795,8 @@ def _regex_trial_safe_uncached(pattern: str) -> bool:
     if p.is_alive():
         p.terminate()
         p.join(2)
-        return False
+        # 瞬态：负载导致的超时，不代表这条正则危险（第 54 轮 P2-1）
+        return None
     if p.exitcode != 0:
         # 子进程非正常退出（非试跑超时，而是 spawn 环境故障，如直接脚本调用缺
         # __main__ 守卫）：fail-closed，但给诚实报错，不冒充“回溯风险”。
@@ -789,7 +806,8 @@ def _regex_trial_safe_uncached(pattern: str) -> bool:
         # exitcode 0 保证 worker 已 put； feeder 线程投递有微小滞后，用短超时等它
         return bool(q.get(timeout=5))
     except Exception:
-        return False
+        # 队列读取失败同样是瞬态，不缓存（否则一次抖动永久拒绝）
+        return None
 
 
 def validate_capture_regexes(rules: Any, where: str = "") -> None:

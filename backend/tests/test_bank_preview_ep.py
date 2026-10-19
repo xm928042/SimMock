@@ -808,3 +808,33 @@ async def test_preview_readonly_with_bomb_regex_still_200(session):
         )
     assert r.status_code == 200, r.text
     assert r.json()["need_confirm"] is False, r.text
+
+
+async def test_preview_readonly_reports_capture_skipped(session, monkeypatch):
+    """第 54 轮 P3-6：preview 也要断言 `capture_skipped`。
+
+    没有这条，把 `bank.py` 里 preview 的取数挪到 `with request_budget()` 块外
+    （无外层预算时恒 0）现有测试全绿 —— 可观测性等于没有回归保护。
+    """
+    from app.services import regex_isolated as ri
+
+    monkeypatch.setattr(ri, "_REQUEST_BUDGET_S", 1e-9)
+    await _mk_table(("u1",))
+    _, p = await _seed(session)
+    ds = await _mk_ds(session, p, "alice")
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/preview",
+            headers=_bearer("alice"),
+            json={
+                "op_type": "db_query", "datasource_id": ds,
+                "sql_text": f"SELECT name FROM `{TBL}`",
+                "timeout_ms": 5000, "max_rows": 10, "is_write": False,
+                "capture_rules": [
+                    {"var": "a", "path": "$.rows[0].name"},
+                    {"var": "b", "path": "$.rows[0].name"},
+                ],
+            },
+        )
+    assert r.status_code == 200, r.text
+    assert r.json()["capture_skipped"] == 2, r.text

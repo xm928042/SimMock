@@ -193,6 +193,8 @@ async def _resolve_and_run_steps(
                 "error": message,
                 "captured_vars": [],
                 "captured": {},
+                # 第 54 轮 P3-4：与 step_runner 的执行器明细保持同形（每行都有该键）
+                "capture_skipped": 0,
             })
         return AppError(code, message)
 
@@ -275,6 +277,8 @@ async def _resolve_and_run_steps(
                             "error": f"无权执行：{e.message}",
                             "captured_vars": [],
                             "captured": {},
+                            # 第 54 轮 P3-4：形状与执行器明细一致
+                            "capture_skipped": 0,
                             "timeout_ms": resolve_step_timeout_ms(
                                 step.get("timeout_ms")
                             ),

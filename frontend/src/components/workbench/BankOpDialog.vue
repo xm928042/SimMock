@@ -1569,19 +1569,26 @@ async function onRunAndWrite() {
     const skipped = [
       ...(data.interface_skipped_vars || []), ...(data.skipped_vars || []),
     ]
+    // 第 54 轮 P3-5：预算耗尽与"真没捕获到"要区分（与 DataBankDrawer 的
+    // /run 面板同一口径），否则用户会把"预算不够没跑"当成"规则写错了"。
+    const captureSkipped = data.capture_skipped || 0
+    const budgetHint = captureSkipped > 0
+      ? `（另有 ${captureSkipped} 条规则因请求预算耗尽未处理）`
+      : ''
     if (skipped.length) {
       ElMessage.warning(
         `已写入：${writtenText || '（无）'}；`
-        + `没写进去：${skipped.map((s) => `${s.name}（${s.reason}）`).join('；')}`,
+        + `没写进去：${skipped.map((s) => `${s.name}（${s.reason}）`).join('；')}`
+        + budgetHint,
       )
     } else if (writtenText) {
-      ElMessage.success(`已写入：${writtenText}`)
+      ElMessage.success(`已写入：${writtenText}${budgetHint}`)
     } else if (hasApiId.value) {
       // 带接口上下文却一条都没写：捕获规则全零命中，或这个操作压根没有规则。
-      ElMessage.info('这次没捕获到可写入的变量，本次未写入')
+      ElMessage.info(`这次没捕获到可写入的变量，本次未写入${budgetHint}`)
     } else {
       // 一条都没写：多半是没有任何规则勾了「全局」。这也是个结论，该说。
-      ElMessage.info('没有勾选「全局」的变量，本次未写入任何全局变量')
+      ElMessage.info(`没有勾选「全局」的变量，本次未写入任何全局变量${budgetHint}`)
     }
     // 通知抽屉刷变量列表：写入成功了，但变量 Tab 用的还是打开抽屉时那一份，
     // 不刷的话用户切过去看不到新变量，会再次以为"没写进去"——正是这次改造

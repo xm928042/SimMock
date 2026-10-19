@@ -1589,7 +1589,7 @@ def test_log_safe_survives_broken_str():
     from app.log_safe import log_safe
 
     out = log_safe(Bad(), 50)
-    assert "str() 不可用" in out
+    assert "无法转成文本" in out
 
 
 def test_global_log_hygiene_escapes_raw_newlines(caplog):
@@ -1607,6 +1607,84 @@ def test_global_log_hygiene_escapes_raw_newlines(caplog):
         logging.getLogger("app.services.step_runner").warning(
             "raw=%s", "a\nFAKE-LOG-LINE"
         )
+        # 第 54 轮：Unicode 行分隔符也会被部分日志管道当换行
+        logging.getLogger("app.services.step_runner").warning(
+            "uni=%s", "a\u2028FAKE-U+2028\u2029FAKE-U+2029\u0085FAKE-U+0085"
+        )
     text = "\n".join(r.getMessage() for r in caplog.records)
     assert "\\nFAKE-LOG-LINE" in text, text
     assert "\nFAKE-LOG-LINE" not in text, "全局兜底失效：换行未被转义"
+    # 转义后的字面形式必须在，原始分隔符必须不在（否则断言是空转）
+    for literal in ("\\u2028", "\\u2029", "\\u0085"):
+        assert literal in text, f"未转义成字面量 {literal}：{text}"
+    for raw in ("\u2028", "\u2029", "\u0085"):
+        assert raw not in text, f"Unicode 行分隔符未被转义：{raw!r}"
+
+
+def test_log_hygiene_covers_traceback_and_non_str_args():
+    """第 54 轮 P1/P2：traceback（exc_info）与非 str 实参也必须单行化。
+
+    工厂层只能看到 str 实参；`logger.exception` 的 traceback 与
+    `warning("...%s", obj)`（自定义 `__str__`）都会绕过它 —— 审计 M 实测 500
+    兜底日志里出现独立的 `2026-10-19 ERROR 伪造行`。Formatter 层兜底。
+    """
+    import io
+    import logging
+
+    from app.log_safe import install_log_hygiene
+
+    install_log_hygiene()
+    buf = io.StringIO()
+    handler = logging.StreamHandler(buf)
+    handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+    log = logging.getLogger("hygiene-traceback-test")
+    log.handlers.clear()
+    log.addHandler(handler)
+    log.setLevel(logging.INFO)
+
+    class Evil:
+        def __str__(self):  # noqa: D105
+            return "boom\n2026-10-19 ERROR FORGED"
+
+    log.warning("非 str 实参 %s", Evil())
+    try:
+        raise RuntimeError("user-sql\n2026-10-19 ERROR FORGED-2")
+    except RuntimeError:
+        log.exception("500 兜底")
+
+    lines = buf.getvalue().splitlines()
+    assert len(lines) == 2, (lines, "traceback 未被压成单行")
+    assert not any(ln.strip().startswith("2026-10-19 ERROR") for ln in lines), lines
+    assert "Traceback" in lines[1], lines[1]
+
+
+def test_trial_cache_does_not_freeze_transient_failure(monkeypatch):
+    """第 54 轮 P2-1：试跑超时/队列失败是**瞬态**，不能永久缓存成"不安全"。
+
+    审计 N 实测：机器一次瞬时负载让试跑超时后，合法正则被永久判"灾难性回溯风险"
+    （保存与 preview 写分支都 400），直到进程重启。修法：瞬态结果只留 60s。
+    """
+    from app.services import mock_router as mr
+
+    mr._TRIAL_CACHE.clear()
+    calls = {"n": 0}
+
+    def fake_uncached(pattern: str):
+        calls["n"] += 1
+        return None if calls["n"] == 1 else True
+
+    monkeypatch.setattr(mr, "_regex_trial_safe_uncached", fake_uncached)
+    # 首次瞬态 → fail-closed（返回 False），但**不**写死
+    assert mr._regex_trial_safe("^x$") is False
+    # 第二次必须重新试跑（不命中瞬态缓存），拿到 True
+    assert mr._regex_trial_safe("^x$") is True
+    assert calls["n"] == 2
+
+    # 确定性 False（真的危险）应当被缓存
+    calls["n"] = 0
+    monkeypatch.setattr(
+        mr, "_regex_trial_safe_uncached", lambda p: (calls.__setitem__("n", calls["n"] + 1), False)[1]
+    )
+    assert mr._regex_trial_safe("^danger$") is False
+    assert mr._regex_trial_safe("^danger$") is False
+    assert calls["n"] == 1, "确定性结果应命中缓存"

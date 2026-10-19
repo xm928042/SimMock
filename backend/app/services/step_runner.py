@@ -2992,6 +2992,10 @@ async def execute_steps_detailed(
         # 100 条互异炸弹规则实测 34.1s（无预算，线性放大）；包上请求预算后
         # 与 bank 路径同口径 4s 封顶。
         # 第 53 轮 P2-3：请求级预算由中间件在**整个请求**上开，步骤级的
+        # ⚠️ 差值口径依赖**步骤串行**（本函数是 for 循环、mock 前后置也串行）。
+        # 若将来把步骤并行化（asyncio.gather 共享外层预算），差值会串号 ——
+        # 审计 N 第 54 轮实测：并行时 p1=3、p2=1（应为 2/1）。
+
         # `with request_budget()` 是嵌套（同一个 `_BudgetState`），所以直接读
         # `capture_skipped_count()` 拿到的是**请求累计**而非本步。取差值。
         _skipped_base = capture_skipped_count()
