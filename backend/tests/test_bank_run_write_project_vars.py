@@ -218,3 +218,61 @@ async def test_oversized_value_skipped_and_reported(session, monkeypatch):
     assert "big" in reason and str(MAX_WRITE_VALUE_BYTES) in reason
     assert len(reason) < 400, "理由不该把超长值原文带出来"
     assert await _vars(session, pid) == {}
+
+
+async def test_cross_scope_same_var_keeps_rule_order(session, monkeypatch):
+    """第 48 轮 P3：跨 scope 同名 var 的响应 capture 必须保持「后写覆盖」。
+
+    第 47 轮把响应 capture 写成 `{**interface, **global}` —— 恒让 global 胜，
+    与 `4def7b2^` 的 `capture_values(result, op.capture_rules)`（全部规则按原始
+    顺序）不等价：global 规则在前、interface 规则在后且同名时，旧语义给
+    interface 值、合并式给 global 值。本用例钉住修复后的语义。
+    """
+    headers, pid, ds_id = await _seed(session)
+    op_id = await _seed_op(
+        session, pid,
+        [
+            {"var": "x", "path": "$.g", "scope": "global"},
+            {"var": "x", "path": "$.a", "scope": "interface"},
+        ],
+        ds_id,
+    )
+    _patch_exec(monkeypatch, {"a": "iface-value", "g": "global-value"})
+
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/projects/{pid}/bank-operations/{op_id}/run",
+            headers=headers, json={},
+        )
+    assert r.status_code == 200, r.text
+    # 后写的 interface 规则胜出（旧语义），不是恒 global 胜
+    assert r.json()["capture"] == {"x": "iface-value"}, r.json()["capture"]
+
+
+async def test_cross_scope_later_miss_is_not_overwritten_by_stale_value(
+    session, monkeypatch
+):
+    """后写规则未命中（None）时，不能被另一 scope 的已捕获值顶掉。
+
+    旧语义（`4def7b2^`）：最后一条规则没捕获到 → 响应 `capture` 是该变量的
+    None（"没捕获到"可见）。`{**iface, **global}` 会把它覆盖成 global 的值，
+    于是一个**没被捕获到的**变量在"运行"面板里显示成有值 —— 静默给错值。
+    """
+    headers, pid, ds_id = await _seed(session)
+    op_id = await _seed_op(
+        session, pid,
+        [
+            {"var": "x", "path": "$.g", "scope": "global"},
+            {"var": "x", "path": "$.missing", "scope": "interface"},
+        ],
+        ds_id,
+    )
+    _patch_exec(monkeypatch, {"a": "iface-value", "g": "global-value"})
+
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/projects/{pid}/bank-operations/{op_id}/run",
+            headers=headers, json={},
+        )
+    assert r.status_code == 200, r.text
+    assert r.json()["capture"] == {"x": None}, r.json()["capture"]

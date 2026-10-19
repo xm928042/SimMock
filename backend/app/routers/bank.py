@@ -55,7 +55,7 @@ from app.schemas.bank import (
     VariableRead,
     VariableUpdate,
 )
-from app.services.mock_router import validate_capture_regexes
+from app.services.mock_router import validate_capture_jsonpaths, validate_capture_regexes
 from app.services.project_var_writeback import (
     serialize_write_value,
     upsert_project_writes,
@@ -607,6 +607,11 @@ async def create_operation(
     开放的 mock 调用把预设数据暴露出去。"""
     if getattr(payload, "capture_rules", None):
         try:
+            # 第 48 轮 P2-1：JSONPath 此前没有保存期闸（只有正则有两道），
+            # 补一道语法体检；与运行期同一个解析器，能过这里的一定跑得动。
+            await asyncio.to_thread(
+                validate_capture_jsonpaths, payload.capture_rules, "操作"
+            )
             await asyncio.to_thread(
                 validate_capture_regexes, payload.capture_rules, "操作"
             )
@@ -642,6 +647,10 @@ async def update_operation(
     op = await _get_project_operation(session, project, op_id)
     if getattr(payload, "capture_rules", None):
         try:
+            # 与 create_operation 逐字一致（第 48 轮 P2-1）：JSONPath 也要过保存期闸。
+            await asyncio.to_thread(
+                validate_capture_jsonpaths, payload.capture_rules, "操作"
+            )
             await asyncio.to_thread(
                 validate_capture_regexes, payload.capture_rules, "操作"
             )
@@ -855,7 +864,24 @@ async def run_operation(
         # 第 47 轮 P2：响应 `capture` 必须包含**全部**规则的捕获（旧实现是
         # `capture_values(op.capture_rules)`）。只取 interface 桶会让 global
         # 规则的值从"运行"面板消失（写回仍正常，用户看到的是"无新增变量"）。
-        capture = {**_iface_bucket, **_global_bucket}
+        # 第 48 轮 P3：合并必须保持**规则原始顺序**（后写覆盖），不能写成
+        # `{**iface, **global}` —— 后者恒让 global 胜。实测反例（脚本
+        # /tmp/audit48lead/repro_order.py）：global 在前 + interface 在后时，
+        # 旧语义给 interface 值、合并式给 global 值；后写规则未命中（None）时
+        # 旧语义给 None、合并式把已捕获值覆盖成 global 的值。
+        _bucket_of_scope = {"interface": _iface_bucket, "global": _global_bucket}
+        capture: dict[str, Any] = {}
+        for _rule in op.capture_rules or []:
+            if not isinstance(_rule, dict):
+                continue
+            # 未知 scope 由保存期 schema 拦截，`split_captures` 也不收桶，
+            # 这里保持一致地跳过（不会凭空造出 None 值）。
+            _bucket = _bucket_of_scope.get(_rule.get("scope") or "interface")
+            _var = _rule.get("var")
+            if _bucket is None or _var is None:
+                continue
+            if str(_var) in _bucket:
+                capture[str(_var)] = _bucket[str(_var)]
         if api_id is not None or write_global:
             iface_written, iface_skipped, written, skipped_vars = await _write_project_vars(
                 session, project.id, op, result,

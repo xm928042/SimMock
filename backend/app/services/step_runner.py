@@ -1557,7 +1557,8 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
                 text_t, str(pattern), str(var)
             )
         else:
-            # 校验与解析已在预算短路之前完成（第 41 轮 P3）
+            # 第 48 轮 P3（注释纠偏）：第 47 轮已把解析/编译移到预算短路**之后**，
+            # 这里拿到的是上面刚解析好的 `_expr`；预算耗尽时根本走不到这一行。
             expr = _expr
             _t_work = time.monotonic()
             try:

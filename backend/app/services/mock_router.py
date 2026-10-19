@@ -817,6 +817,50 @@ def validate_capture_regexes(rules: Any, where: str = "") -> None:
             )
 
 
+def validate_capture_jsonpaths(rules: Any, where: str = "") -> None:
+    """保存期给 capture 规则的 JSONPath 做**语法体检**（第 48 轮 P2-1）。
+
+    为什么必须在这里：正则有 `CaptureRule._check_regex`（schema）+ 本族
+    `validate_capture_regexes`（静态 + 试跑）两道防线，而 JSONPath 此前
+    **一路没有任何校验** —— 唯一拦截点在运行期 `capture_values`，第 47 轮又把
+    解析移到了预算短路**之后**，于是"路径写错"退化成条件性 400（预算充足才报），
+    脏规则能落库，之后在 `/run` 或 `/mock` 里静默变成 `null`。实测：
+    `CaptureRule(var="v", path="$.[bad")` 与 `OperationCreate(...)` 均直接通过。
+    这里与正则对称：写不出来的 JSONPath 在保存期就拒绝。
+
+    口径与运行期**同一个解析器**（`jsonpath_ng`），所以能过这里体检的路径运行期
+    一定解析得动，不会出现"保存说合法、运行说非法"的两套口径。
+    空串/None 跳过 —— 仍归运行期那句「路径和正则至少要填一个」（存量的既有口径，
+    见 `schemas/bank.py::CaptureRule.path` 的注释）。
+
+    这里刻意**不**做成 pydantic `field_validator`：`OperationRead.capture_rules`
+    是 `list[Any]`（库内允许脏数据），而编辑一条存量操作时前端会整包回传，
+    放在 schema 层会把老用户锁死在"改不动这条操作"。
+    """
+    from jsonpath_ng import parse as _jsonpath_parse
+    from jsonpath_ng.exceptions import JsonPathLexerError, JsonPathParserError
+
+    prefix = f"{where} " if where else ""
+    for r in rules or []:
+        is_dict = isinstance(r, dict)
+        if is_dict:
+            path, var = r.get("path"), r.get("var", "?")
+        else:
+            path, var = getattr(r, "path", None), getattr(r, "var", "?")
+        if not path:
+            continue
+        try:
+            _jsonpath_parse(str(path))
+        except (JsonPathLexerError, JsonPathParserError) as e:
+            raise ValueError(
+                f"{prefix}捕获规则 {var} 的 JSONPath 非法：{path}（{e}）"
+            ) from e
+        except RecursionError:
+            raise ValueError(
+                f"{prefix}捕获规则 {var} 的 JSONPath 嵌套过深，无法解析，请简化"
+            ) from None
+
+
 def validate_match_regexes(*match_dicts: Any, where: str = "") -> int:
     """校验若干 match 字典里的 matches 正则，不合法抛 ValueError。
 

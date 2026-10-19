@@ -1047,6 +1047,29 @@ def test_capture_trial_accepts_dicts_and_degrades_beyond_cap(monkeypatch):
     mr.validate_capture_regexes([{"var": "v", "regex": "a*aa*b"}])
 
 
+def test_save_time_rejects_invalid_jsonpath():
+    """第 48 轮 P2-1：JSONPath 也要有保存期闸（此前只有正则有）。
+
+    第 47 轮把解析移到预算短路**之后**，于是"路径写错"退化成条件性 400
+    （预算充足才报），脏规则能落库后在 `/run`、`/mock` 里静默变 `null`。
+    这里钉住与正则对称的保存期拒绝，并钉住两条既有口径：
+    - 空串 / None 仍归运行期那句「路径和正则至少要填一个」；
+    - dict 形态（DB 读出来的形状）也要查，不能只支持属性访问。
+    """
+    from app.services import mock_router as mr
+    from app.schemas.bank import CaptureRule
+
+    with pytest.raises(ValueError, match="JSONPath 非法"):
+        mr.validate_capture_jsonpaths([{"var": "v", "path": "$.[bad"}], "操作")
+    with pytest.raises(ValueError, match="JSONPath 非法"):
+        mr.validate_capture_jsonpaths([CaptureRule(var="v", path="$.[bad")], "操作")
+    # 不抛：合法 / 空串 / None / 无 path
+    mr.validate_capture_jsonpaths([{"var": "v", "path": "$.rows[0].id"}], "操作")
+    mr.validate_capture_jsonpaths([{"var": "v", "path": "", "regex": "x"}], "操作")
+    mr.validate_capture_jsonpaths([{"var": "v", "path": None, "regex": "x"}], "操作")
+    mr.validate_capture_jsonpaths([], "操作")
+
+
 def test_capture_call_sites_are_inside_request_budget():
     """第 36/37 轮：capture 的每个 `off_loop.run(...)` 都必须在预算窗内。
 

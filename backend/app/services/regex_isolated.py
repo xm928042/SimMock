@@ -223,11 +223,13 @@ class _BudgetState:
     可变对象放进 ContextVar：`copy_context()` 复制的是同一引用，worker 线程里
     的 `add()` 对父上下文可见（第 40 轮 P1）。
 
-    ⚠️ **覆盖面（第 42 轮澄清）**：这个预算只计 `regex_eval` 的耗时，**不覆盖**
-    `capture_values` 每条规则的固定开销（JSONPath 解析等）。"单请求有界"因此是
-    两个独立命题：① 正则求值工作量有界（本类）；② 规则条数有界
-    （`MAX_CAPTURE_RULES=200`，见 `step_runner.capture_values`）。别再试图用
-    调 span 的方式去封第 ② 项 —— 那是结构性问题。
+    ⚠️ **覆盖面（第 48 轮纠偏）**：第 42 轮写的是"这个预算只计 `regex_eval` 的
+    耗时，**不覆盖** `capture_values` 每条规则的固定开销"——**已过时**：第 45/46/47
+    轮把 `canonical_text`、`expr.find`、JSONPath 解析、`re.compile` 都接上了
+    `account_request_work`（见 `step_runner.capture_values` 里 `account_request_work`
+    的四个调用点），现在"单请求有界"是**一个**命题：请求窗口内把规则解析、正则
+    求值、结果遍历都算进去，耗尽后 fail-closed。仍在窗口外的是 `_result_size_exceeds`
+    与 var 名 `re.fullmatch` 两项（第 44/47 轮实测有界）。
     """
 
     __slots__ = ("span", "consumed", "_lock")
