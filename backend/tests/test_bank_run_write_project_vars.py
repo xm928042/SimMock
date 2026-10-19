@@ -256,6 +256,38 @@ async def test_dirty_scope_rule_does_not_borrow_other_bucket_value(
     assert r.json()["capture"] == {"x": "iface-value"}, r.json()["capture"]
 
 
+async def test_three_rules_dirty_scope_does_not_overwrite_global(
+    session, monkeypatch
+):
+    """第 50 轮 P3-1：n=3 时旧写法会把 global 规则刚写入的值顶成 interface 值。
+
+    第 49 轮曾断言「`or "interface"` 与对齐写法在 182 组组合上差异 0」——
+    **结论错误**（只枚举到 n≤2）。审计 F 用 n=3 找到最小反例：
+    interface 规则 + global 规则 + 同 var 的脏 scope 规则，旧写法让脏规则借用
+    interface 桶值，把 global 已写入的 `global-value` 覆盖成 `iface-value`。
+    本用例是那条回归的判别力守卫（回退 `or "interface"` 必须变红）。
+    """
+    headers, pid, ds_id = await _seed(session)
+    op_id = await _seed_op(
+        session, pid,
+        [
+            {"var": "x", "path": "$.a"},                        # interface
+            {"var": "x", "path": "$.g", "scope": "global"},     # global
+            {"var": "x", "path": "$.a", "scope": None},         # 脏：两桶都不收
+        ],
+        ds_id,
+    )
+    _patch_exec(monkeypatch, {"a": "iface-value", "g": "global-value"})
+
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/projects/{pid}/bank-operations/{op_id}/run",
+            headers=headers, json={},
+        )
+    assert r.status_code == 200, r.text
+    assert r.json()["capture"] == {"x": "global-value"}, r.json()["capture"]
+
+
 async def test_cross_scope_same_var_keeps_rule_order(session, monkeypatch):
     """第 48 轮 P3：跨 scope 同名 var 的响应 capture 必须保持「后写覆盖」。
 

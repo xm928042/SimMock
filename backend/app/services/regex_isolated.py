@@ -230,8 +230,11 @@ class _BudgetState:
     与 `account_request_work` 的调用点一一对应：解析与 `re.compile` 共用一个 span
     一起记账，廉价校验另记一笔）。现在"单请求有界"是**一个**命题：请求窗口内把规则
     解析、正则求值、结果遍历都算进去，耗尽后 fail-closed。仍在窗口外的是
-    `_result_size_exceeds` 与 var 名 `re.fullmatch` 两项（第 44/47 轮实测有界），
-    其余（分桶复制、装配循环、落库）都是 O(规则数) 的常数级开销。
+    `_result_size_exceeds` 与 var 名 `re.fullmatch` 两项（第 44/47 轮实测有界）。
+    其余是 O(规则/变量数) 的**每项常数成本**，但**不等于"常数级"**：分桶复制与
+    装配循环是内存操作，而落库（`_write_project_vars`）是**每变量一次 DB 往返**，
+    既不计入 `account_request_work` 也不受预算约束 —— 它有界只因为
+    `MAX_CAPTURE_RULES=200` 把条数钉住了（第 50 轮审计 F 纠正）。
     """
 
     __slots__ = ("span", "consumed", "_lock")

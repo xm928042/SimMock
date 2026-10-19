@@ -55,7 +55,7 @@ from app.schemas.bank import (
     VariableRead,
     VariableUpdate,
 )
-from app.services.mock_router import validate_capture_jsonpaths, validate_capture_regexes
+from app.services.mock_router import validate_capture_regexes, validate_capture_rules
 from app.services.project_var_writeback import (
     serialize_write_value,
     upsert_project_writes,
@@ -610,7 +610,7 @@ async def create_operation(
             # 第 48 轮 P2-1：JSONPath 此前没有保存期闸（只有正则有两道），
             # 补一道语法体检；与运行期同一个解析器，能过这里的一定跑得动。
             await asyncio.to_thread(
-                validate_capture_jsonpaths, payload.capture_rules, "操作"
+                validate_capture_rules, payload.capture_rules, "操作"
             )
             await asyncio.to_thread(
                 validate_capture_regexes, payload.capture_rules, "操作"
@@ -649,7 +649,7 @@ async def update_operation(
         try:
             # 与 create_operation 逐字一致（第 48 轮 P2-1）：JSONPath 也要过保存期闸。
             await asyncio.to_thread(
-                validate_capture_jsonpaths, payload.capture_rules, "操作"
+                validate_capture_rules, payload.capture_rules, "操作"
             )
             await asyncio.to_thread(
                 validate_capture_regexes, payload.capture_rules, "操作"
@@ -876,9 +876,11 @@ async def run_operation(
                 continue
             # 口径与 `split_captures` **逐字一致**（`.get("scope","interface")`
             # 的键存在性判定）：显式 `scope: null` / `""` / 未知值在两个桶里都
-            # 不存在。这里原先写成 `or "interface"`，逐例比对（182 组 scope 组合）
-            # 证明输出**完全一致**（桶里只可能有同 scope 规则产出的键），不是行为
-            # 缺陷；但两套判定并存就是下一个口径分叉的种子，改成同一句（第 49 轮 P3-1）。
+            # 不存在。第 49 轮原先写成 `or "interface"`，会把脏 scope 规则映射到
+            # interface 桶 —— **确实会借用同名变量的桶值**：3 条规则的最小反例
+            # （interface 规则 + global 规则 + 同 var 的脏规则）里，脏规则把 global
+            # 刚写入的值顶成 interface 值（第 50 轮审计 F 用 n=3 枚举证伪了第 49 轮
+            # 「182 组差异 0」的结论；n≤2 才等价）。改为同口径判定（第 50 轮 P3-1）。
             _scope = _rule.get("scope", "interface")
             if _scope not in _bucket_of_scope:
                 continue
@@ -1091,13 +1093,17 @@ async def preview_operation(
     if getattr(body, "capture_rules", None):
         try:
             await asyncio.to_thread(
-                validate_capture_jsonpaths, body.capture_rules, "操作"
+                validate_capture_rules, body.capture_rules, "操作"
             )
         except ValueError as e:
             raise AppError(ErrorCode.BAD_REQUEST, str(e))
 
     # ================= 写操作：先计数，凭票才执行 =================
     # **守卫次序（位置承重）**：数据源缺失 → 归属 404 → 授权 403 → 预设源写守卫 400
+    # ⚠️ 例外：capture 规则体检（上面那道闸）**排在这些之前** —— 它是 payload
+    # 级校验，与正则的 schema 422（pydantic 解析 body 时就发生）同一层级；
+    # 代价是「坏 JSONPath + 跨项目数据源」会先回 400 而不是 404（第 50 轮 P3-1，
+    # 审计确认无信息泄露：rules 全来自请求体，不构成存在性 oracle）。
     # → 占位检查 400 → 票据。预设源写守卫**必须排在占位检查之前**：否则一个
     # 根本不允许写的源，会先回一句点名占位的 400（test_preview_write_guard_before_binds）。
     if body.op_type == "db_query" and body.is_write:

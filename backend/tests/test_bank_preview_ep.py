@@ -325,6 +325,8 @@ async def test_preview_write_with_bad_jsonpath_400_and_zero_write(session):
     assert await _count("DONE") == 0, "第一发就写进去了"
     assert await _names(TBL) == ["u1"], "表内容被改了"
     assert "JSONPath 非法" in r.text, r.text
+    # 规格 §8 vendor-neutral：不许把解析器英文原文带进响应（第 50 轮 P3-4）
+    assert "Parse error" not in r.text, r.text
 
 
 async def test_preview_readonly_with_bad_regex_also_422(session):

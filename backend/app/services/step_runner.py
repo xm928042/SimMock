@@ -1510,10 +1510,15 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
             try:
                 _expr = _cached_jsonpath_parse(_jp)
             except (JsonPathLexerError, JsonPathParserError) as e:
+                # vendor-neutral（规格 §8）：解析器英文原文只进日志，不进响应体。
+                logger.warning(
+                    "capture JSONPath 解析失败 var=%s path=%s: %s", var, path, e
+                )
                 raise AppError(
                     ErrorCode.BAD_REQUEST,
-                    f"capture_rules[{var}] 的 JSONPath 非法：{path}（{e}）",
-                )
+                    f"capture_rules[{var}] 的 JSONPath 非法：{path}"
+                    "（请检查括号、引号、点号与下标写法）",
+                ) from None
             except RecursionError:
                 raise AppError(
                     ErrorCode.BAD_REQUEST,

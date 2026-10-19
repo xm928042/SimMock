@@ -817,48 +817,65 @@ def validate_capture_regexes(rules: Any, where: str = "") -> None:
             )
 
 
-def validate_capture_jsonpaths(rules: Any, where: str = "") -> None:
-    """保存期给 capture 规则的 JSONPath 做**语法体检**（第 48 轮 P2-1）。
+def validate_capture_rules(rules: Any, where: str = "") -> None:
+    """保存期给 capture 规则做两道体检：**形状** + **JSONPath 语法**。
 
-    为什么必须在这里：正则有 `CaptureRule._check_regex`（schema）+ 本族
-    `validate_capture_regexes`（静态 + 试跑）两道防线，而 JSONPath 此前
-    **一路没有任何校验** —— 唯一拦截点在运行期 `capture_values`，第 47 轮又把
-    解析移到了预算短路**之后**，于是"路径写错"退化成条件性 400（预算充足才报），
-    脏规则能落库，之后在 `/run` 或 `/mock` 里静默变成 `null`。实测：
-    `CaptureRule(var="v", path="$.[bad")` 与 `OperationCreate(...)` 均直接通过。
-    这里与正则对称：写不出来的 JSONPath 在保存期就拒绝。
+    ## 1. 形状：路径与正则至少要填一个（第 50 轮 P2-1）
+    运行期 `capture_values` 会报 400「路径和正则至少要填一个」，但 preview 的写
+    分支是 `execute_operation`（**已提交**）之后才捕获 —— 放行到运行期就是
+    「数据已改、界面报错」，用户重试 `UPDATE ... SET n = n + 1` 即二次写入。
+    实测：preview 第一发 200（need_confirm）、第二发 400，而表里 DONE 行已是 1。
+    文案**逐字复用运行期那句**（含不加 where 前缀），避免两套说法。
 
-    口径与运行期**同一个解析器**（`jsonpath_ng`），所以能过这里体检的路径运行期
-    一定解析得动，不会出现"保存说合法、运行说非法"的两套口径。
-    空串/None 跳过 —— 仍归运行期那句「路径和正则至少要填一个」（存量的既有口径，
-    见 `schemas/bank.py::CaptureRule.path` 的注释）。
+    ## 2. JSONPath 语法（第 48 轮 P2-1）
+    正则有 `CaptureRule._check_regex`（schema）+ `validate_capture_regexes`
+    （静态 + 试跑）两道防线，JSONPath 此前一路没有 —— 唯一拦截点在运行期，而
+    第 47 轮把解析移到预算短路**之后**，"路径写错"退化成条件性 400。
 
-    这里刻意**不**做成 pydantic `field_validator`：`OperationRead.capture_rules`
-    是 `list[Any]`（库内允许脏数据），而编辑一条存量操作时前端会整包回传，
-    放在 schema 层会把老用户锁死在"改不动这条操作"。
+    **解析走运行期同一个 `lru_cache` 包装**（`step_runner._cached_jsonpath_parse`，
+    第 39 轮 P1-2 专为 2.2ms/条 加的）：否则 200 条规则每次试运行多 ~400ms，
+    且同一请求里闸解析一遍、运行期缓存未热再解析一遍（第 50 轮 P2-1 实测
+    首次 838ms→412ms、重复请求 412ms→11ms）。共享缓存后首次也只解析一遍。
+
+    空串/纯空白与 None 同义（运行期 `has_path = bool(path and str(path).strip())`、
+    `has_regex = bool(pattern and str(pattern).strip())`）："空白 path + 空 regex"
+    按两者皆空拒绝；"空白 path + 有 regex"走正则路。
+
+    刻意**不**做成 pydantic `field_validator`：`OperationRead.capture_rules` 是
+    `list[Any]`（库内允许脏数据），编辑存量操作时前端整包回传，放 schema 层会把
+    老用户锁死在"改不动这条操作"。注：`_check_regex` 在 schema 层是既有事实
+    （正则 422 / JSONPath 400 因此不对称），那条不改 —— 改它要动存量编辑路径。
     """
-    from jsonpath_ng import parse as _jsonpath_parse
+    from app.services.step_runner import _cached_jsonpath_parse
     from jsonpath_ng.exceptions import JsonPathLexerError, JsonPathParserError
 
     prefix = f"{where} " if where else ""
     for r in rules or []:
         is_dict = isinstance(r, dict)
         if is_dict:
-            path, var = r.get("path"), r.get("var", "?")
+            path, regex, var = r.get("path"), r.get("regex"), r.get("var", "?")
         else:
-            path, var = getattr(r, "path", None), getattr(r, "var", "?")
-        # 空白串与 None 同义：运行期是 `has_path = bool(path and str(path).strip())`
-        # （step_runner.capture_values）—— 纯空白按"没填 path"处理，走正则那条路。
-        # 这里若对 "   " 报「JSONPath 非法」，就把运行期本来能跑得通的规则挡在保存期，
-        # 还会和运行期那句「路径和正则至少要填一个」给出两套说法（第 49 轮 P3-2）。
-        if not (path and str(path).strip()):
+            path = getattr(r, "path", None)
+            regex = getattr(r, "regex", None)
+            var = getattr(r, "var", "?")
+        has_path = bool(path and str(path).strip())
+        has_regex = bool(regex and str(regex).strip())
+        if not has_path and not has_regex:
+            raise ValueError(f"capture_rules[{var}] 的路径和正则至少要填一个")
+        if not has_path:
             continue
         try:
-            _jsonpath_parse(str(path))
+            _cached_jsonpath_parse(str(path))
         except (JsonPathLexerError, JsonPathParserError) as e:
+            # vendor-neutral（规格 §8）：响应里不回解析器英文原文，原文只进服务端日志。
+            logger.warning(
+                "capture JSONPath 解析失败（%s）var=%s path=%s: %s",
+                where or "保存", var, path, e,
+            )
             raise ValueError(
-                f"{prefix}捕获规则 {var} 的 JSONPath 非法：{path}（{e}）"
-            ) from e
+                f"{prefix}捕获规则 {var} 的 JSONPath 非法：{path}"
+                "（请检查括号、引号、点号与下标写法）"
+            ) from None
         except RecursionError:
             raise ValueError(
                 f"{prefix}捕获规则 {var} 的 JSONPath 嵌套过深，无法解析，请简化"
