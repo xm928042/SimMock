@@ -235,8 +235,10 @@ class _BudgetState:
     装配循环是内存操作，而落库（`_write_project_vars`）是**每变量一次 SELECT +
     末尾一次 commit**（精确说是 N+1 次往返，重试再来一遍），既不计入
     `account_request_work` 也不受预算约束。它有界靠的是条数上限，但**不是单一
-    常量封顶**：`MAX_CAPTURE_RULES=200` 是**每操作**上界，而 mock 的前置/后置最多
-    10 步 × 每步 200 条 → 最坏 2000 个变量名、2000 次 SELECT（第 51 轮审计 H 补正）。
+    常量封顶**：`MAX_CAPTURE_RULES=200` 是**每操作**上界，而 mock 的 `pre_steps` 与
+    `post_steps` **各自**最多 10 步（`schemas/api.py`），两阶段各自写回、互不合并
+    → 最坏 **20 步 × 200 = 4000 个变量名、4000 次 SELECT**（每阶段 N+1，合计 2N+2
+    往返量级；第 52 轮审计 I 用仓库自己的「20 步」注释核对补正）。
     """
 
     __slots__ = ("span", "consumed", "_lock")

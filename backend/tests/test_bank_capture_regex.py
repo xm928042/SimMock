@@ -1093,24 +1093,38 @@ def test_save_time_rejects_invalid_jsonpath():
                 assert leaked not in msg, f"英文解析器原文外泄：{msg}"
 
 
-def test_jsonpath_error_log_does_not_allow_line_injection(caplog):
-    """第 51 轮 P3：path 含换行时日志必须转义（%r + 截断），不能伪造出独立日志行。
+@pytest.mark.parametrize("call_site", ["gate", "runtime"])
+def test_jsonpath_error_log_does_not_allow_line_injection(caplog, call_site):
+    """第 51/52 轮 P3：**两处**日志（闸 + 运行期）都必须转义换行并截断。
 
-    审计 G 实测：原写法 `path=%s` 会把用户输入里的换行原样写进日志，
-    可伪造出一行 `2026-10-19 ... INFO 伪造日志行`；2000 字符的 path 也全量落盘。
+    第 51 轮只修了闸与运行期两处，但守卫只覆盖闸 —— 审计 J 的变异 M6
+    （把运行期 `%r` 改回 `%s`）跑完仍是 2 passed，等于运行期那条没有守卫。
+    这里参数化到两个调用点；顺带钉住单行长度上界（审计 I 实测原实现可到 2267 字符）。
     """
     import logging
 
+    from app.errors import AppError
     from app.services import mock_router as mr
+    from app.services.step_runner import capture_values
 
-    with caplog.at_level(logging.WARNING, logger="app.services.mock_router"):
-        with pytest.raises(ValueError):
-            mr.validate_capture_rules(
-                [{"var": "v", "path": "$.a\nFAKE-LOG-LINE"}], "操作"
-            )
+    if call_site == "gate":
+        with caplog.at_level(logging.WARNING, logger="app.services.mock_router"):
+            with pytest.raises(ValueError):
+                mr.validate_capture_rules(
+                    [{"var": "v", "path": "$.a\nFAKE-LOG-LINE"}], "操作"
+                )
+    else:
+        with caplog.at_level(logging.WARNING, logger="app.services.step_runner"):
+            with pytest.raises(AppError):
+                capture_values({"a": 1}, [{"var": "v", "path": "$.a\nFAKE-LOG-LINE"}])
+
     text = "\n".join(r.getMessage() for r in caplog.records)
-    assert "FAKE-LOG-LINE" in text
-    assert "\nFAKE-LOG-LINE" not in text, "换行未被转义：可伪造日志行"
+    assert "FAKE-LOG-LINE" in text, f"{call_site} 没打日志"
+    assert "\nFAKE-LOG-LINE" not in text, f"{call_site} 换行未转义：可伪造日志行"
+    # path 与异常原文都截断到 200，整条日志应远小于 1.2KB
+    assert all(len(r.getMessage()) < 1200 for r in caplog.records), (
+        f"{call_site} 日志单行过长：{[len(r.getMessage()) for r in caplog.records]}"
+    )
 
 
 def test_runtime_jsonpath_error_is_vendor_neutral():

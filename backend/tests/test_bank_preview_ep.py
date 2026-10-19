@@ -322,9 +322,12 @@ async def test_preview_write_with_bad_jsonpath_400_and_zero_write(session):
             headers=_bearer("alice"), json=body,
         )
     assert r.status_code == 400, f"第一发就该拦下，实际 {r.status_code}：{r.text}"
-    assert await _count("DONE") == 0, "第一发就写进去了"
-    assert await _names(TBL) == ["u1"], "表内容被改了"
     assert "JSONPath 非法" in r.text, r.text
+    # ⚠️ 不再断言「表未变」：首发请求没有 confirm_write/confirm_token，而
+    # `execute_operation` 只在 confirm 分支里跑 —— 那条断言**结构上恒真、不可证伪**
+    # （审计 J 第 52 轮指出）。真正承重的是「首发就 400」：闸若被挪到 execute 之后
+    # （confirm 分支内），首发会变成 200/need_confirm，下面这条必红（变异 M5 已验）。
+    assert "need_confirm" not in r.text, r.text
     # 规格 §8 vendor-neutral：不许把解析器英文原文带进响应（第 50 轮 P3-4）
     assert "Parse error" not in r.text, r.text
 
@@ -353,8 +356,8 @@ async def test_preview_write_with_empty_capture_rule_400_and_zero_write(session)
         )
     assert r.status_code == 400, f"第一发就该拦下，实际 {r.status_code}：{r.text}"
     assert "路径和正则至少要填一个" in r.text, r.text
-    assert await _count("DONE") == 0, "第一发就写进去了"
-    assert await _names(TBL) == ["u1"], "表内容被改了"
+    # 同上：首发结构上不可能写入，改为断言「未进入 confirm 阶段」才可证伪。
+    assert "need_confirm" not in r.text, r.text
 
 
 async def test_preview_readonly_with_bad_regex_also_422(session):

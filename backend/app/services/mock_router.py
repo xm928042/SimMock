@@ -872,7 +872,7 @@ def validate_capture_rules(rules: Any, where: str = "") -> None:
             # 且 2000 字符的 path 全量落日志没有诊断价值。
             logger.warning(
                 "capture JSONPath 解析失败（%s）var=%r path=%r: %s",
-                where or "保存", var, str(path)[:200], e,
+                where or "保存", var, str(path)[:200], str(e)[:200],
             )
             raise ValueError(
                 f"{prefix}捕获规则 {var} 的 JSONPath 非法：{path}"
@@ -920,7 +920,7 @@ def validate_match_regexes(*match_dicts: Any, where: str = "") -> int:
                     "matches 正则编译失败 k=%r pattern=%r: %s", k, v[:200], e
                 )
                 raise ValueError(
-                    f"{prefix}匹配条件 {k} 正则非法：请检查括号、方括号、量词与分组名"
+                    f"{prefix}匹配条件 {k} 正则非法：请检查括号、方括号、量词、分组名与反斜杠转义（如 \\d、\\w）；后顾断言需定长"
                 ) from None
             if not _regex_trial_safe(v):
                 raise ValueError(

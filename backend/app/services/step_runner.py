@@ -1514,7 +1514,7 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
                 # path 用 %r + 截断（换行可伪造日志行；2000 字符全量落日志无价值）
                 logger.warning(
                     "capture JSONPath 解析失败 var=%r path=%r: %s",
-                    var, str(path)[:200], e,
+                    var, str(path)[:200], str(e)[:200],
                 )
                 raise AppError(
                     ErrorCode.BAD_REQUEST,

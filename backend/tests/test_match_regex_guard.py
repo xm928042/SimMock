@@ -29,9 +29,12 @@ def test_invalid_regex_message_is_vendor_neutral():
     with pytest.raises(ValueError) as ei:
         validate_match_regexes({"X-Foo": {"operator": "matches", "value": "([a-z"}})
     msg = str(ei.value)
-    assert "正则非法" in msg
-    for leaked in ("unterminated", "position", "character set"):
-        assert leaked not in msg, f"英文原文外泄：{msg}"
+    # 精确等值：枚举关键词会与 CPython 的 re.error 文案耦合（审计 J 指出
+    # stdlib 里存在不带 "at position" 的裸 error(...)），等值断言最稳。
+    assert msg == (
+        "匹配条件 X-Foo 正则非法：请检查括号、方括号、量词、分组名"
+        "与反斜杠转义（如 \\d、\\w）；后顾断言需定长"
+    ), msg
 
 
 def test_catastrophic_pattern_rejected():
