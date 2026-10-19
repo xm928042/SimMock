@@ -1067,6 +1067,10 @@ def test_save_time_rejects_invalid_jsonpath():
     mr.validate_capture_jsonpaths([{"var": "v", "path": "$.rows[0].id"}], "操作")
     mr.validate_capture_jsonpaths([{"var": "v", "path": "", "regex": "x"}], "操作")
     mr.validate_capture_jsonpaths([{"var": "v", "path": None, "regex": "x"}], "操作")
+    # 第 49 轮 P3-2：纯空白与 None 同义（运行期 `has_path = bool(path and
+    # str(path).strip())`，按"没填 path"走正则那条路）。这里若报「JSONPath 非法」，
+    # 就把运行期本来能跑通的规则挡在保存期，还和运行期的「至少要填一个」两套说法。
+    mr.validate_capture_jsonpaths([{"var": "v", "path": "   ", "regex": "x"}], "操作")
     mr.validate_capture_jsonpaths([], "操作")
 
 

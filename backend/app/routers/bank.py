@@ -874,12 +874,18 @@ async def run_operation(
         for _rule in op.capture_rules or []:
             if not isinstance(_rule, dict):
                 continue
-            # 未知 scope 由保存期 schema 拦截，`split_captures` 也不收桶，
-            # 这里保持一致地跳过（不会凭空造出 None 值）。
-            _bucket = _bucket_of_scope.get(_rule.get("scope") or "interface")
-            _var = _rule.get("var")
-            if _bucket is None or _var is None:
+            # 口径与 `split_captures` **逐字一致**（`.get("scope","interface")`
+            # 的键存在性判定）：显式 `scope: null` / `""` / 未知值在两个桶里都
+            # 不存在。这里原先写成 `or "interface"`，逐例比对（182 组 scope 组合）
+            # 证明输出**完全一致**（桶里只可能有同 scope 规则产出的键），不是行为
+            # 缺陷；但两套判定并存就是下一个口径分叉的种子，改成同一句（第 49 轮 P3-1）。
+            _scope = _rule.get("scope", "interface")
+            if _scope not in _bucket_of_scope:
                 continue
+            _var = _rule.get("var")
+            if _var is None:
+                continue
+            _bucket = _bucket_of_scope[_scope]
             if str(_var) in _bucket:
                 capture[str(_var)] = _bucket[str(_var)]
         if api_id is not None or write_global:
@@ -1075,6 +1081,20 @@ async def preview_operation(
         op_name=body.op_name,
     )
     rules = [r.model_dump() for r in (body.capture_rules or [])]
+
+    # 第 49 轮 P2：preview 也要有 JSONPath 保存期闸。schema 层只拦正则
+    # （`CaptureRule._check_regex`），JSONPath 没有对等物 —— 于是非法路径的
+    # 400 会落在下面 `execute_operation` **提交之后**（:1107 先执行、:1115 才
+    # 捕获），也就是注释里自称已堵死的「数据已改、界面报错」形态：用户重试
+    # `UPDATE ... SET n = n + 1` 就是第二次写入。放在任何计数/执行之前，
+    # 与 create/update 同一道闸、同一句文案、同一套解析器。
+    if getattr(body, "capture_rules", None):
+        try:
+            await asyncio.to_thread(
+                validate_capture_jsonpaths, body.capture_rules, "操作"
+            )
+        except ValueError as e:
+            raise AppError(ErrorCode.BAD_REQUEST, str(e))
 
     # ================= 写操作：先计数，凭票才执行 =================
     # **守卫次序（位置承重）**：数据源缺失 → 归属 404 → 授权 403 → 预设源写守卫 400

@@ -847,7 +847,11 @@ def validate_capture_jsonpaths(rules: Any, where: str = "") -> None:
             path, var = r.get("path"), r.get("var", "?")
         else:
             path, var = getattr(r, "path", None), getattr(r, "var", "?")
-        if not path:
+        # 空白串与 None 同义：运行期是 `has_path = bool(path and str(path).strip())`
+        # （step_runner.capture_values）—— 纯空白按"没填 path"处理，走正则那条路。
+        # 这里若对 "   " 报「JSONPath 非法」，就把运行期本来能跑得通的规则挡在保存期，
+        # 还会和运行期那句「路径和正则至少要填一个」给出两套说法（第 49 轮 P3-2）。
+        if not (path and str(path).strip()):
             continue
         try:
             _jsonpath_parse(str(path))

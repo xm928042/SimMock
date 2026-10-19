@@ -226,10 +226,12 @@ class _BudgetState:
     ⚠️ **覆盖面（第 48 轮纠偏）**：第 42 轮写的是"这个预算只计 `regex_eval` 的
     耗时，**不覆盖** `capture_values` 每条规则的固定开销"——**已过时**：第 45/46/47
     轮把 `canonical_text`、`expr.find`、JSONPath 解析、`re.compile` 都接上了
-    `account_request_work`（见 `step_runner.capture_values` 里 `account_request_work`
-    的四个调用点），现在"单请求有界"是**一个**命题：请求窗口内把规则解析、正则
-    求值、结果遍历都算进去，耗尽后 fail-closed。仍在窗口外的是 `_result_size_exceeds`
-    与 var 名 `re.fullmatch` 两项（第 44/47 轮实测有界）。
+    `account_request_work`（见 `step_runner.capture_values` —— 注意这四项**不是**
+    与 `account_request_work` 的调用点一一对应：解析与 `re.compile` 共用一个 span
+    一起记账，廉价校验另记一笔）。现在"单请求有界"是**一个**命题：请求窗口内把规则
+    解析、正则求值、结果遍历都算进去，耗尽后 fail-closed。仍在窗口外的是
+    `_result_size_exceeds` 与 var 名 `re.fullmatch` 两项（第 44/47 轮实测有界），
+    其余（分桶复制、装配循环、落库）都是 O(规则数) 的常数级开销。
     """
 
     __slots__ = ("span", "consumed", "_lock")

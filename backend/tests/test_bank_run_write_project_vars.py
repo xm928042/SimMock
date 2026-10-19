@@ -220,6 +220,42 @@ async def test_oversized_value_skipped_and_reported(session, monkeypatch):
     assert await _vars(session, pid) == {}
 
 
+async def test_dirty_scope_rule_does_not_borrow_other_bucket_value(
+    session, monkeypatch
+):
+    """钉住口径：脏 `scope` 的规则不进任何桶，面板按"未捕获"显示。
+
+    `split_captures` 用键存在性判定（`r.get("scope","interface")`），显式
+    `null` / `""` / 未知值两个桶都不收；响应装配必须**同口径**，不能把它们
+    "当成 interface"。
+
+    ⚠️ 这条**不是**行为修复：审计 C 第 49 轮 P3-1 担心 `or "interface"` 会
+    借用同名变量的桶值，但逐例比对（182 组 scope 组合，见 commit 正文）证明两种
+    写法输出**完全一致** —— 桶里只可能有同 scope 规则产出的键。这里把口径钉死，
+    防止以后有人"顺手优化"成另一套判定。
+    另：脏 scope 规则整体退出 capture 是**第 46 轮**引入 `split_captures` 时的
+    既有差异（对第 45 轮旧语义 182 例里有 130 例不同），已作为 P3 记入下轮。
+    """
+    headers, pid, ds_id = await _seed(session)
+    op_id = await _seed_op(
+        session, pid,
+        [
+            {"var": "x", "path": "$.a"},                              # 正常接口级
+            {"var": "x", "path": "$.g", "scope": None},                # 脏：两桶都不收
+        ],
+        ds_id,
+    )
+    _patch_exec(monkeypatch, {"a": "iface-value", "g": "global-value"})
+
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/projects/{pid}/bank-operations/{op_id}/run",
+            headers=headers, json={},
+        )
+    assert r.status_code == 200, r.text
+    assert r.json()["capture"] == {"x": "iface-value"}, r.json()["capture"]
+
+
 async def test_cross_scope_same_var_keeps_rule_order(session, monkeypatch):
     """第 48 轮 P3：跨 scope 同名 var 的响应 capture 必须保持「后写覆盖」。
 

@@ -299,6 +299,34 @@ async def test_preview_write_with_bad_regex_422_and_zero_write(session):
     assert "语法有误" in r1.text, r1.text
 
 
+async def test_preview_write_with_bad_jsonpath_400_and_zero_write(session):
+    """上面那条 regex 用例的**孪生**：JSONPath 没有 schema 闸，preview 得自己拦。
+
+    第 49 轮 P2：`_check_regex` 只管正则，`CaptureRule.path` 只有 max_length，
+    保存期闸又只在 create/update —— 于是非法 JSONPath 的 400 落在
+    `execute_operation` 提交**之后**，「数据已改、界面报错」，重试即二次写入。
+    断言放在第一发：表里一个字节都不能变。
+    """
+    await _mk_table(("u1",))
+    _, p = await _seed(session)
+    ds = await _mk_ds(session, p, "alice")
+    body = {
+        "op_type": "db_query", "datasource_id": ds,
+        "sql_text": f"UPDATE `{TBL}` SET name = 'DONE' WHERE name = 'u1'",
+        "timeout_ms": 5000, "max_rows": 10, "is_write": True,
+        "capture_rules": [{"var": "tok", "path": "$.[oops"}],
+    }
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/preview",
+            headers=_bearer("alice"), json=body,
+        )
+    assert r.status_code == 400, f"第一发就该拦下，实际 {r.status_code}：{r.text}"
+    assert await _count("DONE") == 0, "第一发就写进去了"
+    assert await _names(TBL) == ["u1"], "表内容被改了"
+    assert "JSONPath 非法" in r.text, r.text
+
+
 async def test_preview_readonly_with_bad_regex_also_422(session):
     """只读路径同样在 schema 层就 422（capture_rules 是同一个 CaptureRule）。"""
     await _mk_table(("u1",))
