@@ -1190,30 +1190,54 @@ def test_capture_budget_exhausted_legal_rule_is_none():
     assert out == {"v": None}
 
 
-def test_invalid_rules_still_400_when_budget_exhausted():
-    """第 41 轮 P3：预算耗尽时，非法 JSONPath/正则仍必须 400（不能静默 None）。
+def test_invalid_rules_when_budget_exhausted():
+    """第 41/47 轮：预算耗尽时，**廉价**校验仍 400，**昂贵**校验按未命中。
 
-    上一版短路在校验之前 → 同一份非法规则会因机器负载不同而 400/200 摇摆。
+    第 41 轮曾要求"非法 JSONPath 在预算耗尽时也 400"，代价是每条规则都要先
+    解析一遍 —— 20 步 × 200 条互异长 path 实测 30–44s（预算 4s）。
+    第 47 轮把昂贵校验移到短路之后：变量名/字段/长度仍 400，JSONPath/正则
+    语法在预算耗尽时按未命中（None）处理（fail-closed，墙钟有界）。
     """
     import pytest as _pytest
 
     from app.services import regex_isolated as ri
     from app.services.step_runner import capture_values
 
+    def _run_exhausted(fn):
+        ri.end_request_budget()
+        ri._clear_poison()
+        with ri.request_budget(0.01):
+            ri.regex_eval([{
+                "pattern": r"(?:w+)+$", "text": "w" * 40 + "!", "kind": "search",
+            }])
+            assert ri.request_budget_left() is not None and ri.request_budget_left() <= 0
+            return fn()
+
+    # 廉价校验：仍 400
+    with _pytest.raises(Exception) as e:
+        _run_exhausted(lambda: capture_values(
+            {"a": 1}, [{"var": "1bad", "path": "$.a"}]
+        ))
+    assert "合法变量名" in str(e.value)
+    with _pytest.raises(Exception) as e2:
+        _run_exhausted(lambda: capture_values(
+            {"a": 1}, [{"var": "v", "path": "$." + "a" * 2100}]
+        ))
+    assert "过长" in str(e2.value)
+
+    # 昂贵校验：预算耗尽时按未命中（不再逐条解析）
+    assert _run_exhausted(lambda: capture_values(
+        {"a": 1}, [{"var": "v", "path": "$.[bad"}]
+    )) == {"v": None}
+    assert _run_exhausted(lambda: capture_values(
+        {"a": 1}, [{"var": "v", "regex": "[unclosed"}]
+    )) == {"v": None}
+
+    # 预算充足时仍是 400
     ri.end_request_budget()
-    ri._clear_poison()
-    with ri.request_budget(0.01):
-        # 用一条**炸弹**把预算耗掉（250ms 硬超时 > 10ms 额度），确定性耗尽
-        ri.regex_eval([{
-            "pattern": r"(?:q+)+$", "text": "q" * 40 + "!", "kind": "search",
-        }])
-        assert ri.request_budget_left() is not None and ri.request_budget_left() <= 0
-        with _pytest.raises(Exception) as e:
-            capture_values({"a": 1}, [{"var": "v", "path": "$.[bad"}])
-        assert "JSONPath" in str(e.value)
-        with _pytest.raises(Exception) as e2:
-            capture_values({"a": 1}, [{"var": "v", "regex": "[unclosed"}])
-        assert "正则非法" in str(e2.value)
+    with _pytest.raises(Exception) as e3:
+        capture_values({"a": 1}, [{"var": "v", "path": "$.[bad"}])
+    assert "JSONPath" in str(e3.value)
 
 
 def test_schema_cap_only_on_input_models():
@@ -1381,3 +1405,30 @@ def test_regex_capture_is_not_double_accounted():
         consumed = 120.0 - ri.request_budget_left()
     ratio = consumed / wall if wall else 1.0
     assert ratio < 1.3, f"regex 工作被重复记账：ratio={ratio:.2f}（wall={wall:.3f}s）"
+
+
+def test_budget_bounds_wall_clock_after_exhaustion():
+    """第 47 轮 P1：预算耗尽后不能再付解析成本（墙钟必须被预算约束）。
+
+    上一版把昂贵校验放在短路之前：20 步 × 200 条互异长 path（共 4000 条）
+    实测 30–44s，预算只有 4s。修复后 4.01s。
+    这里用 2s 预算 + 10 步（2000 条互异长 path），阈值 6s（未修复 ~20s）。
+    """
+    import time as _time
+
+    from app.services import regex_isolated as ri
+    from app.services.step_runner import capture_values
+
+    ri.end_request_budget()
+    with ri.request_budget(2.0):
+        t0 = _time.perf_counter()
+        for step in range(10):
+            rules = [
+                {"var": f"v{step}_{i}", "path": f"$.s{step}x{i}" + ".a" * 890}
+                for i in range(200)
+            ]
+            capture_values({"a": 1}, rules)
+        total = _time.perf_counter() - t0
+    assert total < 6.0, (
+        f"预算耗尽后仍在解析：{total:.2f}s（修复前 2000 条约 20s）"
+    )

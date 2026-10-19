@@ -119,6 +119,9 @@ async def test_project_scope_written_when_opted_in(session, monkeypatch):
     body = r.json()
     assert body["written_vars"] == {"bcd": "2026-10-12 10:00:00"}
     assert body["skipped_vars"] == []
+    # 第 47 轮 P2：响应 capture 必须包含 global 规则的捕获 —— 只取 interface 桶
+    # 会让"运行"面板显示"无新增变量"（写回正常，用户看不出捕获到了）。
+    assert body["capture"] == {"bcd": "2026-10-12 10:00:00"}
     assert await _vars(session, pid) == {"bcd": "2026-10-12 10:00:00"}
 
 

@@ -849,9 +849,13 @@ async def run_operation(
         # 原来先 `capture_values` 再让 `_write_project_vars` 内部再跑两次
         # `split_captures`；预算被第一次吃掉后，后两次全部短路 → 写回 0 条
         # （实测 path-only 200 条：第一捕获 52/200，写回 0/200）。
-        capture, _iface_bucket, _global_bucket = await off_loop.run(
+        _iface_bucket, _bank_bucket, _global_bucket = await off_loop.run(
             split_captures, op.capture_rules, result
         )
+        # 第 47 轮 P2：响应 `capture` 必须包含**全部**规则的捕获（旧实现是
+        # `capture_values(op.capture_rules)`）。只取 interface 桶会让 global
+        # 规则的值从"运行"面板消失（写回仍正常，用户看到的是"无新增变量"）。
+        capture = {**_iface_bucket, **_global_bucket}
         if api_id is not None or write_global:
             iface_written, iface_skipped, written, skipped_vars = await _write_project_vars(
                 session, project.id, op, result,

@@ -1479,15 +1479,16 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
                 ErrorCode.BAD_REQUEST,
                 f"capture_rules[{var}] 的路径和正则至少要填一个",
             )
-        # 第 41 轮 P3：**便宜的语法体检放在预算短路之前** —— 否则非法
-        # JSONPath/正则在预算耗尽时静默变成 None，同一输入会因负载不同而
-        # 400/200 摇摆。解析结果缓存复用（第 39 轮已加 lru_cache）。
-        # 第 46 轮 P1：计时必须从**校验/解析之前**开始 —— 原来 `_rule_start`
-        # 在 JSONPath 解析与 re.compile 之后，这两项固定成本既不计预算、
-        # 短路也发生在它们之后：合法配置 20 步外推 ~62s，预算只记到 0.10s。
+        # 第 47 轮 P1：**昂贵校验必须放在预算短路之后**。
+        # 第 41 轮曾要求"非法规则在预算耗尽时仍 400"，于是把 JSONPath 解析与
+        # re.compile 放在短路之前 —— 结果是预算耗尽后**每条规则、每一步仍照付
+        # 解析成本**（20 步 × 200 条互异长 path 实测 30–44s，预算只有 4s）。
+        # 取舍：只保留 O(1) 的廉价校验（变量名/字段非空/长度）在短路之前；
+        # 昂贵的解析/编译放短路之后 —— 预算耗尽时非法规则按未命中处理
+        # （fail-closed），代价是"同一输入可能 400 或 None"，但墙钟有界。
+        # 非法规则的主要拦截点在**保存期**（schema + 试跑），不是运行期。
         _rule_start = time.monotonic()
         _jp: str | None = None
-        _expr = None
         if has_path:
             _jp = str(path)
             if len(_jp) > 2000:
@@ -1495,6 +1496,17 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
                     ErrorCode.BAD_REQUEST,
                     f"capture_rules[{var}] 的 JSONPath 过长（{len(_jp)} 字符，上限 2000）",
                 )
+        # 廉价校验的成本记账后判预算。
+        account_request_work(time.monotonic() - _rule_start)
+        if _budget_gone():
+            # 第 39 轮 P1-2：预算耗尽后不再做任何解析/求值，直接 fail-closed。
+            bank[str(var)] = None
+            _budget_skipped[0] += 1
+            continue
+        # ---- 昂贵校验：预算还有余量才做（做完要记账，第 47 轮 P1）----
+        _expr = None
+        _t_parse = time.monotonic()
+        if has_path:
             try:
                 _expr = _cached_jsonpath_parse(_jp)
             except (JsonPathLexerError, JsonPathParserError) as e:
@@ -1520,20 +1532,7 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
                     ErrorCode.BAD_REQUEST,
                     f"capture_rules[{var}] 的正则嵌套层数过深，请简化",
                 ) from None
-        # 校验/解析的固定成本先记账（第 46 轮 P1），再判预算。
-        account_request_work(time.monotonic() - _rule_start)
-        if _budget_gone():
-            # 第 39 轮 P1-2：预算耗尽后每条规则仍有固定开销（JSONPath 解析 +
-            # 规范化），20k 规则实测 50.9s。直接 fail-closed。
-            # ⚠️ 第 40 轮 P3 / 第 41 轮 P3：短路必须在**全部校验之后**。
-            bank[str(var)] = None
-            _budget_skipped[0] += 1
-            continue
-        # 第 45 轮 P1：**capture 的非正则工作也要计入请求预算** ——
-        # `canonical_text` / `expr.find` 原来完全在预算外，200 条 × 20 步实测
-        # 218s（path-only）/ 129s（regex-only），未认证可达。
-        # 第 46 轮 P2：只记**非正则部分** —— `regex_eval` 自己已经记过一次，
-        # 原来整段 rule 时长再记一次，ratio≈1.95（等效预算腰斩）。
+        account_request_work(time.monotonic() - _t_parse)
         if not has_path:
             # ---- 只填正则：输入是零缩进规范文本 T（用户预览里看到的那段）----
             _t_work = time.monotonic()
