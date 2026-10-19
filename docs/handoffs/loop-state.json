@@ -18,7 +18,7 @@
     "head_after_round_49": "6902554",
     "head_after_round_50": "6cfa7c4",
     "head_after_round_51": "2d0ba51",
-    "head_final": "1b5a16f"
+    "head_final": "b9ac199"
   },
   "loop": {
     "round_completed": 59,
@@ -135,8 +135,8 @@
     },
     "stopped_at": "2026-10-19T21:50:00+08:00",
     "stopped_reason": "用户选择：停掉逐轮循环，改做一次终审（第 59 轮后）",
-    "final_baseline": "19 文件 678 passed；vue-tsc 干净",
-    "final_commit": "1b5a16f",
+    "final_baseline": "19 文件 680 passed；vue-tsc 干净",
+    "final_commit": "b9ac199",
     "round_52": {
       "verdict": "P0=0 P1=0 P2=0、P3×10（修6、defer4）→ 全清，clean_streak=2 → 达标停止",
       "auditors": [
@@ -317,12 +317,19 @@
     "loop_stopped_at": "2026-10-19T21:50:00+08:00",
     "loop_stopped_reason": "用户选择：停掉逐轮循环，改做一次终审（第 59 轮后）",
     "schedule_deleted": true,
-    "updated_at": "2026-10-19T23:10:00+08:00",
+    "updated_at": "2026-10-20T02:20:00+08:00",
     "stop_history": [
       "第 52 轮连续两轮全清 → 首次达标停止（stopped_clean）",
       "用户随后要求修完 defer 并推送 → 第 53 轮重启循环",
       "第 53–59 轮继续（每轮均有 P1/P2）",
       "第 59 轮后用户选择：停掉逐轮循环，改做一次终审（status=final_review）"
+    ],
+    "defer_after_final_review": [
+      "P3 跨 scope 同名时 capture（规则序）与 written_vars（interface→global）可能各说一个值——需产品口径",
+      "P3 preview 写分支 capture_skipped 无 HTTP 级断言 / bank_variables 零写入未断言",
+      "P3 值未变但 source=手动 也会翻成自动写入（手册未写）",
+      "P3 试跑缓存无 single-flight（事件循环内 to_thread 并发时重复 spawn，无正确性偏差）",
+      "P3 time.monotonic 不跨系统挂起（方向安全）"
     ]
   },
   "takeover": {
