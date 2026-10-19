@@ -49,7 +49,8 @@ _WRITE_SCOPES: tuple[str, ...] = ("global", "interface")
 
 
 def serialize_write_value(value):
-    """写回值序列化：bank_variables.value 是 Text，标量转 str，结构转 JSON。
+    """写回值序列化：bank_variables.value 是 Text，标量转 str（**布尔例外**：
+    按 JSON 字面量 true/false，第 59 轮 P2），结构转 JSON。
 
     **datetime 转本机时区文本**（2026-10-12 用户定：所有对外输出的时间都用
     本机时区）。SQL 查出来的 DATETIME 列是 naive UTC（全站存储口径），
@@ -171,8 +172,9 @@ async def upsert_project_writes(
     （实测：函数返回 `[]`，只留两条服务端 warning，调用方会以为写成功了）。
 
     第 59 轮审计 W 复测确认后已修：守卫现在对"项必须是 dict"与 `_apply` 用**同一判据**，
-    非 dict 在 try 之外直接 `ValueError`（与 scope/api_id 两条守卫同口径），
-    不会再出现"整批回滚却返回成功"。
+    非 dict 在**本函数的**重试 try 之外直接 `ValueError`（与 scope/api_id 同口径），
+    不会再出现"整批回滚却返回成功"。注意调用方（如 mock.py 的步骤写回）可能用
+    `except Exception` 把它转成 500 —— 那是调用方的兜底语义，本函数不再静默。
 
     ## source 为什么不再存操作名（2026-10-12）
 

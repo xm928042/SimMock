@@ -746,7 +746,12 @@ _trial_cache_lock = threading.Lock()
 
 
 def _regex_trial_safe(pattern: str) -> bool:
-    """试跑 battery，全部在预算内完成返回 True，超时/异常返回 False。
+    """试跑 battery 的 **bool 包装**（三态见 _regex_trial_verdict）。
+
+    - True  = worker 跑完且判定安全；
+    - False = worker 跑完判定危险，**或**瞬态（超时/队列失败）被 fail-closed 折叠；
+    - 瞬态原始三态由 _regex_trial_verdict 返回 None，需要区分文案时用它。
+    spawn 环境故障（子进程起不来）会**抛 ValueError**，不返回 False。
 
     设计（线程试跑曾把测试进程自己拖死，见 R2 修复记录）：
     - spawn 子进程试跑，超时 terminate + join，绝无流浪线程烧 CPU。

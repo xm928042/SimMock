@@ -44,19 +44,6 @@ _ESCAPE_TABLE = str.maketrans(
     }
 )
 
-#: Formatter 层专用：**只转义行分隔符，不转义 \x1b**。
-#: uvicorn 的 ANSI 颜色是写在格式串里的 `%(levelprefix)s`，展开发生在基类
-#: `formatMessage` —— 在这一层转义 \x1b 会把颜色码字面化（审计 O 的 P2-1）。
-#: ESC 不影响"伪造行"，它只影响终端观感，交给工厂层处理用户数据即可。
-_LINE_ESCAPE_TABLE = str.maketrans(
-    {
-        "\r": "\\r", "\n": "\\n", "\x0b": "\\x0b", "\x0c": "\\x0c",
-        "\x1c": "\\x1c", "\x1d": "\\x1d", "\x1e": "\\x1e",
-        "\u0085": "\\u0085", "\u2028": "\\u2028", "\u2029": "\\u2029",
-    }
-)
-
-
 #: 预检：绝大多数日志不含任何需要转义的字符。审计 O 第 55 轮实测
 #: `str.translate(dict)` 比 3×replace 慢 23 倍（5.24µs vs 0.23µs），而
 #: `re.search` 无命中只要 0.38µs —— 先预检、命中再 translate。
@@ -69,7 +56,7 @@ def _escape(text: str) -> str:
     - `\\r`/`\\n`：能伪造日志行；
     - `\\x1b`：ANSI 序列能刷终端；
     - `\\u2028`/`\\u2029`/`\\u0085`：部分日志管道（JSON-lines / 某些 syslog 解析器）
-      按它们断行，同样能伪造行 —— 第 54 轮审计 M 前主动补上。
+      按它们断行，同样能伪造行。
 
     其余控制字符（如 `\\x00`）保留 —— 过度转义会牺牲诊断可读性。
 
@@ -81,18 +68,6 @@ def _escape(text: str) -> str:
     if _ESCAPE_NEEDLE.search(text) is None:
         return text
     return text.translate(_ESCAPE_TABLE)
-
-
-_LINE_NEEDLE = re.compile(r"[\r\n\x0b\x0c\x1c\x1d\x1e\u0085\u2028\u2029]")
-
-
-def _escape_lines(text: str) -> str:
-    """只转义**行分隔符**（保留 ANSI 颜色码）—— Formatter 层专用。"""
-    if not isinstance(text, str):
-        return text
-    if _LINE_NEEDLE.search(text) is None:
-        return text
-    return text.translate(_LINE_ESCAPE_TABLE)
 
 
 def log_safe(value: Any, limit: int = 200) -> str:

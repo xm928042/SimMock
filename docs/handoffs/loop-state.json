@@ -18,7 +18,7 @@
     "head_after_round_49": "6902554",
     "head_after_round_50": "6cfa7c4",
     "head_after_round_51": "2d0ba51",
-    "head_final": "adce257"
+    "head_final": "55823ad"
   },
   "loop": {
     "round_completed": 59,
@@ -41,7 +41,7 @@
       "baseline": "18 文件 654 passed（修复前 651）",
       "fixed": [
         "P2 capture 覆盖顺序（bank.py 按规则原始顺序装配）",
-        "P2 保存期非法 JSONPath 无拦截（mock_router.validate_capture_jsonpaths + create/update 两处调用）",
+        "P2 保存期非法 JSONPath 无拦截（mock_router.validate_capture_rules + create/update 两处调用）",
         "P2 手册无条件反证 + 捕获预算零说明（docs/user-manual.md）",
         "P3 step_runner.py 昂贵校验段 stale 注释",
         "P3 regex_isolated.py 覆盖面 docstring 过期"
@@ -61,7 +61,7 @@
       ],
       "baseline": "18 文件 656 passed（上一轮 654）",
       "fixed": [
-        "P2 preview 在 execute_operation 之前调 validate_capture_jsonpaths（堵住「写已提交才 400 / 重试二次写入」）",
+        "P2 preview 在 execute_operation 之前调 validate_capture_rules（堵住「写已提交才 400 / 重试二次写入」）",
         "P3 保存期闸对空白串 path 过严（与运行期 has_path 口径对齐）",
         "P3 regex_isolated docstring 对应关系精度",
         "P3 装配 scope 判定与 split_captures 逐字对齐（经 182 例比对证明非行为缺陷，记录口径而非修复）"
@@ -76,8 +76,8 @@
     "no_progress_ticks": 0,
     "no_progress_limit": 3,
     "max_round": 60,
-    "earliest_stop_round": 60,
-    "status": "running",
+    "earliest_stop_round": null,
+    "status": "final_review",
     "stop_rule_notes": [
       "只有完整跑完的一轮才计入 clean_streak：审计 subagent 必须真正产出报告、基线必须在无并发 pytest 下跑过、所有修复必须带变异验证并单独 commit",
       "任一条不满足 → no-progress tick，clean_streak 不变、轮次号不前进，最多重试 3 次",
@@ -133,10 +133,10 @@
         "P3 schema 422 的 pydantic 信封仍带 Value error,（前端已 strip；统一需注册 RequestValidationError handler，跨面改动）"
       ]
     },
-    "stopped_at": null,
-    "stopped_reason": null,
-    "final_baseline": "18 文件 661 passed, 0 failed（pytest_exit=0）",
-    "final_commit": "adce257",
+    "stopped_at": "2026-10-19T21:50:00+08:00",
+    "stopped_reason": "用户选择：停掉逐轮循环，改做一次终审（第 59 轮后）",
+    "final_baseline": "18 文件 678 passed（含 test_project_var_writeback_values.py）",
+    "final_commit": "55823ad",
     "round_52": {
       "verdict": "P0=0 P1=0 P2=0、P3×10（修6、defer4）→ 全清，clean_streak=2 → 达标停止",
       "auditors": [
@@ -164,7 +164,14 @@
       "49": "P2×1 P3×4",
       "50": "P2×2 P3×7",
       "51": "P0/P1/P2=0 P3×5",
-      "52": "P0/P1/P2=0 P3×10"
+      "52": "P0/P1/P2=0 P3×10（达标停止）",
+      "53": "P1×1 P2×7 P3×9",
+      "54": "P1×1 P2×3 P3×9",
+      "55": "P2×3 P3×9",
+      "56": "P2×1 P3×7 P4×10",
+      "57": "P0/P1/P2=0 P3×3（全清）",
+      "58": "P2×1 P3×2",
+      "59": "P2×1 P3×3"
     },
     "round_53": {
       "verdict": "P1×1、P2×7（K: P1×1/P2×4、L: P2×3）、P3×9 → 全部 P1/P2 已修，计数归 0",
@@ -306,7 +313,17 @@
         "P3-1 None 未在 upsert 内统一滤（靠两个调用方各自滤）",
         "P3-3 值未变但 source=手动也会翻自动（手册未写）"
       ]
-    }
+    },
+    "loop_stopped_at": "2026-10-19T21:50:00+08:00",
+    "loop_stopped_reason": "用户选择：停掉逐轮循环，改做一次终审（第 59 轮后）",
+    "schedule_deleted": true,
+    "updated_at": "2026-10-19T21:55:00+08:00",
+    "stop_history": [
+      "第 52 轮连续两轮全清 → 首次达标停止（stopped_clean）",
+      "用户随后要求修完 defer 并推送 → 第 53 轮重启循环",
+      "第 53–59 轮继续（每轮均有 P1/P2）",
+      "第 59 轮后用户选择：停掉逐轮循环，改做一次终审（status=final_review）"
+    ]
   },
   "takeover": {
     "mode": "dsh_driving",
