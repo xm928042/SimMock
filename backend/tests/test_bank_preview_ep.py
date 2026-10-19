@@ -329,6 +329,34 @@ async def test_preview_write_with_bad_jsonpath_400_and_zero_write(session):
     assert "Parse error" not in r.text, r.text
 
 
+async def test_preview_write_with_empty_capture_rule_400_and_zero_write(session):
+    """「两者皆空」的孪生用例：闸必须在 execute 之前拦下（第 51 轮 P3-4）。
+
+    第 50 轮修了「空白 path + 空 regex 走到运行期才 400」，但回归只做到单元级
+    `validate_capture_rules`；preview 的 HTTP 零写入用例只覆盖 JSONPath 分支。
+    两者皆空走同一调用点，属传递覆盖 —— 但「闸在 execute_operation 之前」这条
+    承重性质没被单独钉住，这里补齐。
+    """
+    await _mk_table(("u1",))
+    _, p = await _seed(session)
+    ds = await _mk_ds(session, p, "alice")
+    body = {
+        "op_type": "db_query", "datasource_id": ds,
+        "sql_text": f"UPDATE `{TBL}` SET name = 'DONE' WHERE name = 'u1'",
+        "timeout_ms": 5000, "max_rows": 10, "is_write": True,
+        "capture_rules": [{"var": "tok"}],
+    }
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/preview",
+            headers=_bearer("alice"), json=body,
+        )
+    assert r.status_code == 400, f"第一发就该拦下，实际 {r.status_code}：{r.text}"
+    assert "路径和正则至少要填一个" in r.text, r.text
+    assert await _count("DONE") == 0, "第一发就写进去了"
+    assert await _names(TBL) == ["u1"], "表内容被改了"
+
+
 async def test_preview_readonly_with_bad_regex_also_422(session):
     """只读路径同样在 schema 层就 422（capture_rules 是同一个 CaptureRule）。"""
     await _mk_table(("u1",))

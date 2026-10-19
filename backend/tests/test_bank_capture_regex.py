@@ -1079,11 +1079,57 @@ def test_save_time_rejects_invalid_jsonpath():
     with pytest.raises(ValueError, match="路径和正则至少要填一个"):
         mr.validate_capture_rules([{"var": "v", "path": "   ", "regex": "  "}], "操作")
     # 规格 §8 vendor-neutral：解析器英文原文不进响应（正则侧早有同款断言）
-    try:
-        mr.validate_capture_rules([{"var": "v", "path": "$.[bad"}], "操作")
-    except ValueError as e:
-        assert "JSONPath 非法" in str(e), e
-        assert "Parse error" not in str(e), f"英文解析器原文外泄：{e}"
+    # 规格 §8 vendor-neutral：**两类**解析错误（parse / lexer）的英文原文都不许外泄。
+    # 第 51 轮审计 H 指出：只查 "Parse error" 会漏掉 lexer 的
+    # "Error on line 1, col 7: Unexpected character: ?" —— 那条分支被重新拼回
+    # `{e}` 时旧断言照样绿。
+    for bad in ("$.[bad", "$?x"):
+        try:
+            mr.validate_capture_rules([{"var": "v", "path": bad}], "操作")
+        except ValueError as e:
+            msg = str(e)
+            assert "JSONPath 非法" in msg, msg
+            for leaked in ("Parse error", "Unexpected character", "Error on line", "near token"):
+                assert leaked not in msg, f"英文解析器原文外泄：{msg}"
+
+
+def test_jsonpath_error_log_does_not_allow_line_injection(caplog):
+    """第 51 轮 P3：path 含换行时日志必须转义（%r + 截断），不能伪造出独立日志行。
+
+    审计 G 实测：原写法 `path=%s` 会把用户输入里的换行原样写进日志，
+    可伪造出一行 `2026-10-19 ... INFO 伪造日志行`；2000 字符的 path 也全量落盘。
+    """
+    import logging
+
+    from app.services import mock_router as mr
+
+    with caplog.at_level(logging.WARNING, logger="app.services.mock_router"):
+        with pytest.raises(ValueError):
+            mr.validate_capture_rules(
+                [{"var": "v", "path": "$.a\nFAKE-LOG-LINE"}], "操作"
+            )
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    assert "FAKE-LOG-LINE" in text
+    assert "\nFAKE-LOG-LINE" not in text, "换行未被转义：可伪造日志行"
+
+
+def test_runtime_jsonpath_error_is_vendor_neutral():
+    """运行期 `capture_values` 的 JSONPath 报错同样不许带引擎英文（第 51 轮 P3-3）。
+
+    第 50 轮只改了闸与运行期两处文案，但断言只覆盖闸（preview 用例命中的是闸，
+    因为闸在 `execute_operation` 之前）—— 运行期这条**没有** vendor-neutral 断言。
+    这里 parse error 与 lexer error 各取一例。
+    """
+    from app.errors import AppError
+    from app.services.step_runner import capture_values
+
+    for bad in ("$.[bad", "$?x"):
+        with pytest.raises(AppError) as ei:
+            capture_values({"a": 1}, [{"var": "v", "path": bad}])
+        msg = str(ei.value)
+        assert "JSONPath 非法" in msg, msg
+        for leaked in ("Parse error", "Unexpected character", "Error on line", "near token"):
+            assert leaked not in msg, f"运行期英文原文外泄：{msg}"
 
 
 def test_capture_call_sites_are_inside_request_budget():

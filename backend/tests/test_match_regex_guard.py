@@ -19,6 +19,21 @@ def test_invalid_regex_rejected():
         validate_match_regexes({"X-Foo": {"operator": "matches", "value": "([a-z"}})
 
 
+def test_invalid_regex_message_is_vendor_neutral():
+    """第 51 轮 P3：matches 正则的英文原文不许进用户可见文案（规格 §8）。
+
+    此前文案是 `匹配条件 X-Foo 正则非法：unterminated character set at position 1`
+    —— 引擎英文直接外泄，且经 examples/port 的保存路径对用户可见。
+    现在原文只进 logger.warning，响应只给中文提示。
+    """
+    with pytest.raises(ValueError) as ei:
+        validate_match_regexes({"X-Foo": {"operator": "matches", "value": "([a-z"}})
+    msg = str(ei.value)
+    assert "正则非法" in msg
+    for leaked in ("unterminated", "position", "character set"):
+        assert leaked not in msg, f"英文原文外泄：{msg}"
+
+
 def test_catastrophic_pattern_rejected():
     t0 = time.monotonic()
     with pytest.raises(ValueError, match="回溯"):

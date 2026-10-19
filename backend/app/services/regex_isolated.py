@@ -232,9 +232,11 @@ class _BudgetState:
     解析、正则求值、结果遍历都算进去，耗尽后 fail-closed。仍在窗口外的是
     `_result_size_exceeds` 与 var 名 `re.fullmatch` 两项（第 44/47 轮实测有界）。
     其余是 O(规则/变量数) 的**每项常数成本**，但**不等于"常数级"**：分桶复制与
-    装配循环是内存操作，而落库（`_write_project_vars`）是**每变量一次 DB 往返**，
-    既不计入 `account_request_work` 也不受预算约束 —— 它有界只因为
-    `MAX_CAPTURE_RULES=200` 把条数钉住了（第 50 轮审计 F 纠正）。
+    装配循环是内存操作，而落库（`_write_project_vars`）是**每变量一次 SELECT +
+    末尾一次 commit**（精确说是 N+1 次往返，重试再来一遍），既不计入
+    `account_request_work` 也不受预算约束。它有界靠的是条数上限，但**不是单一
+    常量封顶**：`MAX_CAPTURE_RULES=200` 是**每操作**上界，而 mock 的前置/后置最多
+    10 步 × 每步 200 条 → 最坏 2000 个变量名、2000 次 SELECT（第 51 轮审计 H 补正）。
     """
 
     __slots__ = ("span", "consumed", "_lock")

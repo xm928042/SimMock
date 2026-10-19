@@ -868,9 +868,11 @@ def validate_capture_rules(rules: Any, where: str = "") -> None:
             _cached_jsonpath_parse(str(path))
         except (JsonPathLexerError, JsonPathParserError) as e:
             # vendor-neutral（规格 §8）：响应里不回解析器英文原文，原文只进服务端日志。
+            # path 用 %r + 截断：原文含换行可伪造日志行（第 51 轮审计 G 实测），
+            # 且 2000 字符的 path 全量落日志没有诊断价值。
             logger.warning(
-                "capture JSONPath 解析失败（%s）var=%s path=%s: %s",
-                where or "保存", var, path, e,
+                "capture JSONPath 解析失败（%s）var=%r path=%r: %s",
+                where or "保存", var, str(path)[:200], e,
             )
             raise ValueError(
                 f"{prefix}捕获规则 {var} 的 JSONPath 非法：{path}"
@@ -911,7 +913,15 @@ def validate_match_regexes(*match_dicts: Any, where: str = "") -> int:
             try:
                 re.compile(v)
             except re.error as e:
-                raise ValueError(f"{prefix}匹配条件 {k} 正则非法：{e}") from e
+                # vendor-neutral（规格 §8）：re 的英文原文只进日志，不进响应体。
+                # 与 capture 的 JSONPath/正则两道闸同款 —— 第 51 轮审计 G 发现这处漏网
+                # （实测用户可见 `unterminated character set at position 1`）。
+                logger.warning(
+                    "matches 正则编译失败 k=%r pattern=%r: %s", k, v[:200], e
+                )
+                raise ValueError(
+                    f"{prefix}匹配条件 {k} 正则非法：请检查括号、方括号、量词与分组名"
+                ) from None
             if not _regex_trial_safe(v):
                 raise ValueError(
                     f"{prefix}匹配条件 {k} 正则存在灾难性回溯风险，已拒绝（换等价写法，如用 contains 或收紧量词）"

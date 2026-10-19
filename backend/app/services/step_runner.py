@@ -1511,8 +1511,10 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
                 _expr = _cached_jsonpath_parse(_jp)
             except (JsonPathLexerError, JsonPathParserError) as e:
                 # vendor-neutral（规格 §8）：解析器英文原文只进日志，不进响应体。
+                # path 用 %r + 截断（换行可伪造日志行；2000 字符全量落日志无价值）
                 logger.warning(
-                    "capture JSONPath 解析失败 var=%s path=%s: %s", var, path, e
+                    "capture JSONPath 解析失败 var=%r path=%r: %s",
+                    var, str(path)[:200], e,
                 )
                 raise AppError(
                     ErrorCode.BAD_REQUEST,
