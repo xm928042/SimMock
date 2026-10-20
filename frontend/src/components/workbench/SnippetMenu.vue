@@ -16,7 +16,7 @@
        里面时，dropdown 绑的是 tooltip 组件而不是按钮，点击被吃掉 ——
        实测点「片段」毫无反应（下拉不弹、无报错）。 -->
   <el-tooltip content="片段：把常用模板片段插到光标处" placement="top">
-    <el-dropdown trigger="click" @command="onPick">
+    <el-dropdown trigger="click" popper-class="snip-menu-dark" @command="onPick">
       <el-button size="small" link class="ee-code-action" aria-label="插入片段">
         <el-icon><document-add /></el-icon>
       </el-button>
@@ -211,6 +211,6 @@ function onPick(key: string) {
   gap: 10px;
   min-width: 220px;
 }
-.snip-name { font-weight: 600; color: #303133; }
-.snip-desc { color: #909399; font-size: 12px; }
+.snip-name { font-weight: 600; color: #e8e8e8; }
+.snip-desc { color: #8a8a8a; font-size: 12px; }
 </style>

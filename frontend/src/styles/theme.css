@@ -1533,3 +1533,30 @@ body.mp-col-resizing .el-table__header th { cursor: col-resize; }
   /* 分页只留页码，「共 N 条」在操作栏已经有一份 */
   .mp-total { display: none; }
 }
+
+/* ---- 「片段」下拉弹层：深色（第 56 轮） ----
+   EP 的 dropdown popper 是 teleport 到 body 的，组件 scoped 样式够不到容器，
+   所以用 popper-class + 全局规则。配色与卡片一致（#262626 底 / #3e3e3e 边 /
+   #e8e8e8 主字 / #8a8a8a 副字 / hover #2d2d2d）。 */
+.snip-menu-dark.el-popper {
+  background: #262626 !important;
+  border: 1px solid #3e3e3e !important;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45) !important;
+}
+.snip-menu-dark.el-popper .el-popper__arrow::before {
+  background: #262626 !important;
+  border-color: #3e3e3e !important;
+}
+.snip-menu-dark .el-dropdown-menu {
+  background: #262626;
+  padding: 4px;
+}
+.snip-menu-dark .el-dropdown-menu__item {
+  color: #e8e8e8;
+  border-radius: 6px;
+}
+.snip-menu-dark .el-dropdown-menu__item:not(.is-disabled):hover,
+.snip-menu-dark .el-dropdown-menu__item:not(.is-disabled):focus {
+  background: #2d2d2d;
+  color: #ffffff;
+}
