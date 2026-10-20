@@ -2841,6 +2841,12 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 .ee-left :deep(.code-card__header) {
   min-width: 0;
 }
+/* 第 60 轮：卡头部是 `space-between + flex-wrap`，图标行放不下时会**换到第二行并靠左** ——
+   实测 1510×838 切到「响应体」时，图标行从右边缘（left=1419）跳到第二行最左（left=931），
+   看起来就是"切页签后整体往右/往左漂了一下"。加 margin-left:auto 让它换行后仍贴右。 */
+.ee-left :deep(.code-card__actions) {
+  margin-left: auto;
+}
 
 .preview-html-label { font-size: 12px; color: #909399; }
 .preview-html-open { background: none; border: 0; color: #9cdcfe; cursor: pointer; font-size: 12px; padding: 4px 6px; border-radius: 4px; }
