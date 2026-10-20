@@ -86,16 +86,27 @@ function typedTemplateFragment(text: string): string | null {
 function fetchPlainSuggestions(query: string, cb: (items: { value: string }[]) => void) {
   const typed = typedTemplateFragment(query)
   if (typed === null) return cb([])
-  const names = new Set<string>(['request', 'path', 'faker'])
-  // 只收「能放进 ${...} 的标识符」：函数清单里还混着指令（`$if`/`$raw`/`$${ 转义`）
-  // 与带参展示名（`${repeat(arr)}`），插进 `${}` 里是非法语法，必须滤掉。
-  for (const n of fnNames.value) if (/^[A-Za-z_][\w.]*$/.test(n)) names.add(n)
-  for (const n of props.interfaceVars || []) names.add(`vars.interface.${n}`)
-  for (const n of Object.keys(props.globalVarSources || {})) names.add(`vars.global.${n}`)
+  // 顺序 = 优先级：命名空间 → 真实变量 → 函数名。
+  // 之前是「全部塞进 Set 再 sort().slice(0,40)」，而函数清单有 400 条，
+  // 排序后 request(第 380)/path(370)/vars.*(398) 永远被截掉 —— 打 `${` 时
+  // 只能看到 base64_* / date_* / faker.*，用户根本不知道还能写 request。
+  const head: string[] = ['request', 'path', 'faker']
+  for (const n of props.interfaceVars || []) head.push(`vars.interface.${n}`)
+  for (const n of Object.keys(props.globalVarSources || {})) head.push(`vars.global.${n}`)
+  const fnPart: string[] = []
+  for (const n of fnNames.value) {
+    // 只收「能放进 ${...} 的标识符」：清单里混着指令（`$if`/`$raw`/`$${ 转义`）
+    // 与带参展示名（`${repeat(arr)}`），插进去是非法语法。
+    if (!/^[A-Za-z_][\w.]*$/.test(n)) continue
+    // 文档占位名（`path.x` / `vars.global.x` / `vars.interface.x`）也是清单里的
+    // 条目，但插入后运行时必然「变量未定义」—— 以 `.x` 结尾的一律不收。
+    if (/(^|\.)x$/.test(n)) continue
+    fnPart.push(n)
+  }
+  const ordered = [...new Set([...head, ...fnPart.sort()])]
   cb(
-    [...names]
+    ordered
       .filter((n) => n.startsWith(typed))
-      .sort()
       .slice(0, 40)
       .map((n) => ({ value: n })),
   )

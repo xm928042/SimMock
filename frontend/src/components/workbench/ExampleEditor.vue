@@ -106,9 +106,12 @@
           <div class="ee-sub-tabs" role="tablist" aria-label="匹配条件分组">
             <button
               v-for="o in matchSegOptions" :key="o.value" type="button" role="tab"
+              :id="`ee-match-tab-${o.value}`" :aria-controls="`ee-match-pane-${o.value}`"
               class="ee-sub-tab" :class="{ 'is-on': activeMatch === o.value }"
               :aria-selected="activeMatch === o.value ? 'true' : 'false'"
+              :tabindex="activeMatch === o.value ? 0 : -1"
               @click="activeMatch = o.value"
+              @keydown="onSubTabKeydown($event, matchSegOptions.map((x) => x.value), activeMatch, (v) => (activeMatch = v as typeof activeMatch))"
             >
               {{ o.label }}<span class="ee-cnt" :class="{ 'is-blank': !o.count }">{{ o.count || '' }}</span>
             </button>
@@ -117,7 +120,10 @@
           <!-- 四组共用同一张表结构（MatchCondRow 渲染行），差异只有 key 控件，
                由 key-mode / key-placeholder / suggestions / key-title 四个 prop 传入。
                组内不再有「Header 条件」这类标题——上方分段控件已写明分组。 -->
-          <div v-show="activeMatch === 'headers'">
+          <div
+          v-show="activeMatch === 'headers'" :id="`ee-match-pane-headers`" role="tabpanel"
+          :aria-labelledby="`ee-match-tab-headers`"
+        >
           <div class="ee-match-group">
             <div v-if="!matchConditions.headers.length" class="ee-match-empty">暂无 Header 条件，不限制请求头</div>
             <table v-else class="ee-match-tbl">
@@ -149,7 +155,10 @@
           </div>
 
           <!-- Query 条件 -->
-          <div v-show="activeMatch === 'query'">
+          <div
+          v-show="activeMatch === 'query'" :id="`ee-match-pane-query`" role="tabpanel"
+          :aria-labelledby="`ee-match-tab-query`"
+        >
           <div class="ee-match-group">
             <div v-if="!matchConditions.query.length" class="ee-match-empty">暂无 Query 条件，不限制查询参数</div>
             <table v-else class="ee-match-tbl">
@@ -180,7 +189,10 @@
           </div>
 
           <!-- Path 条件：仅 path 里声明了 {param} 的接口展示 -->
-          <div v-show="activeMatch === 'path'">
+          <div
+          v-show="activeMatch === 'path'" :id="`ee-match-pane-path`" role="tabpanel"
+          :aria-labelledby="`ee-match-tab-path`"
+        >
           <div v-if="hasPathParams" class="ee-match-group">
             <div v-if="!matchConditions.path.length" class="ee-match-empty">暂无 Path 条件，不限制路径参数（{{ apiPathParams.join('、') }}）</div>
             <table v-else class="ee-match-tbl">
@@ -217,7 +229,10 @@
           </div>
 
           <!-- Body 匹配条件：GET / HEAD / DELETE / OPTIONS 不展示 -->
-          <div v-show="activeMatch === 'body'">
+          <div
+          v-show="activeMatch === 'body'" :id="`ee-match-pane-body`" role="tabpanel"
+          :aria-labelledby="`ee-match-tab-body`"
+        >
           <div v-if="canHaveBody" class="ee-match-group">
             <div v-if="!matchConditions.body.length" class="ee-match-empty">暂无 Body 条件，不限制请求体</div>
             <table v-else class="ee-match-tbl">
@@ -270,14 +285,20 @@
             <div class="ee-sub-tabs" role="tablist" aria-label="响应分区">
               <button
                 v-for="o in respSegOptions" :key="o.value" type="button" role="tab"
+                :id="`ee-resp-tab-${o.value}`" :aria-controls="`ee-resp-pane-${o.value}`"
                 class="ee-sub-tab" :class="{ 'is-on': activeResp === o.value }"
                 :aria-selected="activeResp === o.value ? 'true' : 'false'"
+                :tabindex="activeResp === o.value ? 0 : -1"
                 @click="activeResp = o.value"
+                @keydown="onSubTabKeydown($event, respSegOptions.map((x) => x.value), activeResp, (v) => (activeResp = v as typeof activeResp))"
               >
                 {{ o.label }}<span class="ee-cnt" :class="{ 'is-blank': !o.count }">{{ o.count || '' }}</span>
               </button>
             </div>
-            <div v-show="activeResp === 'h'">
+            <div
+            v-show="activeResp === 'h'" :id="`ee-resp-pane-h`" role="tabpanel"
+            :aria-labelledby="`ee-resp-tab-h`"
+          >
         <!-- 响应头：只保留 HTTP header 键值对，
              「模拟请求上下文」已迁到「试一试」抽屉，作为唯一入口 -->
         <section class="ee-card">
@@ -295,7 +316,10 @@
           <kv-editor label="" :model-value="(form.response_headers as any) || {}" :readonly="readonly" :vars-enabled="true" :interface-vars="captureVarNames" :interface-var-sources="interfaceVarSources" :global-var-sources="globalVarSources" :request-ctx="requestCtx" :project-id="props.projectId || 0" :locked-keys="isBinaryFormat ? CONTENT_TYPE_LOCK : []" :locked-hint="CONTENT_TYPE_LOCK_HINT" @update:model-value="form.response_headers = $event" />
         </section>
             </div>
-            <div v-show="activeResp === 'b'">
+            <div
+            v-show="activeResp === 'b'" :id="`ee-resp-pane-b`" role="tabpanel"
+            :aria-labelledby="`ee-resp-tab-b`"
+          >
         <!-- 响应模板工具条（框上）：原 toolbar 整块原样搬移，只换位置；
              tooltip/事件/显隐条件与 AI 呼吸类全部保留 -->
         <!-- 响应模板 Code 卡：头部（格式下拉 + 5 图标）→ 编辑器 → 内嵌预览 -->
@@ -375,12 +399,6 @@
                  函数库 / 历史版本）并进卡片头部，做成**图标 + 悬浮说明**，
                  与「试一试」抽屉的 3 个图标同构 —— 少一行、动作与内容同框。 -->
             <snippet-menu v-if="!readonly" icon-only @insert="onInsertSnippet" />
-            <span class="ee-actions-sep" aria-hidden="true" />
-            <el-tooltip content="试一试：自动预填匹配条件与模板所需参数，再发送真实请求" placement="top">
-              <el-button size="small" link class="ee-code-action" aria-label="试一试" @click="onOpenTry">
-                <el-icon><cpu /></el-icon>
-              </el-button>
-            </el-tooltip>
             <el-tooltip
               v-if="!readonly"
               :content="isBinaryFormat ? BINARY_FORMAT_HINT : 'AI 助手：用自然语言生成响应模板'"
@@ -410,7 +428,6 @@
                 <el-icon><clock /></el-icon>
               </el-button>
             </el-tooltip>
-            <span class="ee-actions-sep" aria-hidden="true" />
             <!-- 「引用资源」：图片 / 资源**两种格式都有**（2026-10-09）。
                  原来只在 asset 格式出现、且是个 24×24 的裸图标没有文字 ——
                  实测用户根本找不到（这就是「点资源没反应」的由来：按钮其实
@@ -1967,6 +1984,26 @@ function findContentTypeKey(headers: Record<string, any>): string | undefined {
  *     - 没有：以标准写法 "Content-Type" 新增一行
  *  通过整体替换 response_headers 引用，保证 KvEditor 子组件感知到变化。
  */
+/** 子页签的方向键/Home/End 导航（APG tablist 口径；Enter/Space 由 button 原生处理）。 */
+function onSubTabKeydown(
+  e: KeyboardEvent,
+  order: string[],
+  current: string,
+  setActive: (v: string) => void,
+) {
+  const at = order.indexOf(current)
+  let next = at
+  if (e.key === 'ArrowRight') next = (at + 1) % order.length
+  else if (e.key === 'ArrowLeft') next = (at - 1 + order.length) % order.length
+  else if (e.key === 'Home') next = 0
+  else if (e.key === 'End') next = order.length - 1
+  else return
+  e.preventDefault()
+  const v = order[next]
+  setActive(v)
+  document.getElementById(e.currentTarget instanceof HTMLElement ? (e.currentTarget as HTMLElement).id.replace(/-tab-.*$/, `-tab-${v}`) : '')?.focus()
+}
+
 function onFormatChange(fmt: string) {
   responseFormat.value = fmt
   // M18：把格式作为 example 的一等公民字段写入；保存后后端会以此为
@@ -2715,9 +2752,59 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   background: #fafbfc;
 }
 
+/* 第 55 轮：匹配条件卡改深色，与「响应」「试一试」的深色代码卡统一（用户选型）。
+   做法是**喂 EP 自己的变量**（与 BankOpDialog 同一条思路）：卡片内的 el-input /
+   el-select 直接变深，不用逐个覆盖它们的内部类。 */
 .ee-card-match {
-  border-left: 3px solid #409eff;
+  background: #1e1e1e;
+  border: 1px solid #3e3e3e;
+  border-left: 3px solid #2563eb;
+  border-radius: 12px;
+  padding: 12px 14px;
+  --el-fill-color-blank: #262626;
+  --el-input-bg-color: #262626;
+  --el-input-border-color: #3e3e3e;
+  --el-input-text-color: #d4d4d4;
+  --el-input-placeholder-color: #7a7a7a;
+  --el-text-color-regular: #d4d4d4;
+  --el-text-color-placeholder: #7a7a7a;
+  --el-border-color: #3e3e3e;
+  --el-border-color-light: #3e3e3e;
+  --el-border-color-lighter: #3e3e3e;
 }
+.ee-card-match .ee-card-title { color: #e8e8e8; }
+.ee-card-match .ee-card-hint { color: #8a8a8a; }
+.ee-card-match .ee-match-tbl th { color: #8a8a8a; border-color: #3e3e3e; }
+.ee-card-match .ee-match-tbl td { border-color: #2c2c2c; }
+.ee-card-match .ee-match-empty { color: #8a8a8a; }
+/* 空态/表格容器原来是一块浅灰底（#f7f9fc），深色卡里会亮成一块白 */
+.ee-card-match .ee-match-group {
+  background: #262626;
+  border-color: #3e3e3e;
+}
+/* 子组件 MatchCondRow 的行样式是它自己的 scoped 类，父级要用 :deep 才够得到 */
+.ee-card-match :deep(.mcr-tbl),
+.ee-card-match :deep(.mcr-tbl th),
+.ee-card-match :deep(.mcr-tbl td) { border-color: #3e3e3e; }
+.ee-card-match :deep(.mcr-tbl th) { background: #2a2a2a; color: #9ca3af; }
+.ee-card-match :deep(.mcr-del) { color: #9ca3af; }
+/* 页签/徽标/模式下拉在深色卡内换深色口径（浅色口径仍服务「响应」那组） */
+.ee-card-match .ee-sub-tabs { border-bottom-color: #3e3e3e; }
+.ee-card-match .ee-sub-tab { color: #9ca3af; }
+.ee-card-match .ee-sub-tab:hover { color: #ececec; }
+.ee-card-match .ee-sub-tab.is-on { color: #9cdcfe; border-bottom-color: #9cdcfe; }
+.ee-card-match .ee-cnt { color: #9ca3af; background: #2a2a2a; border-color: #3a3a3a; }
+.ee-card-match .ee-sub-tab.is-on .ee-cnt { color: #9cdcfe; background: #22323d; border-color: #3f5a6b; }
+.ee-card-match .ee-mode-sel { background: #262626; border-color: #3e3e3e; color: #d4d4d4; }
+/* EP 输入框在深色面上的 1px 亮内描边（box-shadow）要去掉 */
+.ee-card-match :deep(.el-input__wrapper),
+.ee-card-match :deep(.el-select__wrapper) {
+  box-shadow: none !important;
+  border: 1px solid #3e3e3e;
+  background: #262626;
+}
+.ee-card-match :deep(.el-input__inner),
+.ee-card-match :deep(.el-select__selected-item) { color: #d4d4d4; }
 .ee-card-title {
   display: flex;
   align-items: center;
@@ -2951,11 +3038,4 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 .ai-dot.off { background: #c0c4cc; }
 .tpl-b64-howto-lead { margin: 0; color: #c0c4cc; }
 .tpl-b64-howto-sub { margin: 6px 0 0; color: #808080; }
-/* 头部图标分组之间的细竖线（模板工具 | 编辑器动作） */
-.ee-actions-sep {
-  width: 1px;
-  align-self: stretch;
-  margin: 4px 2px;
-  background: #3e3e3e;
-}
 </style>
