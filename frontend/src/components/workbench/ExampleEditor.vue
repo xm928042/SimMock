@@ -99,18 +99,22 @@
               <span class="ee-card-title-text">路由匹配条件</span>
               <select
                 v-model="matchMode" class="ee-mode-sel" :disabled="readonly" aria-label="匹配模式"
+                :title="MATCH_MODE_HINT"
               >
-                <option value="all">全部满足</option>
-                <option value="any">任一满足</option>
+                <option value="all">全部满足（AND）</option>
+                <option value="any">任一满足（OR）</option>
               </select>
               <!-- 靠右用外层 span 兜底：help-icon 自己的 .ee-card-help 带 margin-left:6px，
                    直接给它加类会被那条同特异性规则盖掉（实测 ? 仍贴着下拉）。 -->
               <span class="ee-card-help-slot">
-                <help-icon tip="查看手册：响应模板级匹配条件" anchor="stub-conditions" />
+                <help-icon
+                  :tip="MATCH_MODE_DETAIL" anchor="stub-conditions"
+                />
               </span>
             </div>
             <p class="ee-card-hint ee-card-hint--block">
-              按左侧模式路由，空条件兜底；字面比对，变量仅着色预览，去试一试验证
+              <strong>全部满足</strong> = 每条条件都要满足；<strong>任一满足</strong> = 四组里<strong>任意一条</strong>满足即可
+              （不是「每组各自全部满足再取或」）。空条件兜底，字面比对。
             </p>
           </div>
           <p v-if="pathTemplateUnderExact" class="ee-match-warn" data-testid="path-template-warn">
@@ -1406,6 +1410,16 @@ const canHaveBody = computed(() =>
 const hasHiddenBodyConditions = computed(() =>
   !canHaveBody.value && matchConditions.value.body.length > 0,
 )
+/** 匹配模式的完整口径（下拉 title + 帮助图标）——语义容易误解，写死一处 */
+const MATCH_MODE_HINT =
+  '全部满足（AND）：每条条件都要满足；任一满足（OR）：四组里任意一条满足即可（跨分组混合计数）'
+const MATCH_MODE_DETAIL =
+  '全部满足（AND）：Header / Query / Path / Body 里**每一条**声明条件都要满足。\n' +
+  '任一满足（OR）：四组条件**混在一起**计数，**任意一条**满足即可 —— ' +
+  '不是「Header 全部满足」或「Query 全部满足」再取或。\n' +
+  '例：Header 有 a=1、b=2，Query 有 c=3；任一满足下只要 a=1 成立就命中（不必 b、c 也成立）。\n' +
+  '空条件兜底；字面比对，变量仅着色预览。详见手册：响应模板级匹配条件。'
+
 /** 路由模式：all=全部满足（默认），any=任一满足 */
 const matchMode = computed<'all' | 'any'>({
   get: () => (form.match_mode === 'any' ? 'any' : 'all'),
