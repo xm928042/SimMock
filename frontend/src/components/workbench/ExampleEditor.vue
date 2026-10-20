@@ -81,13 +81,17 @@
           </div>
         </el-form-item>
       </el-form>
+      <!-- 第 58 轮：「试一试」放在**顶部字段行右侧** —— 四个页签下都点得到，
+           且不会像放在页签行那样挤掉页签/卡片的宽度（实测会挡住「后置步骤」）。 -->
+      <el-tooltip content="试一试：自动预填匹配条件与模板所需参数，再发送真实请求" placement="top">
+        <el-button size="small" class="ee-meta-try" @click="onOpenTry">
+          <el-icon><cpu /></el-icon><span class="btn-text">试一试</span>
+        </el-button>
+      </el-tooltip>
     </header>
 
     <div class="ee-body">
       <section class="ee-left">
-        <!-- 第 57 轮：「试一试」从响应卡头部移到**页签行右侧** ——
-             填匹配条件时也想点它，放在响应卡里就点不到（只有响应页签渲染那张卡）。 -->
-        <div class="ee-tabs-row">
         <el-tabs v-model="activeTop" class="ee-tabs">
           <el-tab-pane label="匹配条件" name="match" :lazy="true">
         <!-- 路由匹配条件 -->
@@ -116,13 +120,13 @@
               </span>
             </div>
             <p class="ee-card-hint ee-card-hint--block">
-              <strong>全部满足</strong> = 每条条件都要满足；<strong>任一满足</strong> = 四组里<strong>任意一条</strong>满足即可
-              （不是「每组各自全部满足再取或」）。空条件兜底，字面比对。
+              按左侧模式路由，空条件兜底；字面比对，变量仅着色预览，去试一试验证
             </p>
           </div>
           <p v-if="pathTemplateUnderExact" class="ee-match-warn" data-testid="path-template-warn">
-            ⚠ 当前「路由匹配」是<strong>精确匹配</strong>：路径里的 <code>{…}</code> 会被当成字面量，
-            下面的 Path 条件不会生效（请求会 404）。请把上方「路由匹配」改成<strong>路径参数</strong>后保存。
+            ⚠ 当前「路由匹配」不是<strong>路径参数</strong>（精确 / 包含 / 正则都不会解析 <code>{…}</code>）：
+            路径里的占位符会被当成字面量，Path 条件也不会生效（请求通常 404）。
+            请把上方「路由匹配」改成<strong>路径参数</strong>后保存。
           </p>
           <!-- 第 53 轮：分段控件 → 下划线页签（与「试一试」「响应」同构；计数用固定宽高徽标占位） -->
           <div class="ee-sub-tabs" role="tablist" aria-label="匹配条件分组">
@@ -404,12 +408,13 @@
               <span class="ee-code-action-wrap">
                 <el-button
                   size="small" link class="ee-code-action" :disabled="isBinaryFormat"
-                  :class="{ 'ai-btn-notify': aiNotifyCount > 0 }" aria-label="AI 助手"
+                  :class="{ 'ai-btn-notify': aiRunning }" aria-label="AI 助手"
                   @click="aiVisible = true"
                 >
                   <el-icon><chat-dot-round /></el-icon>
-                  <!-- 绿点只在**生成中**出现（原来绑 aiEnabled 会常亮，用户反馈"常显绿点"） -->
-                  <span v-if="aiRunning" class="ai-dot on" />
+                  <!-- 绿点 = **有未读结果**（不是"已启用"，也不是"运行中"）；
+                       运行中用呼吸态（`.ai-btn-notify`）表示，两者是两件事。 -->
+                  <span v-if="aiNotifyCount > 0" class="ai-dot on" />
                 </el-button>
               </span>
             </el-tooltip>
@@ -573,14 +578,6 @@
           @manage-bank="openBank" @edit-op="onEditStepOp" @test-step="(opId: number, i: number) => onTestStep('post', opId, i)" />
           </el-tab-pane>
         </el-tabs>
-          <div class="ee-tabs-actions">
-            <el-tooltip content="试一试：自动预填匹配条件与模板所需参数，再发送真实请求" placement="top">
-              <el-button size="small" class="ee-try-btn" @click="onOpenTry">
-                <el-icon><cpu /></el-icon><span class="btn-text">试一试</span>
-              </el-button>
-            </el-tooltip>
-          </div>
-        </div>
       </section>
     </div>
 
@@ -1448,7 +1445,7 @@ const apiPathParams = computed<string[]>(() => {
  * 这里给一条明确警告，并告诉他去哪儿改（上方「路由匹配」下拉）。
  */
 const pathTemplateUnderExact = computed(
-  () => (props.apiMatchType || 'exact') === 'exact' && /\{[^}]+\}/.test(props.apiPath || ''),
+  () => (props.apiMatchType || 'exact') !== 'template' && /\{[^}]+\}/.test(props.apiPath || ''),
 )
 
 /** 有路径参数可配时才展示 Path 条件组 */
@@ -2690,21 +2687,8 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 #ee-resp-pane-h :deep(.kv-table th) { background: #2a2a2a; color: #9ca3af; }
 #ee-resp-pane-h :deep(.kv-table tr.is-locked td) { background: #232323; }
 
-/* 页签行 + 右侧动作（第 57 轮）：试一试要在这四个页签下都点得到 */
-.ee-tabs-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-}
-.ee-tabs-row .ee-tabs {
-  flex: 1;
-  min-width: 0;
-}
-.ee-tabs-actions {
-  flex: none;
-  padding-top: 6px;
-}
-.ee-try-btn { white-space: nowrap; }
+/* 「试一试」放在顶部字段行最右（.ee-meta 是 flex-wrap，auto 外边距即可靠右） */
+.ee-meta-try { margin-left: auto; white-space: nowrap; }
 
 /* 匹配条件卡标题区（第 56 轮重排：标题行 + 独立说明行） */
 .ee-card-head { margin-bottom: 10px; }
