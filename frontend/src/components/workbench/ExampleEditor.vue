@@ -2692,7 +2692,8 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 /* 第 59 轮：响应头 / 响应体共用同一张卡，但两页内容高度差很多
    （响应头只有几行表格、响应体是一整块编辑器）→ 切页签时卡片高度会跳。
    给卡内编辑区一个稳定的最小高度，两边都不低于它。 */
-.ee-left :deep(.code-card__editor) { min-height: 420px; }
+.ee-left :deep(.code-card) { min-height: 460px; }
+.ee-left :deep(.code-card__editor) { min-height: 0; }
 
 /* 「试一试」放在顶部字段行最右（.ee-meta 是 flex-wrap，auto 外边距即可靠右） */
 .ee-meta-try { margin-left: auto; white-space: nowrap; }
@@ -2827,8 +2828,11 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 }
 
 .tpl-monaco {
-  flex: 1;
-  min-height: 360px;
+  /* 第 61 轮：改成跟视口联动 —— 固定 420/360 时，838 高的窗口里
+     「编辑器 + 实时预览」会把整页撑到 1030，必须滚动；大屏又用不满。 */
+  height: clamp(200px, 24vh, 420px);
+  flex: none;
+  min-height: 0;
   margin-bottom: 8px;
   display: flex;
   /* 第 59 轮：窄面板下 Monaco/工具栏会把卡片撑宽 11px，导致溢出 →
@@ -2841,6 +2845,15 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 .ee-left :deep(.code-card__header) {
   min-width: 0;
 }
+/* 第 61 轮：实时预览限高。
+   实测 1510×838 下切到「响应体」时整块面板从 642 撑到 945（超视口 → 页面要滚动），
+   而「响应头」只有 642 不用滚 —— 这就是"响应体时有问题"的来源。
+   预览区给个上限、内部滚动，配合编辑器高度下调，让整卡装进一屏。 */
+.ee-left :deep(.code-card__preview-body) {
+  max-height: clamp(120px, 14vh, 240px);
+  overflow: auto;
+}
+
 /* 第 60 轮：卡头部是 `space-between + flex-wrap`，图标行放不下时会**换到第二行并靠左** ——
    实测 1510×838 切到「响应体」时，图标行从右边缘（left=1419）跳到第二行最左（left=931），
    看起来就是"切页签后整体往右/往左漂了一下"。加 margin-left:auto 让它换行后仍贴右。 */
