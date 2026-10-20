@@ -459,6 +459,8 @@ const emit = defineEmits<{
   (e: 'update:visible', v: boolean): void
   (e: 'apply', template: string, mode: 'editor' | 'try' | 'save'): void
   (e: 'gotoBank'): void
+  /** 生成中/结束：宿主用它决定「AI 助手」图标上的运行中小圆点（第 56 轮）。 */
+  (e: 'busy-change', busy: boolean): void
 }>()
 
 const aiEnabled = ref(false)
@@ -471,6 +473,9 @@ const extraPlaceholder = computed(() => extraKind.value === 'request'
   ? '如：{"amount": 60000} 或 plan=pro'
   : '如：{"code": 0, "data": {}}')
 const generating = ref(false)
+// 把「是否正在生成」抛给宿主：卡片头部那个绿点以前绑的是「AI 已启用」（常亮），
+// 用户反馈它应该只在**运行中**出现。
+watch(generating, (v) => emit('busy-change', v), { immediate: true })
 const generatingConvId = ref<number | null>(null) // 生成所属会话（占位卡只在该会话显示）
 const currentAbort = ref<AbortController | null>(null)
 // 生成进度（后端真实阶段：generating/validating/repairing；3s 轮询）

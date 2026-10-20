@@ -401,7 +401,8 @@
                   @click="aiVisible = true"
                 >
                   <el-icon><chat-dot-round /></el-icon>
-                  <span class="ai-dot" :class="{ on: aiEnabled, off: !aiEnabled }" />
+                  <!-- 绿点只在**生成中**出现（原来绑 aiEnabled 会常亮，用户反馈"常显绿点"） -->
+                  <span v-if="aiRunning" class="ai-dot on" />
                 </el-button>
               </span>
             </el-tooltip>
@@ -699,6 +700,7 @@
       :api-id="props.modelValue?.api_id"
       @apply="onAiApply"
       @goto-bank="onGotoProjectAiSettings"
+      @busy-change="aiRunning = $event"
     />
     <data-bank-drawer
       v-if="bankVisible"
@@ -943,6 +945,8 @@ const tryVisible = ref(false)
 const aiVisible = ref(false)
 /** REQ-051：顶栏 AI 状态灯（绿=已启用，灰=未启用） */
 const aiEnabled = ref(false)
+/** AI 助手是否正在生成（由抽屉的 busy-change 事件同步） */
+const aiRunning = ref(false)
 async function loadAiEnabled() {
   if (!props.projectId) return
   try {
