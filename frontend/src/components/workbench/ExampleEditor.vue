@@ -178,7 +178,7 @@
                 />
               </tbody>
             </table>
-            <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('headers')">新增</el-button>
+            <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('headers')">+ 新增</el-button>
           </div>
           </div>
 
@@ -212,7 +212,7 @@
                 />
               </tbody>
             </table>
-            <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('query')">新增</el-button>
+            <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('query')">+ 新增</el-button>
           </div>
           </div>
 
@@ -247,7 +247,7 @@
                 />
               </tbody>
             </table>
-            <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('path')">新增</el-button>
+            <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('path')">+ 新增</el-button>
           </div>
           <div v-else class="ee-match-empty">当前接口无路径参数</div>
           <!-- Path 组隐藏但有存量条件：只提示不生效（不自动删，防误伤；逐条用行尾删除键清理） -->
@@ -287,7 +287,7 @@
                 />
               </tbody>
             </table>
-            <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('body')">新增</el-button>
+            <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('body')">+ 新增</el-button>
           </div>
           <div v-else class="ee-match-empty">当前接口一般不带请求体</div>
           <!-- Body 组隐藏但有存量条件：只提示不生效（不自动删，防误伤；逐条用行尾删除键清理） -->
@@ -2921,15 +2921,18 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   margin: 0;
   border: 0;
   border-radius: 0;
-  background: transparent;
-  color: #9ca3af;
+  /* 与匹配条件的「新增」同口径：表头同色 + 顶部分隔线 */
+  background: #2a2a2a;
+  border-top: 1px solid #3e3e3e;
+  color: #d4d4d4;
   display: flex;
   justify-content: center;
   align-items: center;
+  gap: 4px;
   min-height: 32px;
 }
 #ee-resp-pane-h :deep(.kv-editor > .el-button:hover) {
-  background: rgba(255, 255, 255, 0.04);
+  background: #333333;
   color: #ffffff;
 }
 
@@ -3596,15 +3599,19 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   margin: 0;
   border: 0;
   border-radius: 0;
-  background: transparent;
-  color: #9ca3af;
+  /* 用户：透明底不明显，但 #2f2f2f 又太突兀 —— 取**与表头同色** #2a2a2a，
+     再加一条顶部分隔线，读起来是"表格的最后一行"，不是一条独立亮带。 */
+  background: #2a2a2a;
+  border-top: 1px solid #3e3e3e;
+  color: #d4d4d4;
   display: flex;
   justify-content: center;
   align-items: center;
+  gap: 4px;
   min-height: 32px;
 }
 .ee-left :deep(.ee-card-match .ee-match-add:hover) {
-  background: rgba(255, 255, 255, 0.04);
+  background: #333333;
   color: #ffffff;
 }
 

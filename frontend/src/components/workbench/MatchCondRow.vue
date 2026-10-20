@@ -14,7 +14,7 @@
     <td class="mcr-td mcr-td-enable">
       <el-tooltip :content="item.enabled === false ? '未勾选：该条件不参与匹配（仍会保存）' : '勾选：该条件参与匹配'" placement="top">
         <el-checkbox
-          :model-value="item.enabled !== false" :disabled="readonly"
+          :model-value="!!item.key && item.enabled !== false" :disabled="readonly"
           :aria-label="`启用条件 ${item.key || ''}`"
           @update:model-value="(v: any) => { item.enabled = !!v; emit('change') }"
         />
@@ -105,7 +105,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Delete } from '@element-plus/icons-vue'
 import VarInput from './VarInput.vue'
@@ -149,6 +149,25 @@ const props = withDefaults(defineProps<{
 })
 
 const emit = defineEmits<{ (e: 'remove'): void; (e: 'change'): void }>()
+
+/**
+ * 勾选框跟随内容自动切换（用户要求）：
+ * - 空行（没有 key）→ 不勾选；
+ * - 空 → 有内容：自动勾上（开始生效）；
+ * - 有 → 清空：自动取消（不再生效）。
+ * 只在**值发生变化**时触发；首次渲染不动，否则会把用户手动取消勾选的
+ * 存量条件（enabled:false）在重新打开时又勾回来。
+ */
+watch(
+  () => props.item.key,
+  (now, prev) => {
+    const has = !!String(now || '').trim()
+    const had = !!String(prev || '').trim()
+    if (has === had) return
+    props.item.enabled = has
+    emit('change')
+  },
+)
 
 /** 未知运算符补原值选项，避免下拉空白（见 matchOps.resolveOperatorOptions） */
 const resolvedOptions = computed(() =>
