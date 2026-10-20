@@ -1371,13 +1371,27 @@ function fromCondRows(rows: MatchCondition[]): Record<string, any> | null {
   return Object.keys(out).length ? out : null
 }
 
+/** 空行（不落盘：fromCondRows 丢弃空 key） */
+function blankCondRow(): MatchCondition {
+  return { _key: Math.random().toString(36).slice(2, 9), key: '', operator: 'equalTo', value: '', caseInsensitive: false, enabled: true }
+}
+/** 有 key 的条件才算「真实条件」（空行只是占位） */
+function condCount(rows: MatchCondition[]): number {
+  return rows.filter((r) => !!r.key).length
+}
+
 function initMatchConditions() {
-  matchConditions.value = {
+  const groups = {
     headers: toCondRows((form.match_headers as any) || {}),
     query: toCondRows((form.match_query as any) || {}),
     body: toCondRows((form.match_body as any) || {}),
     path: toCondRows((form.match_path_params as any) || {}),
   }
+  // 每组至少展示一行（用户：默认这个时候有一个空行）
+  for (const k of Object.keys(groups) as (keyof typeof groups)[]) {
+    if (!groups[k].length) groups[k].push(blankCondRow())
+  }
+  matchConditions.value = groups
 }
 
 type MatchGroup = 'headers' | 'query' | 'body' | 'path'
@@ -1478,7 +1492,7 @@ const canHaveBody = computed(() =>
 )
 /** Body 组被隐藏但还有存量条件：提示不生效（不自动删，需逐条清理） */
 const hasHiddenBodyConditions = computed(() =>
-  !canHaveBody.value && matchConditions.value.body.length > 0,
+  !canHaveBody.value && condCount(matchConditions.value.body) > 0,
 )
 /** 匹配模式的完整口径（下拉 title + 帮助图标）——语义容易误解，写死一处 */
 const MATCH_MODE_HINT =
@@ -1552,10 +1566,10 @@ const respHeaderCount = computed(() => Object.keys((form.response_headers as any
 const matchSegOptions = computed<{ label: string; count: number; value: 'headers' | 'query' | 'path' | 'body' }[]>(() => {
   const isTemplate = (props.apiMatchType || 'exact') === 'template'
   const all: { label: string; count: number; value: 'headers' | 'query' | 'path' | 'body' }[] = [
-    { label: 'Header', count: matchConditions.value.headers.length, value: 'headers' },
-    { label: 'Query', count: matchConditions.value.query.length, value: 'query' },
-    { label: 'Path', count: matchConditions.value.path.length, value: 'path' },
-    { label: 'Body', count: matchConditions.value.body.length, value: 'body' },
+    { label: 'Header', count: condCount(matchConditions.value.headers), value: 'headers' },
+    { label: 'Query', count: condCount(matchConditions.value.query), value: 'query' },
+    { label: 'Path', count: condCount(matchConditions.value.path), value: 'path' },
+    { label: 'Body', count: condCount(matchConditions.value.body), value: 'body' },
   ]
   return all.filter((o) => {
     if (o.value === 'path') return isTemplate || o.count > 0
@@ -3713,19 +3727,23 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
    ② 底色不一致：`.mp-body-box` 是 #262626，而编辑器区是 #1e1e1e →
       预览框改成 #1e1e1e，与编辑框同色。 */
 .ee-left :deep(.code-card__preview-body) {
-  /* 外层不滚，但必须是**有确定高度的 flex 容器**：
-     否则内层 height:100% 解析不出来、盒子按内容长高，再被外层 hidden 裁掉 ——
-     表现就是「内容超长却没有滚动条」（用户实测）。 */
   overflow: hidden;
-  display: flex;
-  flex-direction: column;
   height: 100%;
   min-height: 0;
 }
-.ee-left :deep(.code-card__preview-body .mp-body-box) {
-  flex: 1;
+/* 中间还有一层 .preview-output（高度 auto），不约束它的话，
+   下面 mp-body-box 的 height:100% 解析不出来 —— 这是滚动条不出现的真正原因。 */
+.ee-left :deep(.code-card__preview-body .preview-output) {
+  height: 100%;
   min-height: 0;
-  max-height: none !important;
+  overflow: hidden;
+}
+.ee-left :deep(.code-card__preview-body .mp-body-box) {
+  /* ⚠️ 实测（注入 2000px 内容）：只写 flex:1 时盒子会**长到 2235px**
+     （clientHeight === scrollHeight），根本不出滚动条，内容被外层 hidden 裁掉。
+     必须用 height/max-height:100% 把它硬约束在父容器里，滚动条才会出现。 */
+  height: 100%;
+  max-height: 100% !important;
   overflow: auto;
   background: #1e1e1e;
   border-color: #3e3e3e;
