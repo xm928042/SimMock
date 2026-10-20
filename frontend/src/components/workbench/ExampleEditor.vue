@@ -2683,6 +2683,32 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   background: #262626;
 }
 #ee-resp-pane-h :deep(.el-input__inner) { color: #d4d4d4; }
+/* 第 62 轮：响应头与「匹配条件」视觉对齐 ——
+   表格 + 新增按钮装进**同一个圆角灰边容器**（匹配条件那边是 .ee-match-group），
+   表头/边框/输入框文字色同一套口径。 */
+#ee-resp-pane-h :deep(.kv-editor) {
+  border: 1px solid #3e3e3e;
+  border-radius: 8px;
+  padding: 10px 12px 6px;
+  background: #262626;
+}
+#ee-resp-pane-h :deep(.kv-table) { background: transparent; }
+#ee-resp-pane-h :deep(.kv-table th) {
+  background: #2a2a2a;
+  color: #9ca3af;
+  border-color: #3e3e3e;
+}
+#ee-resp-pane-h :deep(.kv-editor > .el-button) {
+  margin-top: 6px;
+  background: #1e1e1e;
+  border-color: #3e3e3e;
+  color: #d4d4d4;
+}
+#ee-resp-pane-h :deep(.kv-editor > .el-button:hover) {
+  border-color: #4a4a4a;
+  color: #ffffff;
+}
+
 #ee-resp-pane-h :deep(.kv-table),
 #ee-resp-pane-h :deep(.kv-table th),
 #ee-resp-pane-h :deep(.kv-table td) { border-color: #3e3e3e; }
