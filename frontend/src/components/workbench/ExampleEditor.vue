@@ -377,7 +377,7 @@
             <!-- 第 54 轮：原来卡片上方那一行工具栏（片段 / 试一试 / AI 助手 /
                  函数库 / 历史版本）并进卡片头部，做成**图标 + 悬浮说明**，
                  与「试一试」抽屉的 3 个图标同构 —— 少一行、动作与内容同框。 -->
-            <snippet-menu v-if="!readonly && activeResp === 'b'" icon-only @insert="onInsertSnippet" />
+            <snippet-menu v-if="!readonly && activeResp === 'b'" @insert="onInsertSnippet" />
             <el-tooltip
               v-if="!readonly && activeResp === 'b'"
               :content="isBinaryFormat ? BINARY_FORMAT_HINT : 'AI 助手：用自然语言生成响应模板'"

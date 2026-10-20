@@ -11,36 +11,34 @@
     也能浏览。
 -->
 <template>
-  <el-dropdown trigger="click" @command="onPick">
-    <!-- iconOnly：卡片头部只放图标（带悬浮说明），不再占一个「片段」文字按钮 -->
-    <el-tooltip v-if="iconOnly" content="片段：把常用模板片段插到光标处" placement="top">
+  <!-- ⚠️ 顺序必须是「tooltip 包 dropdown」，不能反过来。
+       el-dropdown 会把点击/键盘事件绑到**它的默认插槽子节点**上；把 el-tooltip 放在
+       里面时，dropdown 绑的是 tooltip 组件而不是按钮，点击被吃掉 ——
+       实测点「片段」毫无反应（下拉不弹、无报错）。 -->
+  <el-tooltip content="片段：把常用模板片段插到光标处" placement="top">
+    <el-dropdown trigger="click" @command="onPick">
       <el-button size="small" link class="ee-code-action" aria-label="插入片段">
         <el-icon><document-add /></el-icon>
       </el-button>
-    </el-tooltip>
-    <el-button v-else size="small">
-      <el-icon><document-add /></el-icon>
-      <span class="snip-label">片段</span>
-    </el-button>
-    <template #dropdown>
-      <el-dropdown-menu>
-        <el-dropdown-item
-          v-for="s in SNIPPETS"
-          :key="s.key"
-          :command="s.key"
-        >
-          <div class="snip-row">
-            <span class="snip-name">{{ s.label }}</span>
-            <span class="snip-desc">{{ s.description }}</span>
-          </div>
-        </el-dropdown-item>
-      </el-dropdown-menu>
-    </template>
-  </el-dropdown>
+      <template #dropdown>
+        <el-dropdown-menu>
+          <el-dropdown-item
+            v-for="s in SNIPPETS"
+            :key="s.key"
+            :command="s.key"
+          >
+            <div class="snip-row">
+              <span class="snip-name">{{ s.label }}</span>
+              <span class="snip-desc">{{ s.description }}</span>
+            </div>
+          </el-dropdown-item>
+        </el-dropdown-menu>
+      </template>
+    </el-dropdown>
+  </el-tooltip>
 </template>
 
 <script setup lang="ts">
-const props = withDefaults(defineProps<{ iconOnly?: boolean }>(), { iconOnly: false })
 import { DocumentAdd } from '@element-plus/icons-vue'
 
 interface Snippet {
