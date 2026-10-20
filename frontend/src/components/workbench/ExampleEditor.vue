@@ -2964,7 +2964,10 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
  *   提醒「这块影响 mock 路由是否选你」
  */
 .ee-card {
-  margin-top: 12px;
+  /* 第 63 轮：这里原本有 `margin-top: 12px`，导致「匹配条件」页签下的白边是 22px，
+     而「响应 / 前置 / 后置」是 10px（它们的内容卡没有上边距）—— 四个页签切换时
+     卡片起始位置不一致。统一交给 `.el-tabs__header` 的 margin-bottom 提供间距。 */
+  margin-top: 0;
   border: 1px solid #ebeef5;
   border-radius: 4px;
   padding: 10px 12px;
