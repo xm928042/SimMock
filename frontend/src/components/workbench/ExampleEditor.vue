@@ -572,7 +572,9 @@
         </code-template-card>
 
         <!-- 放大后的预览：独立浮层（标题栏 + 内容），与编辑器的「放大编辑」同形 -->
-        <div v-if="previewZoomed" class="preview-modal" role="dialog" aria-label="实时预览（放大）">
+        <!-- 遮罩：点空白处关闭（用户反馈"不能点击旁边关闭"） -->
+        <div v-if="previewZoomed" class="preview-modal-mask" @click.self="previewZoomed = false">
+        <div class="preview-modal" role="dialog" aria-label="实时预览（放大）" @click.stop>
           <div class="preview-modal__head">
             <span>实时预览</span>
             <button type="button" class="preview-modal__close" aria-label="关闭" @click="previewZoomed = false">
@@ -605,11 +607,16 @@
             </div>
           </div>
         </div>
+        </div>
         <!-- 放大编辑：第二个 TemplateEditor 经同一 update 链与卡内编辑器双向实时同步。
              F5：去掉 append-to-body 让弹层留在本组件 DOM 内，本文件 scoped 样式才能
              命中弹层 chrome（teleport 到 body 后 scoped 后代选择器无锚点）；定位仍是
              fixed 全屏遮罩，视觉与交互不变。 -->
-        <el-dialog v-model="expandVisible" title="响应模板（放大编辑）" width="90%" destroy-on-close class="ee-expand-dark" @opened="applyWrap">
+        <!-- 与「实时预览放大」同一口径：88vw × 84vh，点遮罩/✕ 都能关 -->
+        <el-dialog
+          v-model="expandVisible" title="响应模板（放大编辑）" width="88%" top="8vh"
+          destroy-on-close class="ee-expand-dark" @opened="applyWrap"
+        >
           <template-editor ref="expandEditorRef" :model-value="form.response_body || ''" :project-id="props.projectId || 0" :capture-vars="captureVarNames" :readonly="readonly" @update:model-value="onResponseBodyChange" />
         </el-dialog>
           </el-tab-pane>
@@ -3635,6 +3642,62 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 .ee-left :deep(.ee-card-match .ee-match-tbl th),
 .ee-left :deep(#ee-resp-pane-h .kv-table th) {
   text-align: center;
+}
+
+
+/* ---- 第 79 轮：预览放大浮层统一口径（用户：有的能点旁边关、有的不能；尺寸不一） ----
+   ① 加遮罩，点遮罩关闭（原来只能点右上角 ✕，而且那个 ✕ 在内容滚走后容易看不见）；
+   ② 尺寸固定为 88vw × 84vh（与「放大编辑」弹窗一致，全屏/窗口化都按百分比）；
+   ③ 只保留**一层**滚动：浮层本身不滚，内容区滚（原来 mask+body 双滚动条）。 */
+.preview-modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  background: rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.preview-modal {
+  position: relative;
+  inset: auto;
+  width: 88vw;
+  height: 84vh;
+  z-index: 3001;
+  display: flex;
+  flex-direction: column;
+  background: #1e1e1e;
+  border: 1px solid #3e3e3e;
+  border-radius: 12px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+}
+.preview-modal__body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px;
+}
+
+
+/* 第 79 轮：放大编辑弹窗高度也按百分比（88vw × 84vh 的同一口径），
+   与「实时预览放大」浮层一致；窗口化/全屏都不再一大一小。 */
+.ee-expand-dark :deep(.el-dialog) {
+  height: 84vh;
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 0;
+}
+.ee-expand-dark :deep(.el-dialog__body) {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.ee-expand-dark :deep(.tpl-editor) {
+  flex: 1;
+  min-height: 0;
 }
 
 </style>
