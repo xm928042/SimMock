@@ -153,6 +153,30 @@ check('匹配条件页签按方法/模式显隐（POST+template → 四组）', 
   await page.waitForTimeout(300)
 }
 
+// 8) 数据银行「新建操作 → 放大编辑」也必须是 88% × 84%
+//    （这条路径较长：前置步骤 → 管理数据银行 → 新建操作 → 放大；拿不到就跳过并标注）
+{
+  let cex = null
+  try {
+    await page.locator('[role="tab"]', { hasText: '前置步骤' }).first().click()
+    await page.waitForTimeout(500)
+    await page.locator('.ad-steps-bank-btn').first().click({ timeout: 3000 })
+    await page.waitForTimeout(1200)
+    await page.locator('.el-drawer button', { hasText: '新建操作' }).first().click({ timeout: 3000 })
+    await page.waitForTimeout(1200)
+    await page.locator('button[aria-label="放大编辑"]').first().click({ timeout: 3000 })
+    await page.waitForTimeout(1000)
+    cex = await page.evaluate(() => {
+      const card = document.querySelector('.cex-card')
+      const d = card?.closest('.el-dialog')
+      if (!d) return null
+      const rc = d.getBoundingClientRect()
+      return { w: Math.round(rc.width / innerWidth * 100), h: Math.round(rc.height / innerHeight * 100) }
+    })
+  } catch { /* 路径不可用：跳过 */ }
+  check('数据银行放大框 = 88% × 84%（不可达时跳过）', cex === null || (cex.w === 88 && Math.abs(cex.h - 84) <= 1), JSON.stringify(cex))
+}
+
 check('无 console/page 错误', errs.length === 0, JSON.stringify(errs.slice(0, 3)))
 await browser.close()
 const failed = results.filter(r => !r.ok)

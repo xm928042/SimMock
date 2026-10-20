@@ -168,7 +168,7 @@
                 </el-button>
               </el-tooltip>
               <el-tooltip content="放大编辑" placement="top">
-                <el-button size="small" link class="cc-btn" :disabled="readonly" @click="expandField = 'sql'">
+                <el-button size="small" link class="cc-btn" :disabled="readonly" aria-label="放大编辑" @click="expandField = 'sql'">
                   <el-icon><full-screen /></el-icon>
                 </el-button>
               </el-tooltip>
@@ -336,7 +336,7 @@
                       </el-button>
                     </el-tooltip>
                     <el-tooltip content="放大编辑" placement="top">
-                      <el-button size="small" link class="cc-btn" :disabled="readonly" @click="expandField = 'url'">
+                      <el-button size="small" link class="cc-btn" :disabled="readonly" aria-label="放大编辑" @click="expandField = 'url'">
                         <el-icon><full-screen /></el-icon>
                       </el-button>
                     </el-tooltip>
