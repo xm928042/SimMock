@@ -496,7 +496,8 @@ function addStep() {
 .ad-steps-idx {
   width: 20px;
   height: 20px;
-  color: #8a8a8a;
+  /* 与同行的操作下拉/超时输入框完全同口径：12px / #d4d4d4（实测那两处就是这个值） */
+  color: #d4d4d4;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   display: inline-flex;
@@ -666,7 +667,7 @@ function addStep() {
 /* 第 67 轮：深色化收尾 —— 步骤序号徽标 + 超时数字框的上下箭头按钮
    原本都是浅色（徽标 #ecf5ff 底 + 蓝字；EP 的 spinner 是白底），
    贴在深色卡里格外亮。 */
-.ad-steps-idx { color: #8a8a8a; }
+.ad-steps-idx { color: #d4d4d4; }
 .ad-steps-pane :deep(.el-input-number__increase),
 .ad-steps-pane :deep(.el-input-number__decrease) {
   background: #262626;
