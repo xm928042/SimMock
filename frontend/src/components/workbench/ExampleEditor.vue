@@ -1475,20 +1475,29 @@ const activeMatch = ref<'headers' | 'query' | 'path' | 'body'>('headers')
 /** 响应头条数（响应子切换计数用） */
 const respHeaderCount = computed(() => Object.keys((form.response_headers as any) || {}).length)
 /** 匹配子切换选项（带计数） */
-/** 只有「路径参数」匹配才会从 URL 里提取 {xx}；其它模式（exact/contains/regex）
- *  下 Path 条件**永远不会被求值**（后端 `mock_router.py` 的 `_match_template`
- *  才解析路径参数）。所以非 template 时干脆不展示 Path 页签 —— 让用户看得见
- *  却配了不生效，比不展示更糟。 */
+/**
+ * 页签按「这个接口能不能用得上」显隐：
+ *
+ * - **Path**：只有 `match_type === 'template'` 才会从 URL 解析 `{xx}`
+ *   （后端 `_match_template`）；其它模式下 Path 条件**永远不会被求值**。
+ * - **Body**：GET / HEAD / DELETE / OPTIONS 一般不带请求体（`canHaveBody`）。
+ *
+ * ⚠️ 但**有存量条件时一律保留页签**：隐藏了用户就没法删掉那条永远不会生效的
+ * 条件，只能靠改库。所以是「用不上且没有存量」才隐藏。
+ */
 const matchSegOptions = computed<{ label: string; count: number; value: 'headers' | 'query' | 'path' | 'body' }[]>(() => {
+  const isTemplate = (props.apiMatchType || 'exact') === 'template'
   const all: { label: string; count: number; value: 'headers' | 'query' | 'path' | 'body' }[] = [
     { label: 'Header', count: matchConditions.value.headers.length, value: 'headers' },
     { label: 'Query', count: matchConditions.value.query.length, value: 'query' },
     { label: 'Path', count: matchConditions.value.path.length, value: 'path' },
     { label: 'Body', count: matchConditions.value.body.length, value: 'body' },
   ]
-  return (props.apiMatchType || 'exact') === 'template'
-    ? all
-    : all.filter((o) => o.value !== 'path')
+  return all.filter((o) => {
+    if (o.value === 'path') return isTemplate || o.count > 0
+    if (o.value === 'body') return canHaveBody.value || o.count > 0
+    return true
+  })
 })
 
 /** Path 页签被隐藏时把选中态挪走，避免停在看不见的页签上。 */
