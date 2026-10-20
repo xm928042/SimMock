@@ -38,6 +38,7 @@ import {
   buildGlobalVarSeeds,
   buildInterfaceVarSeeds,
   typedReplaceRange,
+  memberExprAt,
   type BankVarMeta,
   type SeedKind,
 } from '@/utils/tplCompletion'
@@ -285,25 +286,28 @@ export function registerTplCompletion(
 
       // 触发段：${ 之后到光标
       const inner = prefix.slice(lastOpen + 2)
-      // 末尾单词
-      const wordMatch = /([a-zA-Z_][a-zA-Z0-9_.]*)$/.exec(inner)
-      const word = wordMatch?.[1] ?? ''
-      const wordInfo = model.getWordUntilPosition(position)
+      // 替换区间 = 光标前的整段「点分成员表达式」（含末尾点）。
+      // 不能用 monaco 的 getWordUntilPosition：它按点断词，`faker.` 处返回的是
+      // 零宽区间，插入完整标签就变成 `faker.` + `faker.name()` = `faker.faker.name()`
+      // （用户实测：「重新打 . 联想回显后又多出来一个 faker，变成 fakerfaker.XX」）。
+      const expr = memberExprAt(inner)
       const range = new monacoRef!.Range(
         position.lineNumber,
-        wordInfo.startColumn,
+        Math.max(1, position.column - expr.length),
         position.lineNumber,
-        wordInfo.endColumn,
+        position.column,
       )
 
-      // request.xxx 场景：直接给 REQUEST_PROPS
-      if (word.startsWith('request.')) {
+      // request.xxx 场景：直接给 REQUEST_PROPS。
+      // 插入**完整路径**（`request.method`）：区间已经覆盖 `request.`，
+      // 只插 `method` 会把前缀一并替换掉。
+      if (expr.startsWith('request.')) {
         return {
           incomplete: true,
           suggestions: REQUEST_PROPS.map((p) => ({
             label: p.label,
             kind: monacoRef!.languages.CompletionItemKind.Field,
-            insertText: p.label,
+            insertText: `request.${p.label}`,
             detail: p.detail,
             range,
           })),
@@ -311,7 +315,7 @@ export function registerTplCompletion(
       }
 
       // vars. 家族：命名空间级提示 global，members 级提示变量名。
-      // 必须单独分支：若只并进下面的通用列表，用户输入 vars.global. 时 word
+      // 必须单独分支：若只并进下面的通用列表，用户输入 vars.global. 时表达式
       // 就是 'vars.global.'，monaco 按它前缀过滤函数/变量列表得空集，弹窗不出现。
       const varsMatch = matchVarsPrefix(inner)
       if (varsMatch) {
@@ -323,7 +327,7 @@ export function registerTplCompletion(
             ? varsMatch.ns === 'interface'
               ? buildInterfaceVarSeeds(interfaceCaps, varsMatch.typed)
               : buildGlobalVarSeeds(bankVars, varsMatch.typed)
-            : buildVarsNamespaceSeeds(word)
+            : buildVarsNamespaceSeeds(expr)
         // ⚠️ 空种子也必须带 incomplete:true，不能只返回 { suggestions: [] }。
         // monaco 0.52.2 的 completionModel.getIncompleteProvider() 判的是
         // `items.length > 0 && items[0].container.incomplete`——**返回 0 条的

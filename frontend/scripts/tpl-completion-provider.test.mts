@@ -447,6 +447,51 @@ const DEPS = { loadFunctions: async () => [] }
   disposeTplCompletion()
 }
 
+// ===========================================================================
+// 替换区间必须覆盖「点分表达式」——否则会插出 fakerfaker.XX
+//
+// 用户实测缺陷：文本里本来有 `faker.`，重新打 `.` 触发联想并回显后变成
+// `faker.faker.name()`（甚至 `fakerfaker.`）。根因是 monaco 的
+// getWordUntilPosition 按点断词，在 `faker.` 处返回零宽区间。
+// ===========================================================================
+{
+  disposeTplCompletion()
+  invalidateBankVars()
+  const { monaco, completion } = makeMonaco()
+  registerTplCompletion(monaco, DEPS)
+  setCompletionProject(0)
+
+  // `${faker.` —— 光标在第 9 列，表达式 `faker.` 长 6 → 起点第 3 列
+  const r1 = await ask(completion[0].provider, '${faker.')
+  const fakerItem = (r1?.suggestions ?? []).find((x: any) => x.label === 'faker')
+  eq(
+    fakerItem ? { s: fakerItem.range.startColumn, e: fakerItem.range.endColumn } : null,
+    { s: 3, e: 9 },
+    '★`${faker.` 的替换区间覆盖整段 `faker.`（不是零宽，否则插成 fakerfaker）',
+  )
+
+  // `${fak` —— 区间覆盖 `fak`（第 3..6 列）
+  const r2 = await ask(completion[0].provider, '${fak')
+  const anyItem = (r2?.suggestions ?? [])[0]
+  eq(
+    anyItem ? { s: anyItem.range.startColumn, e: anyItem.range.endColumn } : null,
+    { s: 3, e: 6 },
+    '★`${fak` 的替换区间覆盖已打的前缀',
+  )
+
+  // `${request.` —— 插完整路径，区间覆盖 `request.`
+  const r3 = await ask(completion[0].provider, '${request.')
+  const m = (r3?.suggestions ?? []).find((x: any) => x.label === 'method')
+  eq(m?.insertText, 'request.method', '★request 分支插完整路径（区间已覆盖 request.）')
+  eq(
+    m ? { s: m.range.startColumn, e: m.range.endColumn } : null,
+    { s: 3, e: 11 },
+    '★`${request.` 的替换区间覆盖 `request.`',
+  )
+
+  disposeTplCompletion()
+}
+
 if (fails) {
   console.error(`\ntpl-completion-provider：${checks} 条断言，${fails} 条失败`)
   process.exit(1)

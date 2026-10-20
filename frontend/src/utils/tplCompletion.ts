@@ -219,6 +219,23 @@ export function buildGlobalVarSeeds(vars: BankVarMeta[], typed: string): Complet
 }
 
 /**
+ * 取 `${` 之后到光标的**点分成员表达式**（允许末尾是点）。
+ *
+ * 为什么不用 monaco 的 `getWordUntilPosition`：它按「点」断词 ——
+ * 光标停在 `faker.` 时返回的是**空词**（零宽区间），于是插入完整标签
+ * `faker.name()` 就变成 `faker.` + `faker.name()` = `faker.faker.name()`。
+ * 用户实测反馈「重新打 . 联想回显后又多出来一个 faker，变成 fakerfaker.XX」。
+ * 用整段表达式当替换区间，插入即**替换**（`faker.` → `faker.name()`）。
+ *
+ * 末尾带点的情形（`faker.`）也要整段吃掉：否则残留的 `.` 会变成
+ * `faker..name`。
+ */
+export function memberExprAt(inner: string): string {
+  const m = /([a-zA-Z_$][\w$]*(?:\.[\w$]*)*)$/.exec(inner)
+  return m ? m[1] : ''
+}
+
+/**
  * 算「替换 typed 那段」的区间。
  *
  * monaco 列 1-based：光标在第 C 列时，前 L 个字符占 [C-L, C-1] 列，
