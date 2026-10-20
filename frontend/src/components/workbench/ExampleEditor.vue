@@ -526,12 +526,7 @@
                 :alt="`响应预览 #${form.id}`"
               />
             </div>
-            <div v-else class="preview-output" :class="{ 'is-zoomed': previewZoomed }">
-              <!-- 第 65 轮：实时预览区被压得很矮（一屏放得下就必须限高），
-                   给一个「放大」把它铺成接近全屏的浮层 —— 不用新开弹窗组件。 -->
-              <button type="button" class="preview-zoom" @click="previewZoomed = !previewZoomed">
-                {{ previewZoomed ? '收起' : '放大' }}
-              </button>
+            <div v-else class="preview-output">
               <body-preview-box v-if="preview?.ok && responseFormat === 'json'" :text="preview.output || ''" format="json" />
               <body-preview-box v-else-if="preview?.ok && responseFormat === 'xml'" :text="preview.output || ''" format="xml" />
               <body-preview-box v-else-if="preview?.ok && responseFormat === 'html'" :text="preview.output || ''" format="xml">
@@ -559,7 +554,54 @@
               </ul>
             </div>
           </template>
+
+          <!-- 预览标题行右侧的放大按钮（图标）：不随预览内容滚动 -->
+          <template v-if="activeResp === 'b'" #preview-actions>
+            <el-tooltip :content="previewZoomed ? '收起放大' : '放大预览'" placement="top">
+              <button
+                type="button" class="ee-code-action" :aria-label="previewZoomed ? '收起放大预览' : '放大预览'"
+                @click="previewZoomed = !previewZoomed"
+              >
+                <el-icon><full-screen /></el-icon>
+              </button>
+            </el-tooltip>
+          </template>
         </code-template-card>
+
+        <!-- 放大后的预览：独立浮层（标题栏 + 内容），与编辑器的「放大编辑」同形 -->
+        <div v-if="previewZoomed" class="preview-modal" role="dialog" aria-label="实时预览（放大）">
+          <div class="preview-modal__head">
+            <span>实时预览</span>
+            <button type="button" class="preview-modal__close" aria-label="关闭" @click="previewZoomed = false">
+              <el-icon><close /></el-icon>
+            </button>
+          </div>
+          <div class="preview-modal__body">
+            <div v-if="isBinaryFormat" class="preview-output">
+              <image-preview-card
+                :project-id="props.projectId || 0" :example-id="form.id ?? null"
+                :dirty="hasUnsavedChanges()" :alt="`响应预览 #${form.id}`"
+              />
+            </div>
+            <div v-else class="preview-output">
+              <body-preview-box v-if="preview?.ok && responseFormat === 'json'" :text="preview.output || ''" format="json" />
+              <body-preview-box v-else-if="preview?.ok && responseFormat === 'xml'" :text="preview.output || ''" format="xml" />
+              <body-preview-box v-else-if="preview?.ok && responseFormat === 'html'" :text="preview.output || ''" format="xml">
+                <template #head>
+                  <span class="preview-html-label">源码</span>
+                  <button type="button" class="preview-html-open" @click="openPreviewNewWindow">预览</button>
+                </template>
+              </body-preview-box>
+              <body-preview-box v-else-if="preview?.ok" :text="preview.output || ''" format="text" />
+              <div v-else-if="preview?.error" class="preview-error">
+                <el-alert type="error" :closable="false" show-icon>
+                  <template #title>{{ preview!.error!.message }}</template>
+                </el-alert>
+              </div>
+              <div v-else class="preview-empty">预览加载中…</div>
+            </div>
+          </div>
+        </div>
         <!-- 放大编辑：第二个 TemplateEditor 经同一 update 链与卡内编辑器双向实时同步。
              F5：去掉 append-to-body 让弹层留在本组件 DOM 内，本文件 scoped 样式才能
              命中弹层 chrome（teleport 到 body 后 scoped 后代选择器无锚点）；定位仍是
@@ -2717,6 +2759,84 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 }
 .tpl-monaco { flex: 1; min-height: 200px; height: auto; }
 
+/* 实时预览放大（第 68 轮重做）：按钮在**标题行**（图标），内容在独立浮层里。
+   原来按钮在内容区、跟着滚动看不见；浮层也没有标题栏，样式不像"预览"。 */
+.preview-modal {
+  position: fixed;
+  inset: 6vh 8vw;
+  z-index: 3000;
+  display: flex;
+  flex-direction: column;
+  background: #1e1e1e;
+  border: 1px solid #3e3e3e;
+  border-radius: 12px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+}
+.preview-modal__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid #3e3e3e;
+  font-size: 13px;
+  font-weight: 600;
+  color: #e8e8e8;
+}
+.preview-modal__close {
+  border: 0;
+  background: none;
+  color: #9ca3af;
+  cursor: pointer;
+  display: inline-flex;
+  padding: 2px;
+}
+.preview-modal__close:hover { color: #ffffff; }
+.preview-modal__body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px;
+}
+/* 浮层里的预览内容铺满，不再受 120~240px 限高。
+   ⚠️ BodyPreviewBox 的 max-height 是**内联 style**（:style="{ maxHeight }"），
+   普通类选择器压不过它，必须 !important。 */
+.preview-modal__body,
+.preview-modal__body .preview-output {
+  height: 100%;
+}
+.preview-modal__body .mp-body-box {
+  max-height: none !important;
+  height: 100%;
+}
+
+/* 第 66 轮：让黑色卡片**跟着窗口撑满**（用户：全屏后编辑体可以适当放大）。
+   链路：.ee-body(flex:1) → .ee-left → .el-tabs → .el-tabs__content → .el-tab-pane → .code-card
+   逐层给高度，卡片用 flex 列布局，编辑器吃剩余空间、预览固定在下。
+   min-height 兜底：窗口太矮时仍按 460 起步、由 .ee-body 滚动。 */
+.ee-left :deep(.el-tabs) {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.ee-left :deep(.el-tabs__content) {
+  flex: 1;
+  min-height: 0;
+}
+.ee-left :deep(.el-tab-pane) { height: 100%; }
+.ee-left :deep(.code-card) {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.ee-left :deep(.code-card__editor) {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.tpl-monaco { flex: 1; min-height: 200px; height: auto; }
+
 /* 实时预览放大（第 65 轮）：浮层铺开，不再受 120~240px 限高 */
 .preview-output { position: relative; }
 .preview-zoom {
@@ -2924,7 +3044,9 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 .tpl-monaco {
   /* 第 61 轮：改成跟视口联动 —— 固定 420/360 时，838 高的窗口里
      「编辑器 + 实时预览」会把整页撑到 1030，必须滚动；大屏又用不满。 */
-  height: clamp(210px, 26vh, 520px);
+  /* 第 68 轮：用户选择「接受 838 高时轻微滚动」，把系数从 26vh 提到 34vh ——
+     838 下编辑器 220 → 287px（接近两倍观感），代价是整页要滚 ~70px。 */
+  height: clamp(220px, 34vh, 560px);
   flex: none;
   min-height: 0;
   margin-bottom: 8px;

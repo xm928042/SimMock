@@ -12,9 +12,13 @@
     </header>
     <div class="code-card__editor"><slot name="editor" /></div>
     <div v-if="$slots.preview" class="code-card__preview">
-      <button type="button" class="code-card__preview-toggle" :aria-expanded="!previewCollapsed" @click="emit('toggle-preview')">
-        {{ previewCollapsed ? '▸' : '▾' }} 实时预览
-      </button>
+      <div class="code-card__preview-head">
+        <button type="button" class="code-card__preview-toggle" :aria-expanded="!previewCollapsed" @click="emit('toggle-preview')">
+          {{ previewCollapsed ? '▸' : '▾' }} 实时预览
+        </button>
+        <!-- 预览区右上角的动作（放大等）：放在**标题行**里，不随内容滚动 -->
+        <span class="code-card__preview-actions"><slot name="preview-actions" /></span>
+      </div>
       <div v-show="!previewCollapsed" class="code-card__preview-body"><slot name="preview" /></div>
     </div>
   </section>
@@ -36,4 +40,6 @@ const emit = defineEmits<{ (e: 'toggle-preview'): void }>()
 .code-card__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
 .code-card__preview { border-top: 1px solid #3e3e3e; margin-top: 8px; padding-top: 8px; font-size: 12px; }
 .code-card__preview-toggle { background: none; border: 0; color: #9cdcfe; cursor: pointer; font-size: 12px; padding: 0; }
+.code-card__preview-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.code-card__preview-actions { display: inline-flex; align-items: center; gap: 4px; }
 </style>
