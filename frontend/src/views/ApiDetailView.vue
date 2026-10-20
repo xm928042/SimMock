@@ -217,14 +217,6 @@
               </div>
               <div class="sl-item-footer">
                 <span class="sl-item-id" title="响应模板 ID">#{{ idx + 1 }} · 模板 #{{ ex.id }}</span>
-                <span class="sl-item-conds" :title="condSummary(ex)">{{
-                  condSummary(ex)
-                }}</span>
-                <span
-                  v-if="(exampleHits[ex.id] || 0) > 0"
-                  class="sl-item-hits"
-                  :title="`近 7 天命中 ${exampleHits[ex.id]} 次`"
-                >{{ exampleHits[ex.id] }} 次</span>
               </div>
             </div>
           </div>
@@ -1515,15 +1507,6 @@ function onDragEnd() {
   margin-bottom: 8px;
 }
 /* REQ-005：卡片密度（序号/条件摘要/命中数） */
-.sl-item-conds {
-  font-size: 11px;
-  color: #909399;
-}
-.sl-item-hits {
-  font-size: 11px;
-  color: #67c23a;
-  font-weight: 600;
-}
 .sl-items {
   flex: 1;
   overflow-y: auto;

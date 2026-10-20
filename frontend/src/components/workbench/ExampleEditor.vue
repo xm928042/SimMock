@@ -558,12 +558,15 @@
           <!-- 预览标题行右侧的放大按钮（图标）：不随预览内容滚动 -->
           <template v-if="activeResp === 'b'" #preview-actions>
             <el-tooltip :content="previewZoomed ? '收起放大' : '放大预览'" placement="top">
-              <button
-                type="button" class="ee-code-action" :aria-label="previewZoomed ? '收起放大预览' : '放大预览'"
+              <!-- 用 el-button link + .ee-code-action，与卡片头部那排图标完全同款；
+                   裸 <button> 会带上浏览器默认的 2px 边框和灰底（实测 rgb(239,239,239)）。 -->
+              <el-button
+                size="small" link class="ee-code-action"
+                :aria-label="previewZoomed ? '收起放大预览' : '放大预览'"
                 @click="previewZoomed = !previewZoomed"
               >
                 <el-icon><full-screen /></el-icon>
-              </button>
+              </el-button>
             </el-tooltip>
           </template>
         </code-template-card>
