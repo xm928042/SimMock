@@ -36,7 +36,7 @@
         @dragend="onDragEnd"
       >
         <div class="ad-steps-row-main">
-          <span class="ad-steps-idx">{{ i + 1 }}</span>
+          <span class="ad-steps-idx">{{ i + 1 }}.</span>
           <el-select
             :model-value="step.op_id"
             size="small"
@@ -491,13 +491,14 @@ function addStep() {
   white-space: nowrap;
 }
 .ad-steps-timeout :deep(.el-input-number) { width: 84px; }
+/* 步骤序号：朴素的「1. 2. 3.」，不做圆徽标（用户：深色圆徽标看着奇怪）。
+   宽度仍固定 20px —— 下方 .ad-steps-fallback 的 28px 左移量依赖它（20 + 8）。 */
 .ad-steps-idx {
   width: 20px;
   height: 20px;
-  border-radius: 50%;
-  background: var(--mp-color-primary-soft, #ecf5ff);
-  color: var(--mp-color-primary, #409eff);
+  color: #8a8a8a;
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -665,11 +666,7 @@ function addStep() {
 /* 第 67 轮：深色化收尾 —— 步骤序号徽标 + 超时数字框的上下箭头按钮
    原本都是浅色（徽标 #ecf5ff 底 + 蓝字；EP 的 spinner 是白底），
    贴在深色卡里格外亮。 */
-.ad-steps-idx {
-  background: #22323d;
-  color: #9cdcfe;
-  border: 1px solid #3f5a6b;
-}
+.ad-steps-idx { color: #8a8a8a; }
 .ad-steps-pane :deep(.el-input-number__increase),
 .ad-steps-pane :deep(.el-input-number__decrease) {
   background: #262626;
