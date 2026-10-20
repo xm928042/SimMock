@@ -526,7 +526,12 @@
                 :alt="`响应预览 #${form.id}`"
               />
             </div>
-            <div v-else class="preview-output">
+            <div v-else class="preview-output" :class="{ 'is-zoomed': previewZoomed }">
+              <!-- 第 65 轮：实时预览区被压得很矮（一屏放得下就必须限高），
+                   给一个「放大」把它铺成接近全屏的浮层 —— 不用新开弹窗组件。 -->
+              <button type="button" class="preview-zoom" @click="previewZoomed = !previewZoomed">
+                {{ previewZoomed ? '收起' : '放大' }}
+              </button>
               <body-preview-box v-if="preview?.ok && responseFormat === 'json'" :text="preview.output || ''" format="json" />
               <body-preview-box v-else-if="preview?.ok && responseFormat === 'xml'" :text="preview.output || ''" format="xml" />
               <body-preview-box v-else-if="preview?.ok && responseFormat === 'html'" :text="preview.output || ''" format="xml">
@@ -873,6 +878,8 @@ const hasPreviewBody = computed(() => !!((form.response_body || '').trim()))
 /** 预览条收起态（卡内切换，localStorage 按项目隔离记忆） */
 const previewCollapsedKey = `simmock:tpl-preview-collapsed:${props.projectId || 0}`
 const previewCollapsed = ref(false)
+/** 实时预览是否放大（浮层） */
+const previewZoomed = ref(false)
 try {
   previewCollapsed.value = localStorage.getItem(previewCollapsedKey) === '1'
 } catch { /* 非浏览器环境忽略 */ }
@@ -2683,6 +2690,35 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   background: #262626;
 }
 #ee-resp-pane-h :deep(.el-input__inner) { color: #d4d4d4; }
+/* 实时预览放大（第 65 轮）：浮层铺开，不再受 120~240px 限高 */
+.preview-output { position: relative; }
+.preview-zoom {
+  position: absolute;
+  top: 2px;
+  right: 4px;
+  z-index: 3;
+  font-size: 11px;
+  line-height: 1;
+  padding: 4px 8px;
+  border-radius: 4px;
+  border: 1px solid #3e3e3e;
+  background: #262626;
+  color: #9ca3af;
+  cursor: pointer;
+}
+.preview-zoom:hover { color: #ffffff; border-color: #4a4a4a; }
+.preview-output.is-zoomed {
+  position: fixed;
+  inset: 8vh 8vw;
+  z-index: 3000;
+  background: #1e1e1e;
+  border: 1px solid #3e3e3e;
+  border-radius: 12px;
+  padding: 16px;
+  overflow: auto;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+}
+
 /* 第 64 轮：前置/后置步骤两张卡高度统一。
    两页内容不一样（前置的说明有 3 行、后置 1 行），实测卡片 215 vs 195，
    切页签时高度会跳。给一个共同的最小高度，谁都不会比它矮。 */
