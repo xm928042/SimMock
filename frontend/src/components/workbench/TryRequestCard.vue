@@ -124,7 +124,9 @@
         >
           {{ t.label }}
           <span v-if="t.err" class="trc-tab-err" aria-label="Headers 不是合法 JSON">!</span>
-          <span v-else-if="t.count" class="trc-tab-n">{{ t.count }}</span>
+          <!-- 计数徽标**始终占位**（无计数时 visibility:hidden）：
+               只在有值时渲染会让页签宽度随计数出现/消失而跳。 -->
+          <span v-else class="trc-tab-n" :class="{ 'is-blank': !t.count }">{{ t.count || '' }}</span>
         </button>
         <span v-if="bodySet" class="trc-body-dot" aria-label="已设置正文" />
       </div>
@@ -154,6 +156,9 @@
 
     <!-- v-show 而不是 hidden：保住每个文本框的光标/滚动/撤销栈（BankOpDialog 同） -->
     <template #editor>
+      <!-- 第 52 轮：三个页签**统一高度**（此前 Params / Headers / Body 内容长短不同，
+           切页签时整张卡片会跳）。定高容器 + 每个页签内部滚动。 -->
+      <div class="trc-panes">
       <div v-show="activeTab === 'params'" id="trc-pane-params" role="tabpanel" aria-labelledby="trc-tab-params">
         <!-- 复用 BodyKvRows：有序 + 可停用，与「新建操作」的 Params 页签同一个组件、
              同一套深色样式。停用的行不进 ctx.query，但留在表里。 -->
@@ -201,41 +206,62 @@
           >
             <option v-for="r in RAW_TYPES" :key="r.value" :value="r.value">{{ r.label }}</option>
           </select>
+
         </div>
 
-        <p v-if="bodyFormat === 'none'" class="trc-pane-note">
-          该请求不带 Body。切回其它格式时，之前填的正文/字段还在。
-        </p>
-        <template v-else-if="bodyFormat === 'raw'">
-          <textarea
-            v-model="local.body" class="op-code-input" rows="6" spellcheck="false"
-            placeholder="例如 JSON 字符串；模板里用 ${json_parse(request.body).x} 取字段"
-            aria-label="请求 body（原始字符串）" @input="commit"
-          />
-          <p class="trc-pane-note">
+        <!-- 定高容器：四种格式切换时卡片高度保持一致（此前 raw 217px、
+             form-data 127px、urlencoded 105px，切页签会跳）。 -->
+        <div class="trc-body-pane">
+          <div class="trc-body-editor">
+            <p v-if="bodyFormat === 'none'" class="trc-pane-note trc-pane-note--flat">
+              该请求不带 Body。切回其它格式时，之前填的正文/字段还在。
+            </p>
+            <div v-else-if="bodyFormat === 'raw'" class="trc-raw-wrap">
+              <textarea
+                v-model="local.body" class="op-code-input trc-body-raw" spellcheck="false"
+                placeholder="例如 JSON 字符串；模板里用 ${json_parse(request.body).x} 取字段"
+                aria-label="请求 body（原始字符串）" @input="commit"
+              />
+              <!-- 格式化入口放在文本框**右侧**（不占格式行宽度）：
+                   放进格式行会把那一行挤到换行，raw 就比其他三种格式高 33px。
+                   样式复用工具栏的 .trc-icon-btn + brush 图标，两处长得一样。 -->
+              <div class="trc-raw-tools">
+                <el-tooltip :content="fmtTip" placement="left">
+                  <span>
+                    <button
+                      type="button" class="trc-icon-btn" :disabled="!canFormat"
+                      aria-label="格式化 JSON" @click="onFormat"
+                    >
+                      <el-icon><brush /></el-icon>
+                    </button>
+                  </span>
+                </el-tooltip>
+              </div>
+            </div>
+            <body-kv-rows
+              v-else-if="bodyFormat === 'urlencoded'"
+              :model-value="urlencRows" mode="urlencoded" :project-id="projectId ?? 0"
+              @update:model-value="onBodyRows"
+            />
+            <body-kv-rows
+              v-else
+              :model-value="formDataRows" mode="form_data" :project-id="projectId ?? 0"
+              @update:model-value="onBodyRows"
+            />
+          </div>
+          <p v-if="bodyFormat === 'raw'" class="trc-pane-note trc-pane-note--fixed">
             按原始字符串发送：发出去的就是这一段字节，模板里用
             <code>${json_parse(request.body).x}</code> 取字段。
           </p>
-        </template>
-        <template v-else-if="bodyFormat === 'urlencoded'">
-          <body-kv-rows
-            :model-value="urlencRows" mode="urlencoded" :project-id="projectId ?? 0"
-            @update:model-value="onBodyRows"
-          />
-          <p class="trc-pane-note">
+          <p v-else-if="bodyFormat === 'urlencoded'" class="trc-pane-note trc-pane-note--fixed">
             按 <code>application/x-www-form-urlencoded</code> 发送；停用的行不会发出。
           </p>
-        </template>
-        <template v-else>
-          <body-kv-rows
-            :model-value="formDataRows" mode="form_data" :project-id="projectId ?? 0"
-            @update:model-value="onBodyRows"
-          />
-          <p class="trc-pane-note">
+          <p v-else-if="bodyFormat === 'form_data'" class="trc-pane-note trc-pane-note--fixed">
             按 <code>multipart/form-data</code> 发送，boundary 由浏览器生成 ——
             所以不要手写 Content-Type。文件字段只能选资产库的<b>上传型</b>。
           </p>
-        </template>
+        </div>
+      </div>
       </div>
     </template>
   </code-template-card>
@@ -403,6 +429,10 @@ function applyBodyToCtx() {
 /** 按格式同步 Content-Type（form-data 交给浏览器带 boundary，不写死）。 */
 function syncContentType() {
   const ct = contentTypeOfFormat(bodyFormat.value, bodyRawType.value)
+  // none / form_data 没有可写的 Content-Type（form_data 的 boundary 由浏览器生成）。
+  // **此时不能动用户已有的 headers** —— 之前会把 Content-Type 删掉，于是切到 none
+  // 时 Headers 计数 1→0、切回来 0→1，页签宽度跟着来回跳（用户反馈）。
+  if (!ct) return
   const next = setContentTypeHeader(headersText.value, ct)
   if (!next.ok) return
   headersText.value = next.text
@@ -772,12 +802,18 @@ function applyExpand() {
   content: ''; position: absolute; left: 10px; right: 10px; bottom: -11px;
   height: 2px; border-radius: 2px; background: #9cdcfe;
 }
+/* 徽标：**固定宽高**（不是 min-width）—— 空白占位与"1"必须逐像素同宽同高，
+   否则切格式时页签宽度/卡片高度还会差 2–4px。2 位以上的计数才允许变宽。 */
 .trc-tab-n {
+  min-width: 20px; height: 17px; box-sizing: border-box;
+  display: inline-grid; place-items: center; padding: 0 5px;
   font-size: 11px; font-weight: 600; color: #9ca3af; background: #2a2a2a;
-  border: 1px solid #3a3a3a; border-radius: 999px; padding: 0 6px; line-height: 15px;
+  border: 1px solid #3a3a3a; border-radius: 999px; line-height: 1;
   font-variant-numeric: tabular-nums;
 }
 .trc-tab.is-on .trc-tab-n { color: #9cdcfe; border-color: #3f5a6b; background: #22323d; }
+/* 无计数时占位不显示（宽度仍占着，页签不跳） */
+.trc-tab-n.is-blank { visibility: hidden; }
 /* Headers 不是合法 JSON：页签上直接标错，不靠用户记得自己停在哪个页签 */
 .trc-tab-err {
   font-size: 11px; font-weight: 700; color: #1e1e1e; background: #f0a0a0;
@@ -852,6 +888,68 @@ function applyExpand() {
 }
 
 .trc-body-dot { width: 5px; height: 5px; border-radius: 50%; background: #9cdcfe; display: inline-block; align-self: center; }
+
+/* 第 52 轮：Body 四种格式**定高**，切页签不再改变卡片高度
+   （此前实测 raw 217px / form-data 127px / urlencoded 105px）。
+   结构：定高容器 → 编辑器区（吃满剩余高度、内容多则内部滚）→ 说明行（固定）。
+   说明行也固定，是因为四段文案长短不同，放任它撑高就又把高度差带回来了。 */
+/* 三个页签的统一高度容器：内容多了各自内部滚，切页签卡片不跳 */
+.trc-panes {
+  height: 260px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.trc-panes > [role="tabpanel"] {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.trc-body-pane {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+.trc-body-editor {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+/* raw 文本域吃满编辑器区；**关掉 resize** —— 用户拖高会在定高容器里溢出，
+   反而制造新的"高度不统一"。要放大编辑请用工具栏的放大按钮。 */
+.trc-raw-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 6px;
+}
+.trc-body-raw {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  resize: none;
+  box-sizing: border-box;
+}
+/* 文本框右侧的竖排工具列：只放格式化（与工具栏同款 .trc-icon-btn） */
+.trc-raw-tools {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 2px;
+}
+.trc-pane-note--flat { margin: 0; }
+.trc-pane-note--fixed {
+  flex: none;
+  margin: 0;
+  max-height: 44px;
+  overflow: hidden;
+}
 
 .trc-pane-note { font-size: 11.5px; color: #8a8a8a; margin: 8px 0 0; line-height: 1.6; }
 .trc-pane-note code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
