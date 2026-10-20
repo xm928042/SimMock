@@ -2690,6 +2690,33 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   background: #262626;
 }
 #ee-resp-pane-h :deep(.el-input__inner) { color: #d4d4d4; }
+/* 第 66 轮：让黑色卡片**跟着窗口撑满**（用户：全屏后编辑体可以适当放大）。
+   链路：.ee-body(flex:1) → .ee-left → .el-tabs → .el-tabs__content → .el-tab-pane → .code-card
+   逐层给高度，卡片用 flex 列布局，编辑器吃剩余空间、预览固定在下。
+   min-height 兜底：窗口太矮时仍按 460 起步、由 .ee-body 滚动。 */
+.ee-left :deep(.el-tabs) {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.ee-left :deep(.el-tabs__content) {
+  flex: 1;
+  min-height: 0;
+}
+.ee-left :deep(.el-tab-pane) { height: 100%; }
+.ee-left :deep(.code-card) {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.ee-left :deep(.code-card__editor) {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.tpl-monaco { flex: 1; min-height: 200px; height: auto; }
+
 /* 实时预览放大（第 65 轮）：浮层铺开，不再受 120~240px 限高 */
 .preview-output { position: relative; }
 .preview-zoom {
@@ -2897,7 +2924,7 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 .tpl-monaco {
   /* 第 61 轮：改成跟视口联动 —— 固定 420/360 时，838 高的窗口里
      「编辑器 + 实时预览」会把整页撑到 1030，必须滚动；大屏又用不满。 */
-  height: clamp(200px, 24vh, 420px);
+  height: clamp(210px, 26vh, 520px);
   flex: none;
   min-height: 0;
   margin-bottom: 8px;
