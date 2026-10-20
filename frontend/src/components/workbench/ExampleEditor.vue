@@ -3707,11 +3707,20 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
    ② 底色不一致：`.mp-body-box` 是 #262626，而编辑器区是 #1e1e1e →
       预览框改成 #1e1e1e，与编辑框同色。 */
 .ee-left :deep(.code-card__preview-body) {
+  /* 外层不滚，但必须是**有确定高度的 flex 容器**：
+     否则内层 height:100% 解析不出来、盒子按内容长高，再被外层 hidden 裁掉 ——
+     表现就是「内容超长却没有滚动条」（用户实测）。 */
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
 }
 .ee-left :deep(.code-card__preview-body .mp-body-box) {
-  height: 100%;
+  flex: 1;
+  min-height: 0;
   max-height: none !important;
+  overflow: auto;
   background: #1e1e1e;
   border-color: #3e3e3e;
 }

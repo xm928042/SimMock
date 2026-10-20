@@ -29,9 +29,10 @@
   <el-dialog
     :model-value="modelValue"
     :title="title"
-    width="80%"
+    width="88%"
+    top="8vh"
     append-to-body
-    :close-on-click-modal="false"
+    :close-on-click-modal="true"
     @update:model-value="$emit('update:modelValue', $event)"
     @open="onOpen"
     @closed="onClosed"
@@ -260,5 +261,34 @@ async function onFormat() {
 .wrap-glyph {
   font-size: 14px;
   line-height: 1;
+}
+
+/* ---- 第 81 轮：全站「放大框」统一口径（88vw × 84vh，点遮罩可关，单层滚动） ----
+   与「实时预览放大」浮层、响应模板「放大编辑」弹窗一致：
+   原来这里是 80% 宽、`close-on-click-modal: false`（点旁边关不掉）、
+   高度靠 textarea 的 rows=24 撑，窗口一大一小。 */
+:global(.el-dialog:has(.cex-card)) {
+  height: 84vh;
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 0;
+}
+:global(.el-dialog:has(.cex-card) .el-dialog__body) {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.cex-card {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.cex-input {
+  flex: 1;
+  min-height: 0;
+  resize: none;
 }
 </style>
