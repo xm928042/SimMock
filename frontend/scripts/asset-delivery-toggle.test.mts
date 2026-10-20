@@ -228,10 +228,12 @@ console.log('\n== 4) 控件落在 `#format` 插槽内（4） ==')
   const fmtSlot = sliceFrom(ed, '<template #format>', '</template>')
   yes(fmtSlot.length > 0, '能定位 #format 插槽')
   yes(/tpl-delivery-switch/.test(fmtSlot), '★控件在 #format 插槽内')
-  // 紧跟格式单选组之后（需求原文）
-  const afterRadio = fmtSlot.indexOf('</el-radio-group>')
+  // 紧跟格式选择控件之后（需求原文）。
+  // 第 53 轮：格式从 5 个 el-radio-button 药丸改成 `.ee-dark-sel` 下拉，
+  // 锚点随之换成「格式下拉结束」——否则这条断言会因为控件不存在而永远失败。
+  const fmtSelEnd = fmtSlot.indexOf('</select>')
   const at = fmtSlot.indexOf('tpl-delivery-switch')
-  yes(afterRadio >= 0 && at > afterRadio, '★控件在格式 el-radio-group **之后**（紧跟格式单选组）')
+  yes(fmtSelEnd >= 0 && at > fmtSelEnd, '★控件在格式下拉 **之后**（紧跟格式选择控件）')
   // 控件不能跑到 actions 插槽里（那是全局动作区，放专属设置会串味）
   const actionsSlot = sliceFrom(ed, '<template #actions>', '</template>')
   yes(!/tpl-delivery-switch/.test(actionsSlot), '控件不在 #actions 插槽里（不是图标按钮区）')

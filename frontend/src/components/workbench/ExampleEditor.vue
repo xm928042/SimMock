@@ -91,15 +91,28 @@
         <section class="ee-card ee-card-match">
           <div class="ee-card-title">
             路由匹配条件
-            <el-radio-group v-model="matchMode" size="small" :disabled="readonly" class="ee-mode-toggle">
-              <el-radio-button value="all">全部满足</el-radio-button>
-              <el-radio-button value="any">任一满足</el-radio-button>
-            </el-radio-group>
+            <!-- 第 53 轮：匹配模式收进下拉（原先是两个药丸，与分组控件抢同一行） -->
+            <select
+              v-model="matchMode" class="ee-mode-sel" :disabled="readonly" aria-label="匹配模式"
+            >
+              <option value="all">全部满足</option>
+              <option value="any">任一满足</option>
+            </select>
             <span class="ee-card-hint">按左侧模式路由，空条件兜底；
               字面比对，变量仅着色预览，去试一试验证</span>
             <help-icon tip="查看手册：响应模板级匹配条件" anchor="stub-conditions" />
           </div>
-          <el-segmented v-model="activeMatch" :options="matchSegOptions" size="small" class="ee-sub-seg" />
+          <!-- 第 53 轮：分段控件 → 下划线页签（与「试一试」「响应」同构；计数用固定宽高徽标占位） -->
+          <div class="ee-sub-tabs" role="tablist" aria-label="匹配条件分组">
+            <button
+              v-for="o in matchSegOptions" :key="o.value" type="button" role="tab"
+              class="ee-sub-tab" :class="{ 'is-on': activeMatch === o.value }"
+              :aria-selected="activeMatch === o.value ? 'true' : 'false'"
+              @click="activeMatch = o.value"
+            >
+              {{ o.label }}<span class="ee-cnt" :class="{ 'is-blank': !o.count }">{{ o.count || '' }}</span>
+            </button>
+          </div>
 
           <!-- 四组共用同一张表结构（MatchCondRow 渲染行），差异只有 key 控件，
                由 key-mode / key-placeholder / suggestions / key-title 四个 prop 传入。
@@ -253,7 +266,17 @@
         </section>
           </el-tab-pane>
           <el-tab-pane label="响应" name="resp" :lazy="true">
-            <el-segmented v-model="activeResp" :options="respSegOptions" size="small" class="ee-sub-seg" />
+            <!-- 第 53 轮：分段控件 → 下划线页签（与匹配条件、试一试同构） -->
+            <div class="ee-sub-tabs" role="tablist" aria-label="响应分区">
+              <button
+                v-for="o in respSegOptions" :key="o.value" type="button" role="tab"
+                class="ee-sub-tab" :class="{ 'is-on': activeResp === o.value }"
+                :aria-selected="activeResp === o.value ? 'true' : 'false'"
+                @click="activeResp = o.value"
+              >
+                {{ o.label }}<span class="ee-cnt" :class="{ 'is-blank': !o.count }">{{ o.count || '' }}</span>
+              </button>
+            </div>
             <div v-show="activeResp === 'h'">
         <!-- 响应头：只保留 HTTP header 键值对，
              「模拟请求上下文」已迁到「试一试」抽屉，作为唯一入口 -->
@@ -312,28 +335,25 @@
         <!-- 响应模板 Code 卡：头部（格式下拉 + 5 图标）→ 编辑器 → 内嵌预览 -->
         <code-template-card :preview-collapsed="previewCollapsed" @toggle-preview="onTogglePreview">
           <template #format>
-            <el-radio-group
-              v-model="responseFormat"
-              size="small"
-              :disabled="readonly"
-              @change="onFormatChange"
-              class="tpl-format-switch"
+            <!-- 第 53 轮：5 个格式药丸 → 一个下拉（把头部一行还给内容）。
+                 格式清单与语义不变：JSON/XML/HTML/Text/资源。
+                 ⚠️ 曾有一个「图片」格式（正文贴 base64，≤64KB），2026-10-09 下线：
+                 它与「资源」的区别只是「内联本体」vs「引用」，而内联那条既限大小、
+                 又只能走 JSON 那侧的资源库流程，还多一整套 base64 解析与闸门。
+                 保留两个标签的代价是用户必须先想清「我要的是内联还是引用」——
+                 而这两件事在界面上长得一模一样（实测反馈：「图片应该也属于资源
+                 类型，有必要区分吗」）。现在只有一个格式、一个语法。 -->
+            <select
+              v-model="responseFormat" class="ee-dark-sel" :disabled="readonly"
+              aria-label="响应体格式"
+              @change="onFormatChange(($event.target as HTMLSelectElement).value)"
             >
-              <el-radio-button value="json">JSON</el-radio-button>
-              <el-radio-button value="xml">XML</el-radio-button>
-              <el-radio-button value="html">HTML</el-radio-button>
-              <el-radio-button value="text">Text</el-radio-button>
-              <!-- 「资源」格式（2026-09-30 B4，规格 §8）：正文是一个
-                   `asset:<id>` 引用，不是普通文本，所以格式化 / AI 助手对它禁用，
-                   预览卡按 isBinaryFormat 接管。
-                   ⚠️ 曾有一个「图片」格式（正文贴 base64，≤64KB），2026-10-09 下线：
-                   它与本格式的区别只是「内联本体」vs「引用」，而内联那条既限大小、
-                   又只能走 JSON 那侧的资源库流程，还多一整套 base64 解析与闸门。
-                   保留两个标签的代价是用户必须先想清「我要的是内联还是引用」——
-                   而这两件事在界面上长得一模一样（实测反馈：「图片应该也属于资源
-                   类型，有必要区分吗」）。现在只有一个格式、一个语法。 -->
-              <el-radio-button value="asset">资源</el-radio-button>
-            </el-radio-group>
+              <option value="json">JSON</option>
+              <option value="xml">XML</option>
+              <option value="html">HTML</option>
+              <option value="text">Text</option>
+              <option value="asset">资源</option>
+            </select>
             <!-- tpl-asset-delivery:begin -->
             <!-- 模板级「预览 / 下载」覆盖，三段：跟随资源库 | 预览 | 下载。
                  仅资产格式显示（资源格式是**唯一**解析资源引用的路径，见 mock.py 的
@@ -1391,16 +1411,16 @@ const activeMatch = ref<'headers' | 'query' | 'path' | 'body'>('headers')
 /** 响应头条数（响应子切换计数用） */
 const respHeaderCount = computed(() => Object.keys((form.response_headers as any) || {}).length)
 /** 匹配子切换选项（带计数） */
-const matchSegOptions = computed(() => [
-  { label: `Header(${matchConditions.value.headers.length})`, value: 'headers' },
-  { label: `Query(${matchConditions.value.query.length})`, value: 'query' },
-  { label: `Path(${matchConditions.value.path.length})`, value: 'path' },
-  { label: `Body(${matchConditions.value.body.length})`, value: 'body' },
+const matchSegOptions = computed<{ label: string; count: number; value: 'headers' | 'query' | 'path' | 'body' }[]>(() => [
+  { label: 'Header', count: matchConditions.value.headers.length, value: 'headers' },
+  { label: 'Query', count: matchConditions.value.query.length, value: 'query' },
+  { label: 'Path', count: matchConditions.value.path.length, value: 'path' },
+  { label: 'Body', count: matchConditions.value.body.length, value: 'body' },
 ])
 /** 响应子切换选项（响应头带计数） */
-const respSegOptions = computed(() => [
-  { label: `响应头(${respHeaderCount.value})`, value: 'h' },
-  { label: '响应体', value: 'b' },
+const respSegOptions = computed<{ label: string; count: number; value: 'h' | 'b' }[]>(() => [
+  { label: '响应头', count: respHeaderCount.value, value: 'h' },
+  { label: '响应体', count: 0, value: 'b' },
 ])
 
 // 编辑器实例引用：函数库插入片段时用 editorRef.value?.insert(text)；
@@ -2472,6 +2492,87 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 .ee-tabs :deep(.el-tabs__header) { margin-bottom: 10px; }
 /* 与卡片标题（13px）对齐：顶层页签默认 14px 在本卡偏大 */
 .ee-tabs :deep(.el-tabs__item) { font-size: 13px; }
+/* ---- 第 53 轮：子页签（浅色页面上，与主 el-tabs 同色） ---- */
+.ee-sub-tabs {
+  display: flex;
+  gap: 2px;
+  align-items: flex-end;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+  margin-bottom: 10px;
+}
+.ee-sub-tab {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: #606266;
+  padding: 6px 12px;
+  border-radius: 6px 6px 0 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ee-sub-tab:hover { color: #303133; }
+.ee-sub-tab.is-on {
+  color: var(--mp-color-primary, #2563eb);
+  border-bottom-color: var(--mp-color-primary, #2563eb);
+}
+/* 计数徽标：固定宽高 + 空值占位，切组时页签宽度不跳 */
+.ee-cnt {
+  min-width: 20px;
+  height: 17px;
+  box-sizing: border-box;
+  display: inline-grid;
+  place-items: center;
+  padding: 0 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #909399;
+  background: #f0f2f5;
+  border: 1px solid #e4e7ed;
+  border-radius: 999px;
+  line-height: 1;
+}
+.ee-sub-tab.is-on .ee-cnt {
+  color: var(--mp-color-primary, #2563eb);
+  background: #ecf3ff;
+  border-color: #c6dcff;
+}
+.ee-cnt.is-blank { visibility: hidden; }
+/* 匹配模式下拉（浅色） */
+.ee-mode-sel {
+  height: 26px;
+  border: 1px solid var(--el-border-color);
+  border-radius: 6px;
+  background: #fff;
+  color: #303133;
+  font: inherit;
+  font-size: 12px;
+  padding: 0 8px;
+  cursor: pointer;
+}
+/* 响应体格式下拉（深色卡内，与试一试/数据银行同一套深色值） */
+.ee-dark-sel {
+  background: #262626;
+  border: 1px solid #3e3e3e;
+  border-radius: 6px;
+  color: #d4d4d4;
+  font: inherit;
+  font-size: 12.5px;
+  padding: 5px 26px 5px 10px;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%239ca3af' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+}
+.ee-dark-sel:hover:not(:disabled) { border-color: #4a4a4a; }
+.ee-dark-sel:disabled { color: #8a8a8a; cursor: default; }
+
 .ee-sub-seg { margin-bottom: 10px; }
 /* 子切换与 small 控件（输入框/按钮 12px）对齐，size=small 兜底之外再锁一行 */
 .ee-sub-seg :deep(.el-segmented__item-label) { font-size: 12px; }
