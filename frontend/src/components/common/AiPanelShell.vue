@@ -226,12 +226,40 @@ defineExpose({ scrollToEnd })
 </script>
 
 <style scoped>
+/* ---- 窗口尺寸：**定高 + 内部滚动**（第 51 轮，用户反馈） ----
+   反馈原文：「AI 助手弹窗太大了，一屏展示不下，且切换历史会话时窗口大小会变化，
+   需要固定窗口大小，超出部分做滚动条」。
+   原因：弹窗此前**没有高度**，高度 = 内容高度。左栏历史条数、右栏消息长短、
+   composer 换行都会改变它，内容一多就超出视口（页脚按钮被顶到屏幕外）。
+   做法：把 .el-dialog 变成定高 flex 列，body 吃满剩余高度且 overflow:hidden，
+   两栏各自内部滚动 —— 于是窗口尺寸与内容无关，永远 `min(760px, 86vh)`。 */
+/* ⚠️ 必须用 :global()：el-dialog 是 **teleport 到 body** 渲染的，
+   组件作用域属性（data-v-xxx）不会落在 .el-dialog 上 —— 实测写成
+   `.aip-dialog { … }` 或 `.aip-dialog :deep(.el-dialog__body) { … }` 都**不生效**
+   （量到的还是内容高度）。:global() 不参与作用域改写，才能命中。 */
+:global(.aip-dialog) {
+  height: min(760px, 86vh);
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 0;
+}
+:global(.aip-dialog .el-dialog__body) {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 /* ---- 壳的骨架（从前后置步骤的 AI 面板逐字搬来，前缀 op-ai* → aip*）---- */
+/* 第 51 轮：窗口定高后，两栏撑满 body 的剩余高度（min-height:0 是让子项
+   真正能收缩的关键，否则 flex 子项的内容高度会反过来把容器撑破）。 */
 .aip-body {
   display: flex;
   align-items: stretch;
   gap: 12px;
-  min-height: 280px;
+  flex: 1;
+  min-height: 0;
 }
 .aip-side {
   width: 200px;
@@ -239,6 +267,7 @@ defineExpose({ scrollToEnd })
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-height: 0;
   border-right: 1px solid var(--el-border-color-lighter);
   padding-right: 10px;
 }
@@ -250,8 +279,10 @@ defineExpose({ scrollToEnd })
   margin: 0;
   padding: 0;
   overflow-y: auto;
-  /* 与消息区同一条 clamp：历史项多了内部滚，不把面板撑高 */
-  max-height: clamp(160px, 30vh, 340px);
+  /* 第 51 轮：窗口定高后不再用 clamp —— 列表直接吃满左栏剩余高度，
+     会话多少都不会改变窗口尺寸（用户反馈"切会话窗口大小会变"）。 */
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -290,6 +321,7 @@ defineExpose({ scrollToEnd })
 .aip-main {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -311,8 +343,10 @@ defineExpose({ scrollToEnd })
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 6px;
   padding: 8px;
-  /* 高度跟着视口走：固定 300px 时，矮屏上「回填并试运行」会被顶出视口 */
-  height: clamp(160px, 30vh, 340px);
+  /* 第 51 轮：不再用 clamp 固定高度 —— 窗口已经是定高，消息区吃满剩余高度、
+     内容超出自己滚（这样输入区/页脚永远在视口内，切会话也不跳）。 */
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   background: var(--el-fill-color-blank);
 }
