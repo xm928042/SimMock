@@ -226,6 +226,13 @@ console.log('\n== 5) 视觉修复的 CSS 值（12 条）==')
   yes(cssNoComment.includes('.trc-tab-n.is-blank'), '空白徽标用 is-blank 占位')
   yes(TPL.includes("'is-blank': !t.count"), '徽标始终渲染（无计数时 is-blank）')
 
+  // 格式化入口只能有**一个**：第 52 轮曾在 raw 文本框旁再加一个，与工具栏刷子图标重复
+  eq(
+    (TPL.match(/aria-label="格式化 JSON"/g) || []).length,
+    1,
+    '★格式化入口只有一个（工具栏刷子图标；不许在编辑区再放一个）',
+  )
+
   // Content-Type 同步不能删用户已有的 headers（否则 Headers 计数 1↔0 来回跳）
   yes(SRC.includes('if (!ct) return'), '★none/form-data 不动用户 headers')
 }

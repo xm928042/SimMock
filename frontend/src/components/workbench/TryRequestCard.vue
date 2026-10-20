@@ -220,28 +220,12 @@
             <p v-if="bodyFormat === 'none'" class="trc-pane-note trc-pane-note--flat">
               该请求不带 Body。切回其它格式时，之前填的正文/字段还在。
             </p>
-            <div v-else-if="bodyFormat === 'raw'" class="trc-raw-wrap">
-              <textarea
-                v-model="local.body" class="op-code-input trc-body-raw" spellcheck="false"
-                placeholder="例如 JSON 字符串；模板里用 ${json_parse(request.body).x} 取字段"
-                aria-label="请求 body（原始字符串）" @input="commit"
-              />
-              <!-- 格式化入口放在文本框**右侧**（不占格式行宽度）：
-                   放进格式行会把那一行挤到换行，raw 就比其他三种格式高 33px。
-                   样式复用工具栏的 .trc-icon-btn + brush 图标，两处长得一样。 -->
-              <div class="trc-raw-tools">
-                <el-tooltip :content="fmtTip" placement="left">
-                  <span>
-                    <button
-                      type="button" class="trc-icon-btn" :disabled="!canFormat"
-                      aria-label="格式化 JSON" @click="onFormat"
-                    >
-                      <el-icon><brush /></el-icon>
-                    </button>
-                  </span>
-                </el-tooltip>
-              </div>
-            </div>
+            <textarea
+              v-else-if="bodyFormat === 'raw'"
+              v-model="local.body" class="op-code-input trc-body-raw" spellcheck="false"
+              placeholder="例如 JSON 字符串；模板里用 ${json_parse(request.body).x} 取字段"
+              aria-label="请求 body（原始字符串）" @input="commit"
+            />
             <body-kv-rows
               v-else-if="bodyFormat === 'urlencoded'"
               :model-value="urlencRows" mode="urlencoded" :project-id="projectId ?? 0"
@@ -948,12 +932,6 @@ function applyExpand() {
 }
 /* raw 文本域吃满编辑器区；**关掉 resize** —— 用户拖高会在定高容器里溢出，
    反而制造新的"高度不统一"。要放大编辑请用工具栏的放大按钮。 */
-.trc-raw-wrap {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  gap: 6px;
-}
 .trc-body-raw {
   flex: 1;
   min-width: 0;
@@ -961,14 +939,6 @@ function applyExpand() {
   height: 100%;
   resize: none;
   box-sizing: border-box;
-}
-/* 文本框右侧的竖排工具列：只放格式化（与工具栏同款 .trc-icon-btn） */
-.trc-raw-tools {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding-top: 2px;
 }
 .trc-pane-note--flat { margin: 0; }
 .trc-pane-note--fixed {
