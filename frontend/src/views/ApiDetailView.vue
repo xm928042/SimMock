@@ -1641,6 +1641,10 @@ function onDragEnd() {
 .ad-editor {
   flex: 1;
   min-width: 0;
+  /* 第 70 轮：缺 min-height:0 时 flex 子项不会收缩到内容高度以下，
+     整条链（api-detail → ad-body → ad-editor → example-editor → ee-body）
+     会被内容撑高，卡片也就没法「撑满一屏」。 */
+  min-height: 0;
   display: flex;
   flex-direction: column;
   background: #fff;

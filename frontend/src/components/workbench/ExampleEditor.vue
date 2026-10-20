@@ -2760,7 +2760,6 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   display: flex;
   flex-direction: column;
 }
-.tpl-monaco { flex: 1; min-height: 200px; height: auto; }
 
 /* 实时预览放大（第 68 轮重做）：按钮在**标题行**（图标），内容在独立浮层里。
    原来按钮在内容区、跟着滚动看不见；浮层也没有标题栏，样式不像"预览"。 */
@@ -2838,7 +2837,6 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   display: flex;
   flex-direction: column;
 }
-.tpl-monaco { flex: 1; min-height: 200px; height: auto; }
 
 /* 实时预览放大（第 65 轮）：浮层铺开，不再受 120~240px 限高 */
 .preview-output { position: relative; }
@@ -3047,11 +3045,11 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 .tpl-monaco {
   /* 第 61 轮：改成跟视口联动 —— 固定 420/360 时，838 高的窗口里
      「编辑器 + 实时预览」会把整页撑到 1030，必须滚动；大屏又用不满。 */
-  /* 第 68 轮：用户选择「接受 838 高时轻微滚动」，把系数从 26vh 提到 34vh ——
-     838 下编辑器 220 → 287px（接近两倍观感），代价是整页要滚 ~70px。 */
-  height: clamp(220px, 34vh, 560px);
-  flex: none;
-  min-height: 0;
+  /* 第 70 轮：编辑器**吃满卡片剩余高度**（卡片撑满一屏）。不再用 clamp(…vh) 定高，
+     那样窗口变大编辑区不变、还会把整页撑出滚动条。 */
+  flex: 1;
+  min-height: 200px;
+  height: auto;
   margin-bottom: 8px;
   display: flex;
   /* 第 59 轮：窄面板下 Monaco/工具栏会把卡片撑宽 11px，导致溢出 →
@@ -3471,4 +3469,76 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 .ai-dot.off { background: #c0c4cc; }
 .tpl-b64-howto-lead { margin: 0; color: #c0c4cc; }
 .tpl-b64-howto-sub { margin: 6px 0 0; color: #808080; }
+
+/* ---- 第 70 轮：四类卡片统一「撑满一屏」（放最后，同特异性后写生效） ----
+   上层 flex 链在 el-tabs 内部断掉（EP 的 `.el-tabs__content` 不是 flex 项，
+   `height:100%` 传不下去），所以直接用视口算：卡片高 = 100vh − 顶部 chrome。
+   实测顶部 chrome（含页签条与底部 padding）约 350px；窗口越大卡片越高，
+   且始终留出余量，不产生滚动条。 */
+.ee-left :deep(.code-card),
+.ee-left :deep(.ee-card),
+.ee-left :deep(.ad-steps-pane) {
+  height: calc(100vh - 378px);
+  min-height: 300px;
+  display: flex;
+  flex-direction: column;
+}
+
+
+/* ---- 第 71 轮：响应体卡片内部「编辑器 : 实时预览」= 1 : 1 ----
+   用户要求对半分。之前编辑器 flex:1 吃满、预览被 max-height 压在底部，
+   中间会留一大块空白。现在两边都是 `flex: 1 1 50%`，各自内部滚动。 */
+.ee-left :deep(.code-card__editor) {
+  flex: 1 1 50%;
+  min-height: 0;
+}
+.ee-left :deep(.code-card__preview) {
+  flex: 1 1 50%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ee-left :deep(.code-card__preview-body) {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  overflow: auto;
+}
+
+
+/* ---- 第 72 轮：卡片撑满后，内部「圆角框」也要吃满剩余高度 ----
+   否则匹配条件/响应头这类内容少的页签，下半张卡是一片空黑。 */
+.ee-left :deep(.ee-card-match) {
+  display: flex;
+  flex-direction: column;
+}
+.ee-left :deep(.ee-card-match > .ee-card-head),
+.ee-left :deep(.ee-card-match > .ee-sub-tabs),
+.ee-left :deep(.ee-card-match > .ee-match-warn) {
+  flex: none;
+}
+.ee-left :deep(.ee-card-match > [role="tabpanel"]) {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ee-left :deep(.ee-card-match .ee-match-group) {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+/* 响应头页签：键值框同样吃满 */
+.ee-left :deep(#ee-resp-pane-h) {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.ee-left :deep(#ee-resp-pane-h .kv-editor) {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
 </style>
