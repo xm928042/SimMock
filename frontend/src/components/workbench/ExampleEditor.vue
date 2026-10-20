@@ -1451,12 +1451,26 @@ const activeMatch = ref<'headers' | 'query' | 'path' | 'body'>('headers')
 /** 响应头条数（响应子切换计数用） */
 const respHeaderCount = computed(() => Object.keys((form.response_headers as any) || {}).length)
 /** 匹配子切换选项（带计数） */
-const matchSegOptions = computed<{ label: string; count: number; value: 'headers' | 'query' | 'path' | 'body' }[]>(() => [
-  { label: 'Header', count: matchConditions.value.headers.length, value: 'headers' },
-  { label: 'Query', count: matchConditions.value.query.length, value: 'query' },
-  { label: 'Path', count: matchConditions.value.path.length, value: 'path' },
-  { label: 'Body', count: matchConditions.value.body.length, value: 'body' },
-])
+/** 只有「路径参数」匹配才会从 URL 里提取 {xx}；其它模式（exact/contains/regex）
+ *  下 Path 条件**永远不会被求值**（后端 `mock_router.py` 的 `_match_template`
+ *  才解析路径参数）。所以非 template 时干脆不展示 Path 页签 —— 让用户看得见
+ *  却配了不生效，比不展示更糟。 */
+const matchSegOptions = computed<{ label: string; count: number; value: 'headers' | 'query' | 'path' | 'body' }[]>(() => {
+  const all: { label: string; count: number; value: 'headers' | 'query' | 'path' | 'body' }[] = [
+    { label: 'Header', count: matchConditions.value.headers.length, value: 'headers' },
+    { label: 'Query', count: matchConditions.value.query.length, value: 'query' },
+    { label: 'Path', count: matchConditions.value.path.length, value: 'path' },
+    { label: 'Body', count: matchConditions.value.body.length, value: 'body' },
+  ]
+  return (props.apiMatchType || 'exact') === 'template'
+    ? all
+    : all.filter((o) => o.value !== 'path')
+})
+
+/** Path 页签被隐藏时把选中态挪走，避免停在看不见的页签上。 */
+watch(matchSegOptions, (opts) => {
+  if (!opts.some((o) => o.value === activeMatch.value)) activeMatch.value = 'headers'
+})
 /** 响应子切换选项（响应头带计数） */
 const respSegOptions = computed<{ label: string; count: number; value: 'h' | 'b' }[]>(() => [
   { label: '响应头', count: respHeaderCount.value, value: 'h' },
