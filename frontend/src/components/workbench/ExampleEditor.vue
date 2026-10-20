@@ -2824,8 +2824,12 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 .preview-modal__body {
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  /* ⚠️ 审计实测：浮层里曾有**两个都在滚**的容器 —— 这个 body(665/673) 和
+     .mp-body-box(657/3235)，用户看到两条滚动条。外层改为不滚，只让内容框滚。 */
+  overflow: hidden;
   padding: 14px;
+  display: flex;
+  flex-direction: column;
 }
 /* 浮层里的预览内容铺满，不再受 120~240px 限高。
    ⚠️ BodyPreviewBox 的 max-height 是**内联 style**（:style="{ maxHeight }"），
@@ -3702,8 +3706,12 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 .preview-modal__body {
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  /* ⚠️ 审计实测：浮层里曾有**两个都在滚**的容器 —— 这个 body(665/673) 和
+     .mp-body-box(657/3235)，用户看到两条滚动条。外层改为不滚，只让内容框滚。 */
+  overflow: hidden;
   padding: 14px;
+  display: flex;
+  flex-direction: column;
 }
 
 
@@ -3757,6 +3765,19 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   overflow: auto;
   background: #1e1e1e;
   border-color: #3e3e3e;
+}
+
+
+/* 预览浮层内：只让 .mp-body-box 滚（配合上面 body overflow:hidden） */
+.preview-modal__body .preview-output {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+.preview-modal__body .mp-body-box {
+  height: 100%;
+  max-height: 100% !important;
+  overflow: auto;
 }
 
 </style>
