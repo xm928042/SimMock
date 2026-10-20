@@ -338,6 +338,16 @@ const METHODS: HttpMethod[] = [
 const route = useRoute()
 const router = useRouter()
 const apiId = computed(() => Number(route.params.apiId))
+/**
+ * `examples` 当前属于哪个接口。
+ *
+ * 第 50 轮修复：跨接口跳转（试一试 → 跳到命中模板）时 `router.push` 会**同时**
+ * 改 `params.apiId` 与 `query.exampleId`，而 `watch(route.query.exampleId)`
+ * 在 `load()` 的 await 之前就触发 —— 它拿**旧接口**的 examples 去查新模板 id，
+ * 于是误报「模板 #747 不存在或已删除」（模板其实存在，只是属于新接口）。
+ * 现在只有「examples 已属于当前 apiId」时才让 watcher 处理，否则交给 load()。
+ */
+const examplesForApiId = ref<number | null>(null)
 
 // WorkbenchView 把 project 注入下来，用来拼 mock url
 const workbenchProject = inject<Ref<Project | null>>('workbenchProject')
@@ -795,6 +805,7 @@ watch(apiId, load, { immediate: true })
 
 async function load() {
   if (!apiId.value) return
+  examplesForApiId.value = null   // 加载期间 examples 还属于旧接口
   loading.value = true
   try {
     const [{ data: api }, { data: ex }] = await Promise.all([
@@ -819,6 +830,7 @@ async function load() {
     savedBasicSnapshot = JSON.stringify(form)
     prevMatchType.value = api.match_type || 'exact'
     examples.value = ex
+    examplesForApiId.value = apiId.value
     loadExampleHits()
     // 调用日志可带 ?exampleId= 跳到命中模板：存在则选中，不存在（已删/跨接口）则警告并回落默认
     const requested = requestedExampleId()
@@ -869,7 +881,9 @@ function requestedExampleId(): number | null {
 watch(
   () => route.query.exampleId,
   async (v) => {
-    if (!apiId.value || examples.value.length === 0) return
+    // 跨接口跳转时 examples 还是旧接口的 —— 由 load() 在加载完后按 ?exampleId= 选中
+    if (!apiId.value || examplesForApiId.value !== apiId.value) return
+    if (examples.value.length === 0) return
     const s = Array.isArray(v) ? v[0] : v
     if (s === null || s === undefined || s === '') return
     const n = Number(s)

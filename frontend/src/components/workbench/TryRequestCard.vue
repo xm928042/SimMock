@@ -785,47 +785,70 @@ function applyExpand() {
   line-height: 1;
 }
 /* 「已设置正文」的蓝点：扫一眼就知道这个请求带 body */
-/* Body 格式切换（第 50 轮）：与 BankOpDialog 的 .op-fmt-* 同款观感，
-   但那边是 scoped 样式，这里必须自己有一份。 */
+/* Body 格式切换（第 50 轮）：**照抄数据银行 BankOpDialog 的深色口径**
+   （#262626 底 / #3e3e3e 边 / #9ca3af 字 / 选中 #22323d+#9cdcfe）。
+   第一版写成浅色（#fff 底、#606266 字），放在深色代码卡上是一排白块 —— 用户截图反馈。 */
 .trc-fmt-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+  flex-wrap: wrap;
   margin-bottom: 8px;
 }
 .trc-fmt-group {
   display: inline-flex;
-  border: 1px solid #dcdfe6;
-  border-radius: 4px;
-  overflow: hidden;
 }
 .trc-fmt-btn {
-  appearance: none;
-  border: 0;
-  background: #fff;
-  color: #606266;
+  background: #262626;
+  border: 1px solid #3e3e3e;
+  color: #9ca3af;
+  font: inherit;
   font-size: 12px;
-  padding: 4px 10px;
+  padding: 5px 12px;
   cursor: pointer;
+  margin-left: -1px;
   white-space: nowrap;
 }
-.trc-fmt-btn + .trc-fmt-btn { border-left: 1px solid #dcdfe6; }
+.trc-fmt-btn:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+.trc-fmt-btn:last-child { border-radius: 0 6px 6px 0; }
+.trc-fmt-btn:hover:not(:disabled) { color: #d4d4d4; background: #2d2d2d; }
 .trc-fmt-btn.is-on {
-  background: #409eff;
-  color: #fff;
+  background: #22323d;
+  border-color: #3f5a6b;
+  color: #9cdcfe;
+  font-weight: 600;
+  position: relative;
+  z-index: 1;
 }
+.trc-fmt-btn:disabled { color: #6b6b6b; cursor: default; }
 .trc-fmt-btn:focus-visible {
-  outline: 2px solid #409eff;
-  outline-offset: -2px;
+  outline: 2px solid var(--mp-color-primary, #2563eb);
+  outline-offset: 1px;
+  z-index: 2;
 }
+/* raw 子类型下拉：与数据银行的 .op-native-sel 同一套深色值 + 自绘箭头 */
 .trc-native-sel {
-  height: 26px;
-  border: 1px solid #dcdfe6;
-  border-radius: 4px;
-  font-size: 12px;
-  padding: 0 6px;
-  background: #fff;
-  color: #303133;
+  background: #262626;
+  border: 1px solid #3e3e3e;
+  border-radius: 6px;
+  color: #d4d4d4;
+  font: inherit;
+  font-size: 12.5px;
+  padding: 5px 8px;
+  min-width: 0;
+  box-sizing: border-box;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%239ca3af' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  padding-right: 24px;
+}
+.trc-native-sel:hover { border-color: #4a4a4a; }
+.trc-native-sel:focus-visible {
+  outline: none;
+  border-color: var(--mp-color-primary, #2563eb);
 }
 
 .trc-body-dot { width: 5px; height: 5px; border-radius: 50%; background: #9cdcfe; display: inline-block; align-self: center; }
