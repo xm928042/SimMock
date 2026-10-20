@@ -226,6 +226,15 @@ console.log('\n== 5) 视觉修复的 CSS 值（12 条）==')
   yes(cssNoComment.includes('.trc-tab-n.is-blank'), '空白徽标用 is-blank 占位')
   yes(TPL.includes("'is-blank': !t.count"), '徽标始终渲染（无计数时 is-blank）')
 
+  // 页签选中下划线：用 border-bottom，不许回到 ::after + 硬编码偏移（会悬空/错位）
+  const tabRule = rulesOf(cssNoComment, '.trc-tab')[0] || ''
+  yes(/border-bottom:\s*2px\s*solid\s*transparent/.test(tabRule),
+     '★页签留 2px 透明下边框（选中/未选中高度一致）')
+  const tabOnRule = rulesOf(cssNoComment, '.trc-tab.is-on')[0] || ''
+  yes(/border-bottom-color/.test(tabOnRule), '★选中态靠 border-bottom-color 画下划线（天然贴底）')
+  yes(!cssNoComment.includes('.trc-tab.is-on::after'),
+     '★不再用 ::after 硬编码 bottom 偏移（那是下划线悬空/错位的根因）')
+
   // 格式化入口只能有**一个**：第 52 轮曾在 raw 文本框旁再加一个，与工具栏刷子图标重复
   eq(
     (TPL.match(/aria-label="格式化 JSON"/g) || []).length,

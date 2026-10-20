@@ -778,18 +778,20 @@ function applyExpand() {
 
 /* 页签条：底边贴住卡片 header 的分隔线（align-items:flex-end + 负 bottom） */
 .trc-tabs { display: flex; align-items: flex-end; gap: 2px; min-width: 0; }
+/* 选中下划线用页签**自身的 border-bottom**，不用 ::after 硬编码偏移。
+   之前是 `::after { bottom: -11px }` —— 那 11px 是照着当时的 padding 手算的，
+   一旦外层间距/内边距变化，下划线就会悬空、与页签栏底边对不齐（用户反馈
+   "蓝色条条上下没有对齐居中，切换后看着很奇怪"）。border 方案天然贴底、切换不抖。
+   所有页签都留 2px 透明下边框，所以选中与否宽度/高度完全一致。 */
 .trc-tab {
-  position: relative; border: 0; background: none; cursor: pointer; font: inherit;
-  font-size: 12.5px; font-weight: 600; color: #9ca3af; padding: 6px 10px 8px;
+  position: relative; border: 0; border-bottom: 2px solid transparent;
+  background: none; cursor: pointer; font: inherit;
+  font-size: 12.5px; font-weight: 600; color: #9ca3af; padding: 6px 10px 6px;
   border-radius: 6px 6px 0 0; display: inline-flex; align-items: center; gap: 6px;
   white-space: nowrap;
 }
 .trc-tab:hover { color: #ececec; background: rgba(255, 255, 255, 0.06); }
-.trc-tab.is-on { color: #9cdcfe; }
-.trc-tab.is-on::after {
-  content: ''; position: absolute; left: 10px; right: 10px; bottom: -11px;
-  height: 2px; border-radius: 2px; background: #9cdcfe;
-}
+.trc-tab.is-on { color: #9cdcfe; border-bottom-color: #9cdcfe; }
 /* 徽标：**固定宽高**（不是 min-width）—— 空白占位与"1"必须逐像素同宽同高，
    否则切格式时页签宽度/卡片高度还会差 2–4px。2 位以上的计数才允许变宽。 */
 .trc-tab-n {
