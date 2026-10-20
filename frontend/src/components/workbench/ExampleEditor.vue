@@ -377,9 +377,9 @@
             <!-- 第 54 轮：原来卡片上方那一行工具栏（片段 / 试一试 / AI 助手 /
                  函数库 / 历史版本）并进卡片头部，做成**图标 + 悬浮说明**，
                  与「试一试」抽屉的 3 个图标同构 —— 少一行、动作与内容同框。 -->
-            <snippet-menu v-if="!readonly" icon-only @insert="onInsertSnippet" />
+            <snippet-menu v-if="!readonly && activeResp === 'b'" icon-only @insert="onInsertSnippet" />
             <el-tooltip
-              v-if="!readonly"
+              v-if="!readonly && activeResp === 'b'"
               :content="isBinaryFormat ? BINARY_FORMAT_HINT : 'AI 助手：用自然语言生成响应模板'"
               placement="top"
             >
@@ -395,7 +395,7 @@
               </span>
             </el-tooltip>
             <el-tooltip
-              v-if="!readonly"
+              v-if="!readonly && activeResp === 'b'"
               content="函数库：查看可用模板函数，点「插入」到光标处；可当场试运行" placement="top"
             >
               <el-button size="small" link class="ee-code-action" aria-label="函数库" @click="functionVisible = true">
@@ -414,7 +414,7 @@
                  放在 actions 区而不是格式 tab 旁边，因为它是**这两种格式的
                  专属动作**，不是全局动作。两种格式塞进正文的东西语义不同，
                  见 onAssetPicked。 -->
-            <el-tooltip v-if="!readonly && isBinaryFormat" :content="assetPickHint" placement="top">
+            <el-tooltip v-if="!readonly && activeResp === 'b' && isBinaryFormat" :content="assetPickHint" placement="top">
               <el-button size="small" link class="ee-code-action" data-testid="tpl-asset-pick-btn" @click="assetPickerVisible = true">
                 <el-icon><Picture /></el-icon>
               </el-button>
@@ -423,24 +423,24 @@
                  按 JSON/XML 去美化只会破坏它），所以禁用并说明原因。
                  tooltip 的 content 用动态绑定，否则禁用时用户看到的是
                  一个「为什么点不动」但没解释的灰按钮。 -->
-            <el-tooltip v-if="!readonly" :content="isBinaryFormat ? BINARY_FORMAT_HINT : '格式化'" placement="top">
+            <el-tooltip v-if="!readonly && activeResp === 'b'" :content="isBinaryFormat ? BINARY_FORMAT_HINT : '格式化'" placement="top">
               <span class="ee-code-action-wrap">
                 <el-button size="small" link class="ee-code-action" :disabled="isBinaryFormat" @click="onFormatBody()">
                   <el-icon><brush /></el-icon>
                 </el-button>
               </span>
             </el-tooltip>
-            <el-tooltip content="复制模板全文" placement="top">
+            <el-tooltip v-if="activeResp === 'b'" content="复制模板全文" placement="top">
               <el-button size="small" link class="ee-code-action" data-testid="tpl-copy-btn" @click="onCopyTemplate">
                 <el-icon><document-copy /></el-icon>
               </el-button>
             </el-tooltip>
-            <el-tooltip content="放大：大窗口编辑模板" placement="top">
+            <el-tooltip v-if="activeResp === 'b'" content="放大：大窗口编辑模板" placement="top">
               <el-button size="small" link class="ee-code-action" data-testid="tpl-expand-btn" @click="expandVisible = true">
                 <el-icon><full-screen /></el-icon>
               </el-button>
             </el-tooltip>
-            <el-tooltip content="自动换行：开/关（状态自动记忆）" placement="top">
+            <el-tooltip v-if="activeResp === 'b'" content="自动换行：开/关（状态自动记忆）" placement="top">
               <el-button
                 size="small" link class="ee-code-action" :class="{ 'is-wrap-on': wrapOn }"
                 data-testid="tpl-wrap-btn" :aria-pressed="wrapOn ? 'true' : 'false'" @click="toggleWrap"
