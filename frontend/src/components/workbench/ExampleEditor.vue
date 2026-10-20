@@ -617,6 +617,27 @@
           v-model="expandVisible" title="响应模板（放大编辑）" width="88%" top="8vh"
           destroy-on-close class="ee-expand-dark" @opened="applyWrap"
         >
+          <!-- 放大框里的工具条：格式化 / 自动换行。
+               与卡内那排图标同一套动作（onFormatBody / toggleWrap），
+               原来放大后这两件事就做不了了。 -->
+          <div class="ee-expand-bar">
+            <el-tooltip v-if="!readonly" :content="isBinaryFormat ? BINARY_FORMAT_HINT : '格式化'" placement="top">
+              <el-button
+                size="small" link class="ee-code-action" data-testid="tpl-expand-format-btn"
+                :disabled="isBinaryFormat" @click="onFormatBody()"
+              >
+                <el-icon><brush /></el-icon>
+              </el-button>
+            </el-tooltip>
+            <el-tooltip content="自动换行：开/关（状态自动记忆）" placement="top">
+              <el-button
+                size="small" link class="ee-code-action" :class="{ 'is-wrap-on': wrapOn }"
+                data-testid="tpl-expand-wrap-btn" :aria-pressed="wrapOn ? 'true' : 'false'" @click="toggleWrap"
+              >
+                <span class="wrap-glyph" aria-hidden="true">⏎</span>
+              </el-button>
+            </el-tooltip>
+          </div>
           <template-editor ref="expandEditorRef" :model-value="form.response_body || ''" :project-id="props.projectId || 0" :capture-vars="captureVarNames" :readonly="readonly" @update:model-value="onResponseBodyChange" />
         </el-dialog>
           </el-tab-pane>
@@ -3778,6 +3799,15 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   height: 100%;
   max-height: 100% !important;
   overflow: auto;
+}
+
+
+/* 放大编辑弹窗内的工具条（格式化 / 自动换行） */
+.ee-expand-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 2px 8px;
 }
 
 </style>
