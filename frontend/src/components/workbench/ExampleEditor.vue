@@ -2683,6 +2683,11 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   background: #262626;
 }
 #ee-resp-pane-h :deep(.el-input__inner) { color: #d4d4d4; }
+/* 第 64 轮：前置/后置步骤两张卡高度统一。
+   两页内容不一样（前置的说明有 3 行、后置 1 行），实测卡片 215 vs 195，
+   切页签时高度会跳。给一个共同的最小高度，谁都不会比它矮。 */
+.ee-left :deep(.ad-steps-pane) { min-height: 260px; }
+
 /* 第 62 轮：响应头与「匹配条件」视觉对齐 ——
    表格 + 新增按钮装进**同一个圆角灰边容器**（匹配条件那边是 .ee-match-group），
    表头/边框/输入框文字色同一套口径。 */
