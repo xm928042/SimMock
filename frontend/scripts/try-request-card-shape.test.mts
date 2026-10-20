@@ -188,6 +188,46 @@ console.log('\n== 5) 视觉修复的 CSS 值（12 条）==')
   // 5.6 Params 页签与 BodyKvRows 的接线（组 1 只查到函数存在，查不到接线）
   yes(/<body-kv-rows[^>]*@update:model-value="onQueryRows"/.test(TPL),
      '★body-kv-rows 的 @update:model-value 接到 onQueryRows')
+
+  // ---- 6) 页签定高 + 内容铺满（第 52 轮，用户反馈「高度不统一 / 没铺满」）----
+  // 定高容器 → 每个页签 = 填充区（吃掉剩余高度、内部滚）+ 说明行（固定）。
+  const panesRule = rulesOf(cssNoComment, '.trc-panes')[0] || ''
+  yes(/height:\s*260px/.test(panesRule), '★.trc-panes 定高 260px（切页签卡片不跳）')
+  yes(/flex-direction:\s*column/.test(panesRule), '.trc-panes 是纵向 flex 容器')
+
+  const paneRule = rulesOf(cssNoComment, '.trc-pane')[0] || ''
+  yes(
+    /flex:\s*1/.test(paneRule) && /min-height:\s*0/.test(paneRule),
+    '★.trc-pane 吃满容器且可收缩（缺 min-height:0 会被内容撑破）',
+  )
+
+  const fillRule = rulesOf(cssNoComment, '.trc-pane-fill')[0] || ''
+  yes(
+    /flex:\s*1/.test(fillRule) && /overflow:\s*auto/.test(fillRule),
+    '★.trc-pane-fill 吃满剩余高度并内部滚动（否则 Headers 文本框只有 4 行、下面一片黑）',
+  )
+  eq((TPL.match(/class="trc-pane"/g) || []).length, 3, '三个页签都挂了 .trc-pane')
+  eq((TPL.match(/class="trc-pane-fill/g) || []).length, 3, '三个页签都有填充区')
+
+  const taRule = rulesOf(cssNoComment, '.trc-fill-ta')[0] || ''
+  yes(/height:\s*100%/.test(taRule), '★Headers 文本框铺满（height:100%）')
+  yes(TPL.includes('op-code-input trc-fill-ta'), 'Headers 文本框用了 trc-fill-ta')
+
+  // 选中态不许改字重：改字重会让按钮变宽，整组宽度跟着跳（实测 167→174px）
+  const onRule = rulesOf(cssNoComment, '.trc-fmt-btn.is-on')[0] || ''
+  yes(!onRule.includes('font-weight'), '★选中态不改字重（否则格式按钮组宽度跟着跳）')
+
+  // 计数徽标：固定宽高 + 空白占位，否则出现/消失时页签宽度跳
+  const badgeRule = rulesOf(cssNoComment, '.trc-tab-n')[0] || ''
+  yes(
+    /min-width/.test(badgeRule) && /height/.test(badgeRule),
+    '★徽标固定宽高（否则计数出现/消失时页签宽度跳）',
+  )
+  yes(cssNoComment.includes('.trc-tab-n.is-blank'), '空白徽标用 is-blank 占位')
+  yes(TPL.includes("'is-blank': !t.count"), '徽标始终渲染（无计数时 is-blank）')
+
+  // Content-Type 同步不能删用户已有的 headers（否则 Headers 计数 1↔0 来回跳）
+  yes(SRC.includes('if (!ct) return'), '★none/form-data 不动用户 headers')
 }
 
 console.log(`\n${fails === 0 ? '✅' : '❌'} ${pass} 条断言全部通过${fails ? `，${fails} 条失败` : ''}`)

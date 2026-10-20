@@ -159,34 +159,38 @@
       <!-- 第 52 轮：三个页签**统一高度**（此前 Params / Headers / Body 内容长短不同，
            切页签时整张卡片会跳）。定高容器 + 每个页签内部滚动。 -->
       <div class="trc-panes">
-      <div v-show="activeTab === 'params'" id="trc-pane-params" role="tabpanel" aria-labelledby="trc-tab-params">
+      <div v-show="activeTab === 'params'" id="trc-pane-params" class="trc-pane" role="tabpanel" aria-labelledby="trc-tab-params">
         <!-- 复用 BodyKvRows：有序 + 可停用，与「新建操作」的 Params 页签同一个组件、
              同一套深色样式。停用的行不进 ctx.query，但留在表里。 -->
-        <body-kv-rows
-          :model-value="queryRows" mode="params" :project-id="projectId || 0"
-          @update:model-value="onQueryRows"
-        />
+        <div class="trc-pane-fill trc-pane-fill--boxed">
+          <body-kv-rows
+            :model-value="queryRows" mode="params" :project-id="projectId || 0"
+            @update:model-value="onQueryRows"
+          />
+        </div>
         <p v-if="dupKeys.length" class="trc-dup">
           参数名重复：{{ dupKeys.join('、') }} —— 后端按单值字典接收，只发送最后一行的值
         </p>
-        <p class="trc-pane-note">
+        <p class="trc-pane-note trc-pane-note--fixed">
           这些参数会拼到 Mock URL 的查询串里；取消勾选的行不发送，但留在表里。
         </p>
       </div>
 
-      <div v-show="activeTab === 'headers'" id="trc-pane-headers" role="tabpanel" aria-labelledby="trc-tab-headers">
-        <textarea
-          v-model="headersText" class="op-code-input" rows="4" spellcheck="false"
-          placeholder='{"Content-Type": "application/json"}'
-          aria-label="请求 headers（JSON）" @input="onHeadersInput"
-        />
+      <div v-show="activeTab === 'headers'" id="trc-pane-headers" class="trc-pane" role="tabpanel" aria-labelledby="trc-tab-headers">
+        <div class="trc-pane-fill">
+          <textarea
+            v-model="headersText" class="op-code-input trc-fill-ta" spellcheck="false"
+            placeholder='{"Content-Type": "application/json"}'
+            aria-label="请求 headers（JSON）" @input="onHeadersInput"
+          />
+        </div>
         <p v-if="headersErr" class="trc-err">{{ headersErr }}</p>
-        <p v-else class="trc-pane-note">
+        <p v-else class="trc-pane-note trc-pane-note--fixed">
           JSON 对象；解析失败时保留上一次的合法值，不会把半截 JSON 静默吞掉。
         </p>
       </div>
 
-      <div v-show="activeTab === 'body'" id="trc-pane-body" role="tabpanel" aria-labelledby="trc-tab-body">
+      <div v-show="activeTab === 'body'" id="trc-pane-body" class="trc-pane" role="tabpanel" aria-labelledby="trc-tab-body">
         <!-- 第 50 轮：与「数据银行 → 新建 → 接口请求」一致的 Body 四分类 -->
         <div class="trc-fmt-row">
           <div class="trc-fmt-group" role="radiogroup" aria-label="Body 格式" @keydown="onFmtKeydown">
@@ -211,7 +215,7 @@
 
         <!-- 定高容器：四种格式切换时卡片高度保持一致（此前 raw 217px、
              form-data 127px、urlencoded 105px，切页签会跳）。 -->
-        <div class="trc-body-pane">
+        <div class="trc-pane-fill">
           <div class="trc-body-editor">
             <p v-if="bodyFormat === 'none'" class="trc-pane-note trc-pane-note--flat">
               该请求不带 Body。切回其它格式时，之前填的正文/字段还在。
@@ -852,7 +856,9 @@ function applyExpand() {
   background: #22323d;
   border-color: #3f5a6b;
   color: #9cdcfe;
-  font-weight: 600;
+  /* ⚠️ 不要加 font-weight：选中态改字重会让按钮变宽（实测
+     x-www-form-urlencoded 167px → 174px，整组跟着跳），用户反馈"选中高亮后宽度也会调"。
+     选中只靠底色 + 字色 + 描边区分，几何尺寸保持不变。 */
   position: relative;
   z-index: 1;
 }
@@ -893,24 +899,45 @@ function applyExpand() {
    （此前实测 raw 217px / form-data 127px / urlencoded 105px）。
    结构：定高容器 → 编辑器区（吃满剩余高度、内容多则内部滚）→ 说明行（固定）。
    说明行也固定，是因为四段文案长短不同，放任它撑高就又把高度差带回来了。 */
-/* 三个页签的统一高度容器：内容多了各自内部滚，切页签卡片不跳 */
+/* ---- 三个页签的统一骨架（第 52 轮） ----
+   定高容器 → 每个页签 = 填充区（吃掉剩余高度、内部滚）+ 说明行（固定）。
+   第一版只给容器定高、没让内容铺满，Headers 的 textarea 只有 4 行、下面留一片黑，
+   Params / urlencoded 也一样（用户截图反馈"没有铺满、布局不合理"）。 */
 .trc-panes {
   height: 260px;
   display: flex;
   flex-direction: column;
   min-height: 0;
 }
-.trc-panes > [role="tabpanel"] {
+.trc-pane {
   flex: 1;
   min-height: 0;
-  overflow: auto;
-}
-.trc-body-pane {
-  height: 100%;
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.trc-pane-fill {
+  flex: 1;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+/* 表格类页签（Params / urlencoded / form-data）：给填充区一个"编辑器区域"外观，
+   行少的时候也不是一块无边的黑洞，与代码框同一套配色。 */
+.trc-pane-fill--boxed {
+  border: 1px solid #3e3e3e;
+  border-radius: 8px;
+  padding: 6px 8px;
+  background: #262626;
+}
+/* Headers 的文本框铺满填充区（关掉 resize：定高容器里拖动会溢出） */
+.trc-fill-ta {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  resize: none;
+  box-sizing: border-box;
 }
 .trc-body-editor {
   flex: 1;

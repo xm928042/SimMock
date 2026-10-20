@@ -3666,8 +3666,9 @@ watch(() => opForm.value.op_type, (type, old) => {
 .op-fmt-btn:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
 .op-fmt-btn:last-child { border-radius: 0 6px 6px 0; }
 .op-fmt-btn:hover:not(:disabled) { color: #d4d4d4; background: #2d2d2d; }
+/* 选中态**不改字重**：改字重会让按钮变宽（实测 +7px），整组宽度跟着跳。 */
 .op-fmt-btn.is-on {
-  background: #22323d; border-color: #3f5a6b; color: #9cdcfe; font-weight: 600;
+  background: #22323d; border-color: #3f5a6b; color: #9cdcfe;
   position: relative; z-index: 1;
 }
 .op-fmt-btn:disabled { color: #6b6b6b; cursor: default; }
