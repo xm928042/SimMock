@@ -500,3 +500,80 @@ async def test_match_test_always_evaluates_the_target(session):
     assert body["would_be_selected"] is True, body["reason"]
     assert body["candidates_truncated"] is True
     assert any(c["example_id"] == target.id for c in body["candidates"])
+
+
+@pytest.mark.asyncio
+async def test_disabled_match_cond_http_contract(session):
+    """「保留但不生效」条件的 HTTP 契约（前端按 enabled: false 存）。
+
+    1. 带禁用条件（含一条写坏的 matches）能保存 → 201；
+    2. GET 回读原样保留 operator/value/enabled —— 后端是**存起来**，不是丢弃；
+    3. 把坏正则改回启用 → 保存期校验重新生效 → 400（没有安全旁路）；
+    4. 再存回禁用 → 200。
+    """
+    _, _, api = await _setup(session)
+    disabled = {
+        "plan": {"operator": "equalTo", "value": "pro", "enabled": False},
+        "re": {"operator": "matches", "value": "(", "enabled": False},
+    }
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(
+            f"/api/v1/apis/{api.id}/examples",
+            headers=_bearer("alice"),
+            json={"name": "off", "match_query": disabled},
+        )
+        assert r.status_code == 201, r.text
+        ex_id = r.json()["id"]
+
+        got = await c.get(f"/api/v1/examples/{ex_id}", headers=_bearer("alice"))
+        assert got.status_code == 200, got.text
+        assert got.json()["match_query"] == disabled
+
+        enabled_bad = {"re": {"operator": "matches", "value": "(", "enabled": True}}
+        bad = await c.put(
+            f"/api/v1/examples/{ex_id}",
+            headers=_bearer("alice"),
+            json={"match_query": enabled_bad},
+        )
+        assert bad.status_code == 400, bad.text
+
+        back = await c.put(
+            f"/api/v1/examples/{ex_id}",
+            headers=_bearer("alice"),
+            json={"match_query": disabled},
+        )
+        assert back.status_code == 200, back.text
+        assert back.json()["match_query"] == disabled
+
+
+@pytest.mark.asyncio
+async def test_match_test_explains_all_disabled_conds(session):
+    """全部条件取消勾选 = 无条件的副本模板：match-test 必须说清「不参选」。"""
+    _, _, api = await _setup(session)
+    off = ApiExample(
+        api_id=api.id,
+        name="off",
+        is_default=False,
+        match_query={"q": {"operator": "equalTo", "value": "1", "enabled": False}},
+    )
+    fallback = ApiExample(api_id=api.id, name="d", is_default=True)
+    session.add_all([off, fallback])
+    await session.commit()
+    await session.refresh(off)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/examples/{off.id}/match-test",
+            headers=_bearer("alice"),
+            json={"method": "GET", "query": {}},
+        )
+    body = r.json()
+    assert r.status_code == 200, r.text
+    # 条件全部禁用 = 无条件（不会变成永不命中）
+    assert body["matches"] is True
+    assert body["would_be_selected"] is False
+    assert body["selected_example_name"] == "d"
+    assert "全部取消勾选" in body["reason"]

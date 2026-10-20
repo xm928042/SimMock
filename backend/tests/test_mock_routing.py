@@ -393,3 +393,42 @@ async def test_406_diagnostics_truncated_flag(session):
         body = r.json()
         assert ("diagnostics_truncated" in body) is expect
         assert body["error"] == "not_matched"
+
+
+@pytest.mark.asyncio
+async def test_mock_skips_disabled_response_header(session):
+    """「保留但不生效」的响应头不下发（第 82 轮）。
+
+    形态：{"X-Off": {"value": "2", "enabled": false}}。
+    启用的头照常下发；禁用的头**不出现在响应里**；
+    存量纯字符串形态行为不变。
+    """
+    p = await _seed_project(session, code="rhskip")
+    api = Api(project_id=p.id, method="GET", path="/rh", match_type="exact")
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    session.add(
+        ApiExample(
+            api_id=api.id,
+            name="default",
+            is_default=True,
+            status_code=200,
+            response_body='{"ok":1}',
+            response_headers={
+                "X-On": "1",
+                "X-Off": {"value": "2", "enabled": False},
+                "X-Plain": "3",
+            },
+        )
+    )
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get("/mock/rhskip/rh")
+
+    assert r.status_code == 200
+    assert r.headers.get("X-On") == "1"
+    assert r.headers.get("X-Plain") == "3"      # 存量字符串形态不受影响
+    assert r.headers.get("X-Off") is None       # 禁用的不下发

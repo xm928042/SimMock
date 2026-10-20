@@ -18,6 +18,7 @@ from app.models.project import Project
 from app.models.user import User
 from app.security import hash_password
 from app.services.mock_router import (
+    _example_match_score,
     _example_matches,
     _parse_body,
     _resolve_json_path,
@@ -284,3 +285,66 @@ async def test_match_test_body_diagnosis(session):
     body = r.json()
     assert body["matches"] is False
     assert "user.id" in body["reason"]
+
+
+# ================= any 模式下的「保留但不生效」条件 =================
+
+def _off(op: str = "equalTo", value: str = "x") -> dict:
+    return {"operator": op, "value": value, "enabled": False}
+
+
+def test_any_mode_disabled_cond_not_counted_as_hit():
+    """禁用条件即使「值对上了」也不算命中（不计入 any 的命中数）。"""
+    ex = _ex(
+        "e",
+        match_mode="any",
+        match_query={"a": "1", "b": _off("equalTo", "2")},
+    )
+    assert _example_matches(ex, {}, {"a": "1"}) is True
+    # b 的值虽然等于 2，但 b 被禁用 → 不算命中
+    assert _example_matches(ex, {}, {"a": "9", "b": "2"}) is False
+    assert _example_matches(ex, {}, {"a": "9"}) is False
+
+
+def test_any_mode_single_disabled_across_groups():
+    ex = _ex(
+        "e",
+        match_mode="any",
+        match_headers={"X-Tag": _off("equalTo", "vip")},
+        match_body={"level": "9"},
+    )
+    # 只剩 body 一条生效
+    assert _example_matches(ex, {"x-tag": "vip"}, {}, None) is False
+    assert _example_matches(ex, {}, {}, '{"level": "9"}') is True
+
+
+def test_any_mode_all_disabled_is_not_never_match():
+    """全部禁用 ≠ 永不命中：等价「没有这组条件」，按 (0,0,0) 兜底。"""
+    ex = _ex(
+        "e",
+        match_mode="any",
+        match_query={"a": _off("equalTo", "1"), "b": _off("equalTo", "2")},
+    )
+    assert _example_matches(ex, {}, {}) is True
+    assert _example_matches(ex, {}, {"a": "zzz"}) is True
+    assert _example_match_score(ex, {}, {}) == (0, 0, 0)
+    # default 全禁用 = 纯兜底，参与排序
+    d = _ex("d", default=True, match_mode="any", match_query={"a": _off("equalTo", "1")})
+    assert select_example([d], {}, {}) is d
+
+
+def test_any_mode_disabled_not_counted_in_precision():
+    """any 模式精确度只数生效命中项：禁用条数再多也不能压过真命中。"""
+    padded = _ex(
+        "p",
+        match_mode="any",
+        match_query={
+            "a": "1",
+            "b": _off("equalTo", "2"),
+            "c": _off("equalTo", "3"),
+        },
+    )
+    assert _example_match_score(padded, {}, {"a": "1", "b": "2", "c": "3"}) == (1, 1, 1)
+    two = _ex("t", match_mode="any", match_query={"a": "1", "b": "2"})
+    assert _example_match_score(two, {}, {"a": "1", "b": "2"}) == (2, 2, 2)
+    assert select_example([padded, two], {}, {"a": "1", "b": "2"}) is two

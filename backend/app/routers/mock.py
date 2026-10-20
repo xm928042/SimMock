@@ -1330,6 +1330,13 @@ async def mock_entry(
             )
             _rh_items = _rh_items[:_MAX_RESPONSE_HEADERS]
         for k, v in _rh_items:
+            # 「保留但不生效」形态（第 82 轮）：{"value": "...", "enabled": false}
+            # → 该响应头**不下发**；启用的对象形态只取 value。
+            # 存量数据是纯字符串，走 else 分支，行为不变。
+            if isinstance(v, dict):
+                if v.get("enabled") is False:
+                    continue
+                v = v.get("value", "")
             if _scan_budget <= 0:
                 logger.warning(
                     "响应头扫描总工作量预算已用尽，剩余头不再处理：example=%s",

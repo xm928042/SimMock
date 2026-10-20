@@ -18,8 +18,14 @@ from app.models.project import Project
 from app.models.user import User
 from app.security import hash_password
 from app.services.mock_router import (
+    _example_match_score,
+    _example_matches,
+    _parse_cond,
+    has_enabled_conditions,
     match_request,
+    missing_condition_keys,
     select_example,
+    validate_match_regexes,
 )
 
 
@@ -840,3 +846,235 @@ async def test_match_request_budget_covers_select_example(session):
     assert total < 6.0, (
         f"请求预算没有覆盖 select_example：{total:.2f}s（未修复实测 12.6s+）"
     )
+
+
+# =========================================================================
+# 「保留但不生效」匹配条件（enabled: false / disabled: true）
+# -------------------------------------------------------------------------
+# 用户口径：复选框未勾选 ≠ 丢弃条件 —— 后端必须**存着**，只是不参与匹配。
+# 存储形态：{"operator": ..., "value": ..., "enabled": false}（JSON 内容变化，
+# 无 DDL；缺键 = 生效，所以存量字符串/operator dict 零迁移）。
+# =========================================================================
+
+
+def _off(op: str = "equalTo", value: str = "x") -> dict:
+    """构造一条「保留但不生效」的条件。"""
+    return {"operator": op, "value": value, "enabled": False}
+
+
+# ---------------- all 模式：禁用条件不参与「必须满足」 ----------------
+
+def test_all_mode_single_disabled_cond_is_skipped():
+    ex = _ex(
+        "e",
+        match_query={"q": "1", "env": _off("equalTo", "prod")},
+    )
+    # 只带生效条件：命中（禁用条件不参与「必须满足」）
+    assert _example_matches(ex, {}, {"q": "1"}) is True
+    # 禁用条件给了不同值也不影响
+    assert _example_matches(ex, {}, {"q": "1", "env": "dev"}) is True
+    # 生效条件仍严格
+    assert _example_matches(ex, {}, {"q": "2"}) is False
+    assert _example_matches(ex, {}, {}) is False
+
+
+def test_all_mode_disabled_cond_in_header_group():
+    """四组条件同一口径：Header 组里被禁用的条件也不参与判定。"""
+    ex = _ex(
+        "e",
+        match_headers={"X-Tag": "vip", "X-Debug": _off("exists", "")},
+        match_body={"level": _off("equalTo", "9")},
+    )
+    assert _example_matches(ex, {"x-tag": "vip"}, {}, None) is True
+    # 生效的 header 不满足 → 不命中
+    assert _example_matches(ex, {"x-tag": "normal"}, {}, None) is False
+
+
+def test_all_mode_all_conds_disabled_equals_no_condition():
+    ex = _ex(
+        "e",
+        match_query={"a": _off("equalTo", "1"), "b": _off("contains", "2")},
+        match_path_params={"id": _off("equalTo", "9")},
+    )
+    # 等价于「没有条件」：任何请求都命中，精确度 (0,0,0)
+    assert _example_matches(ex, {}, {}) is True
+    assert _example_matches(ex, {}, {"a": "zzz"}) is True
+    assert _example_match_score(ex, {}, {}) == (0, 0, 0)
+    assert has_enabled_conditions(ex) is False
+
+
+def test_all_disabled_non_default_does_not_shadow_default():
+    """全部取消勾选 = 无条件非 default 模板：沿用既有规则不参选。
+
+    否则它会凭 (0,0,0) + 「非 default 优先」吞掉 default 兜底。
+    """
+    d = _ex("d", default=True)
+    off = _ex("off", match_query={"q": _off("equalTo", "1")})
+    assert select_example([d, off], {}, {}) is d
+    assert select_example([off], {}, {}) is None
+
+
+def test_all_disabled_default_is_still_catch_all():
+    """default 模板全部取消勾选 = 纯兜底（与空条件 default 同口径）。"""
+    d = _ex("d", default=True, match_query={"q": _off("equalTo", "1")})
+    assert select_example([d], {}, {"anything": "x"}) is d
+
+
+# ---------------- 精确度：禁用条件不计入「条件总数」 ----------------
+
+def test_disabled_conds_not_counted_in_score():
+    """「条件多但都禁用」不能靠条数压过真正精确的模板。"""
+    one = _ex("one", match_query={"kw": "ZX"})
+    padded = _ex(
+        "padded",
+        match_query={
+            "kw": "ZX",
+            "x": _off("equalTo", "yyyy"),
+            "y": _off("matches", "zzzz"),
+        },
+    )
+    assert _example_match_score(one, {}, {"kw": "ZX"}) == (1, 1, 2)
+    # 与 one 完全同分：多出来的两条禁用条件不贡献条数/强约束/值长度
+    assert _example_match_score(padded, {}, {"kw": "ZX"}) == (1, 1, 2)
+
+
+def test_mixed_enabled_disabled_precision_ordering():
+    """混合排序：生效条件多的模板胜出（与禁用条数无关）。"""
+    more_enabled = _ex("more", match_query={"a": "1", "b": "2"})
+    padded = _ex(
+        "padded",
+        match_query={"a": "1", "b": _off("equalTo", "2"), "c": _off("equalTo", "3")},
+    )
+    req = {"a": "1", "b": "2"}
+    assert _example_match_score(more_enabled, {}, req) == (2, 2, 2)
+    assert _example_match_score(padded, {}, req) == (1, 1, 1)
+    assert select_example([padded, more_enabled], {}, req) is more_enabled
+    # 反序也要赢（不是靠顺序蒙对的）
+    assert select_example([more_enabled, padded], {}, req) is more_enabled
+
+
+def test_disabling_one_cond_keeps_other_conds_strict():
+    """只关掉其中一条：另一条仍然严格生效（不是把整组一起关掉）。"""
+    ex = _ex("e", match_query={"a": "1", "b": _off("equalTo", "2")})
+    assert _example_matches(ex, {}, {"a": "1"}) is True
+    assert _example_matches(ex, {}, {"a": "x"}) is False
+
+
+# ---------------- 存量老数据 / 别名 / fail-safe ----------------
+
+def test_legacy_conditions_unaffected():
+    """存量数据（字符串条件、operator dict）完全不受新键影响。"""
+    legacy_str = _ex("s", match_query={"q": "vip"})
+    legacy_dict = _ex("d", match_query={"q": {"operator": "contains", "value": "vi"}})
+    assert _example_matches(legacy_str, {}, {"q": "vip"}) is True
+    assert _example_matches(legacy_dict, {}, {"q": "vip"}) is True
+    # 精确度口径不变：equalTo 强于 contains
+    assert select_example([legacy_dict, legacy_str], {}, {"q": "vip"}) is legacy_str
+    # _parse_cond 遇到新键不报错、不丢 operator/value
+    assert _parse_cond({"operator": "contains", "value": "vi", "enabled": False}) == (
+        "contains",
+        "vi",
+    )
+    assert _parse_cond("vip") == ("equalTo", "vip")
+
+
+def test_enabled_true_behaves_like_missing_key():
+    ex = _ex("e", match_query={"q": {"operator": "equalTo", "value": "1", "enabled": True}})
+    assert _example_matches(ex, {}, {"q": "1"}) is True
+    assert _example_matches(ex, {}, {}) is False
+    assert has_enabled_conditions(ex) is True
+
+
+def test_disabled_alias_key_supported():
+    """兼容别名 {"disabled": true}（前端/外部导入两种写法都能落地）。"""
+    ex = _ex("e", match_query={"q": {"operator": "equalTo", "value": "1", "disabled": True}})
+    assert _example_matches(ex, {}, {}) is True
+    assert has_enabled_conditions(ex) is False
+    # disabled: false 不误伤
+    on = _ex("on", match_query={"q": {"operator": "equalTo", "value": "1", "disabled": False}})
+    assert _example_matches(on, {}, {}) is False
+
+
+def test_unknown_enabled_value_fails_safe_to_enabled():
+    """无法识别的值按「生效」处理：宁可多匹配，也不静默跳过用户的条件。"""
+    ex = _ex("e", match_query={"q": {"operator": "equalTo", "value": "1", "enabled": "false"}})
+    assert _example_matches(ex, {}, {}) is False
+
+
+# ---------------- 周边口径：406 提示 / 保存校验 / match-test 诊断 ----------------
+
+def test_missing_condition_keys_skips_disabled():
+    ex = _ex(
+        "e",
+        match_headers={"X-A": "1"},
+        match_query={"q": {"operator": "equalTo", "value": "1", "enabled": False}},
+    )
+    assert missing_condition_keys([ex], {}, {}) == ["请求头 x-a"]
+
+
+def test_validate_match_regexes_skips_disabled_matches():
+    """关掉的坏正则不挡保存、不占试跑预算；重新勾选仍会被校验拦下。"""
+    assert validate_match_regexes(
+        {"a": {"operator": "matches", "value": "(", "enabled": False}}
+    ) == 0
+    with pytest.raises(ValueError):
+        validate_match_regexes({"a": {"operator": "matches", "value": "(", "enabled": True}})
+
+
+def test_diagnose_mismatch_skips_disabled_condition():
+    from app.routers.examples import _diagnose_mismatch
+
+    ex = _ex(
+        "e",
+        match_query={"q": {"operator": "equalTo", "value": "1", "enabled": False}, "r": "2"},
+    )
+    reason = _diagnose_mismatch(ex, {}, {})
+    # 原因只能指向生效的 r，不能指着被禁用的 q 说「缺少查询参数」
+    assert "查询参数 r" in reason
+    assert "查询参数 q" not in reason
+
+
+def test_bodiless_body_cond_guard_ignores_disabled():
+    from app.errors import AppError
+    from app.routers.examples import _reject_body_conds_on_bodiless_method
+
+    # 全禁用 → 死条件已失效，不该拦保存
+    _reject_body_conds_on_bodiless_method(
+        "GET", {"a": {"operator": "equalTo", "value": "1", "enabled": False}}
+    )
+    with pytest.raises(AppError):
+        _reject_body_conds_on_bodiless_method(
+            "GET", {"a": {"operator": "equalTo", "value": "1", "enabled": True}}
+        )
+
+
+@pytest.mark.asyncio
+async def test_disabled_cond_round_trips_through_db_and_routing(session):
+    """落库往返：禁用条件真的**存在 JSON 列里**，且运行时被跳过。"""
+    p = await _seed_project(session, "enableddb")
+    api = Api(project_id=p.id, method="GET", path="/e", match_type="exact")
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+
+    conds = {
+        "plan": "pro",
+        "env": {"operator": "equalTo", "value": "prod", "enabled": False},
+    }
+    vip = ApiExample(api_id=api.id, name="vip", match_query=conds)
+    fallback = ApiExample(api_id=api.id, name="fallback", is_default=True)
+    session.add_all([vip, fallback])
+    await session.commit()
+    await session.refresh(vip)
+
+    # 库里原样保留 operator/value/enabled（不是丢弃）
+    assert vip.match_query == conds
+
+    hit = await match_request(session, "enableddb", "GET", "/e", {}, {"plan": "pro"})
+    assert hit is not None and hit.example is not None
+    assert hit.example.name == "vip"
+
+    # 生效条件不满足 → 回落到 default（禁用条件没有把模板变成永不命中）
+    miss = await match_request(session, "enableddb", "GET", "/e", {}, {})
+    assert miss is not None and miss.example is not None
+    assert miss.example.name == "fallback"

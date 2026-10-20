@@ -365,6 +365,8 @@ def missing_condition_keys(
     """REQ-026：406 时收集各模板 equalTo 条件里请求缺失的键（去重保序）。
 
     只看最严格的 equalTo（contains/regex 缺失也可能命中，不提示避免误导）。
+    被禁用（`enabled: false`）的条件不参与匹配，也不该出现在「缺什么」里 ——
+    否则 406 诊断会指着一个用户已经关掉的开关说「缺少请求头 X」。
     """
     req_h = _headers_lower(headers)
     missing: list[str] = []
@@ -375,10 +377,14 @@ def missing_condition_keys(
 
     for ex in examples:
         for k, cond in _headers_lower(ex.match_headers or {}).items():
+            if _cond_disabled(cond):
+                continue
             op, _exp = _parse_cond(cond)
             if op == "equalTo" and req_h.get(k) is None:
                 _add(f"请求头 {k}")
         for k, cond in (ex.match_query or {}).items():
+            if _cond_disabled(cond):
+                continue
             op, _exp = _parse_cond(cond)
             if op == "equalTo" and query.get(k) is None:
                 _add(f"query 参数 {k}")
@@ -457,6 +463,49 @@ def _parse_cond(cond: Any) -> tuple[str, str]:
     if isinstance(cond, dict):
         return cond.get("operator", "equalTo"), cond.get("value", "")
     return "equalTo", ""
+
+
+# ---- 「保留但不生效」的匹配条件（复选框语义） -------------------------------
+# 存储形态（**JSON 内容变化，无 DDL**）：
+#   {"operator": "equalTo", "value": "vip", "enabled": false}
+# - 缺 `enabled` 键 = 生效：存量字符串条件与 operator dict 全部按生效处理，
+#   所以本特性对老数据零迁移、零回归；
+# - 只认**显式** falsy（`false` / `0`），无法识别的怪值一律按生效处理
+#   （fail-safe：宁可多匹配，也不要把用户以为生效的条件静默跳过）；
+# - 同时接受别名 `{"disabled": true}`：前端两种写法都能落地。
+def _cond_disabled(cond: Any) -> bool:
+    """该条件是否被「禁用」（保留在库里，但不参与匹配）。"""
+    if not isinstance(cond, dict):
+        return False
+    enabled = cond.get("enabled")
+    if enabled is not None:
+        return not enabled
+    return cond.get("disabled") is True
+
+
+def _group_has_enabled_cond(group: Any) -> bool:
+    """一组条件（header/query/body/path）里是否至少有一条**生效**条件。"""
+    if not isinstance(group, dict):
+        return False
+    return any(not _cond_disabled(cond) for cond in group.values())
+
+
+def has_enabled_conditions(example: "ApiExample") -> bool:
+    """该模板是否存在**生效**（未被禁用）的匹配条件。
+
+    全部条件被禁用 ⇒ 等价于「没有任何条件」，与空条件同口径：非 default
+    模板因此不参选（否则一个「全部取消勾选」的模板会变成吞掉 default 兜底的
+    万能模板 —— 与 select_example 里克隆副本的既有规则一致）。
+    """
+    return any(
+        _group_has_enabled_cond(g)
+        for g in (
+            example.match_headers,
+            example.match_query,
+            example.match_body,
+            example.match_path_params,
+        )
+    )
 
 
 # ---- matches 正则落库校验（R2 红队 D1）：灾难性回溯可在免认证 mock 请求里
@@ -962,12 +1011,17 @@ def validate_match_regexes(*match_dicts: Any, where: str = "") -> int:
 
     - 非 matches 算子不看；空字典/None 跳过（部分更新场景）。
     - 非法正则 / 超长（>500）/ 试跑超时（灾难性回溯）一律拒绝。
+    - 被禁用（`enabled: false`）的条件**不试跑也不校验**：运行时永不求值，
+      用户把一条写坏的正则关掉后应当仍能保存；重新勾选（enabled 变回 true）
+      时保存入口会再走一遍本校验，安全边界不丢。
     - 返回**实际试跑**的条数，供调用方扣总量预算（port.py 的导入路径）。
     """
     prefix = f"{where} " if where else ""
     checked = 0
     for d in match_dicts:
         for k, cond in (d or {}).items():
+            if _cond_disabled(cond):
+                continue
             op, val = _parse_cond(cond)
             if op != "matches":
                 continue
@@ -1014,20 +1068,33 @@ def _example_match_score(
     """返回 example 的精确度键，或 None 表示不命中。
 
     路由模式（example.match_mode）：
-      - all（默认）：每个声明条件都必须满足；
-      - any：至少一个声明条件满足即可，精确度只统计命中的条件。
+      - all（默认）：每个**生效**的声明条件都必须满足；
+      - any：至少一个**生效**的声明条件满足即可，精确度只统计命中的条件。
+
+    「保留但不生效」（`enabled: false`）的条件在两组模式下都**整条跳过**：
+      - all：不参与「必须满足」；
+      - any：不计入命中数、不计入精确度；
+      - 精确度里的「条件总数」也只数生效条件，否则「条件多但都禁用」的模板
+        会仅凭条数挤掉真正精确的模板。
 
     精确度设计（越大越优先）：
-      - 条件总数：声明越多越窄（all 语义）；any 下为命中数
+      - 条件总数：生效条件声明越多越窄（all 语义）；any 下为命中数
       - 强约束数：equalTo / matches 计 1（约束具体值形态）
       - 值总长度：equalTo / contains / matches 的 value/pattern 长度之和；
         值越长越专一--contains "ZX" 应优于 contains "X"（后者仅因子串而命中）
     """
     mode_any = (getattr(example, "match_mode", None) or "all") == "any"
-    # (是否命中, 是否强约束, 值长度)
+    # (是否命中, 是否强约束, 值长度) —— 只装**生效**条件
     results: list[tuple[bool, bool, int]] = []
+    # 声明条件数（含被禁用的）：用于区分「全部被禁用」与「本来就没条件」
+    declared = 0
 
     def _one(actual: Any, cond: Any) -> None:
+        nonlocal declared
+        declared += 1
+        if _cond_disabled(cond):
+            # 保留但不生效：整条跳过（不判命中、不计精确度）
+            return
         operator, expected = _parse_cond(cond)
         ci = isinstance(cond, dict) and cond.get("caseInsensitive", False)
         ok = _check_condition(actual, operator, expected, ci)
@@ -1061,6 +1128,11 @@ def _example_match_score(
     if mode_any:
         hits = [r for r in results if r[0]]
         if not hits:
+            # 声明了条件但**全被禁用** ⇒ 等价于「没有这组条件」，按 (0,0,0)
+            # 兜底参与排序；不能返回 None（那会变成永不命中，与「保留只是
+            # 不生效」相反）。真正的空条件（一条都没声明）保持历史语义 None。
+            if declared and not results:
+                return (0, 0, 0)
             return None
         return (
             len(hits),
@@ -1070,6 +1142,8 @@ def _example_match_score(
     for ok, _, _ in results:
         if not ok:
             return None
+    # results 为空有两种情况：本来就没条件 / 条件全被禁用 —— 都等价于「无条件」，
+    # 返回 (0,0,0) 作纯兜底候选（精确度自然垫底），不会变成永不命中。
     return (
         len(results),
         sum(1 for r in results if r[1]),
@@ -1088,7 +1162,8 @@ def _example_matches(
     """判断 example 的 match_headers / match_query / match_body /
     match_path_params 条件是否被请求满足。
 
-    语义：all 模式下声明的每个条件都必须满足；any 模式下满足任一即可。
+    语义：all 模式下声明的每个**生效**条件都必须满足；any 模式下满足任一
+    **生效**条件即可。被禁用（`enabled: false`）的条件整条不参与判定。
     委托 _example_match_score（命中即非 None）。
     - headers 比较 key 大小写不敏感，支持 equalTo / contains / matches / notEqual / absent / exists
     - query / path_params 的 key 大小写敏感，算子同上
@@ -1133,8 +1208,10 @@ def select_example(
         # _example_match_score 对空条件返回 (0,0,0) 而"贪心命中"，把真正的
         # default 顶掉（前端切了响应格式后 curl 仍拿到副本 json 的旧坑）。
         # default 的空条件是合法纯兜底，保留参选（(0,0,0) 垫底）。
+        # 「条件全被禁用」等价于空条件（has_enabled_conditions 判生效条件数），
+        # 同口径跳过 —— 否则取消所有勾选会把这个模板变成吞掉兜底的万能模板。
         if not ex.is_default:
-            if not ex.match_headers and not ex.match_query and not ex.match_body and not ex.match_path_params:
+            if not has_enabled_conditions(ex):
                 continue
         score = _example_match_score(ex, headers, query, body, path_params)
         if score is not None:

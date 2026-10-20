@@ -45,6 +45,7 @@ from app.services.example_versions import (
 from app.services.mock_router import (
     _MAX_MATCH_EXAMPLES,
     _check_condition,
+    _cond_disabled,
     _example_match_score,
     _example_matches,
     _parse_body,
@@ -52,6 +53,7 @@ from app.services.mock_router import (
     _resolve_json_path,
     _try_match,
     _warn_throttled,
+    has_enabled_conditions,
     load_match_examples,
     select_example,
     validate_match_regexes,
@@ -65,13 +67,21 @@ BODYLESS_METHODS = frozenset({"GET", "HEAD", "DELETE", "OPTIONS"})
 
 
 def _reject_body_conds_on_bodiless_method(method: str, match_body: Any) -> None:
-    """bodyless 方法配 Body 条件 → 400（请先清除条件或改方法）。"""
-    if (method or "").upper() in BODYLESS_METHODS and match_body:
-        raise AppError(
-            ErrorCode.BAD_REQUEST,
-            f"{(method or '').upper()} 请求一般不带 body，Body 条件永不命中；"
-            "请先清除 Body 条件，或把接口改为 POST/PUT/PATCH 后再配。",
-        )
+    """bodyless 方法配 Body 条件 → 400（请先清除条件或改方法）。
+
+    只看**生效**条件：全部被禁用（`enabled: false`）的 Body 条件是「保留但不
+    生效」的摆设，不会造成死条件，用户取消勾选后应当仍能保存。
+    """
+    if (method or "").upper() not in BODYLESS_METHODS or not match_body:
+        return
+    conds = match_body.values() if isinstance(match_body, dict) else ()
+    if not any(not _cond_disabled(cond) for cond in conds):
+        return
+    raise AppError(
+        ErrorCode.BAD_REQUEST,
+        f"{(method or '').upper()} 请求一般不带 body，Body 条件永不命中；"
+        "请先清除 Body 条件，或把接口改为 POST/PUT/PATCH 后再配。",
+    )
 
 
 async def _get_api_or_404(session: AsyncSession, api_id: int) -> Api:
@@ -690,6 +700,14 @@ async def match_test(
             )
         elif would_be_selected:
             reason = ""
+        elif not target.is_default and not has_enabled_conditions(target):
+            # 「保留但不生效」：全部条件被取消勾选 = 无条件的副本模板，
+            # select_example 按既有规则不参选 —— 否则用户只会看到一句
+            # 「条件满足但没被选中」的谜语。
+            reason = (
+                "本响应模板的匹配条件已全部取消勾选（等同无条件的副本模板），"
+                "按规则不参与选择；请勾选至少一条条件，或把它设为默认模板。"
+            )
         elif (matches_self and target.is_default and selected is not None
               and not selected.is_default):
             reason = (
@@ -750,8 +768,10 @@ def _build_candidates(
     精确度并列时非 default 优先，再按 sort_order/created_at）。"""
     scored: list[tuple[tuple[int, int, int] | None, int, float, float, MatchCandidate]] = []
     for ex in examples:
-        # 与 select_example 资格对齐：无条件的非默认不参选；空条件默认是纯兜底
-        has_conds = ex.match_headers or ex.match_query or ex.match_body or ex.match_path_params
+        # 与 select_example 资格对齐：无（生效）条件的非默认不参选；
+        # 空条件默认是纯兜底。条件全被禁用也算「无条件」，否则 match-test
+        # 会给一个实际不参选的模板打出 (0,0,0) 分数，误导用户。
+        has_conds = has_enabled_conditions(ex)
         score = _example_match_score(ex, headers, query, body, path_params) \
             if (has_conds or ex.is_default) else None
         cand = MatchCandidate(
@@ -797,6 +817,8 @@ def _diagnose_mismatch(
     if example.match_headers:
         lowered = {str(k).lower(): v for k, v in headers.items()}
         for k, cond in example.match_headers.items():
+            if _cond_disabled(cond):
+                continue  # 保留但不生效：不参与匹配，也不该成为「不匹配原因」
             operator, expected = _parse_cond(cond)
             actual = lowered.get(str(k).lower())
             ci = isinstance(cond, dict) and cond.get("caseInsensitive", False)
@@ -812,6 +834,8 @@ def _diagnose_mismatch(
                 )
     if example.match_query:
         for k, cond in example.match_query.items():
+            if _cond_disabled(cond):
+                continue  # 保留但不生效（同上）
             operator, expected = _parse_cond(cond)
             actual = query.get(str(k))
             ci = isinstance(cond, dict) and cond.get("caseInsensitive", False)
@@ -828,6 +852,8 @@ def _diagnose_mismatch(
     if example.match_body:
         body_json, fmt = _parse_body(body)
         for field_path, cond in example.match_body.items():
+            if _cond_disabled(cond):
+                continue  # 保留但不生效（同上）
             operator, expected = _parse_cond(cond)
             actual = _resolve_json_path(body_json, field_path, raw_body=body)
             ci = isinstance(cond, dict) and cond.get("caseInsensitive", False)
@@ -845,6 +871,8 @@ def _diagnose_mismatch(
     if example.match_path_params:
         req_p = path_params or {}
         for k, cond in example.match_path_params.items():
+            if _cond_disabled(cond):
+                continue  # 保留但不生效（同上）
             operator, expected = _parse_cond(cond)
             actual = req_p.get(str(k))
             ci = isinstance(cond, dict) and cond.get("caseInsensitive", False)

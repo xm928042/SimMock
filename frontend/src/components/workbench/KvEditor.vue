@@ -5,6 +5,7 @@
     <table class="kv-table">
       <thead>
         <tr>
+          <th style="width: 32px"></th>
           <th style="width: 36%">key</th>
           <th>value</th>
           <th style="width: 32px"></th>
@@ -12,6 +13,18 @@
       </thead>
       <tbody>
         <tr v-for="(row, idx) in rows" :key="row._id" :class="{ 'is-locked': isLocked(row.k) }">
+          <td class="kv-cell-enable">
+            <el-tooltip
+              :content="row.enabled === false ? '未勾选：该响应头不下发（仍会保存）' : '勾选：该响应头随响应下发'"
+              placement="top"
+            >
+              <el-checkbox
+                :model-value="row.enabled !== false" :disabled="readonly"
+                :aria-label="`启用响应头 ${row.k || ''}`"
+                @update:model-value="(v: any) => { row.enabled = !!v; emitUp() }"
+              />
+            </el-tooltip>
+          </td>
           <td>
             <el-autocomplete
               v-model="row.k"
@@ -117,6 +130,8 @@ interface Row {
   _id: string
   k: string
   v: string
+  /** 是否生效（第 82 轮）：false = 保留但不下发这个响应头。缺省 true。 */
+  enabled?: boolean
 }
 
 function newId() { return Math.random().toString(36).slice(2, 9) }
@@ -130,12 +145,17 @@ const lockedHint = computed(() =>
   props.lockedHint || '该响应头由响应格式决定，此处填写不会生效',
 )
 
-function entriesFromModel(v: Record<string, string>): Row[] {
-  const entries: Row[] = Object.entries(v || {}).map(([k, v]) => ({
-    _id: newId(),
-    k,
-    v: String(v ?? ''),
-  }))
+function entriesFromModel(v: Record<string, any>): Row[] {
+  const entries: Row[] = Object.entries(v || {}).map(([k, raw]) => {
+    // 兼容「保留但不生效」形态：{ value: '...', enabled: false }
+    const isObj = raw !== null && typeof raw === 'object'
+    return {
+      _id: newId(),
+      k,
+      v: String(isObj ? (raw as any).value ?? '' : raw ?? ''),
+      enabled: isObj ? (raw as any).enabled !== false : true,
+    }
+  })
   // 初始至少有一行空行，方便用户直接输入
   if (entries.length === 0) entries.push({ _id: newId(), k: '', v: '' })
   return entries
@@ -145,10 +165,12 @@ function entriesFromModel(v: Record<string, string>): Row[] {
  * 把当前 rows 折叠成 dict（与 emitUp 内部逻辑保持一致）。
  * 用来在 watch 父值变化时判断"父值是不是我自己刚 emit 上去的回声"。
  */
-function rowsToDict(rs: Row[]): Record<string, string> {
-  const out: Record<string, string> = {}
+/** 行 → 后端字典。**只有「不生效」才写成对象**，生效时仍是字符串（存量形状不变） */
+function rowsToDict(rs: Row[]): Record<string, any> {
+  const out: Record<string, any> = {}
   for (const r of rs) {
-    if (r.k.trim()) out[r.k.trim()] = r.v
+    if (!r.k.trim()) continue
+    out[r.k.trim()] = r.enabled === false ? { value: r.v, enabled: false } : r.v
   }
   return out
 }
@@ -210,11 +232,7 @@ function responseHeaderSuggestions(query: string, cb: (results: { value: string 
 }
 
 function emitUp() {
-  const out: Record<string, string> = {}
-  for (const r of rows.value) {
-    if (r.k.trim()) out[r.k.trim()] = r.v
-  }
-  emit('update:modelValue', out)
+  emit('update:modelValue', rowsToDict(rows.value))
 }
 </script>
 
