@@ -85,6 +85,9 @@
 
     <div class="ee-body">
       <section class="ee-left">
+        <!-- 第 57 轮：「试一试」从响应卡头部移到**页签行右侧** ——
+             填匹配条件时也想点它，放在响应卡里就点不到（只有响应页签渲染那张卡）。 -->
+        <div class="ee-tabs-row">
         <el-tabs v-model="activeTop" class="ee-tabs">
           <el-tab-pane label="匹配条件" name="match" :lazy="true">
         <!-- 路由匹配条件 -->
@@ -464,11 +467,6 @@
                 <span class="wrap-glyph" aria-hidden="true">⏎</span>
               </el-button>
             </el-tooltip>
-            <el-tooltip content="试一试：自动预填匹配条件与模板所需参数，再发送真实请求" placement="top">
-              <el-button size="small" link class="ee-code-action" @click="onOpenTry">
-                <el-icon><cpu /></el-icon>
-              </el-button>
-            </el-tooltip>
           </template>
           <template #editor>
             <!-- 响应头页签：内容与响应体在**同一张卡**内切换 -->
@@ -575,6 +573,14 @@
           @manage-bank="openBank" @edit-op="onEditStepOp" @test-step="(opId: number, i: number) => onTestStep('post', opId, i)" />
           </el-tab-pane>
         </el-tabs>
+          <div class="ee-tabs-actions">
+            <el-tooltip content="试一试：自动预填匹配条件与模板所需参数，再发送真实请求" placement="top">
+              <el-button size="small" class="ee-try-btn" @click="onOpenTry">
+                <el-icon><cpu /></el-icon><span class="btn-text">试一试</span>
+              </el-button>
+            </el-tooltip>
+          </div>
+        </div>
       </section>
     </div>
 
@@ -2674,6 +2680,22 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 #ee-resp-pane-h :deep(.kv-table td) { border-color: #3e3e3e; }
 #ee-resp-pane-h :deep(.kv-table th) { background: #2a2a2a; color: #9ca3af; }
 #ee-resp-pane-h :deep(.kv-table tr.is-locked td) { background: #232323; }
+
+/* 页签行 + 右侧动作（第 57 轮）：试一试要在这四个页签下都点得到 */
+.ee-tabs-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.ee-tabs-row .ee-tabs {
+  flex: 1;
+  min-width: 0;
+}
+.ee-tabs-actions {
+  flex: none;
+  padding-top: 6px;
+}
+.ee-try-btn { white-space: nowrap; }
 
 /* 匹配条件卡标题区（第 56 轮重排：标题行 + 独立说明行） */
 .ee-card-head { margin-bottom: 10px; }
