@@ -231,7 +231,9 @@ console.log('\n== 4) 控件落在 `#format` 插槽内（4） ==')
   // 紧跟格式选择控件之后（需求原文）。
   // 第 53 轮：格式从 5 个 el-radio-button 药丸改成 `.ee-dark-sel` 下拉，
   // 锚点随之换成「格式下拉结束」——否则这条断言会因为控件不存在而永远失败。
-  const fmtSelEnd = fmtSlot.indexOf('</select>')
+  // 第 58 轮：格式控件从原生 <select> 换成 el-select（原生下拉在 macOS 上仍是白底），
+  // 锚点随之改为 `</el-select>`。
+  const fmtSelEnd = fmtSlot.indexOf('</el-select>')
   const at = fmtSlot.indexOf('tpl-delivery-switch')
   yes(fmtSelEnd >= 0 && at > fmtSelEnd, '★控件在格式下拉 **之后**（紧跟格式选择控件）')
   // 控件不能跑到 actions 插槽里（那是全局动作区，放专属设置会串味）

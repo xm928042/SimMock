@@ -110,8 +110,8 @@
                 v-model="matchMode" class="ee-mode-sel" size="small" :disabled="readonly"
                 popper-class="ee-dark-popper" aria-label="匹配模式" :title="MATCH_MODE_HINT"
               >
-                <el-option label="全部满足（AND）" value="all" />
-                <el-option label="任一满足（OR）" value="any" />
+                <el-option label="全部满足" value="all" />
+                <el-option label="任一满足" value="any" />
               </el-select>
               <!-- 靠右用外层 span 兜底：help-icon 自己的 .ee-card-help 带 margin-left:6px，
                    直接给它加类会被那条同特异性规则盖掉（实测 ? 仍贴着下拉）。 -->
@@ -2733,7 +2733,7 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 
 /* 匹配模式下拉（深色卡内，el-select 版本） */
 .ee-mode-sel {
-  width: 152px;
+  width: 108px;
   flex: 0 0 auto;
 }
 .ee-mode-sel :deep(.el-select__wrapper) {
