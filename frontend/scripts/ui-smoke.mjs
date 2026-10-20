@@ -1,0 +1,111 @@
+/**
+ * 工作台「接口详情」UI 冒烟（手动跑，需要 dev server 在 5173）。
+ *
+ * 为什么单独一个脚本、不进 `npm test`：它要真浏览器 + 真后端（登录、拉接口），
+ * 而 `npm test` 那串是纯 node 的静态/纯函数检查，塞进来会让 CI 依赖运行时。
+ *
+ * 跑法：
+ *   cd frontend && node scripts/ui-smoke.mjs
+ *   （可选环境变量：UI_SMOKE_BASE=http://localhost:5173  UI_SMOKE_API=375）
+ *
+ * 覆盖的是最近几轮改动最容易回归的点：
+ *   ① 四个页签都有卡片、且「页签条 → 卡片」间距一致（曾出现 22 vs 10）
+ *   ② 响应头/响应体的图标数（试一试已移到顶部字段行：响应头 1、响应体 8）
+ *   ③ 格式下拉 / 片段下拉都是深色弹层（曾出现白底）
+ *   ④ 预览放大浮层（按钮在标题行、浮层带标题栏）
+ *   ⑤ 匹配条件页签按匹配方式/请求方法显隐
+ *   ⑥ 全程无 console/page 错误
+ */
+import { chromium } from 'playwright'
+const browser = await chromium.launch()
+const page = await browser.newPage({ viewport: { width: 1510, height: 838 }, deviceScaleFactor: 2 })
+const errs = []
+page.on('pageerror', e => errs.push('pageerror: ' + String(e).slice(0, 160)))
+page.on('console', m => { if (m.type() === 'error') errs.push('console: ' + m.text().slice(0, 160)) })
+const results = []
+const check = (name, ok, detail = '') => { results.push({ name, ok, detail }); console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ' — ' + detail : ''}`) }
+
+const BASE = process.env.UI_SMOKE_BASE || 'http://localhost:5173'
+const API_ID = process.env.UI_SMOKE_API || '375'
+await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
+await page.waitForTimeout(800)
+const inputs = page.locator('input')
+await inputs.nth(0).fill('admin'); await inputs.nth(1).fill('admin123')
+await page.getByRole('button', { name: /登录/ }).first().click()
+await page.waitForTimeout(1800)
+await page.goto(`${BASE}/projects/95/workbench/apis/${API_ID}`, { waitUntil: 'domcontentloaded' })
+await page.waitForTimeout(2500)
+
+// 1) 四个页签都能切换、卡片都在、间距一致
+const gaps = []
+for (const name of ['匹配条件', '响应', '前置步骤', '后置步骤']) {
+  await page.locator('[role="tab"]', { hasText: name }).first().click()
+  await page.waitForTimeout(500)
+  const r = await page.evaluate(() => {
+    const header = document.querySelector('.ee-tabs .el-tabs__header')
+    const pane = [...document.querySelectorAll('.el-tab-pane')].find(p => p.offsetParent !== null)
+    const card = pane?.querySelector('.ee-card, .code-card, .ad-steps-pane')
+    return { hasCard: !!card, gap: card && header ? Math.round(card.getBoundingClientRect().top - header.getBoundingClientRect().bottom) : null }
+  })
+  gaps.push({ name, ...r })
+}
+check('四页签都有卡片', gaps.every(g => g.hasCard), JSON.stringify(gaps.map(g => g.name)))
+check('四页签间距一致', new Set(gaps.map(g => g.gap)).size === 1, JSON.stringify(gaps.map(g => g.gap)))
+
+// 2) 响应：响应头/响应体切换 + 格式下拉 + 图标显隐
+await page.locator('[role="tab"]', { hasText: '响应' }).first().click()
+await page.waitForTimeout(500)
+await page.locator('#ee-resp-tab-h').click(); await page.waitForTimeout(400)
+const headState = await page.evaluate(() => ({
+  fmtSel: !!document.querySelector('.ee-dark-sel'),
+  actions: document.querySelectorAll('.code-card__actions button').length,
+  kvBox: !!document.querySelector('#ee-resp-pane-h .kv-editor'),
+}))
+check('响应头：无格式下拉 / 1 个图标（历史版本，试一试已移到顶部）/ 键值框在', !headState.fmtSel && headState.actions === 1 && headState.kvBox, JSON.stringify(headState))
+await page.locator('#ee-resp-tab-b').click(); await page.waitForTimeout(500)
+const bodyState = await page.evaluate(() => ({
+  fmtSel: !!document.querySelector('.ee-dark-sel'),
+  actions: document.querySelectorAll('.code-card__actions button').length,
+  editor: !!document.querySelector('.tpl-monaco'),
+}))
+check('响应体：有格式下拉 / 8 个图标 / 编辑器在', bodyState.fmtSel && bodyState.actions === 8 && bodyState.editor, JSON.stringify(bodyState))
+
+// 3) 格式下拉是深色弹层
+await page.locator('.ee-dark-sel').click(); await page.waitForTimeout(600)
+const popper = await page.evaluate(() => {
+  const ps = [...document.querySelectorAll('.ee-dark-popper')]
+  const p = ps.find(x => x.innerText.includes('资源')) || ps[0]
+  return p ? { bg: getComputedStyle(p).backgroundColor, items: p.querySelectorAll('.el-select-dropdown__item').length } : null
+})
+check('格式下拉深色', popper?.bg === 'rgb(38, 38, 38)' && popper.items >= 5, JSON.stringify(popper))
+await page.keyboard.press('Escape'); await page.waitForTimeout(300)
+
+// 4) 片段下拉能打开且深色
+await page.locator('.code-card__actions button[aria-label="插入片段"]').click(); await page.waitForTimeout(600)
+const snip = await page.evaluate(() => {
+  const items = [...document.querySelectorAll('.snip-name')]
+  const popper = document.querySelector('.snip-menu-dark')
+  return { count: items.length, visible: items.some(i => i.offsetParent !== null), bg: popper ? getComputedStyle(popper).backgroundColor : null }
+})
+check('片段下拉：9 项、可见、深色', snip.count === 9 && snip.visible && snip.bg === 'rgb(38, 38, 38)', JSON.stringify(snip))
+await page.keyboard.press('Escape'); await page.waitForTimeout(300)
+
+// 5) 预览放大
+await page.locator('.code-card__preview-actions button').click(); await page.waitForTimeout(600)
+const zoom = await page.evaluate(() => {
+  const m = document.querySelector('.preview-modal')
+  return m ? { h: Math.round(m.getBoundingClientRect().height), head: m.querySelector('.preview-modal__head')?.innerText.trim() } : null
+})
+check('预览放大浮层', !!zoom && zoom.h > 500 && zoom.head === '实时预览', JSON.stringify(zoom))
+await page.locator('.preview-modal__close').click(); await page.waitForTimeout(400)
+
+// 6) 匹配条件：模式下拉深色 + 页签按条件显隐
+await page.locator('[role="tab"]', { hasText: '匹配条件' }).first().click(); await page.waitForTimeout(500)
+const matchTabs = await page.evaluate(() => [...document.querySelectorAll('.ee-card-match .ee-sub-tab')].map(t => t.innerText.replace(/\s+/g, ' ').trim()))
+check('匹配条件页签按方法/模式显隐（POST+template → 四组）', matchTabs.length === 4, JSON.stringify(matchTabs))
+
+check('无 console/page 错误', errs.length === 0, JSON.stringify(errs.slice(0, 3)))
+await browser.close()
+const failed = results.filter(r => !r.ok)
+console.log(`\n== 冒烟：${results.length - failed.length}/${results.length} 通过 ==`)
+process.exit(failed.length ? 1 : 0)
