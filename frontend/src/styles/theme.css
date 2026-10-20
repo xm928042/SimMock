@@ -1560,3 +1560,38 @@ body.mp-col-resizing .el-table__header th { cursor: col-resize; }
   background: #2d2d2d;
   color: #ffffff;
 }
+
+/* ---- 匹配条件里的弹层统一深色（第 58 轮） ----
+   运算符 el-select 下拉、Header 名联想 el-autocomplete 列表，原来是 EP 默认白底，
+   贴在深色卡上很突兀。用 popper-class 挂到这里（popper 被 teleport 到 body，
+   组件 scoped 样式够不到容器）。 */
+.ee-dark-popper.el-popper {
+  background: #262626 !important;
+  border: 1px solid #3e3e3e !important;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45) !important;
+}
+.ee-dark-popper.el-popper .el-popper__arrow::before {
+  background: #262626 !important;
+  border-color: #3e3e3e !important;
+}
+.ee-dark-popper .el-select-dropdown__item,
+.ee-dark-popper .el-autocomplete-suggestion li {
+  color: #d4d4d4;
+  background: transparent;
+}
+.ee-dark-popper .el-select-dropdown__item.is-hovering,
+.ee-dark-popper .el-select-dropdown__item:hover,
+.ee-dark-popper .el-autocomplete-suggestion li:hover {
+  background: #2d2d2d;
+  color: #ffffff;
+}
+.ee-dark-popper .el-select-dropdown__item.is-selected {
+  color: #9cdcfe;
+  font-weight: 600;
+}
+.ee-dark-popper .el-autocomplete-suggestion {
+  background: #262626;
+}
+/* 原生 select（匹配模式）在深色卡里：让浏览器用深色下拉面板 */
+.ee-mode-sel { color-scheme: dark; }
+.ee-dark-sel { color-scheme: dark; }

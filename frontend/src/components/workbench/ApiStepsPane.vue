@@ -614,4 +614,51 @@ function addStep() {
      缩进 28px 与下拉左缘对齐，让这一行读起来是上一步的延续 */
   .ad-steps-tail { margin-left: 28px; }
 }
+
+/* ---- 第 58 轮：整块改深色（与匹配条件卡/响应卡统一） ----
+   这里原本是浅色面板（行底 #fafbfc、图标按钮白底），贴在深色卡旁很突兀。
+   用「喂 EP 变量 + 覆盖几处写死的浅色」的方式，不逐个改子元素。 */
+.ad-steps-pane {
+  background: #1e1e1e;
+  border: 1px solid #3e3e3e;
+  border-radius: 12px;
+  padding: 12px 14px;
+  color: #d4d4d4;
+  --el-fill-color-blank: #262626;
+  --el-input-bg-color: #262626;
+  --el-input-border-color: #3e3e3e;
+  --el-input-text-color: #d4d4d4;
+  --el-input-placeholder-color: #7a7a7a;
+  --el-text-color-regular: #d4d4d4;
+  --el-text-color-primary: #e8e8e8;
+  --el-border-color: #3e3e3e;
+  --el-border-color-light: #3e3e3e;
+  --el-border-color-lighter: #3e3e3e;
+}
+.ad-steps-title { color: #e8e8e8; }
+.ad-steps-hint,
+.ad-steps-desc { color: #8a8a8a; }
+.ad-steps-row {
+  background: #262626;
+  border-color: #3e3e3e;
+}
+.ad-steps-row--drag-over {
+  background: #22323d;
+  border-color: #3f5a6b;
+}
+.ad-steps-iconbtn {
+  background: #262626;
+  border-color: #3e3e3e;
+  color: #9ca3af;
+}
+.ad-steps-iconbtn:disabled { background: #232323; }
+.ad-steps-iconbtn--on { background: #262626; border-color: #3e3e3e; }
+.ad-steps-pane :deep(.el-input__wrapper),
+.ad-steps-pane :deep(.el-select__wrapper) {
+  box-shadow: none !important;
+  border: 1px solid #3e3e3e;
+  background: #262626;
+}
+.ad-steps-pane :deep(.el-input__inner),
+.ad-steps-pane :deep(.el-select__selected-item) { color: #d4d4d4; }
 </style>

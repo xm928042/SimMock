@@ -20,6 +20,7 @@
         :placeholder="keyPlaceholder"
         size="small"
         clearable
+        popper-class="ee-dark-popper"
         @select="(v: any) => { item.key = v.value }"
       />
       <el-input
@@ -34,7 +35,9 @@
 
     <!-- 运算符 -->
     <td class="mcr-td mcr-td-op">
-      <el-select v-model="item.operator" size="small" :disabled="readonly">
+      <el-select
+        v-model="item.operator" size="small" :disabled="readonly" popper-class="ee-dark-popper"
+      >
         <el-option
           v-for="o in resolvedOptions"
           :key="o.value"
