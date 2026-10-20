@@ -2689,6 +2689,11 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 #ee-resp-pane-h :deep(.kv-table th) { background: #2a2a2a; color: #9ca3af; }
 #ee-resp-pane-h :deep(.kv-table tr.is-locked td) { background: #232323; }
 
+/* 第 59 轮：响应头 / 响应体共用同一张卡，但两页内容高度差很多
+   （响应头只有几行表格、响应体是一整块编辑器）→ 切页签时卡片高度会跳。
+   给卡内编辑区一个稳定的最小高度，两边都不低于它。 */
+.ee-left :deep(.code-card__editor) { min-height: 420px; }
+
 /* 「试一试」放在顶部字段行最右（.ee-meta 是 flex-wrap，auto 外边距即可靠右） */
 .ee-meta-try { margin-left: auto; white-space: nowrap; }
 
@@ -2826,6 +2831,15 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   min-height: 360px;
   margin-bottom: 8px;
   display: flex;
+  /* 第 59 轮：窄面板下 Monaco/工具栏会把卡片撑宽 11px，导致溢出 →
+     整块内容被挤得左移（实测 1100px 视口切到响应体，卡片左边界 916→905）。
+     给这几层都补 min-width:0，允许收缩到容器宽度以内。 */
+  min-width: 0;
+}
+.ee-left :deep(.code-card),
+.ee-left :deep(.code-card__editor),
+.ee-left :deep(.code-card__header) {
+  min-width: 0;
 }
 
 .preview-html-label { font-size: 12px; color: #909399; }
