@@ -89,18 +89,29 @@
           <el-tab-pane label="匹配条件" name="match" :lazy="true">
         <!-- 路由匹配条件 -->
         <section class="ee-card ee-card-dark ee-card-match">
-          <div class="ee-card-title">
-            路由匹配条件
-            <!-- 第 53 轮：匹配模式收进下拉（原先是两个药丸，与分组控件抢同一行） -->
-            <select
-              v-model="matchMode" class="ee-mode-sel" :disabled="readonly" aria-label="匹配模式"
-            >
-              <option value="all">全部满足</option>
-              <option value="any">任一满足</option>
-            </select>
-            <span class="ee-card-hint">按左侧模式路由，空条件兜底；
-              字面比对，变量仅着色预览，去试一试验证</span>
-            <help-icon tip="查看手册：响应模板级匹配条件" anchor="stub-conditions" />
+          <!-- 第 56 轮：标题行重排。
+               原来「标题 + 模式下拉 + 两行长提示 + 帮助图标」挤在同一行：提示被压成
+               两行、与下拉贴在一起，视觉上互不相干。现在拆成两层：
+               ① 标题行 = 标题 + 模式下拉（靠左）…… 帮助图标（靠右）；
+               ② 说明行 = 独占一行的小字。 -->
+          <div class="ee-card-head">
+            <div class="ee-card-title-row">
+              <span class="ee-card-title-text">路由匹配条件</span>
+              <select
+                v-model="matchMode" class="ee-mode-sel" :disabled="readonly" aria-label="匹配模式"
+              >
+                <option value="all">全部满足</option>
+                <option value="any">任一满足</option>
+              </select>
+              <!-- 靠右用外层 span 兜底：help-icon 自己的 .ee-card-help 带 margin-left:6px，
+                   直接给它加类会被那条同特异性规则盖掉（实测 ? 仍贴着下拉）。 -->
+              <span class="ee-card-help-slot">
+                <help-icon tip="查看手册：响应模板级匹配条件" anchor="stub-conditions" />
+              </span>
+            </div>
+            <p class="ee-card-hint ee-card-hint--block">
+              按左侧模式路由，空条件兜底；字面比对，变量仅着色预览，去试一试验证
+            </p>
           </div>
           <p v-if="pathTemplateUnderExact" class="ee-match-warn" data-testid="path-template-warn">
             ⚠ 当前「路由匹配」是<strong>精确匹配</strong>：路径里的 <code>{…}</code> 会被当成字面量，
@@ -2631,6 +2642,29 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 #ee-resp-pane-h :deep(.kv-table td) { border-color: #3e3e3e; }
 #ee-resp-pane-h :deep(.kv-table th) { background: #2a2a2a; color: #9ca3af; }
 #ee-resp-pane-h :deep(.kv-table tr.is-locked td) { background: #232323; }
+
+/* 匹配条件卡标题区（第 56 轮重排：标题行 + 独立说明行） */
+.ee-card-head { margin-bottom: 10px; }
+.ee-card-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ee-card-title-row .ee-card-title-text {
+  font-weight: 600;
+  font-size: 13px;
+  color: #e8e8e8;
+  white-space: nowrap;
+}
+.ee-card-title-row .ee-mode-sel { flex: 0 0 auto; }
+.ee-card-help-slot { margin-left: auto; display: inline-flex; align-items: center; }
+.ee-card-hint--block {
+  display: block;
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: #8a8a8a;
+}
 
 /* 匹配条件卡内的警告（深底琥珀色）：精确匹配 + 路径含 {xx} 时提示 */
 .ee-match-warn {
