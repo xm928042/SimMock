@@ -104,6 +104,55 @@ await page.locator('[role="tab"]', { hasText: '匹配条件' }).first().click();
 const matchTabs = await page.evaluate(() => [...document.querySelectorAll('.ee-card-match .ee-sub-tab')].map(t => t.innerText.replace(/\s+/g, ' ').trim()))
 check('匹配条件页签按方法/模式显隐（POST+template → 四组）', matchTabs.length === 4, JSON.stringify(matchTabs))
 
+// 7) 两个「放大」入口必须是同一口径：88% 宽 × 84% 高（曾出现 461 vs 704）
+{
+  await page.locator('[role="tab"]', { hasText: '响应' }).first().click()
+  await page.waitForTimeout(600)
+  // 放大编辑（卡内图标）
+  let expand = null
+  for (const idx of [5, 6, 7]) {
+    const b = page.locator('.code-card__actions button').nth(idx)
+    if (!(await b.count())) continue
+    await b.click(); await page.waitForTimeout(700)
+    expand = await page.evaluate(() => {
+      const d = [...document.querySelectorAll('.el-dialog')].filter(x => x.offsetParent !== null).pop()
+      if (!d) return null
+      const rc = d.getBoundingClientRect()
+      return { w: Math.round(rc.width / innerWidth * 100), h: Math.round(rc.height / innerHeight * 100), title: d.querySelector('.el-dialog__title')?.innerText?.trim() || '' }
+    })
+    if (expand) break
+  }
+  check('放大编辑弹窗 = 88% × 84%', !!expand && expand.w === 88 && Math.abs(expand.h - 84) <= 1, JSON.stringify(expand))
+  await page.keyboard.press('Escape'); await page.waitForTimeout(400)
+
+  // 预览放大浮层
+  await page.locator('.code-card__preview-actions button').click(); await page.waitForTimeout(700)
+  const pv = await page.evaluate(() => {
+    const m = document.querySelector('.preview-modal')
+    if (!m) return null
+    const rc = m.getBoundingClientRect()
+    return { w: Math.round(rc.width / innerWidth * 100), h: Math.round(rc.height / innerHeight * 100) }
+  })
+  check('预览放大浮层 = 88% × 84%', !!pv && pv.w === 88 && Math.abs(pv.h - 84) <= 1, JSON.stringify(pv))
+
+  // 浮层内只允许一个滚动容器（曾出现两个都在滚）
+  const scrollers = await page.evaluate(() => {
+    const m = document.querySelector('.preview-modal')
+    if (!m) return null
+    const box = m.querySelector('.mp-body-box')
+    if (box) { const d = document.createElement('div'); d.style.height = '3000px'; box.appendChild(d) }
+    let total = 0
+    m.querySelectorAll('*').forEach((el) => {
+      const oy = getComputedStyle(el).overflowY
+      if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 1) total++
+    })
+    return total
+  })
+  check('放大浮层只有一个滚动容器', scrollers === 1, `滚动容器=${scrollers}`)
+  await page.locator('.preview-modal__close').click().catch(() => {})
+  await page.waitForTimeout(300)
+}
+
 check('无 console/page 错误', errs.length === 0, JSON.stringify(errs.slice(0, 3)))
 await browser.close()
 const failed = results.filter(r => !r.ok)
