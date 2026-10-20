@@ -298,40 +298,6 @@
             <div v-show="activeResp === 'b'">
         <!-- 响应模板工具条（框上）：原 toolbar 整块原样搬移，只换位置；
              tooltip/事件/显隐条件与 AI 呼吸类全部保留 -->
-        <div class="tpl-head-row tpl-toolbar" style="margin-bottom:8px">
-          <!-- 片段：把常用模板片段插到光标处。SnippetMenu 自带 small el-button 风格，
-               与下面三个按钮视觉对齐（格式化只有代码卡工具栏里那个图标入口） -->
-          <snippet-menu v-if="!readonly" @insert="onInsertSnippet" />
-          <span class="tpl-toolbar-sep" aria-hidden="true" />
-          <el-tooltip content="试一试：自动预填匹配条件与模板所需参数，再发送真实请求" placement="top">
-            <el-button size="small" @click="onOpenTry">
-              <el-icon><cpu /></el-icon><span class="btn-text">试一试</span>
-            </el-button>
-          </el-tooltip>
-          <!-- ⚠️ 资源格式下 AI 助手禁用（规格 §8）：它按 JSON/XML/HTML/Text 的
-                 模板知识生成正文，套到 asset:<id> 上只会产出垃圾。
-                 同样必须包一层 span —— element-plus 的 tooltip 对 disabled
-                 按钮不触发事件，包着才看得到原因。 -->
-            <el-tooltip v-if="!readonly" :content="isBinaryFormat ? BINARY_FORMAT_HINT : 'AI 助手：用自然语言生成响应模板，有任务/未读结果时呼吸提醒'" placement="top">
-              <span class="ee-code-action-wrap">
-              <el-button size="small" :disabled="isBinaryFormat" :class="{ 'ai-btn-notify': aiNotifyCount > 0 }"
-              @click="aiVisible = true">
-              <el-icon><chat-dot-round /></el-icon><span class="btn-text">AI 助手</span>
-              <span class="ai-dot" :class="{ on: aiEnabled, off: !aiEnabled }" :title="aiEnabled ? 'AI 已启用' : 'AI 未启用'" />
-            </el-button>
-              </span>
-          </el-tooltip>
-          <el-tooltip v-if="!readonly" content="函数库：查看可用模板函数，点「插入」到光标处（插完自动收起抽屉），点「试运行」当场看结果" placement="top">
-            <el-button size="small" @click="functionVisible = true">
-              <el-icon><magic-stick /></el-icon><span class="btn-text">函数库</span>
-            </el-button>
-          </el-tooltip>
-          <el-tooltip content="历史版本：查看最近 50 版修改记录，可查看/回滚" placement="top">
-            <el-button size="small" @click="openVersions">
-              <el-icon><clock /></el-icon><span class="btn-text">历史版本</span>
-            </el-button>
-          </el-tooltip>
-        </div>
         <!-- 响应模板 Code 卡：头部（格式下拉 + 5 图标）→ 编辑器 → 内嵌预览 -->
         <code-template-card :preview-collapsed="previewCollapsed" @toggle-preview="onTogglePreview">
           <template #format>
@@ -405,6 +371,46 @@
             <!-- tpl-asset-delivery:end -->
           </template>
           <template #actions>
+            <!-- 第 54 轮：原来卡片上方那一行工具栏（片段 / 试一试 / AI 助手 /
+                 函数库 / 历史版本）并进卡片头部，做成**图标 + 悬浮说明**，
+                 与「试一试」抽屉的 3 个图标同构 —— 少一行、动作与内容同框。 -->
+            <snippet-menu v-if="!readonly" icon-only @insert="onInsertSnippet" />
+            <span class="ee-actions-sep" aria-hidden="true" />
+            <el-tooltip content="试一试：自动预填匹配条件与模板所需参数，再发送真实请求" placement="top">
+              <el-button size="small" link class="ee-code-action" aria-label="试一试" @click="onOpenTry">
+                <el-icon><cpu /></el-icon>
+              </el-button>
+            </el-tooltip>
+            <el-tooltip
+              v-if="!readonly"
+              :content="isBinaryFormat ? BINARY_FORMAT_HINT : 'AI 助手：用自然语言生成响应模板'"
+              placement="top"
+            >
+              <span class="ee-code-action-wrap">
+                <el-button
+                  size="small" link class="ee-code-action" :disabled="isBinaryFormat"
+                  :class="{ 'ai-btn-notify': aiNotifyCount > 0 }" aria-label="AI 助手"
+                  @click="aiVisible = true"
+                >
+                  <el-icon><chat-dot-round /></el-icon>
+                  <span class="ai-dot" :class="{ on: aiEnabled, off: !aiEnabled }" />
+                </el-button>
+              </span>
+            </el-tooltip>
+            <el-tooltip
+              v-if="!readonly"
+              content="函数库：查看可用模板函数，点「插入」到光标处；可当场试运行" placement="top"
+            >
+              <el-button size="small" link class="ee-code-action" aria-label="函数库" @click="functionVisible = true">
+                <el-icon><magic-stick /></el-icon>
+              </el-button>
+            </el-tooltip>
+            <el-tooltip content="历史版本：查看最近 50 版修改记录，可查看/回滚" placement="top">
+              <el-button size="small" link class="ee-code-action" aria-label="历史版本" @click="openVersions">
+                <el-icon><clock /></el-icon>
+              </el-button>
+            </el-tooltip>
+            <span class="ee-actions-sep" aria-hidden="true" />
             <!-- 「引用资源」：图片 / 资源**两种格式都有**（2026-10-09）。
                  原来只在 asset 格式出现、且是个 24×24 的裸图标没有文字 ——
                  实测用户根本找不到（这就是「点资源没反应」的由来：按钮其实
@@ -2945,4 +2951,11 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 .ai-dot.off { background: #c0c4cc; }
 .tpl-b64-howto-lead { margin: 0; color: #c0c4cc; }
 .tpl-b64-howto-sub { margin: 6px 0 0; color: #808080; }
+/* 头部图标分组之间的细竖线（模板工具 | 编辑器动作） */
+.ee-actions-sep {
+  width: 1px;
+  align-self: stretch;
+  margin: 4px 2px;
+  background: #3e3e3e;
+}
 </style>

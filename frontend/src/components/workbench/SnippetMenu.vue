@@ -12,7 +12,13 @@
 -->
 <template>
   <el-dropdown trigger="click" @command="onPick">
-    <el-button size="small">
+    <!-- iconOnly：卡片头部只放图标（带悬浮说明），不再占一个「片段」文字按钮 -->
+    <el-tooltip v-if="iconOnly" content="片段：把常用模板片段插到光标处" placement="top">
+      <el-button size="small" link class="ee-code-action" aria-label="插入片段">
+        <el-icon><document-add /></el-icon>
+      </el-button>
+    </el-tooltip>
+    <el-button v-else size="small">
       <el-icon><document-add /></el-icon>
       <span class="snip-label">片段</span>
     </el-button>
@@ -34,6 +40,7 @@
 </template>
 
 <script setup lang="ts">
+const props = withDefaults(defineProps<{ iconOnly?: boolean }>(), { iconOnly: false })
 import { DocumentAdd } from '@element-plus/icons-vue'
 
 interface Snippet {
