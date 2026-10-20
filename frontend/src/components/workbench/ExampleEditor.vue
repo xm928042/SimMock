@@ -2887,14 +2887,22 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   color: #9ca3af;
   border-color: #3e3e3e;
 }
+/* 「+ 新增」做成框内最后一行（与匹配条件同款）：无自身边框/圆角、等宽、居中，
+   外框由 .kv-editor 统一提供，线条才连贯。 */
 #ee-resp-pane-h :deep(.kv-editor > .el-button) {
-  margin-top: 6px;
-  background: #1e1e1e;
-  border-color: #3e3e3e;
-  color: #d4d4d4;
+  width: 100%;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: #9ca3af;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 32px;
 }
 #ee-resp-pane-h :deep(.kv-editor > .el-button:hover) {
-  border-color: #4a4a4a;
+  background: rgba(255, 255, 255, 0.04);
   color: #ffffff;
 }
 
@@ -3539,6 +3547,94 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   flex: 1;
   min-height: 0;
   overflow: auto;
+}
+
+
+/* ---- 第 73 轮：匹配条件「空态」向响应头的键值表看齐 ----
+   ① 空态文案做成**表格行**（有下边框、行高与真实行一致），不再是一句浮在空框里的话；
+   ② 「新增」按钮与列表**等宽、文字居中**（原来是个靠左的小按钮，视觉上吊着）。 */
+.ee-left :deep(.ee-card-match .ee-match-empty) {
+  display: flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 0 8px;
+  border-bottom: 1px solid #3e3e3e;
+  color: #8a8a8a;
+  font-size: 12.5px;
+}
+/* 「新增」做成表格内的最后一行：**去掉自身边框/圆角/外边距**，
+   外框由 .ee-match-group 统一提供，线条才连贯（否则看起来是两个盒子）。 */
+.ee-left :deep(.ee-card-match .ee-match-add) {
+  width: 100%;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: #9ca3af;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 32px;
+}
+.ee-left :deep(.ee-card-match .ee-match-add:hover) {
+  background: rgba(255, 255, 255, 0.04);
+  color: #ffffff;
+}
+
+
+/* ---- 第 75 轮：匹配条件表 与 响应头表 **完全同一套外观** ----
+   两张表的外框、圆角、内边距、表头、行高、新增行都对齐，切页签不再有观感差异。 */
+.ee-left :deep(.ee-card-match .ee-match-group),
+.ee-left :deep(#ee-resp-pane-h .kv-editor) {
+  border: 1px solid #3e3e3e;
+  border-radius: 8px;
+  padding: 8px 8px 0;
+  background: #262626;
+}
+.ee-left :deep(.ee-card-match .ee-match-tbl),
+.ee-left :deep(#ee-resp-pane-h .kv-table) {
+  background: transparent;
+  border-collapse: collapse;
+}
+.ee-left :deep(.ee-card-match .ee-match-tbl th),
+.ee-left :deep(#ee-resp-pane-h .kv-table th) {
+  background: #2a2a2a;
+  color: #9ca3af;
+  border: 1px solid #3e3e3e;
+  height: 32px;
+  font-weight: 500;
+}
+.ee-left :deep(.ee-card-match .ee-match-tbl td),
+.ee-left :deep(#ee-resp-pane-h .kv-table td) {
+  border: 1px solid #3e3e3e;
+  padding: 4px 6px;
+}
+
+
+/* ---- 第 76 轮：编辑器必须**长满**自己的那一半 ----
+   实测 `.code-card__editor` 高度 300+，但里面的 `.tpl-monaco` 停在 min-height 202，
+   中间留一大块空 —— 原因是编辑器容器不是 flex 容器（后写规则把它覆盖了）。
+   这里末尾兜一条，保证「容器 flex 列 + 编辑器 flex:1」。 */
+.ee-left :deep(.code-card__editor) {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 50%;
+  min-height: 0;
+}
+.ee-left :deep(.code-card__editor) .tpl-monaco {
+  /* 确定性公式：卡片高 = 100vh − 378，其中头部约 100px，剩下一半给编辑器。
+     （flex:1 / height:100% 都试过：前者不生效停在 min-height，后者会解析到更高的祖先。） */
+  height: calc((100vh - 478px) / 2);
+  flex: none;
+  min-height: 180px;
+  margin-bottom: 0;
+}
+
+
+/* ---- 第 77 轮：表格表头文字**居中**（原来靠左，与下面的输入框不对齐） ---- */
+.ee-left :deep(.ee-card-match .ee-match-tbl th),
+.ee-left :deep(#ee-resp-pane-h .kv-table th) {
+  text-align: center;
 }
 
 </style>

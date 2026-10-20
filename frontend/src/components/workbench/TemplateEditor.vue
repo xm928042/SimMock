@@ -391,6 +391,7 @@ onMounted(async () => {
     // M10：开启 hover，让 registerHoverProvider 的提示能显示出来
     hover: { enabled: true },
   })
+  if (sizeObserver && hostRef.value) sizeObserver.observe(hostRef.value)
 
   editor.onDidChangeModelContent(() => {
     scheduleVarDecorations()
@@ -409,8 +410,25 @@ onMounted(async () => {
   refreshVarDecorations()
 })
 
+/**
+ * 容器尺寸变化后让 Monaco 重新量一次（第 74 轮）。
+ *
+ * Monaco 只在 `create()` 时量容器；本项目里编辑器容器是 flex 撑开的
+ * （`.code-card__editor` 占卡片一半），窗口变大/切页签后容器会变高，
+ * 但 Monaco 不会自己重排 —— 表现就是编辑框底部留一大块空白。
+ * 用 ResizeObserver 监听容器并调 `layout()`。
+ */
+let sizeObserver: ResizeObserver | null = null
+if (typeof ResizeObserver !== 'undefined') {
+  sizeObserver = new ResizeObserver(() => {
+    editor?.layout()
+  })
+}
+
 onBeforeUnmount(() => {
   if (varDecoTimer) clearTimeout(varDecoTimer)
+  sizeObserver?.disconnect()
+  sizeObserver = null
   editor?.dispose()
   editor = null
 })

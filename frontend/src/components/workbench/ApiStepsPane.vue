@@ -145,15 +145,8 @@
         <el-button size="small" :disabled="!bankOps.length || (steps || []).length >= 10" @click="addStep">
           <el-icon><plus /></el-icon>添加步骤
         </el-button>
-        <el-button
-          v-if="!bankOps.length"
-          size="small"
-          type="primary"
-          @click="emit('manage-bank')"
-        >新建数据银行操作</el-button>
       </div>
       <div v-if="!(steps || []).length" class="ad-steps-empty">{{ emptyText }}</div>
-      <div v-if="!bankOps.length" class="ad-steps-empty">暂无数据银行操作，先新建一个再添加步骤。</div>
     </div>
 
     <!-- 公共试运行预览：所有步骤的结果攒在这一块（按步号分块），不弹窗。
@@ -678,4 +671,18 @@ function addStep() {
 .ad-steps-pane :deep(.el-input-number__decrease:hover) {
   color: #d4d4d4;
 }
+
+/* 第 78 轮：「管理数据银行」按钮改深色（原来是 EP 的浅蓝 plain，贴在深色卡上很跳） */
+.ad-steps-bank-btn {
+  background: #262626;
+  border-color: #3e3e3e;
+  color: #9cdcfe;
+}
+.ad-steps-bank-btn:hover,
+.ad-steps-bank-btn:focus {
+  background: #2d2d2d;
+  border-color: #4a4a4a;
+  color: #c7ebff;
+}
+
 </style>
