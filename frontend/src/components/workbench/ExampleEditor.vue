@@ -3700,4 +3700,20 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   min-height: 0;
 }
 
+
+/* ---- 第 80 轮：内嵌实时预览的两个毛病 ----
+   ① 双层滚动条：外层 `.code-card__preview-body` 与内层 `.mp-body-box` 都在滚 →
+      外层改为不滚，只让内容框滚；
+   ② 底色不一致：`.mp-body-box` 是 #262626，而编辑器区是 #1e1e1e →
+      预览框改成 #1e1e1e，与编辑框同色。 */
+.ee-left :deep(.code-card__preview-body) {
+  overflow: hidden;
+}
+.ee-left :deep(.code-card__preview-body .mp-body-box) {
+  height: 100%;
+  max-height: none !important;
+  background: #1e1e1e;
+  border-color: #3e3e3e;
+}
+
 </style>
