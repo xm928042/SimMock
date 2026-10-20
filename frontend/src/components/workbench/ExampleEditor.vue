@@ -156,10 +156,10 @@
             <div v-if="!matchConditions.headers.length" class="ee-match-empty">暂无 Header 条件，不限制请求头</div>
             <table v-else class="ee-match-tbl">
               <colgroup>
-                <col style="width: 30%" /><col style="width: 92px" /><col /><col style="width: 96px" />
+                <col style="width: 32px" /><col style="width: 30%" /><col style="width: 92px" /><col /><col style="width: 96px" />
               </colgroup>
               <thead>
-                <tr><th>key</th><th>运算符</th><th>value</th><th></th></tr>
+                <tr><th></th><th>key</th><th>运算符</th><th>value</th><th></th></tr>
               </thead>
               <tbody>
                 <MatchCondRow
@@ -191,10 +191,10 @@
             <div v-if="!matchConditions.query.length" class="ee-match-empty">暂无 Query 条件，不限制查询参数</div>
             <table v-else class="ee-match-tbl">
               <colgroup>
-                <col style="width: 30%" /><col style="width: 92px" /><col /><col style="width: 96px" />
+                <col style="width: 32px" /><col style="width: 30%" /><col style="width: 92px" /><col /><col style="width: 96px" />
               </colgroup>
               <thead>
-                <tr><th>key</th><th>运算符</th><th>value</th><th></th></tr>
+                <tr><th></th><th>key</th><th>运算符</th><th>value</th><th></th></tr>
               </thead>
               <tbody>
                 <MatchCondRow
@@ -225,10 +225,10 @@
             <div v-if="!matchConditions.path.length" class="ee-match-empty">暂无 Path 条件，不限制路径参数（{{ apiPathParams.join('、') }}）</div>
             <table v-else class="ee-match-tbl">
               <colgroup>
-                <col style="width: 30%" /><col style="width: 92px" /><col /><col style="width: 96px" />
+                <col style="width: 32px" /><col style="width: 30%" /><col style="width: 92px" /><col /><col style="width: 96px" />
               </colgroup>
               <thead>
-                <tr><th>key</th><th>运算符</th><th>value</th><th></th></tr>
+                <tr><th></th><th>key</th><th>运算符</th><th>value</th><th></th></tr>
               </thead>
               <tbody>
                 <MatchCondRow
@@ -265,10 +265,10 @@
             <div v-if="!matchConditions.body.length" class="ee-match-empty">暂无 Body 条件，不限制请求体</div>
             <table v-else class="ee-match-tbl">
               <colgroup>
-                <col style="width: 30%" /><col style="width: 92px" /><col /><col style="width: 96px" />
+                <col style="width: 32px" /><col style="width: 30%" /><col style="width: 92px" /><col /><col style="width: 96px" />
               </colgroup>
               <thead>
-                <tr><th>key</th><th>运算符</th><th>value</th><th></th></tr>
+                <tr><th></th><th>key</th><th>运算符</th><th>value</th><th></th></tr>
               </thead>
               <tbody>
                 <MatchCondRow
@@ -1352,6 +1352,8 @@ function toCondRows(obj: Record<string, any>): MatchCondition[] {
       operator: typeof vv === 'object' && vv ? (vv.operator || 'equalTo') : 'equalTo',
       value: typeof vv === 'object' && vv ? (vv.value || '') : (typeof vv === 'string' ? vv : ''),
       caseInsensitive: typeof vv === 'object' && vv ? (vv.caseInsensitive || false) : false,
+      // 「保留但不生效」：缺省 true；后端契约 enabled:false（兼容 disabled:true）
+      enabled: typeof vv === 'object' && vv ? (vv.enabled !== false && vv.disabled !== true) : true,
     }
   })
 }
@@ -1360,7 +1362,11 @@ function toCondRows(obj: Record<string, any>): MatchCondition[] {
 function fromCondRows(rows: MatchCondition[]): Record<string, any> | null {
   const out: Record<string, any> = {}
   for (const c of rows) {
-    if (c.key) out[c.key] = { operator: c.operator, value: c.value || '', caseInsensitive: c.caseInsensitive || false }
+    if (!c.key) continue
+    const cond: Record<string, any> = { operator: c.operator, value: c.value || '', caseInsensitive: c.caseInsensitive || false }
+    // 只有「不生效」才落盘这个键；生效时省略 = 缺省生效（与存量数据同形）
+    if (c.enabled === false) cond.enabled = false
+    out[c.key] = cond
   }
   return Object.keys(out).length ? out : null
 }

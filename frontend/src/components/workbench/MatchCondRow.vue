@@ -11,6 +11,15 @@
 <template>
   <tr class="mcr-row">
     <!-- key：联想框或普通输入框，由 keyMode 决定 -->
+    <td class="mcr-td mcr-td-enable">
+      <el-tooltip :content="item.enabled === false ? '未勾选：该条件不参与匹配（仍会保存）' : '勾选：该条件参与匹配'" placement="top">
+        <el-checkbox
+          :model-value="item.enabled !== false" :disabled="readonly"
+          :aria-label="`启用条件 ${item.key || ''}`"
+          @update:model-value="(v: any) => { item.enabled = !!v; emit('change') }"
+        />
+      </el-tooltip>
+    </td>
     <td class="mcr-td mcr-td-key">
       <el-autocomplete
         v-if="keyMode === 'autocomplete'"
@@ -139,7 +148,7 @@ const props = withDefaults(defineProps<{
   keyTitle: '',
 })
 
-const emit = defineEmits<{ (e: 'remove'): void }>()
+const emit = defineEmits<{ (e: 'remove'): void; (e: 'change'): void }>()
 
 /** 未知运算符补原值选项，避免下拉空白（见 matchOps.resolveOperatorOptions） */
 const resolvedOptions = computed(() =>
