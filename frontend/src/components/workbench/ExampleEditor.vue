@@ -88,7 +88,7 @@
         <el-tabs v-model="activeTop" class="ee-tabs">
           <el-tab-pane label="匹配条件" name="match" :lazy="true">
         <!-- 路由匹配条件 -->
-        <section class="ee-card ee-card-match">
+        <section class="ee-card ee-card-dark ee-card-match">
           <div class="ee-card-title">
             路由匹配条件
             <!-- 第 53 轮：匹配模式收进下拉（原先是两个药丸，与分组控件抢同一行） -->
@@ -301,7 +301,7 @@
           >
         <!-- 响应头：只保留 HTTP header 键值对，
              「模拟请求上下文」已迁到「试一试」抽屉，作为唯一入口 -->
-        <section class="ee-card">
+        <section class="ee-card ee-card-dark">
           <div class="ee-card-title">
             响应头
             <span class="ee-card-hint">附加在该响应模板上的 HTTP 头</span>
@@ -2755,10 +2755,9 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 /* 第 55 轮：匹配条件卡改深色，与「响应」「试一试」的深色代码卡统一（用户选型）。
    做法是**喂 EP 自己的变量**（与 BankOpDialog 同一条思路）：卡片内的 el-input /
    el-select 直接变深，不用逐个覆盖它们的内部类。 */
-.ee-card-match {
+.ee-card-dark {
   background: #1e1e1e;
   border: 1px solid #3e3e3e;
-  border-left: 3px solid #2563eb;
   border-radius: 12px;
   padding: 12px 14px;
   --el-fill-color-blank: #262626;
@@ -2772,39 +2771,45 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   --el-border-color-light: #3e3e3e;
   --el-border-color-lighter: #3e3e3e;
 }
-.ee-card-match .ee-card-title { color: #e8e8e8; }
-.ee-card-match .ee-card-hint { color: #8a8a8a; }
-.ee-card-match .ee-match-tbl th { color: #8a8a8a; border-color: #3e3e3e; }
-.ee-card-match .ee-match-tbl td { border-color: #2c2c2c; }
-.ee-card-match .ee-match-empty { color: #8a8a8a; }
+.ee-card-dark .ee-card-title { color: #e8e8e8; }
+.ee-card-dark .ee-card-hint { color: #8a8a8a; }
+.ee-card-dark .ee-match-tbl th { color: #8a8a8a; border-color: #3e3e3e; }
+.ee-card-dark .ee-match-tbl td { border-color: #2c2c2c; }
+.ee-card-dark .ee-match-empty { color: #8a8a8a; }
 /* 空态/表格容器原来是一块浅灰底（#f7f9fc），深色卡里会亮成一块白 */
-.ee-card-match .ee-match-group {
+.ee-card-dark .ee-match-group {
   background: #262626;
   border-color: #3e3e3e;
 }
 /* 子组件 MatchCondRow 的行样式是它自己的 scoped 类，父级要用 :deep 才够得到 */
-.ee-card-match :deep(.mcr-tbl),
-.ee-card-match :deep(.mcr-tbl th),
-.ee-card-match :deep(.mcr-tbl td) { border-color: #3e3e3e; }
-.ee-card-match :deep(.mcr-tbl th) { background: #2a2a2a; color: #9ca3af; }
-.ee-card-match :deep(.mcr-del) { color: #9ca3af; }
+.ee-card-dark :deep(.mcr-tbl),
+.ee-card-dark :deep(.mcr-tbl th),
+.ee-card-dark :deep(.mcr-tbl td) { border-color: #3e3e3e; }
+.ee-card-dark :deep(.mcr-tbl th) { background: #2a2a2a; color: #9ca3af; }
+.ee-card-dark :deep(.mcr-del) { color: #9ca3af; }
+/* 响应头的 KvEditor：表头 #fafafa / 单元格线 #ebeef5 / 锁行 #f5f7fa 都要换深 */
+.ee-card-dark :deep(.kv-table),
+.ee-card-dark :deep(.kv-table th),
+.ee-card-dark :deep(.kv-table td) { border-color: #3e3e3e; }
+.ee-card-dark :deep(.kv-table th) { background: #2a2a2a; color: #9ca3af; }
+.ee-card-dark :deep(.kv-table tr.is-locked td) { background: #232323; }
 /* 页签/徽标/模式下拉在深色卡内换深色口径（浅色口径仍服务「响应」那组） */
-.ee-card-match .ee-sub-tabs { border-bottom-color: #3e3e3e; }
-.ee-card-match .ee-sub-tab { color: #9ca3af; }
-.ee-card-match .ee-sub-tab:hover { color: #ececec; }
-.ee-card-match .ee-sub-tab.is-on { color: #9cdcfe; border-bottom-color: #9cdcfe; }
-.ee-card-match .ee-cnt { color: #9ca3af; background: #2a2a2a; border-color: #3a3a3a; }
-.ee-card-match .ee-sub-tab.is-on .ee-cnt { color: #9cdcfe; background: #22323d; border-color: #3f5a6b; }
-.ee-card-match .ee-mode-sel { background: #262626; border-color: #3e3e3e; color: #d4d4d4; }
+.ee-card-dark .ee-sub-tabs { border-bottom-color: #3e3e3e; }
+.ee-card-dark .ee-sub-tab { color: #9ca3af; }
+.ee-card-dark .ee-sub-tab:hover { color: #ececec; }
+.ee-card-dark .ee-sub-tab.is-on { color: #9cdcfe; border-bottom-color: #9cdcfe; }
+.ee-card-dark .ee-cnt { color: #9ca3af; background: #2a2a2a; border-color: #3a3a3a; }
+.ee-card-dark .ee-sub-tab.is-on .ee-cnt { color: #9cdcfe; background: #22323d; border-color: #3f5a6b; }
+.ee-card-dark .ee-mode-sel { background: #262626; border-color: #3e3e3e; color: #d4d4d4; }
 /* EP 输入框在深色面上的 1px 亮内描边（box-shadow）要去掉 */
-.ee-card-match :deep(.el-input__wrapper),
-.ee-card-match :deep(.el-select__wrapper) {
+.ee-card-dark :deep(.el-input__wrapper),
+.ee-card-dark :deep(.el-select__wrapper) {
   box-shadow: none !important;
   border: 1px solid #3e3e3e;
   background: #262626;
 }
-.ee-card-match :deep(.el-input__inner),
-.ee-card-match :deep(.el-select__selected-item) { color: #d4d4d4; }
+.ee-card-dark :deep(.el-input__inner),
+.ee-card-dark :deep(.el-select__selected-item) { color: #d4d4d4; }
 .ee-card-title {
   display: flex;
   align-items: center;
