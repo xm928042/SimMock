@@ -281,8 +281,12 @@
         </section>
           </el-tab-pane>
           <el-tab-pane label="响应" name="resp" :lazy="true">
-            <!-- 第 53 轮：分段控件 → 下划线页签（与匹配条件、试一试同构） -->
-            <div class="ee-sub-tabs" role="tablist" aria-label="响应分区">
+        <!-- 响应模板 Code 卡：头部（格式下拉 + 5 图标）→ 编辑器 → 内嵌预览 -->
+        <code-template-card :preview-collapsed="previewCollapsed" @toggle-preview="onTogglePreview">
+          <template #format>
+            <!-- 第 55 轮：响应头 / 响应体 的页签**收进卡头部**，两个分区合成一张卡
+                 （原来它们是卡外的一组页签 + 两张各自独立的卡）。 -->
+            <div class="ee-sub-tabs ee-sub-tabs--in-card" role="tablist" aria-label="响应分区">
               <button
                 v-for="o in respSegOptions" :key="o.value" type="button" role="tab"
                 :id="`ee-resp-tab-${o.value}`" :aria-controls="`ee-resp-pane-${o.value}`"
@@ -295,36 +299,6 @@
                 {{ o.label }}<span class="ee-cnt" :class="{ 'is-blank': !o.count }">{{ o.count || '' }}</span>
               </button>
             </div>
-            <div
-            v-show="activeResp === 'h'" :id="`ee-resp-pane-h`" role="tabpanel"
-            :aria-labelledby="`ee-resp-tab-h`"
-          >
-        <!-- 响应头：只保留 HTTP header 键值对，
-             「模拟请求上下文」已迁到「试一试」抽屉，作为唯一入口 -->
-        <section class="ee-card ee-card-dark">
-          <div class="ee-card-title">
-            响应头
-            <span class="ee-card-hint">附加在该响应模板上的 HTTP 头</span>
-            <help-icon tip="查看手册：响应头" anchor="response-headers" />
-          </div>
-          <!-- ⚠️ 规格 §6 与 §8 **两处**都要求「Content-Type 响应头灰掉」。
-               理由不是「不优雅」而是**填了也不生效**：资源格式下运行时
-               一律按字节/资源 mime 派发 CT 并忽略显式 CT（§6 的优先级反转）。
-               让人白填一个被忽略的值，比不让人填更糟。
-               `locked-keys` 的比对大小写不敏感 —— 用户手填的 `content-type`
-               同样要锁住（ KvEditor 的 isLocked 就是这个口径）。 -->
-          <kv-editor label="" :model-value="(form.response_headers as any) || {}" :readonly="readonly" :vars-enabled="true" :interface-vars="captureVarNames" :interface-var-sources="interfaceVarSources" :global-var-sources="globalVarSources" :request-ctx="requestCtx" :project-id="props.projectId || 0" :locked-keys="isBinaryFormat ? CONTENT_TYPE_LOCK : []" :locked-hint="CONTENT_TYPE_LOCK_HINT" @update:model-value="form.response_headers = $event" />
-        </section>
-            </div>
-            <div
-            v-show="activeResp === 'b'" :id="`ee-resp-pane-b`" role="tabpanel"
-            :aria-labelledby="`ee-resp-tab-b`"
-          >
-        <!-- 响应模板工具条（框上）：原 toolbar 整块原样搬移，只换位置；
-             tooltip/事件/显隐条件与 AI 呼吸类全部保留 -->
-        <!-- 响应模板 Code 卡：头部（格式下拉 + 5 图标）→ 编辑器 → 内嵌预览 -->
-        <code-template-card :preview-collapsed="previewCollapsed" @toggle-preview="onTogglePreview">
-          <template #format>
             <!-- 第 53 轮：5 个格式药丸 → 一个下拉（把头部一行还给内容）。
                  格式清单与语义不变：JSON/XML/HTML/Text/资源。
                  ⚠️ 曾有一个「图片」格式（正文贴 base64，≤64KB），2026-10-09 下线：
@@ -334,6 +308,7 @@
                  而这两件事在界面上长得一模一样（实测反馈：「图片应该也属于资源
                  类型，有必要区分吗」）。现在只有一个格式、一个语法。 -->
             <select
+              v-if="activeResp === 'b'"
               v-model="responseFormat" class="ee-dark-sel" :disabled="readonly"
               aria-label="响应体格式"
               @change="onFormatChange(($event.target as HTMLSelectElement).value)"
@@ -476,6 +451,22 @@
             </el-tooltip>
           </template>
           <template #editor>
+            <!-- 响应头页签：内容与响应体在**同一张卡**内切换 -->
+            <div
+              v-show="activeResp === 'h'" id="ee-resp-pane-h" role="tabpanel"
+              aria-labelledby="ee-resp-tab-h"
+            >
+              <div class="ee-card-title ee-card-title--in-card">
+                响应头
+                <span class="ee-card-hint">附加在该响应模板上的 HTTP 头</span>
+                <help-icon tip="查看手册：响应头" anchor="response-headers" />
+              </div>
+              <kv-editor label="" :model-value="(form.response_headers as any) || {}" :readonly="readonly" :vars-enabled="true" :interface-vars="captureVarNames" :interface-var-sources="interfaceVarSources" :global-var-sources="globalVarSources" :request-ctx="requestCtx" :project-id="props.projectId || 0" :locked-keys="isBinaryFormat ? CONTENT_TYPE_LOCK : []" :locked-hint="CONTENT_TYPE_LOCK_HINT" @update:model-value="form.response_headers = $event" />
+            </div>
+            <div
+              v-show="activeResp === 'b'" id="ee-resp-pane-b" role="tabpanel"
+              aria-labelledby="ee-resp-tab-b"
+            >
             <!-- 原先这里有两条只服务 base64 的东西，2026-10-09 随「图片」格式一起下线：
                  1) 折叠条（摘要 + 展开/收起）：它存在的唯一理由是 2MB base64 正文
                     把 Monaco 拖卡（规格 §8）。正文只剩 `asset:<id>` 十来个字符后，
@@ -492,6 +483,7 @@
               <el-icon><warning /></el-icon>{{ binaryShapeWarning }}
             </p>
             <template-editor ref="editorRef" :model-value="form.response_body || ''" class="tpl-monaco" :project-id="props.projectId || 0" :capture-vars="captureVarNames" :readonly="readonly" @update:model-value="onResponseBodyChange" />
+            </div>
           </template>
 
           <!-- 内嵌预览：各分支整体搬入 preview slot；空模板不传 slot（RULING-1），
@@ -500,7 +492,7 @@
                否则「正文为空的新建 asset 模板」整块预览区都不渲染，
                用户永远看不到「保存后可预览」这条提示 —— 而那正是他此刻最需要知道的事。
                预览卡自己内部处理空/未保存/加载中/错误各种形态。 -->
-          <template v-if="hasPreviewBody || isBinaryFormat" #preview>
+          <template v-if="activeResp === 'b' && (hasPreviewBody || isBinaryFormat)" #preview>
             <div v-if="isBinaryFormat" class="preview-output">
               <image-preview-card
                 :project-id="props.projectId || 0"
@@ -545,7 +537,6 @@
         <el-dialog v-model="expandVisible" title="响应模板（放大编辑）" width="90%" destroy-on-close class="ee-expand-dark" @opened="applyWrap">
           <template-editor ref="expandEditorRef" :model-value="form.response_body || ''" :project-id="props.projectId || 0" :capture-vars="captureVarNames" :readonly="readonly" @update:model-value="onResponseBodyChange" />
         </el-dialog>
-            </div>
           </el-tab-pane>
           <el-tab-pane name="pre" :lazy="true">
             <template #label>
@@ -2585,6 +2576,47 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   border-color: #c6dcff;
 }
 .ee-cnt.is-blank { visibility: hidden; }
+/* ---- 卡头部内的「响应头 / 响应体」页签（第 55 轮合并进同一张卡） ---- */
+.ee-sub-tabs--in-card {
+  border-bottom: 0;
+  margin-bottom: 0;
+}
+.ee-sub-tabs--in-card .ee-sub-tab { color: #9ca3af; }
+.ee-sub-tabs--in-card .ee-sub-tab:hover { color: #ececec; }
+.ee-sub-tabs--in-card .ee-sub-tab.is-on { color: #9cdcfe; border-bottom-color: #9cdcfe; }
+.ee-sub-tabs--in-card .ee-cnt { color: #9ca3af; background: #2a2a2a; border-color: #3a3a3a; }
+.ee-sub-tabs--in-card .ee-sub-tab.is-on .ee-cnt {
+  color: #9cdcfe;
+  background: #22323d;
+  border-color: #3f5a6b;
+}
+/* 卡内标题（响应头）：深色卡上要浅字。
+   用复合选择器提高特异性 —— 只写 .ee-card-title--in-card 与 .ee-card-title 同级，
+   而后者在样式表里更靠后，会把它盖回去（实测标题仍是 #303133，深底上看不见）。 */
+.ee-card-title.ee-card-title--in-card { color: #e8e8e8; margin-bottom: 8px; }
+.ee-card-title.ee-card-title--in-card .ee-card-hint { color: #8a8a8a; }
+/* 响应头面板现在在深色卡内，原来挂在 .ee-card-dark 下的深色口径要跟过来 */
+#ee-resp-pane-h {
+  --el-fill-color-blank: #262626;
+  --el-input-bg-color: #262626;
+  --el-input-border-color: #3e3e3e;
+  --el-input-text-color: #d4d4d4;
+  --el-input-placeholder-color: #7a7a7a;
+  --el-text-color-regular: #d4d4d4;
+  --el-border-color: #3e3e3e;
+}
+#ee-resp-pane-h :deep(.el-input__wrapper) {
+  box-shadow: none !important;
+  border: 1px solid #3e3e3e;
+  background: #262626;
+}
+#ee-resp-pane-h :deep(.el-input__inner) { color: #d4d4d4; }
+#ee-resp-pane-h :deep(.kv-table),
+#ee-resp-pane-h :deep(.kv-table th),
+#ee-resp-pane-h :deep(.kv-table td) { border-color: #3e3e3e; }
+#ee-resp-pane-h :deep(.kv-table th) { background: #2a2a2a; color: #9ca3af; }
+#ee-resp-pane-h :deep(.kv-table tr.is-locked td) { background: #232323; }
+
 /* 匹配模式下拉（浅色） */
 .ee-mode-sel {
   height: 26px;
