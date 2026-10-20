@@ -3707,22 +3707,25 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 }
 
 
-/* 第 79 轮：放大编辑弹窗高度也按百分比（88vw × 84vh 的同一口径），
-   与「实时预览放大」浮层一致；窗口化/全屏都不再一大一小。 */
-.ee-expand-dark :deep(.el-dialog) {
+/* 放大编辑弹窗：与「实时预览放大」同一口径（88% 宽 × 84vh 高）。
+   ⚠️ 必须用 :global() —— el-dialog 是 **teleport 到 body** 渲染的，
+   scoped 的 `.ee-expand-dark :deep(.el-dialog)` 根本匹配不到，
+   实测弹窗高度只有 461px（内容撑的），而不是 84vh(704)。 */
+:global(.ee-expand-dark) {
   height: 84vh;
   display: flex;
   flex-direction: column;
   margin-bottom: 0;
+  margin-top: 8vh;
 }
-.ee-expand-dark :deep(.el-dialog__body) {
+:global(.ee-expand-dark .el-dialog__body) {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
-.ee-expand-dark :deep(.tpl-editor) {
+:global(.ee-expand-dark .el-dialog__body .tpl-editor) {
   flex: 1;
   min-height: 0;
 }
