@@ -102,6 +102,10 @@
               字面比对，变量仅着色预览，去试一试验证</span>
             <help-icon tip="查看手册：响应模板级匹配条件" anchor="stub-conditions" />
           </div>
+          <p v-if="pathTemplateUnderExact" class="ee-match-warn" data-testid="path-template-warn">
+            ⚠ 当前「路由匹配」是<strong>精确匹配</strong>：路径里的 <code>{…}</code> 会被当成字面量，
+            下面的 Path 条件不会生效（请求会 404）。请把上方「路由匹配」改成<strong>路径参数</strong>后保存。
+          </p>
           <!-- 第 53 轮：分段控件 → 下划线页签（与「试一试」「响应」同构；计数用固定宽高徽标占位） -->
           <div class="ee-sub-tabs" role="tablist" aria-label="匹配条件分组">
             <button
@@ -1401,6 +1405,17 @@ const apiPathParams = computed<string[]>(() => {
   }
   return names
 })
+/**
+ * 路径里写了 `{xx}` 但「路由匹配」是**精确匹配** —— 这是本项目最容易踩的静默坑：
+ * 精确匹配把 `/seed/95/{id}` 当**字面量**比较，于是 `/seed/95/22` 直接 404
+ * `not_found_api`，而 Path 条件（id=22）永远不会被求值。用户看到的是
+ * 「我明明配了条件却没命中」，且没有任何提示。
+ * 这里给一条明确警告，并告诉他去哪儿改（上方「路由匹配」下拉）。
+ */
+const pathTemplateUnderExact = computed(
+  () => (props.apiMatchType || 'exact') === 'exact' && /\{[^}]+\}/.test(props.apiPath || ''),
+)
+
 /** 有路径参数可配时才展示 Path 条件组 */
 const hasPathParams = computed(() => apiPathParams.value.length > 0)
 const hasHiddenPathConditions = computed(() =>
@@ -2616,6 +2631,22 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 #ee-resp-pane-h :deep(.kv-table td) { border-color: #3e3e3e; }
 #ee-resp-pane-h :deep(.kv-table th) { background: #2a2a2a; color: #9ca3af; }
 #ee-resp-pane-h :deep(.kv-table tr.is-locked td) { background: #232323; }
+
+/* 匹配条件卡内的警告（深底琥珀色）：精确匹配 + 路径含 {xx} 时提示 */
+.ee-match-warn {
+  margin: 0 0 10px;
+  padding: 7px 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #f0c37a;
+  background: rgba(240, 195, 122, 0.1);
+  border: 1px solid rgba(240, 195, 122, 0.35);
+  border-radius: 6px;
+}
+.ee-match-warn code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: #ffd79a;
+}
 
 /* 匹配模式下拉（浅色） */
 .ee-mode-sel {
