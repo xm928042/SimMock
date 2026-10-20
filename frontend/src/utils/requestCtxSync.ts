@@ -32,7 +32,7 @@ function canonical(v: unknown): unknown {
  * 容器字段一律换新引用，顺带断开与调用方的对象别名。
  */
 export function normalizeCtx(src?: RequestCtx | null): RequestCtx {
-  return {
+  const out: RequestCtx = {
     method: src?.method || 'GET',
     path: src?.path || '/',
     headers: { ...(src?.headers || {}) },
@@ -41,6 +41,12 @@ export function normalizeCtx(src?: RequestCtx | null): RequestCtx {
     body: src?.body ?? '',
     client_ip: src?.client_ip ?? '',
   }
+  // 第 50 轮：Body 格式三件套是**可选**的，只在出现时带过去 ——
+  // 老调用点/老数据没有它们，行为与之前逐字一致。
+  if (src?.body_format) out.body_format = src.body_format
+  if (src?.body_raw_type) out.body_raw_type = src.body_raw_type
+  if (src?.body_rows) out.body_rows = src.body_rows.map((r) => ({ ...r }))
+  return out
 }
 
 /** 规范化快照：用于「内容是否变化」比较（键序无关、缺省值对齐） */
@@ -66,4 +72,8 @@ export function applyCtx(target: RequestCtx, next?: RequestCtx | null): void {
   target.path_params = { ...n.path_params }
   target.body = n.body
   target.client_ip = n.client_ip
+  // 可选字段：不存在时清掉，避免父级整对象替换后残留上一次的格式
+  target.body_format = n.body_format
+  target.body_raw_type = n.body_raw_type
+  target.body_rows = n.body_rows ? n.body_rows.map((r) => ({ ...r })) : undefined
 }

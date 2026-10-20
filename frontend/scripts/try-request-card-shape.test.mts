@@ -53,10 +53,16 @@ console.log('\n== 1) 每个 v-model 控件都有上报路径（10 条）==')
   // 抓到的方法漏 @change：模板里 v-model 绑到 local.* 的控件，必须自带 @input /
   // @change，或者 value 交给具名处理器（onHeadersInput / onQueryRows / applyExpand）。
   const controls = [...TPL.matchAll(/<(select|input|textarea)\b[^>]*>/g)].map((m) => m[0])
-  yes(controls.length === 6, `卡片里共有 6 个原生控件（实际 ${controls.length}）`)
+  // 第 50 轮：Body 支持四分类后多了一个 raw 子类型 <select>（6 → 7）。
+  yes(controls.length === 7, `卡片里共有 7 个原生控件（实际 ${controls.length}）`)
 
-  // 6 个控件里 4 个绑 local.*（方法/路径/客户端 IP/body），另两个绑局部态：
-  // headers 绑 headersText、放大编辑框绑 expandText，各有具名处理器。
+  // 7 个控件里 4 个绑 local.*（方法/路径/客户端 IP/body），另三个绑局部态：
+  // headers 绑 headersText、放大编辑框绑 expandText、raw 子类型绑 bodyRawType，
+  // 各有具名处理器。
+  yes(
+    /<select[^>]*v-model="bodyRawType"[^>]*@change="applyBodyToCtx"/.test(TPL),
+    '★raw 子类型 select 有 @change 上报（否则切 json/xml 不生效）',
+  )
   const bound = controls.filter((c) => /v-model="local\./.test(c))
   eq(bound.length, 4, '4 个控件 v-model 到 local.*（方法/路径/客户端 IP/body）')
 

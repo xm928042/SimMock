@@ -117,14 +117,31 @@
         <span class="sr-meta">{{ sendResult.durationMs }} ms</span>
         <span class="sr-meta" v-if="sendResult.contentType">{{ sendResult.contentType }}</span>
         <span class="sr-meta" v-if="sendResult.hitRule">经 {{ sendResult.hitRule }} 命中</span>
-        <el-button
+        <!-- 第 50 轮：图标化 + 悬浮说明；跳转目标改为「命中的模板」（接口 + 响应模板） -->
+        <el-tooltip
           v-if="sendResult.hitApiId && projectId"
-          link
-          size="small"
-          type="primary"
-          @click="jumpToHit"
-        >跳到命中接口</el-button>
-        <el-button link size="small" type="primary" @click="clearResult">清除</el-button>
+          content="跳到本次命中的模板（接口 + 响应模板）"
+          placement="top"
+        >
+          <el-button
+            link
+            size="small"
+            type="primary"
+            :icon="Promotion"
+            aria-label="跳到命中模板"
+            @click="jumpToHit"
+          />
+        </el-tooltip>
+        <el-tooltip content="清除本次结果" placement="top">
+          <el-button
+            link
+            size="small"
+            type="primary"
+            :icon="Delete"
+            aria-label="清除结果"
+            @click="clearResult"
+          />
+        </el-tooltip>
       </div>
       <div class="sr-url" :title="sendResult.url">{{ sendResult.url }}</div>
 
@@ -283,6 +300,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { Delete, Promotion } from '@element-plus/icons-vue'
 import type { RequestCtx } from '@/api/template'
 import type { MatchType } from '@/api/apis'
 import { getExample, matchTestExample } from '@/api/examples'
@@ -626,8 +644,20 @@ async function onSend() {
     if (k) headers.set(k, v ?? '')
   }
   const init: RequestInit = { method, headers }
-  if (!['GET', 'HEAD'].includes(method) && localCtx.value.body) {
-    init.body = localCtx.value.body
+  if (!['GET', 'HEAD'].includes(method)) {
+    // 第 50 轮：Body 四分类。form-data 必须用 FormData 发送（boundary 由浏览器
+    // 生成），不能把行拼成字符串；其余格式直接发序列化后的字符串。
+    if (localCtx.value.body_format === 'form_data') {
+      const fd = new FormData()
+      for (const r of localCtx.value.body_rows ?? []) {
+        if (r.enabled === false || !r.key) continue
+        fd.append(r.key, r.value ?? '')
+      }
+      headers.delete('content-type')  // 交给浏览器写 multipart boundary
+      init.body = fd
+    } else if (localCtx.value.body) {
+      init.body = localCtx.value.body
+    }
   }
   sending.value = true
   const start = performance.now()
@@ -929,16 +959,22 @@ const stepsFailedTitle = computed(() => stepsFailedKind.value === 'post'
   ? '后置步骤执行失败（post_steps_failed），详情见调用日志'
   : '前置步骤执行失败（pre_steps_failed），详情见调用日志')
 
-/** REQ-021：跳到本次命中的接口 */
+/** REQ-021 / 第 50 轮：跳到本次命中的**模板**（接口 + 响应模板）。
+ *
+ * 后端在响应头里给了 `X-Mock-Example-Id`（命中的响应模板），此前只用了
+ * `X-Mock-Api-Id`，于是只跳到接口、还要用户自己再找那条模板。
+ * 工作台的选中模板由 `?exampleId=` 承载（见 utils/workbenchMemory.ts）。
+ */
 const router = useRouter()
 function jumpToHit() {
-  if (sendResult.value?.hitApiId && props.projectId) {
-    open.value = false
-    router.push({
-      name: 'workbench-api',
-      params: { id: props.projectId, apiId: sendResult.value.hitApiId },
-    })
-  }
+  const hit = sendResult.value
+  if (!hit?.hitApiId || !props.projectId) return
+  open.value = false
+  router.push({
+    name: 'workbench-api',
+    params: { id: props.projectId, apiId: hit.hitApiId },
+    query: hit.hitExampleId ? { exampleId: String(hit.hitExampleId) } : {},
+  })
 }
 
 function statusColor(code: number): string {  if (code >= 200 && code < 300) return '#67c23a'
@@ -1064,8 +1100,14 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+  /* 抽屉变窄时**整项换行**，而不是把「经 X 命中」这类中文压成两行：
+     子项一律不收缩（flex: 0 0 auto），文字不折行（white-space: nowrap），
+     放不下就整体换到下一行 —— 否则行高不随折行撑开，会叠字。 */
+  flex-wrap: wrap;
+  row-gap: 4px;
   margin-bottom: 6px;
 }
+.sr-head > * { flex: 0 0 auto; }
 .sr-status {
   color: #fff;
   font-weight: 600;
@@ -1074,8 +1116,14 @@ onBeforeUnmount(() => {
   border-radius: 3px;
   min-width: 36px;
   text-align: center;
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
-.sr-meta { font-size: 12px; color: #909399; }
+.sr-meta {
+  font-size: 12px;
+  color: #909399;
+  white-space: nowrap;
+}
 .sr-url {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11px;

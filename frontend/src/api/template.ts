@@ -15,6 +15,17 @@ export interface RequestCtx {
   body?: string | null
   path_params?: Record<string, any>
   client_ip?: string | null
+  /**
+   * 第 50 轮：请求正文的**格式分类**（与「数据银行 → 新建 → 接口请求」的 Body
+   * 四分类一致）。缺省按 raw 处理，老数据/老调用点行为不变。
+   * `body` 仍保存序列化后的字符串（urlencoded 形如 `a=1&b=2`；form_data 为空），
+   * `body_rows` 只在 urlencoded / form_data 下有意义。
+   */
+  body_format?: 'none' | 'raw' | 'urlencoded' | 'form_data'
+  /** raw 的子类型（决定默认 Content-Type）。 */
+  body_raw_type?: 'json' | 'text' | 'xml'
+  /** urlencoded / form_data 的键值行（有序、可停用）。 */
+  body_rows?: { key: string; value: string; enabled?: boolean; type?: string }[]
 }
 
 export interface PreviewResult {

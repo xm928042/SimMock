@@ -182,15 +182,60 @@
       </div>
 
       <div v-show="activeTab === 'body'" id="trc-pane-body" role="tabpanel" aria-labelledby="trc-tab-body">
-        <textarea
-          v-model="local.body" class="op-code-input" rows="6" spellcheck="false"
-          placeholder="例如 JSON 字符串；模板里用 ${json_parse(request.body).x} 取字段"
-          aria-label="请求 body（原始字符串）" @input="commit"
-        />
-        <p class="trc-pane-note">
-          按原始字符串发送：发出去的就是这一段字节，模板里用
-          <code>${json_parse(request.body).x}</code> 取字段。
+        <!-- 第 50 轮：与「数据银行 → 新建 → 接口请求」一致的 Body 四分类 -->
+        <div class="trc-fmt-row">
+          <div class="trc-fmt-group" role="radiogroup" aria-label="Body 格式" @keydown="onFmtKeydown">
+            <button
+              v-for="f in BODY_FORMATS" :key="f.value" type="button" class="trc-fmt-btn"
+              :class="{ 'is-on': bodyFormat === f.value }"
+              role="radio" :aria-checked="bodyFormat === f.value ? 'true' : 'false'"
+              :tabindex="bodyFormat === f.value ? 0 : -1"
+              @click="onFormatChange(f.value)"
+            >
+              {{ f.label }}
+            </button>
+          </div>
+          <select
+            v-if="bodyFormat === 'raw'" v-model="bodyRawType"
+            class="trc-native-sel" aria-label="raw 子类型" @change="applyBodyToCtx"
+          >
+            <option v-for="r in RAW_TYPES" :key="r.value" :value="r.value">{{ r.label }}</option>
+          </select>
+        </div>
+
+        <p v-if="bodyFormat === 'none'" class="trc-pane-note">
+          该请求不带 Body。切回其它格式时，之前填的正文/字段还在。
         </p>
+        <template v-else-if="bodyFormat === 'raw'">
+          <textarea
+            v-model="local.body" class="op-code-input" rows="6" spellcheck="false"
+            placeholder="例如 JSON 字符串；模板里用 ${json_parse(request.body).x} 取字段"
+            aria-label="请求 body（原始字符串）" @input="commit"
+          />
+          <p class="trc-pane-note">
+            按原始字符串发送：发出去的就是这一段字节，模板里用
+            <code>${json_parse(request.body).x}</code> 取字段。
+          </p>
+        </template>
+        <template v-else-if="bodyFormat === 'urlencoded'">
+          <body-kv-rows
+            :model-value="urlencRows" mode="urlencoded" :project-id="projectId ?? 0"
+            @update:model-value="onBodyRows"
+          />
+          <p class="trc-pane-note">
+            按 <code>application/x-www-form-urlencoded</code> 发送；停用的行不会发出。
+          </p>
+        </template>
+        <template v-else>
+          <body-kv-rows
+            :model-value="formDataRows" mode="form_data" :project-id="projectId ?? 0"
+            @update:model-value="onBodyRows"
+          />
+          <p class="trc-pane-note">
+            按 <code>multipart/form-data</code> 发送，boundary 由浏览器生成 ——
+            所以不要手写 Content-Type。文件字段只能选资产库的<b>上传型</b>。
+          </p>
+        </template>
       </div>
     </template>
   </code-template-card>
@@ -219,8 +264,9 @@ import CodeTemplateCard from './CodeTemplateCard.vue'
 import BodyKvRows from './BodyKvRows.vue'
 import { copyToClipboard } from '@/utils/clipboard'
 import {
-  countHeaderKeys, queryDictFromRows, queryPairsFromUrl, queryRowsFromCtx,
-  type BodyFormRow,
+  BODY_FORMATS, RAW_TYPES, contentTypeOfFormat, countHeaderKeys, queryDictFromRows,
+  queryPairsFromUrl, queryRowsFromCtx, rowToWire, serializeUrlencoded, setContentTypeHeader,
+  type BodyFormat, type BodyFormRow, type RawType,
 } from '@/utils/httpBodyFormat'
 import {
   parseHeadersText, pathForParamExtraction, pathParamsEcho, serializeHeaders,
@@ -263,6 +309,20 @@ const headersErr = ref('')
 
 const activeTab = ref<'params' | 'headers' | 'body'>('params')
 
+/* ---------------- Body 格式分类（第 50 轮） ----------------
+ * 与「数据银行 → 新建 → 接口请求」的 Body 四分类一致：none / form-data /
+ * x-www-form-urlencoded / raw(+子类型)。此前这里只有一个裸 textarea，
+ * 想发表单只能自己拼字符串、还得手写 Content-Type。
+ */
+const bodyFormat = ref<BodyFormat>('raw')
+const bodyRawType = ref<RawType>('json')
+const urlencRows = ref<BodyFormRow[]>([])
+const formDataRows = ref<BodyFormRow[]>([])
+
+// 初次挂载就要按 ctx 里的格式还原（放在 ref 声明之后：seedBody 会读这些 ref，
+// 提前调用会踩 const 的 TDZ —— 实测整组件 setup 抛 ReferenceError、抽屉打不开）。
+seedBody(props.modelValue)
+
 watch(
   () => props.modelValue,
   (v) => {
@@ -277,6 +337,103 @@ function seedFrom(v: RequestCtx) {
   queryRows.value = queryRowsFromCtx(v)
   headersText.value = serializeHeaders(v.headers)
   headersErr.value = ''
+  seedBody(v)
+}
+
+/** 把 `a=1&b=2` 拆回有序行（老数据 / 外部回填只有 body 字符串时用）。 */
+function urlencRowsFromText(text: string): BodyFormRow[] {
+  if (!text) return []
+  return text.split('&').filter(Boolean).map((pair) => {
+    const at = pair.indexOf('=')
+    const rawK = at < 0 ? pair : pair.slice(0, at)
+    const rawV = at < 0 ? '' : pair.slice(at + 1)
+    let key = rawK
+    let value = rawV
+    try {
+      key = decodeURIComponent(rawK)
+      value = decodeURIComponent(rawV)
+    } catch {
+      // 非法百分号编码：保留原文，不猜
+    }
+    return { key, value, enabled: true } as BodyFormRow
+  })
+}
+
+function seedBody(v: RequestCtx) {
+  const fmt = (v.body_format ?? 'raw') as BodyFormat
+  bodyFormat.value = fmt
+  bodyRawType.value = (v.body_raw_type ?? 'json') as RawType
+  const rows = (v.body_rows ?? []) as BodyFormRow[]
+  const normalized = rows.map((r) => ({ ...r, enabled: r.enabled !== false }))
+  if (fmt === 'form_data') {
+    formDataRows.value = normalized
+    urlencRows.value = []
+  } else if (fmt === 'urlencoded') {
+    urlencRows.value = normalized.length ? normalized : urlencRowsFromText(v.body ?? '')
+    formDataRows.value = []
+  } else {
+    urlencRows.value = []
+    formDataRows.value = []
+  }
+}
+
+/** 把当前格式写回 ctx（body 字符串 + body_rows + body_format）。 */
+function applyBodyToCtx() {
+  const fmt = bodyFormat.value
+  local.body_format = fmt
+  local.body_raw_type = bodyRawType.value
+  if (fmt === 'none') {
+    local.body = ''
+    local.body_rows = []
+  } else if (fmt === 'raw') {
+    // 正文由 textarea 的 v-model 维护，这里只清掉行数据
+    local.body_rows = []
+  } else if (fmt === 'urlencoded') {
+    local.body = serializeUrlencoded(urlencRows.value)
+    local.body_rows = urlencRows.value.map(rowToWire)
+  } else {
+    // form-data 的正文由浏览器用 FormData 生成（boundary 不可预知）
+    local.body = ''
+    local.body_rows = formDataRows.value.map(rowToWire)
+  }
+  syncContentType()
+  commit()
+}
+
+/** 按格式同步 Content-Type（form-data 交给浏览器带 boundary，不写死）。 */
+function syncContentType() {
+  const ct = contentTypeOfFormat(bodyFormat.value, bodyRawType.value)
+  const next = setContentTypeHeader(headersText.value, ct)
+  if (!next.ok) return
+  headersText.value = next.text
+  const parsed = parseHeadersText(next.text)
+  if (parsed.ok) {
+    local.headers = parsed.headers
+    headersErr.value = ''
+  }
+}
+
+function onFormatChange(fmt: BodyFormat) {
+  if (bodyFormat.value === fmt) return
+  bodyFormat.value = fmt
+  applyBodyToCtx()
+}
+
+function onBodyRows(next: BodyFormRow[]) {
+  if (bodyFormat.value === 'urlencoded') urlencRows.value = next
+  else formDataRows.value = next
+  applyBodyToCtx()
+}
+
+function onFmtKeydown(e: KeyboardEvent) {
+  const order = BODY_FORMATS.map((f) => f.value)
+  const at = order.indexOf(bodyFormat.value)
+  let next = at
+  if (e.key === 'ArrowRight') next = (at + 1) % order.length
+  else if (e.key === 'ArrowLeft') next = (at - 1 + order.length) % order.length
+  else return
+  e.preventDefault()
+  onFormatChange(order[next])
 }
 
 /**
@@ -333,7 +490,16 @@ const tabs = computed(() => [
   },
   { key: 'body' as const, label: 'Body', count: 0, err: false },
 ])
-const bodySet = computed(() => !!local.body && local.body.trim() !== '')
+const bodySet = computed(() => {
+  if (bodyFormat.value === 'none') return false
+  if (bodyFormat.value === 'urlencoded') {
+    return urlencRows.value.some((r) => r.enabled !== false && !!r.key)
+  }
+  if (bodyFormat.value === 'form_data') {
+    return formDataRows.value.some((r) => r.enabled !== false && !!r.key)
+  }
+  return !!local.body && local.body.trim() !== ''
+})
 
 /**
  * 同键重复的参数名。
@@ -619,6 +785,49 @@ function applyExpand() {
   line-height: 1;
 }
 /* 「已设置正文」的蓝点：扫一眼就知道这个请求带 body */
+/* Body 格式切换（第 50 轮）：与 BankOpDialog 的 .op-fmt-* 同款观感，
+   但那边是 scoped 样式，这里必须自己有一份。 */
+.trc-fmt-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.trc-fmt-group {
+  display: inline-flex;
+  border: 1px solid #dcdfe6;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.trc-fmt-btn {
+  appearance: none;
+  border: 0;
+  background: #fff;
+  color: #606266;
+  font-size: 12px;
+  padding: 4px 10px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.trc-fmt-btn + .trc-fmt-btn { border-left: 1px solid #dcdfe6; }
+.trc-fmt-btn.is-on {
+  background: #409eff;
+  color: #fff;
+}
+.trc-fmt-btn:focus-visible {
+  outline: 2px solid #409eff;
+  outline-offset: -2px;
+}
+.trc-native-sel {
+  height: 26px;
+  border: 1px solid #dcdfe6;
+  border-radius: 4px;
+  font-size: 12px;
+  padding: 0 6px;
+  background: #fff;
+  color: #303133;
+}
+
 .trc-body-dot { width: 5px; height: 5px; border-radius: 50%; background: #9cdcfe; display: inline-block; align-self: center; }
 
 .trc-pane-note { font-size: 11.5px; color: #8a8a8a; margin: 8px 0 0; line-height: 1.6; }
