@@ -1,7 +1,22 @@
 <!-- frontend/src/components/workbench/VarInput.vue -->
 <template>
   <div v-if="monacoOk && !plain" ref="hostRef" class="var-input"></div>
-  <el-input v-else ref="inputRef" :model-value="modelValue" :placeholder="placeholder" :disabled="readonly" size="small" @input="emit('update:modelValue', $event)" />
+  <!-- plain 分支（浅色面板：匹配条件值 / 响应头值 …）第 53 轮加联想：
+       在 `${` 之后给出函数名、上下文命名空间、当前可用的 vars.interface.* /
+       vars.global.*，选中后补全成 `${…}`。用 EP 的 el-autocomplete 而不是 Monaco ——
+       Monaco 主题是全局单例，浅色面板里塞深色编辑器会很突兀（见下方 plain 的说明）。 -->
+  <el-autocomplete
+    v-else
+    :model-value="modelValue"
+    :fetch-suggestions="fetchPlainSuggestions"
+    :trigger-on-focus="false"
+    :placeholder="placeholder"
+    :disabled="readonly"
+    size="small"
+    class="var-input-plain"
+    @input="emit('update:modelValue', $event)"
+    @select="onPickPlainSuggestion"
+  />
 </template>
 <script lang="ts">
 // 模块级单例（script setup 顶层是实例级的）：hover 复制 key→文本仓库 + 命令注册守卫，
@@ -56,6 +71,42 @@ const props = defineProps<{
 const emit = defineEmits<{ (e: 'update:modelValue', v: string): void }>()
 const hostRef = ref<HTMLDivElement | null>(null)
 const inputRef = ref<InputInstance | null>(null)
+
+/* ---------------- plain 模式的 `${…}` 联想（第 53 轮） ----------------
+ * 浅色面板里的 value 输入框是普通输入框（Monaco 主题全局单例，不能半深半浅），
+ * 所以这里用 el-autocomplete 自己做一份轻量联想：只在光标前是 `${xxx` 时给候选。
+ * 函数名清单走 listFunctions()（已有模块级缓存，不会每个实例拉一次）。 */
+/** 光标前是否处在 `${xxx` 里；是则返回已打的片段（可为空串），否则 null。 */
+function typedTemplateFragment(text: string): string | null {
+  const m = /\$\{([a-zA-Z_$][\w$.]*)?$/.exec(text || '')
+  return m ? (m[1] ?? '') : null
+}
+
+/** 联想候选：上下文命名空间 + 函数名（复用本组件已加载的 fnNames）+ 当前可用变量名。 */
+function fetchPlainSuggestions(query: string, cb: (items: { value: string }[]) => void) {
+  const typed = typedTemplateFragment(query)
+  if (typed === null) return cb([])
+  const names = new Set<string>(['request', 'path', 'faker'])
+  // 只收「能放进 ${...} 的标识符」：函数清单里还混着指令（`$if`/`$raw`/`$${ 转义`）
+  // 与带参展示名（`${repeat(arr)}`），插进 `${}` 里是非法语法，必须滤掉。
+  for (const n of fnNames.value) if (/^[A-Za-z_][\w.]*$/.test(n)) names.add(n)
+  for (const n of props.interfaceVars || []) names.add(`vars.interface.${n}`)
+  for (const n of Object.keys(props.globalVarSources || {})) names.add(`vars.global.${n}`)
+  cb(
+    [...names]
+      .filter((n) => n.startsWith(typed))
+      .sort()
+      .slice(0, 40)
+      .map((n) => ({ value: n })),
+  )
+}
+
+function onPickPlainSuggestion(item: { value: string }) {
+  const v = props.modelValue || ''
+  const m = /\$\{([a-zA-Z_$][\w$.]*)?$/.exec(v)
+  const head = m ? v.slice(0, m.index) : v
+  emit('update:modelValue', head + '${' + item.value + '}')
+}
 let editor: MonacoType.editor.IStandaloneCodeEditor | null = null
 let decoIds: string[] = []
 // 编程式设值时跳过 emit，避免回环（照搬 TemplateEditor 的 isSettingProgrammatically 模式）
