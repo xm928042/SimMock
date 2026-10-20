@@ -2805,7 +2805,7 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 }
 .ee-card-dark .ee-card-title { color: #e8e8e8; }
 .ee-card-dark .ee-card-hint { color: #8a8a8a; }
-.ee-card-dark .ee-match-tbl th { color: #8a8a8a; border-color: #3e3e3e; }
+.ee-card-dark .ee-match-tbl th { background: #2a2a2a; color: #9ca3af; border-color: #3e3e3e; }
 .ee-card-dark .ee-match-tbl td { border-color: #2c2c2c; }
 .ee-card-dark .ee-match-empty { color: #8a8a8a; }
 /* 空态/表格容器原来是一块浅灰底（#f7f9fc），深色卡里会亮成一块白 */
@@ -2813,12 +2813,25 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   background: #262626;
   border-color: #3e3e3e;
 }
-/* 子组件 MatchCondRow 的行样式是它自己的 scoped 类，父级要用 :deep 才够得到 */
-.ee-card-dark :deep(.mcr-tbl),
-.ee-card-dark :deep(.mcr-tbl th),
-.ee-card-dark :deep(.mcr-tbl td) { border-color: #3e3e3e; }
-.ee-card-dark :deep(.mcr-tbl th) { background: #2a2a2a; color: #9ca3af; }
+/* 表格本身写死了白底（`.ee-match-tbl { background: #fff }`）—— 深色卡里就是一块白。
+   注意类名：表在父组件（`.ee-match-tbl`），单元格在子组件（`.mcr-td`，要 :deep）。 */
+.ee-card-dark .ee-match-tbl { background: transparent; }
+.ee-card-dark .ee-match-tbl th,
+.ee-card-dark .ee-match-tbl td { border-color: #3e3e3e; }
+.ee-card-dark :deep(.mcr-td) { border-color: #3e3e3e; }
 .ee-card-dark :deep(.mcr-del) { color: #9ca3af; }
+/* 「Aa 忽略大小写」是个自绘 button（浅色底 #fff / 边 #dcdfe6），深色卡里要跟着变 */
+.ee-card-dark :deep(.ci-toggle) {
+  background: #262626;
+  border-color: #3e3e3e;
+  color: #9ca3af;
+}
+.ee-card-dark :deep(.ci-toggle:hover:not(:disabled)) { border-color: #4a4a4a; color: #d4d4d4; }
+.ee-card-dark :deep(.ci-toggle.active) {
+  background: #22323d;
+  border-color: #3f5a6b;
+  color: #9cdcfe;
+}
 /* 响应头的 KvEditor：表头 #fafafa / 单元格线 #ebeef5 / 锁行 #f5f7fa 都要换深 */
 .ee-card-dark :deep(.kv-table),
 .ee-card-dark :deep(.kv-table th),
