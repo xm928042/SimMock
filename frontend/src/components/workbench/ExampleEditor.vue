@@ -104,13 +104,15 @@
           <div class="ee-card-head">
             <div class="ee-card-title-row">
               <span class="ee-card-title-text">路由匹配条件</span>
-              <select
-                v-model="matchMode" class="ee-mode-sel" :disabled="readonly" aria-label="匹配模式"
-                :title="MATCH_MODE_HINT"
+              <!-- 原生 <select> 的下拉面板在 macOS 上不吃 color-scheme，仍是白底，
+                   所以换成 el-select + 深色 popper（.ee-dark-popper）。 -->
+              <el-select
+                v-model="matchMode" class="ee-mode-sel" size="small" :disabled="readonly"
+                popper-class="ee-dark-popper" aria-label="匹配模式" :title="MATCH_MODE_HINT"
               >
-                <option value="all">全部满足（AND）</option>
-                <option value="any">任一满足（OR）</option>
-              </select>
+                <el-option label="全部满足（AND）" value="all" />
+                <el-option label="任一满足（OR）" value="any" />
+              </el-select>
               <!-- 靠右用外层 span 兜底：help-icon 自己的 .ee-card-help 带 margin-left:6px，
                    直接给它加类会被那条同特异性规则盖掉（实测 ? 仍贴着下拉）。 -->
               <span class="ee-card-help-slot">
@@ -333,18 +335,18 @@
                  保留两个标签的代价是用户必须先想清「我要的是内联还是引用」——
                  而这两件事在界面上长得一模一样（实测反馈：「图片应该也属于资源
                  类型，有必要区分吗」）。现在只有一个格式、一个语法。 -->
-            <select
+            <el-select
               v-if="activeResp === 'b'"
-              v-model="responseFormat" class="ee-dark-sel" :disabled="readonly"
-              aria-label="响应体格式"
-              @change="onFormatChange(($event.target as HTMLSelectElement).value)"
+              v-model="responseFormat" class="ee-dark-sel" size="small" :disabled="readonly"
+              popper-class="ee-dark-popper" aria-label="响应体格式"
+              @change="onFormatChange"
             >
-              <option value="json">JSON</option>
-              <option value="xml">XML</option>
-              <option value="html">HTML</option>
-              <option value="text">Text</option>
-              <option value="asset">资源</option>
-            </select>
+              <el-option label="JSON" value="json" />
+              <el-option label="XML" value="xml" />
+              <el-option label="HTML" value="html" />
+              <el-option label="Text" value="text" />
+              <el-option label="资源" value="asset" />
+            </el-select>
             <!-- tpl-asset-delivery:begin -->
             <!-- 模板级「预览 / 下载」覆盖，三段：跟随资源库 | 预览 | 下载。
                  仅资产格式显示（资源格式是**唯一**解析资源引用的路径，见 mock.py 的
@@ -2729,20 +2731,34 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   color: #ffd79a;
 }
 
-/* 匹配模式下拉（浅色） */
+/* 匹配模式下拉（深色卡内，el-select 版本） */
 .ee-mode-sel {
-  height: 26px;
-  border: 1px solid var(--el-border-color);
-  border-radius: 6px;
-  background: #fff;
-  color: #303133;
-  font: inherit;
-  font-size: 12px;
-  padding: 0 8px;
-  cursor: pointer;
+  width: 152px;
+  flex: 0 0 auto;
 }
-/* 响应体格式下拉（深色卡内，与试一试/数据银行同一套深色值） */
+.ee-mode-sel :deep(.el-select__wrapper) {
+  box-shadow: none !important;
+  border: 1px solid #3e3e3e;
+  background: #262626;
+  min-height: 26px;
+  padding: 2px 8px;
+}
+.ee-mode-sel :deep(.el-select__selected-item) { color: #d4d4d4; font-size: 12px; }
+/* 响应体格式下拉（el-select 版本，深色卡内） */
 .ee-dark-sel {
+  width: 104px;
+  flex: 0 0 auto;
+}
+.ee-dark-sel :deep(.el-select__wrapper) {
+  box-shadow: none !important;
+  border: 1px solid #3e3e3e;
+  background: #262626;
+  min-height: 28px;
+}
+.ee-dark-sel :deep(.el-select__selected-item) { color: #d4d4d4; font-size: 12.5px; }
+
+/* 旧的原生 select 口径（保留给其它地方用，不再用于这两处） */
+.ee-dark-sel-native {
   background: #262626;
   border: 1px solid #3e3e3e;
   border-radius: 6px;
