@@ -661,4 +661,23 @@ function addStep() {
 }
 .ad-steps-pane :deep(.el-input__inner),
 .ad-steps-pane :deep(.el-select__selected-item) { color: #d4d4d4; }
+
+/* 第 67 轮：深色化收尾 —— 步骤序号徽标 + 超时数字框的上下箭头按钮
+   原本都是浅色（徽标 #ecf5ff 底 + 蓝字；EP 的 spinner 是白底），
+   贴在深色卡里格外亮。 */
+.ad-steps-idx {
+  background: #22323d;
+  color: #9cdcfe;
+  border: 1px solid #3f5a6b;
+}
+.ad-steps-pane :deep(.el-input-number__increase),
+.ad-steps-pane :deep(.el-input-number__decrease) {
+  background: #262626;
+  color: #9ca3af;
+  border-color: #3e3e3e;
+}
+.ad-steps-pane :deep(.el-input-number__increase:hover),
+.ad-steps-pane :deep(.el-input-number__decrease:hover) {
+  color: #d4d4d4;
+}
 </style>
