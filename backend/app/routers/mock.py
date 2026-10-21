@@ -875,6 +875,10 @@ def _header_render_plan(
             _HEADER_VALUE_MAX_CHARS, example_id, ks, len(raw),
         )
         return None, 0
+    if "${" not in raw:
+        # 静态头（无占位符）：不需要扫描/求值，直接透出。也避免 30ms 预算
+        # 把一批合法静态头（如显式 Content-Type）整条丢弃（第 14 轮 P3）。
+        return (raw, False), 0
     # 自动识别守卫：占位符不全“已知”则整值按字面量透出（不求值，防存量误伤；
     # 无占位符走 render_text 纯透出分支，与旧行为一致）
     # 单条头的扫描预算按长度给（64n，最少 64K），父进程热路径不享受 1M 下限。
@@ -1435,12 +1439,6 @@ async def mock_entry(
             )
             _rh_items = _rh_items[:_MAX_RESPONSE_HEADERS]
         for k, v in _rh_items:
-            if time.monotonic() >= _scan_deadline:
-                logger.warning(
-                    "响应头扫描 wall-clock 预算用尽，剩余头不再处理：example=%s",
-                    example.id,
-                )
-                break
             # 「保留但不生效」形态（第 82 轮）：{"value": "...", "enabled": false}
             # → 该响应头**不下发**；启用的对象形态只取 value。
             # 存量数据是纯字符串，走 else 分支，行为不变。
@@ -1470,6 +1468,14 @@ async def mock_entry(
                 break
             _raw_v = str(v)
             ks = str(k)
+            # 静态头永远处理（无扫描成本）；只有动态头受 wall-clock 预算约束，
+            # 否则病态头会把后面的合法静态头（含显式 Content-Type）一起丢。
+            if "${" in _raw_v and time.monotonic() >= _scan_deadline:
+                logger.warning(
+                    "响应头扫描 wall-clock 预算用尽，剩余动态头不再处理：example=%s",
+                    example.id,
+                )
+                break
             plan, _work = _header_render_plan(_raw_v, example.id, ks)
             # ⚠️ **先扣工作量再判丢弃**（第 21 轮 P1）：病态头会被丢弃，但扫描成本
             # 已经付了。名字/长度闸的丢弃返回 0，不会误伤后面的头（P3-1）。
