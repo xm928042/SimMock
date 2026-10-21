@@ -2511,7 +2511,18 @@ async function onSave(opts: { silent?: boolean; source?: 'manual' | 'ai_apply' }
     const { data } = await updateExample(payload.id, payload, opts.source)
     // silent：被「保存并试一试/填入并保存」等复合动作复用时不弹本提示，
     // 由调用方弹一个带完整语义的提示（避免双弹窗，2026-08-31 用户反馈）
-    if (!opts.silent) ElMessage.success(`模板「${form.name || ''}」已保存`)
+    if (!opts.silent) {
+      ElMessage.success(`模板「${form.name || ''}」已保存`)
+      // 审计 Q2：保存**不拦**坏模板（允许存草稿是刻意的），但至少要提醒 ——
+      // 否则用户看到"已保存"以为没问题，真跑才 500。
+      const errCount = lastMarkers.value.filter((m) => m.severity === 'error').length
+      if (errCount > 0) {
+        ElMessage.warning({
+          message: `模板仍有 ${errCount} 处错误，已保存；真跑可能失败，请按编辑器红线修正`,
+          duration: 5000,
+        })
+      }
+    }
     // 先把服务器返回值合入 form，再用 form 当前状态做 snapshot，
     // 保证 snapshot 的属性顺序与 form 一致，避免对比误判为有修改
     Object.assign(form, data)
