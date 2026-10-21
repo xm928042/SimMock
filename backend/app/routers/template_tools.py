@@ -803,40 +803,59 @@ _PREVIEW_RESP_FORMAT_TO_CT = {
 
 
 def _is_json_from_response_headers(
-    raw_headers: dict[str, Any], ctx: dict
+    project_headers: dict[str, Any] | None,
+    example_headers: dict[str, Any] | None,
+    ctx: dict,
 ) -> bool | None:
-    """按**真跑同一套规则**从原始响应头推算 is_json；算不出返回 None。
+    """按**真跑同一套规则**推算 is_json；算不出返回 None。
 
-    规则（对齐 `mock.py` 的 `_pick_content_type` + `is_json_mode`）：
-    - `enabled: false` 的头跳过（真跑先跳禁用再取 CT）；
-    - 取**第一个** Content-Type（大小写不敏感）；
-    - 值可能是 `${...}` 模板：用 `render_text` 渲染，失败则按原文（真跑 §6.2 保底）；
-    - 空串回落 `application/json`（`str(v) or "application/json"`）。
+    真跑口径（`mock.py`）：
+    - 先放**项目级**全局头（`_header_ok` 后 `str(v)` **原样**，**不渲染** ——
+      手册 §"项目级全局头不渲染"明写）；
+    - 再放**示例头**（同名覆盖；渲染与否由 `_header_render_plan` 的 known-gate 决定）；
+    - `_pick_content_type` 取插入顺序里的**第一个** Content-Type；
+    - 值不可用（CR/LF、非 latin-1、超长）时该头被丢弃；
+    - 空串回落 `application/json`。
+
+    ⚠️ 第 92 轮审计 N9-1/N9-2/N9-3：
+    - 项目头**不能**走 `_header_render_plan`/`render_text`（否则 `${...}` 会被渲染，
+      与手册和真跑相反）；
+    - 值侧闸（`_header_value_ok`）两条路径都要过；
+    - 预览侧没有真跑的 `_HEADER_SCAN_WORK_BUDGET`，这里要自带预算，
+      否则 64 条 64KB 病态 CT 能跑 18s（超过 10s 硬超时，占满渲染池）。
     """
-    if not raw_headers:
-        return None
-    for k, v in raw_headers.items():
+    from app.routers.mock import (  # 局部导入避免循环依赖
+        _HEADER_SCAN_WORK_BUDGET,
+        _header_ok,
+        _header_render_plan,
+        _header_value_ok,
+    )
+
+    budget = _HEADER_SCAN_WORK_BUDGET
+    candidates: list[tuple[str, str]] = []   # (key, 原文)
+
+    for k, v in (project_headers or {}).items():
         if str(k).lower() != "content-type":
             continue
-        if isinstance(v, dict):
-            if v.get("enabled") is False:
-                # 被禁用 = 这条头不下发；真跑 `_pick_content_type` 拿不到 CT 时
-                # 回落 application/json，所以整体仍是 JSON 语义。
-                continue
-            v = v.get("value", "")
         raw = "" if v is None else str(v)
-        # ⚠️ 必须复用真跑的 `_header_render_plan` 做 known-gate（第 91 轮审计 N8-1）：
-        # 真跑**只渲染「占位符全是已知命名空间/函数」的头**，`${"application/json"}`
-        # 这种字面量表达式会被判为「不需要渲染」，按**原文**下发。
-        # 我上一版无条件 render_text → 把字面量渲染成了 application/json →
-        # 预览按 JSON、真跑按 text（假红回归）。
-        rendered = raw
-        try:
-            from app.routers.mock import _header_render_plan
+        if not _header_ok(str(k), raw, "<项目级>") or not _header_value_ok(str(k), raw, 0):
+            continue
+        candidates.append((str(k), raw))     # 项目头：原文，不渲染
+        break
 
-            plan, _work = _header_render_plan(raw, 0, str(k))
-            if plan is None:
-                continue            # 真跑会丢弃该头
+    if not candidates:
+        for k, v in (example_headers or {}).items():
+            if str(k).lower() != "content-type":
+                continue
+            if isinstance(v, dict):
+                if v.get("enabled") is False:
+                    continue
+                v = v.get("value", "")
+            raw = "" if v is None else str(v)
+            plan, work = _header_render_plan(raw, 0, str(k))
+            budget -= work
+            if budget <= 0 or plan is None:
+                break
             rendered, needs_render = plan
             if needs_render:
                 from app.template import render_text
@@ -845,13 +864,17 @@ def _is_json_from_response_headers(
                     rendered = render_text(raw, ctx)
                 except Exception:  # noqa: BLE001 —— 渲染失败按原文（与真跑 §6.2 一致）
                     rendered = raw
-        except Exception:  # noqa: BLE001 —— 判定失败退回原文，不影响预览可用性
-            rendered = raw
-        ct = rendered or "application/json"
-        return ct.split(";", 1)[0].strip().lower() == "application/json"
-    # CT 行存在但全被禁用：真跑会按 `response_format` 派发 CT
-    # （不是硬回落 JSON），所以这里返回 None 交给调用方的 format 兜底。
-    return None
+            if not _header_value_ok(str(k), rendered, 0):
+                continue
+            candidates.append((str(k), rendered))
+            break
+
+    if not candidates:
+        return None
+    _k, ct_value = candidates[0]
+    ct = ct_value or "application/json"
+    return ct.split(";", 1)[0].strip().lower() == "application/json"
+
 
 
 def _render_preview_sync(
@@ -862,6 +885,7 @@ def _render_preview_sync(
     is_json: bool | None = None,
     fmt: str | None = None,
     response_headers: dict[str, Any] | None = None,
+    project_headers: dict[str, Any] | None = None,
 ) -> tuple[str, str]:
     """预览的同步渲染（返回 `(输出, 实际模式)`）—— **要丢线程池**，见调用点。
 
@@ -887,8 +911,8 @@ def _render_preview_sync(
 
     # 有原始响应头时，**由后端按真跑同款规则**推算 is_json（第 89 轮审计 N7-5），
     # 覆盖前端传来的估算值（前端看不到模板渲染结果/空串回落/项目级头）。
-    if response_headers is not None:
-        derived = _is_json_from_response_headers(response_headers, ctx)
+    if response_headers is not None or project_headers is not None:
+        derived = _is_json_from_response_headers(project_headers, response_headers, ctx)
         if derived is not None:
             is_json = derived
         elif fmt:
@@ -956,10 +980,9 @@ async def preview(
     )
     # 合并响应头：**项目级先、示例头覆盖同名**（与真跑 `final_headers` 构建顺序一致）。
     # `_pick_content_type` 取插入顺序里的**第一个** CT，顺序必须一样（第 91 轮审计 N8-2）。
-    merged_headers: dict[str, Any] | None = None
-    if payload.response_headers is not None or payload.project_id is not None:
-        merged_headers = await _project_global_headers(session, user, payload.project_id)
-        merged_headers.update(payload.response_headers or {})
+    project_headers: dict[str, Any] = {}
+    if payload.project_id is not None:
+        project_headers = await _project_global_headers(session, user, payload.project_id)
 
     # 取数结束：渲染可能排队/执行十几秒，别让一条 DB 连接陪跑（并发实测）。
     await _release_db_before_render(session)
@@ -976,7 +999,8 @@ async def preview(
                 "declared_mode": payload.mode,
                 "is_json": payload.is_json,
                 "format": payload.format,
-                "response_headers": merged_headers,
+                "response_headers": payload.response_headers,
+                "project_headers": project_headers,
                 "ctx": ctx_payload,
                 # 普查是**父进程**的归因元数据（不是渲染输入），单独带过去。
                 "census": ctx.get(_VARS_CENSUS_KEY),

@@ -1454,8 +1454,8 @@ def test_is_json_derived_from_static_response_header():
     from app.template.context import build_default_context
 
     ctx = build_default_context()
-    assert _is_json_from_response_headers({"Content-Type": "text/plain"}, ctx) is False
-    assert _is_json_from_response_headers({"content-type": "Application/JSON; charset=utf-8"}, ctx) is True
+    assert _is_json_from_response_headers(None, {"Content-Type": "text/plain"}, ctx) is False
+    assert _is_json_from_response_headers(None, {"content-type": "Application/JSON; charset=utf-8"}, ctx) is True
 
 
 def test_is_json_derived_skips_disabled_header():
@@ -1466,7 +1466,7 @@ def test_is_json_derived_skips_disabled_header():
     ctx = build_default_context()
     # 全禁用 → 返回 None，由调用方按 `response_format` 派发（不是硬回落 JSON）
     assert _is_json_from_response_headers(
-        {"Content-Type": {"value": "text/plain", "enabled": False}}, ctx
+        None, {"Content-Type": {"value": "text/plain", "enabled": False}}, ctx
     ) is None
 
 
@@ -1475,7 +1475,7 @@ def test_is_json_derived_from_empty_header_value():
     from app.routers.template_tools import _is_json_from_response_headers
     from app.template.context import build_default_context
 
-    assert _is_json_from_response_headers({"Content-Type": ""}, build_default_context()) is True
+    assert _is_json_from_response_headers(None, {"Content-Type": ""}, build_default_context()) is True
 
 
 def test_is_json_derived_respects_known_gate_for_templates():
@@ -1489,16 +1489,16 @@ def test_is_json_derived_respects_known_gate_for_templates():
     from app.template.context import build_default_context
 
     ctx = build_default_context()
-    assert _is_json_from_response_headers({"Content-Type": '${"application/json"}'}, ctx) is False
-    assert _is_json_from_response_headers({"Content-Type": '${"text/plain"}'}, ctx) is False
+    assert _is_json_from_response_headers(None, {"Content-Type": '${"application/json"}'}, ctx) is False
+    assert _is_json_from_response_headers(None, {"Content-Type": '${"text/plain"}'}, ctx) is False
 
 
 def test_is_json_derived_returns_none_without_ct():
     from app.routers.template_tools import _is_json_from_response_headers
     from app.template.context import build_default_context
 
-    assert _is_json_from_response_headers({}, build_default_context()) is None
-    assert _is_json_from_response_headers({"X-Other": "1"}, build_default_context()) is None
+    assert _is_json_from_response_headers(None, {}, build_default_context()) is None
+    assert _is_json_from_response_headers(None, {"X-Other": "1"}, build_default_context()) is None
 
 
 # ---------------------------------------------------------------------------

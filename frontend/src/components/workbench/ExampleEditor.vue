@@ -2618,6 +2618,10 @@ async function onSave(opts: { silent?: boolean; source?: 'manual' | 'ai_apply' }
     // 无法标准解析时保持原文，不阻断保存
     onFormatBody({ silent: true })
     const payload = toRaw(form)
+    // ⚠️ 快照必须在 `await` **之前**取（第 92 轮审计 N9-4）：保存请求在途时
+    // 用户仍可继续编辑（saving 不锁编辑器），`await` 之后读 `form` 拿到的是
+    // **未保存的新文本** → 落地时版本比对会把告警指向错误版本。
+    const savedTplSnapshot = form.response_body || ''
     const { data } = await updateExample(payload.id, payload, opts.source)
     // silent：被「保存并试一试/填入并保存」等复合动作复用时不弹本提示，
     // 由调用方弹一个带完整语义的提示（避免双弹窗，2026-08-31 用户反馈）
@@ -2628,7 +2632,7 @@ async function onSave(opts: { silent?: boolean; source?: 'manual' | 'ai_apply' }
       const errCount = lastMarkers.value.filter((m) => m.severity === 'error').length
       if (previewTimer || previewInFlight.value > 0) {
         // 结果还没回来：不要用陈旧计数（粘贴后立刻保存是常见路径）
-        pendingSaveTpl.value = form.response_body || ''
+        pendingSaveTpl.value = savedTplSnapshot
         ElMessage.info({ message: '正在校验最新模板，结果稍后看编辑器红线', duration: 3000 })
       } else if (errCount > 0) {
         ElMessage.warning({

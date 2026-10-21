@@ -226,8 +226,11 @@ eq(
   // N7-4 / N8-4：在途保存的告警必须绑定**保存时的模板文本**
   eq(/const pendingSaveTpl = ref<string \| null>\(null\)/.test(ex), true,
     '★ pendingSaveTpl 存模板文本（bool 会把告警指向错误版本）')
-  eq(/pendingSaveTpl\.value = form\.response_body \|\| ''/.test(ex), true,
-    '★ onSave 在途时记录保存的模板文本')
+  // N9-4：快照必须在 `await` **之前**取（保存期间还能继续编辑）
+  eq(/const savedTplSnapshot = form\.response_body \|\| ''[\s\S]{0,200}await updateExample\(/.test(ex), true,
+    '★ 保存前先快照模板文本（await 之后读 form 会拿到未保存的新文本）')
+  eq(/pendingSaveTpl\.value = savedTplSnapshot/.test(ex), true,
+    '★ onSave 在途时记录的是那个快照，不是实时 form')
   eq(/pendingSaveTpl\.value !== null && pendingSaveTpl\.value === previewedTpl/.test(ex), true,
     '★ 落地时只在模板文本一致时才补告警')
   // 抑制计数必须在 push 之前算（第 90 轮自查）
