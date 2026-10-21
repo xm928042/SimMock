@@ -334,7 +334,7 @@ async def _namespace_has_rows(
 
 
 async def _project_global_headers(
-    session: AsyncSession, project_id: int | None
+    session: AsyncSession, user: Any, project_id: int | None
 ) -> dict[str, Any]:
     """读项目级全局响应头（真跑会先合它，再合示例头）。
 
@@ -344,6 +344,13 @@ async def _project_global_headers(
     读库失败一律降级成空 dict —— 预览是辅助功能，不该因一次读库失败整块报错。
     """
     if project_id is None:
+        return {}
+    # ⚠️ **成员闸**（第 92 轮自查）：`project_id` 是客户端传的。
+    # 变量那条路径有 `_may_read_project_vars`，这里同样必须先过闸 ——
+    # 否则非成员能借预览接口读到别人项目的响应头（虽然只用它推 is_json，
+    # 泄漏量只有 1 bit，但口径必须一致，不能留越权面）。
+    if not await _may_read_project_vars(session, user, project_id):
+        logger.warning("无权读取项目 %s 的全局响应头，预览按无头处理", project_id)
         return {}
     try:
         project = await session.get(Project, project_id)
@@ -951,7 +958,7 @@ async def preview(
     # `_pick_content_type` 取插入顺序里的**第一个** CT，顺序必须一样（第 91 轮审计 N8-2）。
     merged_headers: dict[str, Any] | None = None
     if payload.response_headers is not None or payload.project_id is not None:
-        merged_headers = await _project_global_headers(session, payload.project_id)
+        merged_headers = await _project_global_headers(session, user, payload.project_id)
         merged_headers.update(payload.response_headers or {})
 
     # 取数结束：渲染可能排队/执行十几秒，别让一条 DB 连接陪跑（并发实测）。

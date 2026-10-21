@@ -1499,3 +1499,39 @@ def test_is_json_derived_returns_none_without_ct():
 
     assert _is_json_from_response_headers({}, build_default_context()) is None
     assert _is_json_from_response_headers({"X-Other": "1"}, build_default_context()) is None
+
+
+# ---------------------------------------------------------------------------
+# 第 92 轮自查：`_project_global_headers` 必须先过成员闸
+# `project_id` 是客户端传的；变量那条路径有 `_may_read_project_vars`，
+# 响应头这条同样不能留越权面（哪怕只泄漏 1 bit 的 is_json）。
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_project_global_headers_requires_membership(session):
+    from app.models.project import Project
+    from app.routers.template_tools import _project_global_headers
+
+    owner = User(username="gh-owner", password_hash=hash_password("p"))
+    stranger = User(username="gh-stranger", password_hash=hash_password("p"))
+    session.add_all([owner, stranger])
+    await session.commit()
+    await session.refresh(owner)
+    await session.refresh(stranger)
+
+    proj = Project(
+        code="gh-proj", name="gh-proj", owner_id=owner.id,
+        global_headers={"Content-Type": "text/plain", "X-Secret": "s3cr3t"},
+    )
+    session.add(proj)
+    await session.commit()
+    await session.refresh(proj)
+
+    # 非成员 → 拿不到（降级为空 dict，不抛错）
+    assert await _project_global_headers(session, stranger, proj.id) == {}
+    # 成员（owner）→ 能拿到
+    got = await _project_global_headers(session, owner, proj.id)
+    assert got.get("Content-Type") == "text/plain"
+    # project_id 为 None → 空
+    assert await _project_global_headers(session, owner, None) == {}
