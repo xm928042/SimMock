@@ -196,3 +196,15 @@ if (fails === 0) {
 }
 console.error(`\n${fails}/${checks} 条失败`)
 process.exit(1)
+
+// ---- 6) N3（第 87 轮审计）：abort 后迟到的 allSettled 结果不能再落地 ----
+// Promise.allSettled 要两个都 settle 才返回；validate 往往几十毫秒就 fulfilled，
+// 只中和 previewRes 不够 —— 迟到的 validate issues 照样写回 issues/markers。
+eq(
+  /if \(abort\.signal\.aborted\) \{[\s\S]*?issues\.value = \[\]/.test(runPreview), true,
+  '★ 结果落地前必须检查 abort.signal.aborted（否则清空模板后红线回弹）',
+)
+eq(
+  /if \(abort\.signal\.aborted\) \{[\s\S]*?lastMarkers\.value = \[\]/.test(runPreview), true,
+  '★ abort 分支要清 lastMarkers（否则重开弹窗又重放旧红线）',
+)

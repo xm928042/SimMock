@@ -111,6 +111,12 @@ class PreviewRequest(BaseModel):
     #: 预览走 text、真跑走 JSON+守卫 → 预览 ok 但真跑 500，且 validate 0 条。
     #: 传了就以它为准；缺省 null 保持旧的嗅探行为（向后兼容）。
     is_json: bool | None = None
+    #: 示例的响应格式（json / xml / html / text / asset）。
+    #: **asset 必须单独处理**（第 87 轮审计 N1）：真跑对 asset 格式
+    #: **完全不渲染**（`mock.py` 里 `body_out = raw_body`），再用
+    #: `parse_redirect_body` 严格解析 `asset:<数字>`；而预览原来走 render_text，
+    #: 于是 `asset:${1+1}` 预览成 `asset:2`（绿），真跑 500。
+    format: str | None = None
 
 
 class PreviewResponse(BaseModel):
@@ -752,6 +758,7 @@ def _render_preview_sync(
     mode: str,
     declared_mode: str,
     is_json: bool | None = None,
+    fmt: str | None = None,
 ) -> tuple[str, str]:
     """预览的同步渲染（返回 `(输出, 实际模式)`）—— **要丢线程池**，见调用点。
 
@@ -759,6 +766,17 @@ def _render_preview_sync(
     渲染是同步 CPU 密集的，直接在 async 端点里跑会把**整个事件循环**占住 ——
     编辑器实时预览吃的是任意用户输入（粘一份大模板进去），同样会卡住所有用户。
     """
+    # asset 格式：真跑**不渲染**、直接严格解析（第 87 轮审计 N1）。
+    # 预览必须同语义，否则 `asset:${1+1}` 会预览成 `asset:2`（绿）而真跑 500。
+    if fmt == "asset":
+        from app.services.asset_refs import parse_asset_ref
+
+        try:
+            parse_asset_ref(template)
+        except ValueError as e:
+            raise TemplateRenderError("invalid_asset_body", str(e)) from e
+        return template, "asset"
+
     # 示例真实格式优先（第 86 轮审计 D1）：真跑按 Content-Type 决定 is_json_mode，
     # 这里必须用同一个事实源，否则「JSON 示例 + 不以 { 开头的 body」会预览 ok、真跑 500。
     if is_json is True:
@@ -830,6 +848,7 @@ async def preview(
                 "mode": mode,
                 "declared_mode": payload.mode,
                 "is_json": payload.is_json,
+                "format": payload.format,
                 "ctx": ctx_payload,
                 # 普查是**父进程**的归因元数据（不是渲染输入），单独带过去。
                 "census": ctx.get(_VARS_CENSUS_KEY),

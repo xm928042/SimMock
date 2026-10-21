@@ -152,6 +152,7 @@ def _worker_main(conn) -> None:
                         payload["template"], ctx,
                         payload["mode"], payload["declared_mode"],
                         payload.get("is_json"),
+                        payload.get("format"),
                     ),
                 ))
                 continue

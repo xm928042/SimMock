@@ -634,7 +634,7 @@ _BARE_PLACEHOLDER_LOOKAHEAD = 512
 _BARE_PLACEHOLDER_WORK_BUDGET = 2_000_000
 
 
-def _tree_has_directive_keys(node: Any) -> bool:
+def _tree_has_directive_keys(node: Any, _depth: int = 0) -> bool:
     """解析后的 JSON 树里是否出现**指令键**（`$if` / `$set` / `$raw` …）。
 
     为什么不能用「原文子串搜索」（第 86 轮审计 D2）：
@@ -642,15 +642,23 @@ def _tree_has_directive_keys(node: Any) -> bool:
     文字，子串判定却会因此关掉补引号 → 本该 200 的模板变成 500（假失败）。
     改成看**解析结果**的键，值里的 `$set` 不再误伤。
     """
+    # ⚠️ 深度守卫（第 87 轮审计 N2）：这段是无上限递归，而引擎自己的
+    # `_eval_node` 只允许 100 层（超了报 `nesting_limit_exceeded`）。
+    # 没有守卫时 ~990 层的病态模板会先撞 Python 递归上限 → RecursionError
+    # 逃到 worker 层，错误码从可执行的「嵌套超过 100 层」降级成
+    # `render_worker_error: RecursionError…`（英文内部文案直接进响应体）。
+    # 超过 100 层直接返回 False：后面 `_eval_node` 会用同一口径报友好错误。
+    if _depth > 100:
+        return False
     if isinstance(node, dict):
         for k, v in node.items():
             if isinstance(k, str) and (k in _RESERVED_KEYS or looks_like_directive_typo(k)):
                 return True
-            if _tree_has_directive_keys(v):
+            if _tree_has_directive_keys(v, _depth + 1):
                 return True
         return False
     if isinstance(node, list):
-        return any(_tree_has_directive_keys(x) for x in node)
+        return any(_tree_has_directive_keys(x, _depth + 1) for x in node)
     return False
 
 

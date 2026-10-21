@@ -113,6 +113,12 @@ export function previewTemplate(
      * 传了后端就以它为准；缺省 = 沿用嗅探（向后兼容）。
      */
     is_json?: boolean | null
+    /**
+     * 示例的响应格式（json / xml / html / text / asset）。
+     * **asset 必须单独处理**：真跑对 asset 完全不渲染、只用 `parse_redirect_body`
+     * 严格解析 `asset:<数字>`，预览同语义才不会出现「预览绿、真跑 500」。
+     */
+    format?: string | null
   },
   config?: AxiosRequestConfig,
 ) {

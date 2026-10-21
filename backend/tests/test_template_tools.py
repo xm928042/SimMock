@@ -1331,3 +1331,47 @@ def test_preview_is_json_false_uses_text_semantics():
     out, mode = _render_preview_sync('hello ${1+1} {"$if": 1}', build_default_context(), "text", "auto", False)
     assert mode == "text"
     assert "hello 2" in out
+
+
+# ---------------------------------------------------------------------------
+# N1（第 87 轮审计）：asset 格式预览必须与真跑同语义 —— 不渲染、只严格解析
+# ---------------------------------------------------------------------------
+
+
+def test_preview_asset_format_accepts_static_ref():
+    from app.routers.template_tools import _render_preview_sync
+    from app.template.context import build_default_context
+
+    out, mode = _render_preview_sync("asset:12", build_default_context(), "text", "auto", False, "asset")
+    assert out == "asset:12"
+    assert mode == "asset"
+
+
+@pytest.mark.parametrize("body", ["asset:${1+1}", "asset:0", "asset:12 后面还有字", "asset:abc", ""])
+def test_preview_asset_format_rejects_non_static(body):
+    """插值/非法引用在真跑会 500，预览也必须失败（否则 0 红线、真跑 500）。"""
+    from app.routers.template_tools import _render_preview_sync
+    from app.template.context import build_default_context
+    from app.template.errors import TemplateRenderError
+
+    with pytest.raises(TemplateRenderError) as ei:
+        _render_preview_sync(body, build_default_context(), "text", "auto", False, "asset")
+    assert ei.value.code == "invalid_asset_body"
+
+
+# ---------------------------------------------------------------------------
+# N2（第 87 轮审计）：_tree_has_directive_keys 必须有深度守卫
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("depth", [200, 990, 1200])
+def test_deep_nesting_reports_friendly_error_not_recursion(depth):
+    """超深嵌套要报 `nesting_limit_exceeded`，不能是 RecursionError/render_worker_error。"""
+    from app.routers.template_tools import _render_preview_sync
+    from app.template.context import build_default_context
+    from app.template.errors import TemplateRenderError
+
+    tpl = '{"a":' * depth + "${1+1}" + "}" * depth
+    with pytest.raises(TemplateRenderError) as ei:
+        _render_preview_sync(tpl, build_default_context(), "json", "auto", True)
+    assert ei.value.code == "nesting_limit_exceeded", ei.value.code

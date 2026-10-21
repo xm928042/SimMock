@@ -1650,6 +1650,26 @@ type MarkerForEditor = { severity: 'warning' | 'error'; message: string; code?: 
 const lastMarkers = ref<MarkerForEditor[]>([])
 /** 被抑制的 json_parse_error 条数（>0 时在预览区给一条说明） */
 const suppressedParseCount = ref(0)
+/**
+ * 预览要用的 `is_json`（第 87 轮审计 N1-b）。
+ *
+ * 真跑的 `is_json_mode` 取的是**合并后的响应头**里的 Content-Type
+ * （显式头最高权威，其次按 responseFormat 派发），而预览原来只看 responseFormat。
+ * 用户在「响应头」里手写 `Content-Type: text/plain` 而格式仍是 JSON 时，
+ * 真跑走文本、预览却按 JSON → 假红线。
+ */
+const effectiveIsJson = computed(() => {
+  const headers = (form.response_headers || {}) as Record<string, unknown>
+  let explicit = ''
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === 'content-type') {
+      explicit = typeof v === 'string' ? v : String((v as any)?.value ?? '')
+      break
+    }
+  }
+  const ct = explicit || RESP_FORMAT_TO_CT[responseFormat.value] || 'application/json'
+  return ct.toLowerCase().split(';', 1)[0].trim() === 'application/json'
+})
 
 /**
  * "未保存修改"追踪（按需对比，无持续监听）：
@@ -2341,7 +2361,6 @@ function previewRejectError(reason: any): { code: string; message: string; path?
 
 async function runPreview() {
   const tpl = form.response_body ?? ''
-  const fmtMode: 'json' | 'text' = responseFormat.value === 'json' ? 'json' : 'text'
   // ⚠️ abort 必须在空模板早退**之前**（第 86 轮审计 D3）：
   // 否则在途的慢预览（0.2~1.5s）落地后会把旧模板的 marker 重新画回去，
   // 竞态下「清空后重开弹窗又出现红线」。
@@ -2377,9 +2396,10 @@ async function runPreview() {
       previewTemplate({
         template: tpl,
         mode: 'auto',
-        // 示例真实格式（与真跑的 Content-Type 判据同源）：资源格式也按 JSON 之外的
-        // 语义处理，所以这里用「是不是 json」而不是三态。
-        is_json: responseFormat.value === 'json',
+        // 与真跑的 Content-Type 判据同源（含用户在响应头里显式覆盖 CT 的情况）
+        is_json: effectiveIsJson.value,
+        // asset 格式真跑**不渲染**、只做严格解析，预览必须同语义
+        format: responseFormat.value,
         request: requestCtx.value,
         // project_id 只用于读该项目的**项目级持久变量**，让
         // ${vars.global.*} 在编辑器里直接渲染得出来（不必每次点「试一试」）。
@@ -2411,6 +2431,18 @@ async function runPreview() {
           // 而不是假装这一轮成功、给一个空输出。
           ? { ok: false, mode: 'auto', error: null }
           : ({ ok: false, mode: 'auto', error: previewRejectError(previewRes.reason) } as PreviewResult)
+    // ⚠️ 第 87 轮审计 N3（D3 的残留）：`abort` 只中和了 preview 结果，
+    // 而 `Promise.allSettled` 要**两个都 settle** 才返回 —— validate 通常几十毫秒就
+    // fulfilled，preview 慢（渲染子进程 0.2~1.5s）。用户清空模板 → 空分支同步 abort+清空
+    // → 迟到的这里仍把**旧模板的 validate issues** 写回 `issues` 并画回红线，
+    // 再经 `lastMarkers` 被 @opened 重放。所以这里必须先看 abort 信号。
+    if (abort.signal.aborted) {
+      issues.value = []
+      lastMarkers.value = []
+      suppressedParseCount.value = 0
+      applyMarkersToEditors()
+      return
+    }
     preview.value = previewData
 
     const validateIssues =
