@@ -1,0 +1,169 @@
+# 上游响应引用（upstream response reference）设计规格 v1
+
+> 2026-10-21。用户主诉：接口 A 每次随机生成，B 的数据/判断依赖 A，但 B 拿不到
+> “用户实际调用到的那一条 A 响应”，`$if` 无法判断。本规格新增一条
+> **A 响应快照 → B 引用** 的通道。
+
+## 1. 目标与非目标
+
+**目标**
+
+- A 的**真实响应**（渲染成功的那一份）按项目 + 会话留存 30 分钟，B 可在模板表达式、
+  `$if`/`$switch` 条件、前置步骤 SQL 里按 **api_id / example_id** 直接引用。
+- 不引入“别名”概念；引用写 id。
+- B 可以不依赖 A（缺失上游时是 Undefined，`default()`/`$else` 可兜底）。
+- 调用日志能看到“B 这次用了哪条 A 快照”。
+
+**非目标**
+
+- 不做跨项目引用；不做持久化归档（TTL 30 分钟）；不记录二进制/资源响应体。
+- 不做动态 id（`upstream.api[some_var]` 不保证可用；按字面量 id 扫描加载）。
+- 不做“A 被 B 引用”的反向依赖图。
+
+## 2. 引用语法
+
+模板（`${...}` 表达式、`$if`/`$switch` 条件、`$set`）：
+
+```
+${upstream.api[12].body.order_id}        # API 12 最近一次成功响应的 body 字段
+${upstream.api.12.body.order_id}         # 点号形态同样支持
+${upstream.api[12].status}               # HTTP 状态码
+${upstream.example[9].body.order_id}     # 模板（example）9 最近一次成功响应
+${upstream.api[12].example_id}           # 该快照来自哪个 example
+${upstream.api[12].snapshot_id}          # 快照 id（排障用）
+```
+
+- `body` 是响应体解析后的对象（JSON 可解析时）；不可解析时是截断后的文本。
+- 缺失（该 id 在 TTL 内没有成功响应）→ **chainable Undefined**：
+  - `default(upstream.api[12].body.x, 'fallback')` / `| default('fallback')` 可兜底
+  - `upstream.api[12] is defined` → `False`
+  - 直接渲染未兜底的未定义值仍会**大声报错**（沿用现有 `undefined_variable` 文案）
+- 模板里出现 `upstream.` 引用但整条链路没加载到数据时，行为同上（Undefined），
+  不 500。
+
+前置步骤 SQL（`:upstream.` 绑定）：
+
+```sql
+SELECT * FROM orders WHERE id = :upstream.api.12.body.order_id
+SELECT * FROM orders WHERE status = :upstream.api.12.status
+SELECT * FROM t WHERE x = :upstream.example.9.body.some_field
+```
+
+- 缺失或非标量 → **该步失败并点名占位符**。表现分两条链路：
+  - Mock 真实调用：对外是既有的 **500 + `pre_steps_failed`**（脱敏，与其它前置
+    步骤失败同一条出口），完整占位符与原因记在调用日志的 `steps_detail`；
+  - 数据银行「试运行」：**400 直出**点名（试运行没有上游上下文）。
+  步骤可设 `"required": false` + `"fallback"` 兜底。
+- 数据银行「试运行」没有上游上下文：含 `:upstream.` 的 SQL 在试运行时明确 400，
+  文案说明“仅 Mock 真实调用可绑定”，不把占位符丢给驱动换语法错误。
+
+## 3. 会话（session）
+
+- 请求头 `X-Mock-Session`（大小写不敏感），合法值：`[A-Za-z0-9._:-]{1,64}`。
+- 传了：A 的快照按该 session 隔离；B 只读本 session。
+- 没传（或值非法，非法值按没传处理并打 warning）：快照记 `session_key=''`；
+  B 没传 session 时取**项目内最近一次**（可跨会话），用于“先估计最近一次 A”。
+- 会话 key **不是鉴权**：它只做关联；响应头不回显；调用日志的
+  `request_headers` 里该头在落库前被掩码成 `***`（项目成员可见日志，
+  原值会变成"可伪造他人会话快照"的投毒入口）。
+- A、B 并行调用时 B 可能看不到 A —— 这是调用顺序问题，文档写明。
+
+## 4. 存储
+
+新表 `mockplat_upstream_snapshots`：
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| id | BIGINT PK AI | 快照 id |
+| project_id | INT NOT NULL | 项目隔离 |
+| session_key | VARCHAR(64) NOT NULL DEFAULT '' | 空串 = 未带 session |
+| api_id | INT NOT NULL | 来源 API |
+| example_id | INT NOT NULL | 来源模板 |
+| status_code | INT NOT NULL | 真实响应状态 |
+| body | MEDIUMTEXT NULL | 响应体，UTF-8 截断 32KB |
+| updated_at | DATETIME(6) NOT NULL | 微秒精度（秒精度下同秒多行"最近一次"不确定）；upsert 时刷新 |
+
+- 唯一键 `uq_upstream_scope (project_id, session_key, api_id, example_id)`
+- 查询索引：带会话 `(project_id, session_key, api_id, updated_at)`；
+  无会话回落 `(project_id, api_id, updated_at)` / `(project_id, example_id, updated_at)`；
+  清理 `(project_id, updated_at)`
+- 每个项目最多 5000 行（超限按 `updated_at` 淘汰最旧），防免认证端点被
+  调用方控制的 session 值刷爆库
+- TTL：读取时 `updated_at >= now-30min`；写入时按项目 60s 节流清理过期行。
+- 只记录：**渲染成功且前置/后置均成功**、非资源（asset）响应。
+- 写入是 best-effort：失败只 warning，绝不影响 mock 响应。
+
+## 5. 运行时数据形态（跨进程可传）
+
+`binds["upstream"]` / `_ctx_payload["upstream"]` 均为普通 dict：
+
+```python
+{
+  "api":     {12: {"status": 200, "body": {...} | "text", "api_id": 12,
+                   "example_id": 9, "snapshot_id": 5, "at": "2026-10-21T07:30:00+00:00"}},
+  "example": {9:  {...同上...}},
+}
+```
+
+`template/context.py::build_default_context(..., upstream=None)` 负责包成
+`_UpstreamMap`（缺失 id 返回 chainable Undefined），渲染子进程重建 ctx 时同样生效。
+
+## 6. 可观测性
+
+- 成功响应新增头 `X-Mock-Upstream: api:12#5,example:9#5`（仅当本次实际加载到快照）。
+- `request_logs` 新增 JSON 列 `upstream_refs`：
+  `[{"kind": "api", "id": 12, "snapshot_id": 5, "at": "..."}]`
+  （不含 session_key）。`GET /logs/{id}` 详情返回该字段；前端日志详情展示。
+- 试一试抽屉展示 `X-Mock-Upstream`（解析响应头即可）。
+
+## 7. 代码落点
+
+| 文件 | 改动 |
+|---|---|
+| `models/upstream_snapshot.py` | 新模型 |
+| `models/request_log.py` | `upstream_refs` JSON 列 |
+| `models/__init__.py` | 导出 |
+| `alembic/versions/0053_upstream_snapshots.py` | 建表 + 加列（可逆） |
+| `mockapi_schema.sql` | 同步 DDL |
+| `services/upstream_snapshots.py` | session 归一、引用扫描、加载、写入、清理、header/meta 格式化 |
+| `template/context.py` | `upstream` 命名空间 + chainable Undefined |
+| `routers/mock.py` | 读取 session、扫描模板/SQL 引用、加载、注入 binds/ctx、记录、响应头、日志字段 |
+| `services/log_writer.py` | `upstream_refs` 参数 |
+| `schemas/log.py` | `LogDetail.upstream_refs` 归一 |
+| `services/step_runner.py` | `:upstream.*` 绑定与 400 文案 |
+| `routers/bank.py` | 试运行占位检测包含 `:upstream.` |
+| 前端 `TryRunner.vue` / `LogDetailDrawer.vue` | 展示 |
+| `docs/user-manual.md` | 新章节（7.9b） |
+| `services/ai_knowledge.py` / `template/manual.py` | 知识条目 |
+
+## 8. 验收（DoD 三关）
+
+- 单测：会话隔离/回落、TTL 失效、32KB 截断、跨项目隔离、非法 session、缺失兜底、
+  api vs example、SQL 绑定、日志字段、资源响应不记录、best-effort 不打断响应。
+- 迁移：临时库 upgrade/downgrade 试跑；`mockapi_schema.sql` 与模型逐字段一致。
+- 前端 `vue-tsc --noEmit` 干净。
+- 手册与 AI 知识条目同步。
+- 对抗审计：安全（免认证写入放大、跨项目/跨会话泄露、header 注入、SQL 注入面）、
+  语义（缺失语义、并发覆盖）、兼容（存量请求零变化）。
+
+## 9. 对抗审计与边界测试修复记录（2026-10-21）
+
+首版实现经独立 challenger 审计 + 测试工程师 59 条边界用例，发现并修复：
+
+| 编号 | 问题 | 修复 |
+|---|---|---|
+| B-1（阻塞） | `_ChainUndefined` 只继承 `StrictUndefined`，容器内（`[x]|string`）把 `Undefined` 静默写进响应体，绕过既有 `_LoudUndefined` 防线 | 补 `__repr__` 抛错；回归用例断言容器内也抛 |
+| S-1（严重） | `X-Mock-Session` 原样落进 `request_logs.request_headers`，与"日志不回显"声明矛盾，且可被用于伪造他人会话快照 | `log_writer` 落库前掩码成 `***`（模板渲染仍用原值） |
+| S-2（严重） | 免认证端点写放大无上限；清理 DELETE 全表扫描；无 session 回落路径索引前缀断裂 → 全项目扫描 + filesort | 每项目 5000 行上限、新增 3 条索引（无 session 两条 + 清理一条）、清理走 `(project_id, updated_at)` |
+| S-3（严重） | `updated_at` 秒精度，同秒多行时"最近一次"取到最旧 | `DATETIME(6)` + `ORDER BY updated_at DESC, id DESC` |
+| B2/B3（阻塞） | 并发首写撞唯一键 → `rollback()` 把请求 session 已加载对象 expire → `MissingGreenlet` → 500 | MySQL 原子 `INSERT ... ON DUPLICATE KEY UPDATE`；快照记录移到响应构造完成后（此后无 ORM 读取） |
+| G1 | NULL body 渲染成字面量 `None` | `_parse_body(None)` 归一空串 |
+| G2 | 11 位点号 id 被截成前 10 位，可能借用别人的快照 | 扫描正则加 `(?![0-9])` 右边界 |
+| G3 | 项目级同名响应头可冒充 `X-Mock-Upstream` | 响应构造前按大小写不敏感剥离 |
+| G1'（CORS） | `X-Mock-Upstream` 未加入 `expose_headers`，跨域部署时抽屉不显示 | 加入 CORS 暴露头 |
+| G-4 | 规格写"缺失 → 400"，mock 端点实际是 500 脱敏 | 规格/手册改为双链路口径；测试改为无条件断言 500 |
+| G-5 | 缺迁移可逆 / 资源不记录 / best-effort 回归 | 新增 `test_0053_..._reversible_mysql` 与三条端到端回归 |
+
+复跑证据：功能测试 26 passed；SQL 绑定 16 passed；测试工程师 59 条边界用例 59 passed；
+干净工作树全量回归 632 passed（唯一失败 `test_write_mysql_real_table` 是硬编码库名的
+环境依赖，非本次改动）；迁移临时库 upgrade→downgrade→upgrade 通过；`vue-tsc` 干净。

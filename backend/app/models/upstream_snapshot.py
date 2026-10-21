@@ -1,0 +1,99 @@
+"""UpstreamSnapshot ORM - 对应 mockplat_upstream_snapshots 表。
+
+上游响应快照（2026-10-21）：把每次 **渲染成功** 的 mock 响应留一份（TTL 30 分钟），
+供同项目下的其它接口用 `${upstream.api[<id>].body.xxx}` /
+`:upstream.api.<id>.body.xxx` 引用 —— 解决「A 每次随机，B 的 $if 判不了」的问题。
+
+设计要点（详见 docs/superpowers/specs/2026-10-21-upstream-response-reference-design.md）：
+
+- **按 (project_id, session_key, api_id, example_id) 唯一**：同一条链路重复调用
+  A 时覆盖旧快照（"最近一次"语义），不累积行。
+- `session_key` 来自请求头 `X-Mock-Session`；空串表示调用方没带会话。**它不是
+  鉴权**，只是关联键；跨项目由 `project_id` 隔离。
+- `body` 是**截断后**的响应体文本（UTF-8 32KB），读取时再尝试 JSON 解析。
+  资源（asset）响应与渲染失败的响应**不记录**。
+- 快照是**临时**数据：读取时过滤 `updated_at >= now-30min`，写入时按项目节流
+  清理过期行。调用日志的清理/保留期与这张表无关。
+"""
+
+from datetime import datetime, timezone
+
+from sqlalchemy import (
+    BigInteger,
+    Column,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.dialects import mysql
+from sqlalchemy.dialects.mysql import MEDIUMTEXT
+
+from app.db import Base
+from app.models.types import UTCDateTime
+
+
+def _utcnow():
+    return datetime.now(timezone.utc)
+
+
+class UpstreamSnapshot(Base):
+    """上游响应快照表。"""
+
+    __tablename__ = "mockplat_upstream_snapshots"
+
+    id = Column(BigInteger(), primary_key=True, autoincrement=True)
+    project_id = Column(Integer, nullable=False)
+    # 请求头 X-Mock-Session 归一后的值；空串 = 未带会话（读取时回落"项目内最近一次"）
+    session_key = Column(String(64), nullable=False, default="", server_default="")
+    api_id = Column(Integer, nullable=False)
+    example_id = Column(Integer, nullable=False)
+    status_code = Column(Integer, nullable=False)
+    # 响应体文本（已按 32KB 截断）；JSON 可解析时读取侧会还原成对象
+    body = Column(Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=True)
+    # DATETIME(6)（微秒）：秒精度下同一秒内的多次调用 updated_at 相同，
+    # ORDER BY updated_at DESC 会取到**最旧**一条（审计 S-3 实测），
+    # 而"最近一次"正是本功能的语义核心。三处（模型/迁移/schema.sql）同步。
+    updated_at = Column(
+        UTCDateTime().with_variant(mysql.DATETIME(fsp=6), "mysql"),
+        default=_utcnow, onupdate=_utcnow, nullable=False,
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id", "session_key", "api_id", "example_id",
+            name="uq_upstream_snapshots_scope",
+        ),
+        # 两种查询入口（按 api 取最近一次 / 按 example 取最近一次）各一条索引
+        Index(
+            "ix_upstream_snapshots_lookup_api",
+            "project_id", "session_key", "api_id", "updated_at",
+        ),
+        Index(
+            "ix_upstream_snapshots_lookup_example",
+            "project_id", "session_key", "example_id", "updated_at",
+        ),
+        # 无 session 的"项目内最近一次"回落路径（存量脚本的默认形态）：
+        # 前缀不能带 session_key，否则索引断在第二列、退化成全项目扫描+filesort
+        # （审计 S-2 EXPLAIN 实测 rows=9610）。按 api / example 各一条。
+        Index(
+            "ix_upstream_snapshots_lookup_api_nosession",
+            "project_id", "api_id", "updated_at",
+        ),
+        Index(
+            "ix_upstream_snapshots_lookup_example_nosession",
+            "project_id", "example_id", "updated_at",
+        ),
+        # 清理走 (project_id, updated_at)，避免 DELETE 全表扫描
+        Index(
+            "ix_upstream_snapshots_cleanup",
+            "project_id", "updated_at",
+        ),
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover
+        return (
+            f"<UpstreamSnapshot({self.id}, project={self.project_id}, "
+            f"api={self.api_id}, example={self.example_id})>"
+        )

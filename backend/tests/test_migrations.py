@@ -2420,3 +2420,79 @@ def test_0048_drops_http_body_asset_id_mysql():
     finally:
         _restore_db_url(old_url)
         _run(_drop_mysql_db(db))
+
+
+def test_0053_upstream_snapshots_reversible_mysql():
+    """0053：上游快照表 + request_logs.upstream_refs，upgrade→downgrade→upgrade 可逆。
+
+    临时库 mockapi_0053tmp，不碰开发/生产库（AGENTS.md）。
+
+    断四件事（缺一条，迁移写错都能绿）：
+    - 表存在、`updated_at` 是 **DATETIME(6)**：秒精度下同秒多次调用"最近一次"
+      会取到最旧一条（对抗审计 S-3 实测）；
+    - 唯一键与 5 条查询索引存在：少一条，无 session 回落路径就退化成
+      "全项目扫描 + filesort"（审计 S-2 EXPLAIN 实测）；
+    - `request_logs.upstream_refs` 是 JSON 列；
+    - downgrade 到 0052 后**表与列都消失**——DROP 打错表名不会报错，只会静默
+      留表，所以只测 upgrade 是测不出可逆性的。
+    """
+    db = "mockapi_0053tmp"
+    _run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    _precreate_system_settings_mysql(sync_url)
+    old_url = _set_async_db_url(async_url)
+    try:
+        cfg = _make_alembic_cfg(async_url)
+        command.upgrade(cfg, "0053")
+
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            prec = conn.execute(text(
+                "SELECT DATETIME_PRECISION FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA=:db AND TABLE_NAME='mockplat_upstream_snapshots' "
+                "AND COLUMN_NAME='updated_at'"), {"db": db}).scalar_one()
+            indexes = {r[0] for r in conn.execute(text(
+                "SELECT DISTINCT INDEX_NAME FROM information_schema.STATISTICS "
+                "WHERE TABLE_SCHEMA=:db AND TABLE_NAME='mockplat_upstream_snapshots'"),
+                {"db": db})}
+            log_col = conn.execute(text(
+                "SELECT DATA_TYPE FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA=:db AND TABLE_NAME='mockplat_request_logs' "
+                "AND COLUMN_NAME='upstream_refs'"), {"db": db}).scalar_one()
+        engine.dispose()
+
+        assert int(prec) == 6, f"updated_at 精度 {prec}，期望微秒（6）"
+        expected = {
+            "uq_upstream_snapshots_scope",
+            "ix_upstream_snapshots_lookup_api",
+            "ix_upstream_snapshots_lookup_example",
+            "ix_upstream_snapshots_lookup_api_nosession",
+            "ix_upstream_snapshots_lookup_example_nosession",
+            "ix_upstream_snapshots_cleanup",
+        }
+        assert expected <= indexes, f"缺索引：{sorted(expected - indexes)}"
+        assert str(log_col).lower() == "json", log_col
+
+        # ---- downgrade：表与列都要消失 ----
+        command.downgrade(cfg, "0052")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            tables = {r[0] for r in conn.execute(text("SHOW TABLES"))}
+            leftover = conn.execute(text(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA=:db AND TABLE_NAME='mockplat_request_logs' "
+                "AND COLUMN_NAME='upstream_refs'"), {"db": db}).scalar_one()
+        engine.dispose()
+        assert "mockplat_upstream_snapshots" not in tables, "downgrade 没删表"
+        assert leftover == 0, "downgrade 没删 request_logs.upstream_refs 列"
+
+        # ---- 再 upgrade：可逆性闭环 ----
+        command.upgrade(cfg, "0053")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            tables = {r[0] for r in conn.execute(text("SHOW TABLES"))}
+        engine.dispose()
+        assert "mockplat_upstream_snapshots" in tables, "再 upgrade 后表没回来"
+    finally:
+        _restore_db_url(old_url)
+        _run(_drop_mysql_db(db))

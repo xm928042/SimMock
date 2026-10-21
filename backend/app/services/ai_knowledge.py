@@ -151,6 +151,36 @@ _BUILTIN_ENTRIES: list[dict] = [
             "超限保存被拒；写回超限时跳过该变量、不打断响应，原因记在调用日志的步骤明细里"
         ),
     },
+    {
+        "anchor": "7.9b",
+        "title": "上游响应引用（跨接口取 A 的响应）",
+        "keywords": ["upstream", "上游", "上游响应", "快照", "X-Mock-Session", "session",
+                     "随机订单", "跨接口", "依赖上游", "A 的响应", "取到 A", "调用顺序"],
+        "body": (
+            "- 引用同项目其它接口**最近一次成功响应**（A 每次随机、B 要按 A 判断时用）：\n"
+            "  ${upstream.api[12].body.order_id} / ${upstream.example[9].body.order_id}；"
+            "点号形态 upstream.api.12 等价\n"
+            "- 元信息：${upstream.api[12].status} 是那次响应的 **HTTP 状态码**；"
+            "另有 .example_id / .snapshot_id\n"
+            "- 缺失（A 没调过 / 超过 30 分钟 TTL / 会话不同）是**可链式 Undefined**："
+            "必须 default(upstream.api[12].body.x, '兜底') 或 | default(...)；"
+            "`upstream.api[12] is defined` 为 False；未兜底直接渲染报「变量未定义」\n"
+            "- 会话：请求头 X-Mock-Session，1–64 个 [A-Za-z0-9._:-]，大小写不敏感；"
+            "带了只读本会话，没带读项目内最近一次（可跨会话），非法值按没带处理；"
+            "它不是鉴权，响应头与日志都不回显\n"
+            "- 只记录渲染成功且前置/后置都成功的响应；body 按 UTF-8 截断 32KB；"
+            "TTL 30 分钟；资源响应不记录；同链路重复调用覆盖旧快照\n"
+            "- 前置步骤 SQL 绑定：:upstream.api.12.body.order_id / :upstream.api.12.status / "
+            ":upstream.example.9.body.x；缺失或非标量该步失败并点名占位符（真实调用对外是 500 pre_steps_failed、"
+            "细节见调用日志步骤明细；数据银行试运行才是 400 直出）；可选步骤用 "
+            "\"required\": false + \"fallback\" 兜底；数据银行「试运行」没有上游上下文，"
+            "含 :upstream. 的 SQL 明确 400\n"
+            "- 可观测：成功响应头 X-Mock-Upstream: api:12#5,example:9#5；"
+            "调用日志 upstream_refs 记录 kind/id/snapshot_id/at\n"
+            "- A、B 并行调用时 B 可能看不到 A（调用顺序问题）；session key 只是关联标识、"
+            "不是鉴权；跨项目隔离；不要在 mock 响应里放真实密钥"
+        ),
+    },
 ]
 
 # 手册 §7 锚点 → 标题映射（用于手册解析与校验）

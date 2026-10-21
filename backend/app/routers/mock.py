@@ -54,6 +54,16 @@ from app.services.asset_store import (
     url_unparseable,
 )
 from app.services.log_writer import write_log
+from app.services.upstream_snapshots import (
+    collect_step_refs,
+    format_refs_header,
+    load_snapshots,
+    normalize_session,
+    record_snapshot,
+    refs_from_any,
+    refs_from_text,
+    refs_meta,
+)
 from app.services.mock_router import (
     _MAX_MATCH_EXAMPLES,
     _MAX_SUGGEST_CANDIDATES,
@@ -1002,6 +1012,8 @@ async def mock_entry(
 
     headers = _headers_dict(request.headers)
     query = _query_dict(request)
+    # 上游响应引用的会话键（0053）：非法/缺失都归一成空串，不打断请求。
+    session_key = normalize_session(headers)
     # mock 引擎里的 sub_path 必须以 "/" 开头，FastAPI 默认不带，这里补
     full_sub_path = "/" + sub_path if not sub_path.startswith("/") else sub_path
 
@@ -1217,6 +1229,8 @@ async def mock_entry(
             "body": body_json,
             "path": full_sub_path,
             "method": request.method,
+            # 0053：上游响应快照（:upstream.api.<id>.body.x 绑定用）
+            "upstream": upstream_loaded,
         }
 
     # Api 级优先；api 列为空且模板有值时回落模板级 + warning（存量兼容）。
@@ -1229,6 +1243,41 @@ async def mock_entry(
         )
         pre_cfg = example.pre_steps
     post_cfg = result.api.post_steps or None
+
+    # ---- 上游响应引用（0053）：加载 A 的快照，供本接口模板 / 前置 SQL 引用 ----
+    # 只扫**字面量 id**：模板里的 `${upstream.api[12].body.x}` 与步骤 SQL 里的
+    # `:upstream.api.12.body.x`。动态 id（`[some_var]`）在渲染前无法确定，文档
+    # 已写明不支持；漏扫的后果是 Undefined（模板可 default 兜底），不是 500。
+    # 加载失败按"没有上游"继续：快照库的问题绝不能让免认证 mock 端点 500。
+    upstream_refs = (
+        refs_from_text(example.response_body)
+        | refs_from_any(example.response_headers)
+    )
+    if pre_cfg or post_cfg:
+        upstream_refs |= await collect_step_refs(
+            session, project.id, (pre_cfg, post_cfg)
+        )
+    upstream_loaded: dict = {"api": {}, "example": {}}
+    if upstream_refs:
+        try:
+            upstream_loaded = await load_snapshots(
+                session, project.id, session_key, upstream_refs
+            )
+        except Exception as e:  # noqa: BLE001 —— 见上：加载失败不能打断响应
+            # 回滚：失败的 SELECT 一般不会弄脏事务，但这里不能赌——后续还要
+            # write_log 提交，若 session 停在 "pending rollback" 状态，日志也丢。
+            try:
+                await session.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+            logger.warning(
+                "上游快照加载失败（按无上游继续）：project=%s api=%s example=%s "
+                "%s: %.300s",
+                project.id, result.api.id, example.id,
+                type(e).__name__, log_safe(e, 300),
+            )
+    upstream_header = format_refs_header(upstream_loaded)
+    upstream_log_refs = refs_meta(upstream_loaded)
 
     pre_steps_error: AppError | None = None
     post_steps_error: AppError | None = None
@@ -1301,6 +1350,9 @@ async def mock_entry(
         client_ip=_client_ip(request),
         vars=vars_ctx,
         faker_locale=getattr(result.project, "faker_locale", None),
+        # 0053：上游响应快照（模板 `${upstream.api[12].body.x}` 引用用）。
+        # 走 `_ctx_payload` 单一真源：父进程 ctx 与渲染子进程重建的 ctx 同时生效。
+        upstream=upstream_loaded,
     )
     # ⚠️ **从 `_ctx_payload` 派生**，不再重复写一遍 kwarg（2026-10-17 跨会话复核抓到的洞）：
     # 原来这里和上面的 `_ctx_payload` 是**两份手抄**，删掉其中一边的一个字段
@@ -1621,6 +1673,7 @@ async def mock_entry(
             matched_rule=error_rule,
             delay_ms=delay_ms,
             steps_detail=steps_detail,
+            upstream_refs=upstream_log_refs,
         )
         return Response(
             status_code=500,
@@ -1722,6 +1775,9 @@ async def mock_entry(
                         "X-Mock-Api-Id": str(result.api.id),
                         "X-Mock-Example-Id": str(example.id),
                         "X-Mock-Matched-Rule": result.matched_rule or "",
+                        # 0053：本次实际加载到的上游快照（无引用时不发这个头）
+                        **({"X-Mock-Upstream": upstream_header}
+                           if upstream_header else {}),
                     },
                 )
             elif asset_row.kind == "upload":
@@ -1829,6 +1885,7 @@ async def mock_entry(
                 matched_rule="invalid_asset_body",
                 delay_ms=delay_ms,
                 steps_detail=steps_detail,
+                upstream_refs=upstream_log_refs,
             )
             return Response(
                 status_code=500,
@@ -1906,6 +1963,7 @@ async def mock_entry(
         matched_rule=result.matched_rule,
         delay_ms=delay_ms,
         steps_detail=steps_detail,
+        upstream_refs=upstream_log_refs,
     )
 
     if asset_fmt_active:
@@ -1922,24 +1980,74 @@ async def mock_entry(
             "X-Mock-Example-Id": str(example.id),
             "X-Mock-Matched-Rule": result.matched_rule or "",
         }
+        if upstream_header:
+            debug_headers["X-Mock-Upstream"] = upstream_header
         return Response(
             status_code=example.status_code,
             content=asset_bytes or b"",
             # asset_headers 在后：CT 优先级只对这两个新格式反转（见 M18-b）
-            headers=_merge_asset_headers(final_headers, debug_headers,
-                                         asset_headers),
+            # final_headers 先剥掉 `X-Mock-Upstream`：用户可以在项目级响应头里
+            # 写同名头伪造"引用了哪条上游快照"（审计实测），平台头不允许被冒充。
+            headers=_merge_asset_headers(
+                _strip_header(final_headers, "x-mock-upstream"),
+                debug_headers, asset_headers),
         )
 
+    # 平台诊断头不能被用户同名头冒充（审计实测：项目级 global_headers 写了
+    # `X-Mock-Upstream: api:999#1`，在没有加载任何快照时原样发出去了）。
+    resp_headers = {
+        **_strip_header(final_headers, "x-mock-upstream"),
+        # REQ-021：试一试跳转与排查用（调用方无感知的附加头）
+        "X-Mock-Api-Id": str(result.api.id),
+        "X-Mock-Example-Id": str(example.id),
+        "X-Mock-Matched-Rule": result.matched_rule or "",
+    }
+    if upstream_header:
+        # 0053：本次实际加载到的上游快照（api:12#5,example:9#5）
+        resp_headers["X-Mock-Upstream"] = upstream_header
+
+    # ---- 上游响应快照记录（0053）：只记渲染成功的响应 ----------------------
+    # 位置在**所有 ORM 属性读取之后、return 之前**（2026-10-21 测试工程师实测）：
+    # record_snapshot 失败时本函数会 rollback，而 rollback 会 expire 请求 session
+    # 里已加载的对象；若之后还读 `example.status_code` / `result.api.id`，就会在
+    # greenlet 外触发懒加载 → MissingGreenlet → 成功响应变 500（best-effort 契约
+    # 直接失效）。所以先捕获标量、把响应构造完，再记录；记录失败只回滚+warning。
+    # 资源响应（asset）在上面的分支已经 return，天然不记录（body 只是 asset:<id>）。
+    # ⚠️ 连 project.id 都要先取成局部变量：except 里 rollback 之后**任何** ORM
+    # 属性访问都会触发懒加载 → MissingGreenlet（测试工程师实测 B1 就是死在这里，
+    # 当时以为只有 result.api/example 有问题，漏了 logger 参数里的 project.id）。
+    snapshot_project_id = project.id
+    snapshot_api_id = result.api.id
+    snapshot_example_id = example.id
+    snapshot_status = example.status_code
+    if error_payload is None and fmt != "asset":
+        try:
+            await record_snapshot(
+                session,
+                project_id=snapshot_project_id,
+                session_key=session_key,
+                api_id=snapshot_api_id,
+                example_id=snapshot_example_id,
+                status_code=snapshot_status,
+                body_text=body_out,
+            )
+        except Exception as e:  # noqa: BLE001 —— 记录失败不能打断响应
+            # 此后再无 ORM 属性读取，rollback 是安全的（不会触发懒加载）
+            try:
+                await session.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+            logger.warning(
+                "上游快照写入失败（best-effort，不影响响应）：project=%s api=%s "
+                "example=%s %s: %.300s",
+                snapshot_project_id, snapshot_api_id, snapshot_example_id,
+                type(e).__name__, log_safe(e, 300),
+            )
+
     return Response(
-        status_code=example.status_code,
+        status_code=snapshot_status,
         content=body_out,
-        headers={
-            **final_headers,
-            # REQ-021：试一试跳转与排查用（调用方无感知的附加头）
-            "X-Mock-Api-Id": str(result.api.id),
-            "X-Mock-Example-Id": str(example.id),
-            "X-Mock-Matched-Rule": result.matched_rule or "",
-        },
+        headers=resp_headers,
     )
 
 
@@ -1964,6 +2072,16 @@ def _merge_asset_headers(*layers: dict[str, str]) -> dict[str, str]:
             del out[old]
         out.update(layer)
     return out
+
+
+def _strip_header(headers: dict[str, str], name: str) -> dict[str, str]:
+    """返回去掉指定头（大小写不敏感）的副本 —— 平台诊断头防伪造用。
+
+    为什么不直接 `headers.pop(name)`：用户写 `x-mock-upstream`（小写）时
+    dict 精确匹配删不掉，浏览器/前端仍然读得到；必须按 lowercase 比。
+    """
+    lowered = name.lower()
+    return {k: v for k, v in (headers or {}).items() if k.lower() != lowered}
 
 
 def _pick_content_type(headers: dict[str, str]) -> str:

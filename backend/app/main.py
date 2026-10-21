@@ -167,6 +167,9 @@ def _setup_cors(app: FastAPI) -> None:
         # 第 28 轮 E2：跨域部署时前端读不到未暴露的头 → truncated 恒 false，
         # 把"已扫描部分"当完整清单（正好回到 P2-1 要修的问题）。
         "X-Shadow-Truncated",
+        # 0053：试一试抽屉靠它展示"引用了哪条上游快照"；不暴露则跨域部署
+        # 静默不显示（同 X-Shadow-Truncated 的教训）。
+        "X-Mock-Upstream",
     ],
     )
 

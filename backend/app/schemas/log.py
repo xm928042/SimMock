@@ -109,6 +109,9 @@ class LogDetail(BaseModel):
     # 不读，界面无处可看。变量值后端写入时已掩码，这里原样透传、不二次脱敏。
     # 只加在详情不加在列表：列表每行都挂一坨步骤明细会放大整个列表 payload。
     steps_detail: dict[str, list[dict[str, Any]]] | None = None
+    # 本次响应引用到的上游快照（0053）：[{"kind":"api"|"example","id":12,
+    # "snapshot_id":5,"at":"..."}]。只记引用关系，不存上游响应体、不含会话 key。
+    upstream_refs: list[dict[str, Any]] | None = None
     created_at: datetime
 
     @field_validator("steps_detail", mode="before")
@@ -123,6 +126,51 @@ class LogDetail(BaseModel):
         不会因为漏抄归一而把坏值放出去。
         """
         return normalize_steps_detail(v)
+
+    @field_validator("upstream_refs", mode="before")
+    @classmethod
+    def _coerce_upstream_refs(cls, v: Any) -> Any:
+        """读路径归一 upstream_refs：脏数据只丢坏项，绝不 500。
+
+        与 `normalize_steps_detail` 同一条理由：这是 JSON 列，历史行/手改库可能
+        出现字符串、非 list、元素非 dict、kind 拼错等形态；日志详情是排障最后
+        一站，不能因为它挂掉。规则：
+        - 字符串 → 尝试 json.loads（失败即 None）
+        - 只保留 dict 且 kind ∈ {api, example} 的项；id 必须能转 int
+        - snapshot_id/at 缺失就置 None（前端按缺省渲染）
+        """
+        if v is None:
+            return None
+        if isinstance(v, (bytes, bytearray)):
+            try:
+                v = v.decode("utf-8")
+            except UnicodeDecodeError:
+                return None
+        if isinstance(v, str):
+            try:
+                v = json.loads(v)
+            except Exception:
+                return None
+        if not isinstance(v, list):
+            return None
+        out: list[dict[str, Any]] = []
+        for item in v:
+            if not isinstance(item, dict):
+                continue
+            kind = item.get("kind")
+            if kind not in ("api", "example"):
+                continue
+            try:
+                ref_id = int(item.get("id"))
+            except (TypeError, ValueError):
+                continue
+            out.append({
+                "kind": kind,
+                "id": ref_id,
+                "snapshot_id": item.get("snapshot_id"),
+                "at": item.get("at"),
+            })
+        return out or None
 
 
 class LogDeleteResult(BaseModel):

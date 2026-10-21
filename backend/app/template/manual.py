@@ -47,7 +47,7 @@ class FunctionMeta(TypedDict, total=False):
     # ⚠️ 别把它简化成「只有 faker 分类缺 kind」—— 手写那 39 条同样没有，
     #    写成那样下一个人会去给 faker 补 key，却漏掉真正需要一起看的两类。
     # 所以读侧**必须**按缺省（expr）处理，不能假设键一定存在。
-    # context 那 14 条仍逐条显式写 `kind="expr"`（`test_context_entries_are_expr`
+    # context 那 15 条仍逐条显式写 `kind="expr"`（`test_context_entries_are_expr`
     # 守的就是这个），因为它们是手写的、漏写就会静默变成另一种形态。
     #
     # ⚠️ 值域用 `Literal` 而不是 `str`：后端返回的 JSON 不过前端 TS 检查，
@@ -131,7 +131,7 @@ _FUNCTIONS: list[FunctionMeta] = [
 #
 # 两条守门（都真跑引擎，不是查表）：
 # - `test_every_context_entry_renders_in_panel_default_context`：面板默认上下文
-#   （与 ExampleEditor 的默认值逐项对齐）下 14 条全部渲染成功；
+#   （与 ExampleEditor 的默认值逐项对齐）下 15 条全部渲染成功；
 # - `test_every_context_entry_renders`：手工填满的上下文下同样全部渲染成功。
 #
 # ⚠️ `default()` 只兜「对象存在、字段缺失」。**命名空间整体不存在时兜不住**
@@ -166,6 +166,11 @@ _CONTEXT_ENTRIES: list[FunctionMeta] = [
     # `default(vars.my_ns.k, 'N/A')` **照样报「变量未定义」** —— StrictUndefined
     # 在取属性那一步就抛了，default() 根本拿不到值。必须先给命名空间兜底。
     {"name": "vars.<自定义>.x", "category": "context", "kind": "expr", "signature": "vars.<命名空间>.<name>", "description": "其他自定义命名空间，与 vars.interface / vars.global 同级。命名空间本身可能不存在（引擎只保证这两个存在），`default()` 只能兜**命名空间里的字段**，兜不住缺失的命名空间——那要先给命名空间兜底。取字段时点号 `vars.my_ns.k` 与下标 `vars.my_ns['k']` **都能取到值**（字段优先，2026-10-16 起）；但**不要用 `.get('k')` 这种「调 dict 方法」的写法**——命名空间里若恰好有个变量叫 `get`/`items`/`keys`，点号会取到那个字段（而不是 dict 的方法），再调用它就报错。本示例用下标是通用写法（对 key 含 `-`/空格也成立）。", "example": "${default(default(vars.my_ns, {})['k'], 'N/A')}", "returns": "any"},
+    # 上游响应引用（2026-10-21，手册 §7.9b）：同项目其它接口**最近一次成功响应**
+    # 的快照。缺失（A 没调过 / 超过 30 分钟 TTL / 会话不同）是可链式 Undefined，
+    # `default()` 能兜住；未兜底直接渲染报「变量未定义」（不是空串）。
+    # ⚠️ 面板「试运行」不加载快照，所以示例必须兜底，否则点一下就是红字。
+    {"name": "upstream.api[12].body.x", "category": "context", "kind": "expr", "signature": "upstream.api[<id>].body.<字段>", "description": "同项目 API `<id>` 最近一次成功响应的 body 字段。另有 `upstream.api.12.body.x`（点号形态）与 `upstream.example[<id>].body.x`（按模板 id 引用）；元信息有 `.status`（那次响应的 HTTP 状态码）、`.example_id`、`.snapshot_id`。缺失（A 没调过 / 超过 30 分钟 / 会话不同）是可链式 Undefined，必须 `default()` 兜底——不兜底直接渲染会报「变量未定义」。会话用请求头 `X-Mock-Session` 关联，它不是鉴权。面板「试运行」没有上游快照，这里永远是兜底值。详见 §7.9b。", "example": "${default(upstream.api[12].body.order_id, 'N/A')}", "returns": "any"},
 ]
 
 

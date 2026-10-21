@@ -69,6 +69,11 @@ class RequestLog(Base):
     matched_rule = Column(String(100), nullable=True)
     # 步骤执行明细一行合记（0037）：口令/Key/headers 永不进
     steps_detail = Column(JSON, nullable=True)
+    # 本次响应引用到的上游快照（0053）：[{"kind":"api"|"example","id":12,
+    # "snapshot_id":5,"at":"..."}]。只记**引用关系**，不存上游响应体（那份在
+    # mockplat_upstream_snapshots 里，30 分钟过期）。不含 session_key ——
+    # 调用日志是项目成员可见的，别的测试者的会话标识没必要外泄。
+    upstream_refs = Column(JSON, nullable=True)
 
     created_at = Column(UTCDateTime, default=_utcnow, index=True)
 

@@ -195,6 +195,9 @@ def normalize_db_type(db_type: str | None) -> str:
 # :request.body.user.id / :request.path / :request.method
 # 后置步骤扩展（0037）：:response.status / :response.body.<path>，输入为
 # 已渲染响应的状态码与 body（文本超 4KB 截断，调用方负责裁剪）。
+# 上游响应引用（2026-10-21）：:upstream.api.<id>.body[.path] /
+# :upstream.api.<id>.status / :upstream.example.<id>.body[.path]，输入为
+# 上游快照（见 _resolve_upstream_bind 与 spec 2026-10-21 §2/§5）。
 #
 # 段名类为什么是"排除式"（2026-09-28 修，缺陷：静默损坏 SQL）：
 # 原来是枚举式白名单（首段 [A-Za-z_]、后续段 [A-Za-z0-9_@-]），漏掉的字符一律
@@ -228,19 +231,35 @@ _BIND_SEG_STOP_PUNCT = r"""!"#$%&'()*+,/:;<=>?[\]\\^`{|}~"""
 _BIND_SEG = rf"[^\s{_BIND_SEG_STOP_PUNCT}]"
 _BIND_RE = re.compile(rf":request\.({_BIND_SEG}*)")
 _BIND_RESPONSE_RE = re.compile(rf":response\.({_BIND_SEG}*)")
-# 两条正则的合并式（只用于闸门掩码：两种占位一律换成同一个哨兵，与顺序无关）。
-# 单打两条正则形状的护栏（test_stop_set_and_class_shape_are_pinned）盯的是
+# 上游响应占位（2026-10-21，spec §2）：
+#   :upstream.api.<id>.body[.path] / :upstream.api.<id>.status
+#   :upstream.example.<id>.body[.path] / :upstream.api.<id>.example_id 等元信息
+# 段名类与 request/response 共用同一份（`.` 是路径分隔符，本来就在名字里）；
+# id 段只认**字面量数字**（模板侧同样不支持动态 id，见
+# services/upstream_snapshots.py 的扫描正则）。id 不是数字的形态由
+# _resolve_upstream_bind 点名 400，不在这里收紧字符类——收紧会造成部分匹配
+# （名字停在中途，尾巴留给驱动），那正是 2026-09-28 修掉的缺陷形态。
+_UPSTREAM_RE = re.compile(rf":upstream\.({_BIND_SEG}*)")
+# 三条正则的合并式（只用于闸门掩码：占位一律换成同一个哨兵，与顺序无关）。
+# 单打正则形状的护栏（test_stop_set_and_class_shape_are_pinned）盯的是
 # _BIND_RE / _BIND_RESPONSE_RE 本身，这里由它们的 pattern 拼出来，不另写一份。
+# upstream 必须进来：占位名可能是响应体的任意 key（`:upstream.api.12.body.delete`），
+# 不掩掉就会被写关键字闸门误杀；它同理也不能漏进 `;`/关键字骨架检查。
 _BIND_ANY_RE = re.compile(
-    rf"(?:{_BIND_RE.pattern})|(?:{_BIND_RESPONSE_RE.pattern})",
+    rf"(?:{_BIND_RE.pattern})|(?:{_BIND_RESPONSE_RE.pattern})"
+    rf"|(?:{_UPSTREAM_RE.pattern})",
 )
 
 
 def sql_bind_placeholders(sql: str) -> list[str]:
-    """列出 SQL 里的绑定占位（`:request.x` / `:response.x`），去重保序。
+    """列出 SQL 里的绑定占位（`:request.x` / `:response.x` / `:upstream.x`），去重保序。
 
     给"手上没有可绑上下文"的调用方用（如行数预览）：占位没人绑时
     原样发给驱动只会换一个语焉不详的语法错误，调用方应当据此明确拒绝。
+
+    上游响应占位（2026-10-21）也在这里列出：数据银行的试运行**永远**没有上游
+    上下文，所以调用方（bank.py::_require_binds）要能看见它、并给出与
+    ":request.* 缺 request_ctx" 不同的一句文案（见该函数的 docstring）。
 
     **字面量感知**（2026-09-28）：只在代码区段里找，与 bind_sql_params 的替换
     范围逐字一致。清单与替换口径一旦漂移，两种后果都不轻：多报 → 明明没有占位
@@ -273,7 +292,11 @@ def sql_bind_placeholders(sql: str) -> list[str]:
     # "调用方后面必有真闸门"这个依赖由
     # test_placeholder_listing_survives_unterminated 钉住：它把
     # "清单不抛 + 未闭合的 SQL 随后必被闸门 400"作为可观测事实验一遍。
-    for rx, prefix in ((_BIND_RE, "request"), (_BIND_RESPONSE_RE, "response")):
+    for rx, prefix in (
+        (_BIND_RE, "request"),
+        (_BIND_RESPONSE_RE, "response"),
+        (_UPSTREAM_RE, "upstream"),
+    ):
         for m, whole in _iter_code_matches(rx, sql, lex):
             if not whole:
                 # 名字粘进注释起始符（当前只可能是 --）：不是"代码区段里的占位"，
@@ -293,6 +316,144 @@ def _resolve_bind_path(root: Any, dotted: str) -> Any:
             return None
         cur = cur[seg]
     return cur
+
+
+# ---------------------------------------------------------------------------
+# 上游响应占位（spec 2026-10-21 §2/§5）：:upstream.<kind>.<id>.<field>[.<path>]
+# ---------------------------------------------------------------------------
+# binds 形态（services/upstream_snapshots.py::load_snapshots 的产物）：
+#   {"upstream": {"api": {12: {"status": 200, "body": {...}|"text",
+#                              "api_id": 12, "example_id": 9,
+#                              "snapshot_id": 5, "at": "..."}},
+#                 "example": {9: {...}}}}
+# id 段是 **int key**；这里同时兼容 str key（跨进程/JSON 往返后 key 会变 str，
+# 调用方不必先归一，少一处"忘了转"就少一处静默 400）。
+#
+# 缺失/非标量一律 400 并**点名完整占位符**（fail closed）：静默注入 NULL 会让
+# WHERE 变成 `IS NULL` 语义，查出错行比报错难查得多。文案给两条出路
+# （先调用上游接口 / required:false + fallback 兜底），与 spec §2 一致。
+_UPSTREAM_KINDS = ("api", "example")
+# 快照里可直接取的元信息字段（都不是对象/数组，标量校验同 status/body 字段）。
+_UPSTREAM_META_FIELDS = ("api_id", "example_id", "snapshot_id", "at")
+# 路径解析的"缺失"哨兵：与"值为 null"区分开（null 走非标量文案，缺失走路径文案）。
+_UPSTREAM_MISSING = object()
+# id 段只认 ASCII 数字：`str.isdigit()` 会放行全角/上标（int() 随后炸成 500），
+# `\d` 在 Python str 模式里也含 Unicode 数字，所以显式写 [0-9]。
+_UPSTREAM_ID_RE = re.compile(r"[0-9]+")
+
+
+def _upstream_kind_label(kind: str) -> str:
+    return "该接口" if kind == "api" else "该模板"
+
+
+def _upstream_missing_error(
+    dotted: str, reason: str, hint: str = "请先调用该接口",
+) -> AppError:
+    """缺失类 400：点名完整占位符 + 两条可操作的出路。
+
+    hint 区分"没快照"（先调上游接口）与"有快照但取不到这个字段"（检查字段名）
+    ——后者再说"先调用该接口"等于把排查方向指错。
+    """
+    return AppError(
+        ErrorCode.BAD_REQUEST,
+        f"上游响应 :upstream.{dotted} 不存在（{reason}），{hint}，"
+        "或在步骤上设 required:false + fallback 兜底",
+    )
+
+
+def _upstream_unsupported_error(dotted: str, hint: str) -> AppError:
+    return AppError(
+        ErrorCode.BAD_REQUEST,
+        f"不支持的绑定占位 :upstream.{dotted}（{hint}）",
+    )
+
+
+def _resolve_upstream_path(root: Any, dotted: str) -> Any:
+    """按点号在响应体里取值；缺失返回 _UPSTREAM_MISSING（list 不支持下标）。"""
+    cur = root
+    for seg in dotted.split("."):
+        if not isinstance(cur, dict) or seg not in cur:
+            return _UPSTREAM_MISSING
+        cur = cur[seg]
+    return cur
+
+
+def _resolve_upstream_bind(dotted: str, upstream: Any) -> Any:
+    """解析 `:upstream.<kind>.<id>.<field>[.<path>]`，返回待绑定的值。
+
+    结构错误/快照缺失/字段缺失都抛 AppError(400) 点名完整占位符；
+    返回值可能是 None（快照里该字段显式为 null）或 dict/list（body 本身），
+    由调用方按"非标量"统一拒——这里不替调用方决定文案。
+    """
+    parts = dotted.split(".")
+    kind = parts[0]
+    if kind not in _UPSTREAM_KINDS:
+        raise _upstream_unsupported_error(
+            dotted, "仅支持 :upstream.api.<id>.… 与 :upstream.example.<id>.…")
+    if len(parts) < 2 or not parts[1]:
+        raise _upstream_unsupported_error(
+            dotted, "缺少 id，形如 :upstream.api.12.body.order_id")
+    ident_seg = parts[1]
+    if not _UPSTREAM_ID_RE.fullmatch(ident_seg):
+        raise _upstream_unsupported_error(
+            dotted, f"id 必须是数字，收到 {ident_seg!r}")
+    ident = int(ident_seg)
+    rest = parts[2:]
+    if not rest or not rest[0]:
+        raise _upstream_unsupported_error(
+            dotted,
+            "缺少字段，形如 :upstream.api.12.status 或 :upstream.api.12.body.字段名")
+    field, path = rest[0], ".".join(rest[1:])
+
+    bucket = upstream.get(kind) if isinstance(upstream, dict) else None
+    snap: Any = None
+    if isinstance(bucket, dict):
+        snap = bucket.get(ident)
+        if snap is None:
+            snap = bucket.get(str(ident))
+    if not isinstance(snap, dict):
+        raise _upstream_missing_error(
+            dotted, f"{_upstream_kind_label(kind)}最近 30 分钟内没有成功响应")
+
+    if field == "status":
+        if path:
+            raise _upstream_unsupported_error(
+                dotted, "status 是标量，后面不能再跟字段路径")
+        value = snap.get("status")
+        if value is None:
+            raise _upstream_missing_error(
+                dotted, "快照里没有状态码", "请检查上游响应内容")
+        return value
+
+    if field == "body":
+        body = snap.get("body")
+        if not path:
+            # body 本身（可能是对象/数组）——交给调用方按非标量点名，文案统一
+            return body
+        if isinstance(body, str):
+            raise _upstream_missing_error(
+                dotted, "响应体不是 JSON 对象，无法按字段取值",
+                "请检查上游接口的返回格式")
+        value = _resolve_upstream_path(body, path)
+        if value is _UPSTREAM_MISSING:
+            raise _upstream_missing_error(
+                dotted, "快照响应体里没有该字段", "请检查字段名是否写对")
+        return value
+
+    if field in _UPSTREAM_META_FIELDS:
+        if path:
+            raise _upstream_unsupported_error(
+                dotted, f"{field} 是标量，后面不能再跟字段路径")
+        value = snap.get(field)
+        if value is None:
+            raise _upstream_missing_error(
+                dotted, f"快照里没有 {field}", "请检查上游响应内容")
+        return value
+
+    raise _upstream_unsupported_error(
+        dotted,
+        "仅支持 body[.字段路径] / status / api_id / example_id / snapshot_id / at",
+    )
 
 
 # 绑定占位替换不是"闸门"，但未闭合的拒绝走同一个出口（同一个 _reject + 同样的
@@ -324,6 +485,13 @@ def bind_sql_params(
     后置扩展（0037）：ctx 可带 "response": {"status": int,
     "body": 解析后对象/截断文本}，占位 :response.status /
     :response.body[.path]；缺失或非标量同样 400。
+
+    上游响应引用（2026-10-21，spec §2）：ctx 可带 "upstream": {"api": {<id>:
+    {...}}, "example": {<id>: {...}}}，占位 :upstream.api.<id>.body[.path] /
+    :upstream.api.<id>.status / :upstream.example.<id>.body[.path]（另支持
+    api_id / example_id / snapshot_id / at 元信息）。缺失、路径不存在、
+    非标量一律 400 点名完整占位符；没有上游上下文时调用方应先给一句
+    可操作的文案（见 bank.py::_require_binds），而不是把占位丢给驱动。
     """
     params: dict[str, Any] = {}
     pg_values: list[Any] = []
@@ -385,9 +553,34 @@ def bind_sql_params(
             )
         return _emit(actual)
 
+    def _sub_upstream(m: re.Match) -> str:
+        """上游响应占位（2026-10-21）：:upstream.<kind>.<id>.body[.path] / .status。
+
+        缺失/结构错误由 _resolve_upstream_bind 点名 400；这里只管"值能不能
+        注入 SQL"这一层（None / dict / list 一律拒，与 request/response 同口径）。
+        """
+        dotted = m.group(1)
+        actual = _resolve_upstream_bind(dotted, (ctx or {}).get("upstream"))
+        if actual is None:
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"上游响应 :upstream.{dotted} 为 null，无法注入 SQL；"
+                "请检查上游响应内容，或在步骤上设 required:false + fallback 兜底",
+            )
+        if isinstance(actual, (dict, list)):
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"上游响应 :upstream.{dotted} 是对象/数组，无法注入 SQL；"
+                "请指定到具体字段（如 :upstream.api.12.body.order_id）",
+            )
+        return _emit(actual)
+
     # 只在代码区段里替换（字面量/注释逐字保留）。两遍而不是一条合并正则，是为了让
     # rb0/rb1 的编号顺序与改造前逐字一致（先全部 request、再全部 response）——
     # 换成位置序会顺带动 sqlite/mysql 的参数名，纯属无谓的行为变更。
+    # 2026-10-21 追加第三遍（upstream）放在**最后**：既有 request→response 的
+    # 编号顺序因此逐字不变，upstream 只往后排（spec 没有规定顺序，但既有测试
+    # 钉了 rb0/rb1 的分配，不能因为加一种占位就把旧编号挪位）。
     # 未闭合先拒：区段结构不可信时，宁可不给驱动一条"看着干净"的 SQL。
     def _reject_overlap(m: re.Match) -> None:
         """跨边界的占位符：点名 400（不部分替换，也不留给驱动）。
@@ -403,6 +596,14 @@ def bind_sql_params(
             gate=_BIND_GATE,
         )
 
+    def _reject_overlap_upstream(m: re.Match) -> None:
+        """upstream 占位的同一形态（名字粘了 `--`）：同一句人话，换前缀点名。"""
+        _reject(
+            f"绑定占位符 :upstream.{m.group(1)} 紧贴着注释起始符 --，"
+            "段名里不能含 --（这是行注释），请在占位符后加空格或换行",
+            gate=_BIND_GATE,
+        )
+
     lex = _lex_sql(sql, dialect)
     _reject_unterminated(sql, lex, _BIND_GATE)
     new_sql = _map_code(sql, lex, _BIND_RE, _sub, on_overlap=_reject_overlap)
@@ -411,6 +612,12 @@ def bind_sql_params(
     lex2 = _lex_sql(new_sql, dialect)
     _reject_unterminated(new_sql, lex2, _BIND_GATE)
     new_sql = _map_code(new_sql, lex2, _BIND_RESPONSE_RE, _sub_response)
+    lex3 = _lex_sql(new_sql, dialect)
+    _reject_unterminated(new_sql, lex3, _BIND_GATE)
+    new_sql = _map_code(
+        new_sql, lex3, _UPSTREAM_RE, _sub_upstream,
+        on_overlap=_reject_overlap_upstream,
+    )
     if dialect == "postgres":
         return new_sql, pg_values
     return new_sql, params
@@ -743,8 +950,10 @@ def _reject_unterminated(sql: str, lex: _Lexed, gate: str) -> None:
 _RESID_RE = re.compile(
     rf"(?<![:\w$]):([^\s{_BIND_SEG_STOP_PUNCT}]*)",
 )
-# 段名不是 request/response ⇒ 这不是我们支持的绑定占位。
-_RESID_KNOWN_HEADS = frozenset({"request", "response"})
+# 段名不是 request/response/upstream ⇒ 这不是我们支持的绑定占位。
+# upstream（2026-10-21）：`:upstream.api.12.body.x` 由 bind_sql_params 绑定；
+# 不放进这里就会被残留闸门当成"没人绑的冒号占位"拒掉（合法占位被误杀）。
+_RESID_KNOWN_HEADS = frozenset({"request", "response", "upstream"})
 # `:memory:` 是 sqlite 的内存库标记（不是占位符）；`::` 是强转，已被负向
 # 断言 (?<![:\w$]) 排除掉第一个冒号，剩下的第二个冒号同理被排除。
 #
@@ -824,7 +1033,8 @@ def _reject_residual(sql: str, db_type: str | None, gate: str) -> None:
     if residual:
         _reject(
             f"SQL 里有无法绑定的冒号占位（{'、'.join(residual)}），"
-            "只支持 :request.query/headers/body/path/method 与 :response.status/body；"
+            "只支持 :request.query/headers/body/path/method、:response.status/body "
+            "与 :upstream.api|example.<id>.body/status；"
             "若这里本就该是普通文本，请用单引号包成字符串",
             gate=gate,
         )
@@ -872,6 +1082,8 @@ def validate_readonly_sql(sql: str, db_type: str | None = None) -> str:
     绑定值走驱动转义（cur.execute(sql, params)），永不拼进 SQL 文本。
     后置扩展（0037）：:response.* 占位同样先剥离，占位名可能是响应
     body 的任意 key（如 :response.body.delete），不剥离会被关键字误杀。
+    上游响应（2026-10-21）：:upstream.* 同理先剥离（:upstream.api.12.body.delete
+    的 `delete` 只是字段名），并由 _RESID_KNOWN_HEADS 放行残留闸门。
 
     db_type（2026-09-28 新增，缺省 None = MySQL 口径）：反斜杠转义与 `#` 注释
     是 MySQL 独有的写法，sqlite/pg 的读法不同（见 _lex_sql 的实测注释）。
@@ -895,7 +1107,7 @@ def validate_readonly_sql(sql: str, db_type: str | None = None) -> str:
     # 残留占位符先点名（`:userId` 这类没人绑的写法）：放在关键字检查之前，
     # 因为它 400 的理由是"这不是我们支持的语法"，比"必须 SELECT"更贴近病因。
     _reject_residual(cleaned, db_type, "只读 SQL 闸门拒绝")
-    # 骨架：代码区段里的 :request.* / :response.* 占位先掩成中性哨兵（占位名只是
+    # 骨架：代码区段里的 :request.* / :response.* / :upstream.* 占位先掩成中性哨兵（占位名只是
     # 参数名，不是 SQL 写操作），再剥掉字面量与注释。掩码/剥离都只认代码区段，
     # 字符串/注释的边界由**原文**决定；未闭合一律 400（fail closed，见 _lex_sql）。
     skeleton = _gate_skeleton(cleaned, db_type, "只读 SQL 闸门拒绝")
@@ -1710,8 +1922,8 @@ async def run_db_query(
 ) -> dict[str, Any]:
     """在指定数据源上执行只读查询，返回 {"rows": [...], "row_count": n}。
 
-    binds 不为空时做 :request.* 参数绑定（驱动层转义，防注入）；
-    闸门校验时占位已先剥离，占位名不影响闸门判定。
+    binds 不为空时做 :request.* / :response.* / :upstream.* 参数绑定
+    （驱动层转义，防注入）；闸门校验时占位已先剥离，占位名不影响闸门判定。
 
     按 datasource.db_type 分发（normalize_db_type 归一化，未知类型 400
     带可用列表）：mysql→aiomysql（现状不动），postgres→asyncpg，

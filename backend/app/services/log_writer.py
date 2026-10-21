@@ -31,6 +31,26 @@ logger = logging.getLogger(__name__)
 _MAX_LOG_BODY_BYTES = 256 * 1024
 
 
+#: 落库前必须脱敏的请求头（小写）：`X-Mock-Session` 是上游快照的关联键，
+#: 不是鉴权 —— 但项目成员能看到调用日志，读到别人的会话值后就能带同一个头
+#: 把伪造快照写进受害者的会话（审计 S-1 实测）。模板侧 `${request.headers.*}`
+#: 仍用未脱敏的原值，不影响既有渲染。
+_REDACT_REQUEST_HEADERS = frozenset({"x-mock-session"})
+_REDACTED = "***"
+
+
+def _redact_request_headers(
+    headers: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """复制一份请求头并把敏感值掩码；None 原样返回。"""
+    if not headers:
+        return headers
+    out: dict[str, Any] = {}
+    for k, v in headers.items():
+        out[k] = _REDACTED if str(k).lower() in _REDACT_REQUEST_HEADERS else v
+    return out
+
+
 def _truncate_body(value: str | None, limit: int = _MAX_LOG_BODY_BYTES) -> str | None:
     """按 UTF-8 字节数截断字符串，避免超长 body 撑爆日志列。"""
     if value is None:
@@ -63,6 +83,7 @@ async def write_log(
     matched_rule: str | None,
     delay_ms: int | None = None,
     steps_detail: dict[str, Any] | None = None,
+    upstream_refs: list[dict[str, Any]] | None = None,
 ) -> RequestLog:
     """插入一条 request_logs（best-effort，绝不抛异常打断 mock 响应）。
 
@@ -70,6 +91,10 @@ async def write_log(
     steps_detail（0037）：前后置步骤执行明细一行合记
     {"pre": [...], "post": [...]}，单步 {op_name, ms, status, error?,
     captured_vars, captured(掩码), sql_trunc?, url?}；无步骤时传 None。
+
+    upstream_refs（0053）：本次响应引用到的上游快照
+    [{"kind": "api"|"example", "id": 12, "snapshot_id": 5, "at": "..."}]；
+    只记引用关系，不存上游响应体，也不含 session_key（见 mock.py 的调用点）。
     """
     log = RequestLog(
         project_id=project_id,
@@ -79,7 +104,7 @@ async def write_log(
         example_name=example_name,
         request_method=request_method,
         request_path=request_path,
-        request_headers=request_headers,
+        request_headers=_redact_request_headers(request_headers),
         request_query=request_query,
         request_body=_truncate_body(request_body),
         response_status=response_status,
@@ -91,6 +116,7 @@ async def write_log(
         client_ip=client_ip,
         matched_rule=matched_rule,
         steps_detail=steps_detail,
+        upstream_refs=upstream_refs,
     )
     session.add(log)
     try:

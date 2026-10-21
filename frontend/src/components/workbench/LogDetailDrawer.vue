@@ -95,6 +95,27 @@
           />
         </section>
 
+        <!--
+          上游快照（设计规格 §6）：本次调用实际引用了哪些上游响应快照。
+          `upstream_refs` 为 null / 缺字段 / 空数组 / 脏元素时**整块不渲染** ——
+          抽屉是排障最后一站，宁可少一块也不能因为一个脏字段白屏。
+        -->
+        <section v-if="upstreamRefs.length" class="ld-section">
+          <h4>上游快照</h4>
+          <div class="ld-upstream">
+            <div
+              v-for="(r, i) in upstreamRefs"
+              :key="`${r.kind}-${r.id}-${r.snapshotId}-${i}`"
+              class="ld-upstream-row"
+            >
+              <el-tag size="small" type="info">{{ upstreamKindLabel(r.kind) }}</el-tag>
+              <span class="ld-upstream-id">#{{ r.id }}</span>
+              <span class="ld-upstream-snap">快照 #{{ r.snapshotId }}</span>
+              <span class="ld-upstream-at">{{ r.at ? formatTime(r.at) : '—' }}</span>
+            </div>
+          </div>
+        </section>
+
         <el-tabs v-model="activeTab" class="ld-tabs">
           <el-tab-pane label="请求" name="request">
             <kv-table
@@ -368,6 +389,61 @@ const fullUrl = computed(() => {
   }
   return url
 })
+
+/**
+ * 上游快照引用（设计规格 §6）：`GET /logs/{id}` 新增字段 `upstream_refs`：
+ * `[{kind: 'api'|'example', id, snapshot_id, at}] | null`。
+ *
+ * 归一原则与 `stepsDetail` 一致 —— 抽屉是排障最后一站，脏形态的期望表现是
+ * 「少一块」，不是整个抽屉白屏：
+ * - 非数组（null / 对象 / 字符串）→ 空数组（模板整块不渲染）
+ * - 元素非对象 → 跳过
+ * - 元素缺 kind / id / snapshot_id → 跳过该条（缺字段的行没有可读信息）
+ * - `at` 缺失/非字符串 → 空串（展示为 `—`，不影响整条）
+ * - 数字接受 number 与纯数字字符串；NaN / Infinity / 其它形态 → 跳过
+ *
+ * 类型：`LogDetail`（api/logs.ts）本任务不改，故用交叉类型收窄读取该新字段，
+ * 不做运行时假设（读到的仍是 `unknown`，必须先归一）。
+ */
+interface UpstreamRefItem {
+  kind: string
+  id: number
+  snapshotId: number
+  at: string
+}
+type LogDetailWithUpstream = LogDetail & { upstream_refs?: unknown }
+
+const UPSTREAM_KIND_LABELS: Record<string, string> = {
+  api: '接口',
+  example: '模板',
+}
+/** kind 中文名；未知 kind 原样回显（后端加新 kind 时前端不会变成空白） */
+function upstreamKindLabel(kind: string): string {
+  return UPSTREAM_KIND_LABELS[kind] || kind
+}
+/** 数字字段归一：只认 number 与纯数字字符串，其余 → null */
+function upstreamNum(v: unknown): number | null {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null
+  if (typeof v === 'string' && /^\d+$/.test(v.trim())) return Number(v.trim())
+  return null
+}
+function normalizeUpstreamRefs(raw: unknown): UpstreamRefItem[] {
+  if (!Array.isArray(raw)) return []
+  const out: UpstreamRefItem[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const rec = item as Record<string, unknown>
+    const kind = typeof rec.kind === 'string' ? rec.kind.trim() : ''
+    const id = upstreamNum(rec.id)
+    const snapshotId = upstreamNum(rec.snapshot_id)
+    if (!kind || id === null || snapshotId === null) continue
+    out.push({ kind, id, snapshotId, at: typeof rec.at === 'string' ? rec.at : '' })
+  }
+  return out
+}
+const upstreamRefs = computed<UpstreamRefItem[]>(() =>
+  normalizeUpstreamRefs((props.detail as LogDetailWithUpstream | null)?.upstream_refs),
+)
 
 // "原始视图"开关：保留 JSON 全文显示，方便复制完整 payload。
 const rawMode = ref(false)
@@ -752,6 +828,31 @@ const BodyView = defineComponent({
   font-size: 13px;
   font-weight: 600;
   color: var(--mp-color-text-primary);
+}
+
+/* 上游快照：一行一条引用（kind 中文名 / id / 快照 id / 时间），
+   字号与基本信息 KV 表一致，id 用等宽字方便对照日志。 */
+.ld-upstream {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ld-upstream-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+.ld-upstream-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--mp-color-text-primary);
+}
+.ld-upstream-snap {
+  color: var(--mp-color-text-secondary, #909399);
+}
+.ld-upstream-at {
+  color: var(--mp-color-text-tertiary, #909399);
 }
 
 /* 请求 / 响应小页签：紧凑，与二级小标题同高 */

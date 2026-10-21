@@ -145,6 +145,16 @@
       </div>
       <div class="sr-url" :title="sendResult.url">{{ sendResult.url }}</div>
 
+      <!--
+        上游响应引用（设计规格 §6）：后端成功响应新增 `X-Mock-Upstream` 头，
+        形如 `api:12#5,example:9#5`。纯展示用途 —— 头不存在、格式不对、
+        片段缺字段都只是**少显示这一行**，不报错、不影响本次响应本身的展示
+        （头是后端 best-effort 写的，不能因为它把整个响应结果弄丢）。
+      -->
+      <p v-if="upstreamRefs.length" class="sr-upstream" :title="upstreamTitle">
+        引用上游：{{ upstreamText }}
+      </p>
+
       <el-alert v-if="sendResult.error" type="error" :title="sendResult.error" show-icon :closable="false" />
 
       <template v-else>
@@ -577,6 +587,64 @@ function applyImport(mode: 'merge' | 'overwrite') {
 
 const sending = ref(false)
 const sendResult = ref<SendResp | null>(null)
+
+/**
+ * 上游响应引用（设计规格 §6）：后端成功响应新增 `X-Mock-Upstream` 响应头，
+ * 值形如 `api:12#5,example:9#5`（逗号分隔，`#` 后是该快照 id）。
+ *
+ * 解析是**纯展示**用途，判据只有一条：不合法就丢。头缺失 / 空串 / 片段格式
+ * 不对 / 数字不是数字 → 返回空数组，模板里 `v-if` 自然不渲染这一行。
+ * 这里刻意**不抛异常**：头由后端 best-effort 写出，前端任何解析错误都不该
+ * 影响响应本身的展示（用户此刻要的是 body，不是一行元信息）。
+ */
+interface UpstreamRef {
+  kind: 'api' | 'example'
+  id: number
+  /** 快照 id；头里没带 `#` 时为 null（老后端/半截头） */
+  snapshotId: number | null
+}
+
+const UPSTREAM_KIND_LABEL: Record<UpstreamRef['kind'], string> = {
+  api: 'API',
+  example: '模板',
+}
+
+/** 解析 `X-Mock-Upstream`；不合法片段逐段跳过，永不抛错。 */
+function parseUpstreamHeader(raw: string | null | undefined): UpstreamRef[] {
+  if (typeof raw !== 'string' || !raw.trim()) return []
+  const out: UpstreamRef[] = []
+  for (const seg of raw.split(',')) {
+    // 只认 `kind:id` 与 `kind:id#snapshot`（`#` 后没数字也算认识 id、只是没快照）；
+    // 空白容错，其余一律丢弃
+    const m = /^\s*(api|example)\s*:\s*(\d+)\s*(?:#\s*(\d*)\s*)?$/.exec(seg)
+    if (!m) continue
+    const id = Number(m[2])
+    if (!Number.isFinite(id)) continue
+    const snap = m[3] ? Number(m[3]) : null
+    out.push({
+      kind: m[1] as UpstreamRef['kind'],
+      id,
+      snapshotId: snap !== null && Number.isFinite(snap) ? snap : null,
+    })
+  }
+  return out
+}
+
+/** 原始头值（`fetch` 的 headers 键名已小写）；用于 title 排障回显 */
+const upstreamRaw = computed(() => sendResult.value?.headers?.['x-mock-upstream'] || '')
+const upstreamRefs = computed<UpstreamRef[]>(() => parseUpstreamHeader(upstreamRaw.value))
+/** 一行文案：`API 12（快照 #5）、模板 9（快照 #5）` */
+const upstreamText = computed(() =>
+  upstreamRefs.value
+    .map((r) => {
+      const label = `${UPSTREAM_KIND_LABEL[r.kind]} ${r.id}`
+      return r.snapshotId === null ? label : `${label}（快照 #${r.snapshotId}）`
+    })
+    .join('、'),
+)
+const upstreamTitle = computed(() =>
+  upstreamRaw.value ? `X-Mock-Upstream: ${upstreamRaw.value}` : upstreamText.value,
+)
 
 function buildSendUrl(): string {
   const base = (props.mockBaseUrl || '').replace(/\/$/, '')
@@ -1136,6 +1204,15 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
   margin-bottom: 6px;
+}
+/* 上游快照引用行：与 .sr-meta 同一字号/字色（响应元信息行），
+   但它可能有多条引用，所以允许折行而不是省略号截断。 */
+.sr-upstream {
+  font-size: 12px;
+  color: #909399;
+  line-height: 1.6;
+  margin: 0 0 6px;
+  word-break: break-word;
 }
 .sr-headers summary {
   cursor: pointer;

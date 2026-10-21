@@ -70,6 +70,14 @@ export interface LogStepsDetail {
   post?: LogStepDetail[]
 }
 
+/** 本次响应引用到的上游快照（0053）：只记引用关系，不存上游响应体。 */
+export interface LogUpstreamRef {
+  kind: 'api' | 'example'
+  id: number
+  snapshot_id?: number | null
+  at?: string | null
+}
+
 export interface LogDetail extends LogBrief {
   request_headers?: Record<string, any> | null
   request_query?: Record<string, any> | null
@@ -78,6 +86,8 @@ export interface LogDetail extends LogBrief {
   response_body?: string | null
   /** 步骤明细只在详情给：列表每行挂一坨明细会放大整个列表 payload */
   steps_detail?: LogStepsDetail | null
+  /** 上游响应引用（0053）：无引用时为 null/缺省 */
+  upstream_refs?: LogUpstreamRef[] | null
 }
 
 export interface LogFilter {

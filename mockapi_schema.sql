@@ -35,6 +35,7 @@ DROP TABLE IF EXISTS mockplat_bank_variables;
 DROP TABLE IF EXISTS mockplat_bank_operations;
 DROP TABLE IF EXISTS mockplat_data_sources;
 DROP TABLE IF EXISTS mockplat_audit_logs;
+DROP TABLE IF EXISTS mockplat_upstream_snapshots;
 DROP TABLE IF EXISTS mockplat_request_logs;
 DROP TABLE IF EXISTS mockplat_api_examples;
 DROP TABLE IF EXISTS mockplat_apis;
@@ -211,11 +212,38 @@ CREATE TABLE mockplat_request_logs (
   matched_rule VARCHAR(100) NULL,
   -- 步骤执行明细一行合记（0037）：口令/Key/headers 永不进
   steps_detail JSON NULL,
+  -- 本次响应引用到的上游快照（0053）：只记引用关系，不存上游响应体
+  upstream_refs JSON NULL,
   created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY ix_mockplat_request_logs_project_id (project_id),
   KEY ix_mockplat_request_logs_api_id (api_id),
   KEY ix_mockplat_request_logs_created_at (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 上游响应快照（0053）：A 的每次成功响应留 30 分钟，供 B 用
+-- ${upstream.api[<id>].body.x} / :upstream.api.<id>.body.x 引用。
+-- 唯一键 (project_id, session_key, api_id, example_id) = "最近一次"覆盖语义；
+-- session_key 来自请求头 X-Mock-Session（空串 = 未带会话，读取时回落项目内最近一次）。
+-- 读取侧过滤 updated_at >= now-30min，写入侧按项目节流清理过期行。
+CREATE TABLE mockplat_upstream_snapshots (
+  id BIGINT NOT NULL AUTO_INCREMENT,
+  project_id INT NOT NULL,
+  session_key VARCHAR(64) NOT NULL DEFAULT '',
+  api_id INT NOT NULL,
+  example_id INT NOT NULL,
+  status_code INT NOT NULL,
+  -- 响应体文本，UTF-8 截断 32KB（读取时再尝试 JSON 解析）
+  body MEDIUMTEXT NULL,
+  -- DATETIME(6)：微秒精度（同秒多次调用时"最近一次"才确定）
+  updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_upstream_snapshots_scope (project_id, session_key, api_id, example_id),
+  KEY ix_upstream_snapshots_lookup_api (project_id, session_key, api_id, updated_at),
+  KEY ix_upstream_snapshots_lookup_example (project_id, session_key, example_id, updated_at),
+  KEY ix_upstream_snapshots_lookup_api_nosession (project_id, api_id, updated_at),
+  KEY ix_upstream_snapshots_lookup_example_nosession (project_id, example_id, updated_at),
+  KEY ix_upstream_snapshots_cleanup (project_id, updated_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE mockplat_audit_logs (

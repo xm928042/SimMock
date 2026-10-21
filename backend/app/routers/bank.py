@@ -738,7 +738,8 @@ class OpRunRequest(BaseModel):
     # 请求，所以由调用方显式给出；缺省时含占位的操作直接 400（见 _require_binds）。
     request_ctx: dict[str, Any] | None = Field(
         default=None,
-        description="可选请求上下文，用于绑定 SQL 里的 :request.* / :response.* 占位",
+        description=("可选请求上下文，用于绑定 SQL 里的 :request.* / :response.* 占位；"
+                     ":upstream.* 占位只能在 Mock 真实调用时绑定，试运行一律 400"),
     )
     # 调用方带来的 **api 上下文**（2026-10-14 二期）：带了它才写接口级变量。
     # 顶层、与 request_ctx 并列 —— 它描述的是"这次试运行代表哪个接口"，不是请求
@@ -760,8 +761,20 @@ class OpRunRequest(BaseModel):
     )
 
 
+# 上游响应占位的前缀（spec 2026-10-21 §2）。单独拎出来是因为它**永远**绑不上：
+# 数据银行的试运行没有上游上下文，给 request_ctx 也没用 —— 所以文案必须与
+# ":request.* 缺 request_ctx" 分开，否则用户会以为"补个参数就能跑"。
+_UPSTREAM_BIND_PREFIX = ":upstream."
+
+
 def _require_binds(sql: str, binds: dict[str, Any] | None) -> None:
     """SQL 里有没人绑定的 :request.* / :response.* 占位 → 400 点名缺哪个。
+
+    上游响应占位（2026-10-21）单列一条文案：数据银行试运行没有上游上下文，
+    `:upstream.api.12.body.x` 在 Mock 真实调用时才由 mock 引擎注入 binds。
+    这里**即使给了 request_ctx 也拒**——request_ctx 里没有、也不该有上游快照
+    （spec §2「数据银行试运行没有上游上下文」）。把它丢给驱动只会换一个
+    语焉不详的语法错误（占位原样进 SQL）。
 
     预览（bank_op_count）与执行（run_operation）共用同一份检查、同一句文案：
     同一句 SQL 先过红框预览再执行，两处说辞一旦漂移，用户会以为红框里那个
@@ -774,10 +787,26 @@ def _require_binds(sql: str, binds: dict[str, Any] | None) -> None:
     test_run_guards_precede_placeholder_400 分别钉住两端的次序。
     """
     pending = sql_bind_placeholders(sql)
-    if pending and not binds:
+    if not pending:
+        return
+    upstream = [p for p in pending if p.startswith(_UPSTREAM_BIND_PREFIX)]
+    others = [p for p in pending if not p.startswith(_UPSTREAM_BIND_PREFIX)]
+    if upstream:
+        msg = (
+            f"SQL 含上游响应占位（{'、'.join(upstream)}），"
+            "上游响应只能在 Mock 真实调用时绑定；数据银行试运行没有上游上下文"
+        )
+        if others:
+            # 混合形态：两条出路各自说清，别让用户以为补了 request_ctx 就能跑。
+            msg += (
+                f"；另有绑定占位（{'、'.join(others)}）"
+                "需在 request_ctx 中提供请求上下文"
+            )
+        raise AppError(ErrorCode.BAD_REQUEST, msg)
+    if not binds:
         raise AppError(
             ErrorCode.BAD_REQUEST,
-            f"SQL 含绑定占位（{'、'.join(pending)}），需在 request_ctx 中提供请求上下文",
+            f"SQL 含绑定占位（{'、'.join(others)}），需在 request_ctx 中提供请求上下文",
         )
 
 
@@ -803,6 +832,8 @@ async def run_operation(
     完全无法试运行（预览 400、执行也 400，而界面里没有一处能填参数）。
     守卫次序：授权 403 → 写守卫 400 → 占位 400，与预览端逐项一致。
     http_request 分支不吃 ctx（HTTP 操作没有 :request.* 概念），故不检查。
+    :upstream.* 占位（2026-10-21）在这里**永远** 400：试运行没有上游上下文，
+    文案见 _require_binds（"只能在 Mock 真实调用时绑定"）。
     """
     from app.services.step_runner import execute_operation
 
@@ -1236,7 +1267,8 @@ class OpCountRequest(BaseModel):
     # 操作直接 400（见 bank_op_count），而不是把占位原样丢给驱动换语法错误。
     request_ctx: dict[str, Any] | None = Field(
         default=None,
-        description="可选请求上下文，用于绑定 SQL 里的 :request.* / :response.* 占位",
+        description=("可选请求上下文，用于绑定 SQL 里的 :request.* / :response.* 占位；"
+                     ":upstream.* 占位只能在 Mock 真实调用时绑定，试运行一律 400"),
     )
 
 
@@ -1260,6 +1292,8 @@ async def bank_op_count(
     body.request_ctx 绑定后执行（驱动层转义）。此前不传 binds，占位原样
     进驱动 → 参数化写入的红框预览必失败——而那恰恰是最该被拦的形态。
     缺 request_ctx 而 SQL 含占位 → 400 点名缺哪个占位，不放占位进驱动。
+    上游响应占位 :upstream.*（2026-10-21）在此**永远** 400（试运行无上游
+    上下文），文案见 _require_binds —— 与"缺 request_ctx"分开说。
     """
     op = await _get_project_operation(session, project, body.op_id)
     if op.op_type != "db_query" or op.datasource_id is None:
@@ -1279,6 +1313,17 @@ async def bank_op_count(
     # 闸门仍按剥离占位后的 SQL 判定（validate_readonly_sql 内先剥离），
     # _require_binds 只是提前拦住"没人绑的占位"，不参与也不放宽闸门。
     # 与 run_operation 共用同一份检查与同一句文案（位置承重见其 docstring）。
+    #
+    # ⚠️ count_sql 是**派生**的：UPDATE/DELETE 会丢掉 SET 子句，原 SQL 里的
+    # :upstream.* 可能因此从预览视野里消失（预览照给行数、确认时才 400）。
+    # 上游占位在试运行**永远**绑不上，所以对**原 SQL** 补一道同文案检查。
+    # 只针对 upstream：对 request/response 补会改变既有"SET 里的占位不影响
+    # 计数预览"的行为（既有测试钉着）。
+    if any(
+        p.startswith(_UPSTREAM_BIND_PREFIX)
+        for p in sql_bind_placeholders(op.sql_text or "")
+    ):
+        _require_binds(op.sql_text or "", binds)
     _require_binds(count_sql, binds)
     result = await run_db_query(eff, count_sql, op.timeout_ms, 1, binds)
     rows = result.get("rows") or []

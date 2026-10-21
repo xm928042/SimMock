@@ -11,6 +11,7 @@ from app.models.api import Api
 from app.models.example import ApiExample
 from app.models.example_version import ExampleVersion
 from app.models.request_log import RequestLog
+from app.models.upstream_snapshot import UpstreamSnapshot
 from app.models.audit_log import AuditLog
 from app.models.data_source import DataSource
 from app.models.datasource_preset import DataSourcePreset
@@ -35,6 +36,7 @@ __all__ = [
     "ApiExample",
     "ExampleVersion",
     "RequestLog",
+    "UpstreamSnapshot",
     "AuditLog",
     "DataSource",
     "DataSourcePreset",
