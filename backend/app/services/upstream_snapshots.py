@@ -254,7 +254,8 @@ def refs_from_placeholders(
         return set()
     if deadline is not None and time.monotonic() >= deadline:
         return set()
-    text = _bounded_scan_text(text)
+    if not full:
+        text = _bounded_scan_text(text)
     from app.template.engine import scan_placeholders_ex_work
 
     spans, truncated, work = scan_placeholders_ex_work(
@@ -438,7 +439,7 @@ def refs_from_template(text: Any, *, full: bool = False) -> set[tuple[str, int]]
     refs = _refs_from_json_node(
         doc, budget=budget,
         nodes=[10_000_000 if full else MAX_JSON_NODES],
-        deadline=deadline,
+        deadline=deadline, full=full,
     )
     if not full and budget[0] > 0 and time.monotonic() < deadline:
         _cache_put(cache_key, refs)
@@ -623,7 +624,10 @@ async def collect_step_refs(
     if legacy_ids:
         legacy = (
             await session.execute(
-                select(BankOperation.id, BankOperation.sql_text).where(
+                select(
+                    BankOperation.id,
+                    func.substr(BankOperation.sql_text, 1, MAX_SQL_SCAN_CHARS),
+                ).where(
                     BankOperation.id.in_(legacy_ids)
                 )
             )

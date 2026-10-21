@@ -1268,18 +1268,24 @@ async def mock_entry(
         upstream_refs = refs_from_column(example.upstream_refs)
     else:
         # 0054 之前的存量行：回退扫描一次并 best-effort 回写，避免每请求都扫。
-        upstream_refs = (
-            refs_from_template(example.response_body)
-            | refs_from_any(example.response_headers)
-        )
+        # 扫描本身也必须 best-effort：辅助能力（引用预加载）失败不能把公开端点
+        # 打成 500（第 14 轮 P2）。
         try:
+            upstream_refs = (
+                refs_from_template(example.response_body)
+                | refs_from_any(example.response_headers)
+            )
             await session.execute(
                 update(ApiExample).where(ApiExample.id == example.id).values(
                     upstream_refs=refs_to_column(upstream_refs)
                 )
             )
-        except Exception:  # noqa: BLE001 —— 回写失败只影响下一次再扫
-            pass
+        except Exception as e:  # noqa: BLE001
+            upstream_refs = set()
+            logger.warning(
+                "存量模板的上游引用回退扫描失败（按无引用继续）：example=%s %s: %.200s",
+                example.id, type(e).__name__, log_safe(e, 200),
+            )
     # 日志参数先取局部标量（rollback/异常后访问 ORM 属性会触发懒加载 → 500）
     upstream_log_project_id = project.id
     upstream_log_api_id = result.api.id

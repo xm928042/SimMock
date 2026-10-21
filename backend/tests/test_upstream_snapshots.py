@@ -1542,3 +1542,44 @@ def test_postgres_jsonb_operator_does_not_hide_ref():
         ":upstream.api.12.body.order_id"
     )
     assert svc.refs_from_sql(sql) == {("api", 12)}
+
+
+
+@pytest.mark.asyncio
+async def test_legacy_null_scan_failure_still_200(session, monkeypatch):
+    """存量 NULL 行回退扫描抛错也不能把 mock 打成 500（第 14 轮 P2）。"""
+    from sqlalchemy import update
+
+    p = await _seed_project(session, "legacyfail")
+    b = await _seed_api(session, p, "/b")
+    b_ex = await _seed_example(session, b, json.dumps({
+        "v": "${default(upstream.api[1].body.x, 'fb')}",
+    }))
+    await session.execute(update(ApiExample).where(
+        ApiExample.id == b_ex.id).values(upstream_refs=None))
+    await session.commit()
+
+    async def boom(*a, **k):
+        raise RuntimeError("scan down")
+
+    monkeypatch.setattr("app.routers.mock.refs_from_template", boom)
+    r = await _get(None, "/mock/legacyfail/b")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"v": "fb"}
+
+
+
+@pytest.mark.asyncio
+async def test_save_full_scans_single_string_over_1mb(session):
+    """保存时 full 扫描不能按 1MB 截断单个大字符串（第 14 轮 P3）。"""
+    p = await _seed_project(session, "bigstr")
+    a = await _seed_api(session, p, "/a")
+    big = "x" * 1_200_000 + "${upstream.api[7].body.x}"
+    ex = ApiExample(
+        api_id=a.id, is_default=True,
+        response_body=json.dumps({"v": big}),
+    )
+    session.add(ex)
+    await session.commit()
+    await session.refresh(ex)
+    assert svc.refs_from_column(ex.upstream_refs) == {("api", 7)}
