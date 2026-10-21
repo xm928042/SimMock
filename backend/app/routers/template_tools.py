@@ -333,6 +333,26 @@ async def _namespace_has_rows(
     return row is not None
 
 
+async def _project_global_headers(
+    session: AsyncSession, project_id: int | None
+) -> dict[str, Any]:
+    """读项目级全局响应头（真跑会先合它，再合示例头）。
+
+    第 91 轮审计 N8-2：预览原来只看示例头，于是
+    「项目头 CT=application/json + 示例头 CT=text/plain」时真跑 500、预览 ok（假绿）；
+    反过来（项目头 text/plain、示例无 CT）真跑 200、预览 500（假红）。
+    读库失败一律降级成空 dict —— 预览是辅助功能，不该因一次读库失败整块报错。
+    """
+    if project_id is None:
+        return {}
+    try:
+        project = await session.get(Project, project_id)
+        gh = getattr(project, "global_headers", None) if project else None
+        return dict(gh) if isinstance(gh, dict) else {}
+    except Exception:  # noqa: BLE001 —— 同 `_project_faker_locale` 的降级策略
+        return {}
+
+
 async def _project_faker_locale(session: AsyncSession, project_id: int | None) -> str | None:
     """读项目的 faker locale——**真跑链路用的就是它**（`mock.py` 传 `project.faker_locale`）。
 
@@ -765,6 +785,16 @@ async def _release_db_before_render(session: AsyncSession) -> None:
         )
 
 
+#: 格式 → Content-Type（与 `mock.py` 内 `_RESP_FORMAT_TO_CT` 同口径）。
+#: 那份是函数内局部变量、导不出来，这里独立一份；两处若改需同步（有测试守着）。
+_PREVIEW_RESP_FORMAT_TO_CT = {
+    "json": "application/json",
+    "xml": "application/xml",
+    "html": "text/html",
+    "text": "text/plain",
+}
+
+
 def _is_json_from_response_headers(
     raw_headers: dict[str, Any], ctx: dict
 ) -> bool | None:
@@ -778,11 +808,9 @@ def _is_json_from_response_headers(
     """
     if not raw_headers:
         return None
-    saw_ct = False
     for k, v in raw_headers.items():
         if str(k).lower() != "content-type":
             continue
-        saw_ct = True
         if isinstance(v, dict):
             if v.get("enabled") is False:
                 # 被禁用 = 这条头不下发；真跑 `_pick_content_type` 拿不到 CT 时
@@ -790,18 +818,33 @@ def _is_json_from_response_headers(
                 continue
             v = v.get("value", "")
         raw = "" if v is None else str(v)
+        # ⚠️ 必须复用真跑的 `_header_render_plan` 做 known-gate（第 91 轮审计 N8-1）：
+        # 真跑**只渲染「占位符全是已知命名空间/函数」的头**，`${"application/json"}`
+        # 这种字面量表达式会被判为「不需要渲染」，按**原文**下发。
+        # 我上一版无条件 render_text → 把字面量渲染成了 application/json →
+        # 预览按 JSON、真跑按 text（假红回归）。
         rendered = raw
-        if "${" in raw:
-            try:
+        try:
+            from app.routers.mock import _header_render_plan
+
+            plan, _work = _header_render_plan(raw, 0, str(k))
+            if plan is None:
+                continue            # 真跑会丢弃该头
+            rendered, needs_render = plan
+            if needs_render:
                 from app.template import render_text
 
-                rendered = render_text(raw, ctx)
-            except Exception:  # noqa: BLE001 —— 渲染失败按原文（与真跑保底一致）
-                rendered = raw
+                try:
+                    rendered = render_text(raw, ctx)
+                except Exception:  # noqa: BLE001 —— 渲染失败按原文（与真跑 §6.2 一致）
+                    rendered = raw
+        except Exception:  # noqa: BLE001 —— 判定失败退回原文，不影响预览可用性
+            rendered = raw
         ct = rendered or "application/json"
         return ct.split(";", 1)[0].strip().lower() == "application/json"
-    # 只有「CT 行存在但全被禁用」时走到这里：真跑回落 application/json
-    return True if saw_ct else None
+    # CT 行存在但全被禁用：真跑会按 `response_format` 派发 CT
+    # （不是硬回落 JSON），所以这里返回 None 交给调用方的 format 兜底。
+    return None
 
 
 def _render_preview_sync(
@@ -841,6 +884,11 @@ def _render_preview_sync(
         derived = _is_json_from_response_headers(response_headers, ctx)
         if derived is not None:
             is_json = derived
+        elif fmt:
+            # 没有可用的 CT 时，真跑按 `response_format` 派发 Content-Type
+            # （`_RESP_FORMAT_TO_CT`），这里同口径回落（第 91 轮审计 N8-3）。
+            ct = _PREVIEW_RESP_FORMAT_TO_CT.get(fmt, "application/json")
+            is_json = ct.split(";", 1)[0].strip().lower() == "application/json"
 
     # 示例真实格式优先（第 86 轮审计 D1）：真跑按 Content-Type 决定 is_json_mode，
     # 这里必须用同一个事实源，否则「JSON 示例 + 不以 { 开头的 body」会预览 ok、真跑 500。
@@ -899,6 +947,13 @@ async def preview(
         payload.request, session, user, payload.project_id, payload.template,
         payload.api_id,
     )
+    # 合并响应头：**项目级先、示例头覆盖同名**（与真跑 `final_headers` 构建顺序一致）。
+    # `_pick_content_type` 取插入顺序里的**第一个** CT，顺序必须一样（第 91 轮审计 N8-2）。
+    merged_headers: dict[str, Any] | None = None
+    if payload.response_headers is not None or payload.project_id is not None:
+        merged_headers = await _project_global_headers(session, payload.project_id)
+        merged_headers.update(payload.response_headers or {})
+
     # 取数结束：渲染可能排队/执行十几秒，别让一条 DB 连接陪跑（并发实测）。
     await _release_db_before_render(session)
     try:
@@ -914,7 +969,7 @@ async def preview(
                 "declared_mode": payload.mode,
                 "is_json": payload.is_json,
                 "format": payload.format,
-                "response_headers": payload.response_headers,
+                "response_headers": merged_headers,
                 "ctx": ctx_payload,
                 # 普查是**父进程**的归因元数据（不是渲染输入），单独带过去。
                 "census": ctx.get(_VARS_CENSUS_KEY),

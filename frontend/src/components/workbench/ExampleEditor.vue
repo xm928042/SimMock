@@ -1658,8 +1658,13 @@ const suppressedParseCount = ref(0)
  * → 不告警（或误报）。所以在途时改弹一句"正在校验"，不要用陈旧计数。
  */
 const previewInFlight = ref(0)
-/** 在途时点过保存 → 结果落地后补一次告警（第 89 轮审计 N7-4） */
-const pendingSaveWarn = ref(false)
+/**
+ * 在途时点过保存 → 结果落地后补一次告警（第 89 轮审计 N7-4）。
+ * 存**保存时的模板文本**而不是 bool（第 91 轮审计 N8-4）：用户保存后可能继续编辑，
+ * 被 abort 的旧结果不会走到 `syncCombinedMarkers`，于是 bool 会挂起到**下一轮**
+ * （针对未保存的新文本）才消费 → 告警数字指向错误版本。
+ */
+const pendingSaveTpl = ref<string | null>(null)
 /**
  * 预览要用的 `is_json`（第 87 轮审计 N1-b）。
  *
@@ -2401,6 +2406,7 @@ async function runPreview() {
     // 关掉再打开还会把旧红线经 @opened 重放回来（连卡内也被污染）。
     lastMarkers.value = []
     suppressedParseCount.value = 0
+    pendingSaveTpl.value = null
     applyMarkersToEditors()
     return
   }
@@ -2481,7 +2487,7 @@ async function runPreview() {
     // 把后台校验问题写到右下角问题列表（与点"校验"按钮一致）
     issues.value = validateIssues
 
-    syncCombinedMarkers(previewData, validateIssues)
+    syncCombinedMarkers(previewData, validateIssues, tpl)
   } catch {
     preview.value = {
       ok: false,
@@ -2508,6 +2514,7 @@ async function runPreview() {
 function syncCombinedMarkers(
   previewData: PreviewResult | null,
   validateIssues: ValidateIssue[],
+  previewedTpl: string,
 ) {
   if (!editorRef.value) return
   // 统一一个本地形状，line/column 全部允许 undefined；TemplateEditor.setMarkers
@@ -2578,8 +2585,8 @@ function syncCombinedMarkers(
   suppressedParseCount.value = suppressedCount
   applyMarkersToEditors()
   // 在途时点过保存 → 现在结果到了，补一次告警（否则这次保存的"仍有错误"提示永不出现）
-  if (pendingSaveWarn.value) {
-    pendingSaveWarn.value = false
+  if (pendingSaveTpl.value !== null && pendingSaveTpl.value === previewedTpl) {
+    pendingSaveTpl.value = null
     const errCount = visible.filter((m) => m.severity === 'error').length
     if (errCount > 0) {
       ElMessage.warning({
@@ -2621,7 +2628,7 @@ async function onSave(opts: { silent?: boolean; source?: 'manual' | 'ai_apply' }
       const errCount = lastMarkers.value.filter((m) => m.severity === 'error').length
       if (previewTimer || previewInFlight.value > 0) {
         // 结果还没回来：不要用陈旧计数（粘贴后立刻保存是常见路径）
-        pendingSaveWarn.value = true
+        pendingSaveTpl.value = form.response_body || ''
         ElMessage.info({ message: '正在校验最新模板，结果稍后看编辑器红线', duration: 3000 })
       } else if (errCount > 0) {
         ElMessage.warning({

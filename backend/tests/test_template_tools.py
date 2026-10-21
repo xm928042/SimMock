@@ -1464,9 +1464,10 @@ def test_is_json_derived_skips_disabled_header():
     from app.template.context import build_default_context
 
     ctx = build_default_context()
+    # 全禁用 → 返回 None，由调用方按 `response_format` 派发（不是硬回落 JSON）
     assert _is_json_from_response_headers(
         {"Content-Type": {"value": "text/plain", "enabled": False}}, ctx
-    ) is True
+    ) is None
 
 
 def test_is_json_derived_from_empty_header_value():
@@ -1477,13 +1478,18 @@ def test_is_json_derived_from_empty_header_value():
     assert _is_json_from_response_headers({"Content-Type": ""}, build_default_context()) is True
 
 
-def test_is_json_derived_from_rendered_template():
-    """CT 是模板时按**渲染结果**判定（前端算不了，必须后端算）。"""
+def test_is_json_derived_respects_known_gate_for_templates():
+    """CT 是模板时**必须走真跑的 known-gate**（第 91 轮审计 N8-1）。
+
+    真跑只渲染「占位符全是已知命名空间/函数」的头；`${"application/json"}` 这种
+    字面量表达式被判「不需要渲染」，按**原文**下发 → 不是 json。
+    上一版我无条件 render_text，把字面量渲染成了 application/json → 假红回归。
+    """
     from app.routers.template_tools import _is_json_from_response_headers
     from app.template.context import build_default_context
 
     ctx = build_default_context()
-    assert _is_json_from_response_headers({"Content-Type": '${"application/json"}'}, ctx) is True
+    assert _is_json_from_response_headers({"Content-Type": '${"application/json"}'}, ctx) is False
     assert _is_json_from_response_headers({"Content-Type": '${"text/plain"}'}, ctx) is False
 
 

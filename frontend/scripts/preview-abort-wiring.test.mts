@@ -216,6 +216,25 @@ eq(
     '★ 防抖触发后要把 previewTimer 置 null（否则它永远是"在途"）')
 }
 
+// ---- 9) N7-6 / N7-4（第 91 轮审计 N8-5）：这两块行为没有守卫，删掉也全绿 ----
+{
+  const ex = readFileSync(new URL('../src/components/workbench/ExampleEditor.vue', import.meta.url), 'utf8')
+  // N7-6：asset 引用资源不存在 → 补一条 error marker
+  eq(/isBinaryFormat\.value && refState\.value === 'ready' && !referencedAsset\.value/.test(ex), true,
+    '★ asset 缺资源时必须补红线（真跑 500 invalid_asset_body）')
+  eq(/code: 'invalid_asset_body'/.test(ex), true, '★ 那条 marker 的 code 是 invalid_asset_body')
+  // N7-4 / N8-4：在途保存的告警必须绑定**保存时的模板文本**
+  eq(/const pendingSaveTpl = ref<string \| null>\(null\)/.test(ex), true,
+    '★ pendingSaveTpl 存模板文本（bool 会把告警指向错误版本）')
+  eq(/pendingSaveTpl\.value = form\.response_body \|\| ''/.test(ex), true,
+    '★ onSave 在途时记录保存的模板文本')
+  eq(/pendingSaveTpl\.value !== null && pendingSaveTpl\.value === previewedTpl/.test(ex), true,
+    '★ 落地时只在模板文本一致时才补告警')
+  // 抑制计数必须在 push 之前算（第 90 轮自查）
+  eq(/const suppressedCount = markers\.length - visible\.length[\s\S]{0,400}visible\.push\(/.test(ex), true,
+    '★ suppressedParseCount 的差值要在 push 之前算')
+}
+
 // ---- 8) 报告 ----
 if (fails === 0) {
   console.log(`全部通过（preview-abort-wiring：${checks} 条断言）`)
