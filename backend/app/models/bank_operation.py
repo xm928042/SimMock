@@ -55,6 +55,8 @@ class BankOperation(Base):
         index=True,
     )
     sql_text = Column(Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=True)  # 仅 SELECT；执行层强校验
+    # 上游响应引用（0054）：保存时扫描 sql_text 得到，运行时直接读（同 example）
+    upstream_refs = Column(JSON, nullable=True)
 
     # ---- http_request 专用 ----
     http_method = Column(String(10), nullable=True)

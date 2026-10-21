@@ -1419,3 +1419,58 @@ def test_truncated_scan_result_is_not_cached(monkeypatch):
     monkeypatch.setattr(svc, "MAX_TEMPLATE_SCAN_TIME_S", 5.0)
     second = svc.refs_from_template(text)
     assert len(second) > len(first), (len(first), len(second))
+
+
+
+@pytest.mark.asyncio
+async def test_example_save_populates_upstream_refs_column(session):
+    """保存模板时 ORM 事件把引用算好落库（运行时不再扫描）。"""
+    p = await _seed_project(session, "savecol")
+    a = await _seed_api(session, p, "/a")
+    ex = ApiExample(
+        api_id=a.id, is_default=True,
+        response_body='{"v": "${upstream.api[7].body.x}"}',
+        response_headers={"X": "${upstream.example[8].body.y}"},
+    )
+    session.add(ex)
+    await session.commit()
+    await session.refresh(ex)
+    assert svc.refs_from_column(ex.upstream_refs) == {("api", 7), ("example", 8)}
+
+
+
+@pytest.mark.asyncio
+async def test_operation_save_populates_upstream_refs_column(session):
+    """保存数据银行操作时把 SQL 引用算好落库。"""
+    from app.models.bank_operation import BankOperation
+
+    p = await _seed_project(session, "saveop")
+    op = BankOperation(
+        project_id=p.id, name="q", op_type="db_query", datasource_id=None,
+        sql_text="SELECT 1 WHERE a = :upstream.api.9.body.x", capture_rules=[],
+    )
+    session.add(op)
+    await session.commit()
+    await session.refresh(op)
+    assert svc.refs_from_column(op.upstream_refs) == {("api", 9)}
+
+
+
+@pytest.mark.asyncio
+async def test_mock_uses_stored_refs_without_scanning(session, monkeypatch):
+    """运行时不得再扫描模板（扫描已在保存时完成）。"""
+    async def boom(*a, **k):
+        raise AssertionError("运行时不应扫描模板")
+
+    monkeypatch.setattr("app.routers.mock.refs_from_template", boom)
+    p = await _seed_project(session, "noscan")
+    a = await _seed_api(session, p, "/a")
+    await _seed_example(session, a, json.dumps({"order_id": "O-1"}))
+    b = await _seed_api(session, p, "/b")
+    await _seed_example(session, b, json.dumps({
+        "v": "${upstream.api[%d].body.order_id}" % a.id,
+    }))
+    assert (await _get(None, "/mock/noscan/a")).status_code == 200
+    r = await _get(None, "/mock/noscan/b")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"v": "O-1"}

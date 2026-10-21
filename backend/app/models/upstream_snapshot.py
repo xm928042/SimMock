@@ -110,3 +110,61 @@ class UpstreamSnapshot(Base):
             f"<UpstreamSnapshot({self.id}, project={self.project_id}, "
             f"api={self.api_id}, example={self.example_id})>"
         )
+
+
+# ---------------------------------------------------------------------------
+# 保存时计算引用（0054）：把"每请求扫描模板/SQL"改成"保存时算一次、运行时读列"。
+# 扫描是免认证热路径上最大的 CPU 放大源（第 13 轮审计多轮 P2 的根因）。
+# ---------------------------------------------------------------------------
+from sqlalchemy import event as _event  # noqa: E402
+
+from app.models.bank_operation import BankOperation  # noqa: E402
+from app.models.example import ApiExample  # noqa: E402
+
+
+def refs_to_column(refs) -> list[dict]:
+    """{(kind,id)} → JSON 列值（稳定排序，便于 diff/测试）。
+
+    空集写成 `[]`（不是 NULL）：NULL 专门表示"0054 之前的存量行、尚未计算"，
+    运行时据此决定是否回退扫描。两者混用会让"没有引用的模板"每次都回退扫描。
+    """
+    items = sorted(refs or (), key=lambda x: (x[0], x[1]))
+    return [{"kind": k, "id": i} for k, i in items]
+
+
+def refs_from_column(value) -> set[tuple[str, int]]:
+    """JSON 列值 → {(kind,id)}；脏值只丢坏项，绝不抛。"""
+    out: set[tuple[str, int]] = set()
+    if not isinstance(value, list):
+        return out
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("kind")
+        try:
+            ref_id = int(item.get("id"))
+        except (TypeError, ValueError):
+            continue
+        if kind in ("api", "example"):
+            out.add((kind, ref_id))
+    return out
+
+
+def _fill_example_refs(_mapper, _connection, target) -> None:
+    from app.services.upstream_snapshots import refs_from_any, refs_from_template
+
+    target.upstream_refs = refs_to_column(
+        refs_from_template(target.response_body)
+        | refs_from_any(target.response_headers)
+    )
+
+
+def _fill_operation_refs(_mapper, _connection, target) -> None:
+    from app.services.upstream_snapshots import refs_from_sql
+
+    target.upstream_refs = refs_to_column(refs_from_sql(target.sql_text))
+
+
+for _cls, _fn in ((ApiExample, _fill_example_refs), (BankOperation, _fill_operation_refs)):
+    _event.listen(_cls, "before_insert", _fn)
+    _event.listen(_cls, "before_update", _fn)

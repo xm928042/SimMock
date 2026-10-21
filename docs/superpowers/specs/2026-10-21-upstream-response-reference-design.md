@@ -231,3 +231,18 @@ SELECT * FROM t WHERE x = :upstream.example.9.body.some_field
 | P3-2 | 手册"随后压回"在超过清理能力时过承诺 | 改为"持续写入超过清理能力（约 130 req/s）时暂时高于上限，降速后压回" |
 | P3-3 | 文档称 2 万行一次压回，实测需 2 次 | 改为"120ms 预算约删 8k 行/次" |
 | P3-4 | AI 知识条目未同步清理机制 | 补一句 |
+
+### 9.6 第 14 轮（扫描架构改造，0054）
+
+**根因**：0053 首版在每个 mock 请求里扫描模板正文/响应头/步骤 SQL，扫描是免认证
+热路径上的 CPU 放大源；第 13 轮审计连续报 P2（0.8MB 模板 23ms、20×256KB SQL
+531ms、64×64KB 头 300ms+），且时间预算会"截断引用 → 快照存在却 500"。
+
+**改造**：
+- `mockplat_api_examples.upstream_refs` / `mockplat_bank_operations.upstream_refs`
+  JSON 列（迁移 0054，可逆；存量行 best-effort 回填）。
+- ORM `before_insert/before_update` 事件在**保存时**扫描并写入列；空集写 `[]`，
+  NULL 仅表示"0054 之前的存量行"。
+- 运行时 `mock.py` / `collect_step_refs` 只读列；NULL 行回退扫描一次并回写。
+- 运行时不再有模板/响应头/SQL 扫描预算与时限，从根上消除"截断导致 500"。
+- 保留的扫描工具（`refs_from_template` 等）只服务于保存/回填，不在请求路径。

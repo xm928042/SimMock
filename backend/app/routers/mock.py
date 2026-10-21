@@ -61,6 +61,7 @@ from app.services.upstream_snapshots import (
     normalize_session,
     record_snapshot,
     refs_from_any,
+    refs_from_column,
     refs_from_template,
     refs_meta,
 )
@@ -1261,10 +1262,14 @@ async def mock_entry(
     # `:upstream.api.12.body.x`。动态 id（`[some_var]`）在渲染前无法确定，文档
     # 已写明不支持；漏扫的后果是 Undefined（模板可 default 兜底），不是 500。
     # 加载失败按"没有上游"继续：快照库的问题绝不能让免认证 mock 端点 500。
-    upstream_refs = (
-        refs_from_template(example.response_body)
-        | refs_from_any(example.response_headers)
-    )
+    # 0054：引用在保存时算好落库，运行时只读列；0054 之前的存量行回退扫描一次
+    if example.upstream_refs is not None:
+        upstream_refs = refs_from_column(example.upstream_refs)
+    else:
+        upstream_refs = (
+            refs_from_template(example.response_body)
+            | refs_from_any(example.response_headers)
+        )
     # 日志参数先取局部标量（rollback/异常后访问 ORM 属性会触发懒加载 → 500）
     upstream_log_project_id = project.id
     upstream_log_api_id = result.api.id

@@ -62,6 +62,10 @@ class ApiExample(Base):
     # 路径参数匹配条件：{"id": {"operator": "equalTo", "value": "123"}}
     # 仅 template/regex 接口能提取 path_params，其它接口下恒为空
     match_path_params = Column(JSON, nullable=True)
+    # 上游响应引用（0053/0054）：保存时由 ORM 事件扫描 response_body/headers
+    # 得到 [{"kind":"api"|"example","id":12}, ...]，运行时直接读，**不再每请求扫描**
+    # （扫描是免认证热路径上最大的 CPU 放大源，第 13 轮审计多轮 P2 的根因）。
+    upstream_refs = Column(JSON, nullable=True)
     # 数据银行前置步骤（2026-08-29）：[{"op_id": 5}, ...] —— 渲染前按序执行
     # 数据银行操作（db_query/http_request），产出按 capture_rules 注入
     # ${vars.global.*}；失败返回 pre_steps_failed 错误。内联步骤后续扩展。

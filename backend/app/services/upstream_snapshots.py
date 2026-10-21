@@ -150,45 +150,6 @@ _TEMPLATE_REF_RE = re.compile(
 # collect_step_refs 会去加载一个错误 id 的快照，绑定阶段再因"id 对不上"400，
 # 归因指向错误的方向）。
 _SQL_REF_RE = re.compile(r":upstream\.(api|example)\.([1-9]\d{0,9})(?![0-9])")
-def _strip_sql_comments(sql: str) -> str:
-    """剥掉 SQL 注释（引号感知，O(n)）；用于"值不值得跑词法"的廉价早退。
-
-    ⚠️ 不能用正则整段替换：`SELECT '--' AS x, :upstream.api.7...` 会把字符串
-    字面量之后的真引用一起剥掉，早退返回空集 → 步骤 500（第 13 轮 P2）。
-    """
-    out: list[str] = []
-    i, n = 0, len(sql)
-    quote: str | None = None
-    while i < n:
-        ch = sql[i]
-        if quote is not None:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(sql[i + 1])
-                i += 2
-                continue
-            if ch == quote:
-                quote = None
-            i += 1
-            continue
-        if ch in ("'", '"', "`"):
-            quote = ch
-            out.append(ch)
-            i += 1
-            continue
-        if ch == "-" and i + 1 < n and sql[i + 1] == "-":
-            j = sql.find("\n", i)
-            i = n if j < 0 else j
-            continue
-        if ch == "/" and i + 1 < n and sql[i + 1] == "*":
-            j = sql.find("*/", i + 2)
-            i = n if j < 0 else j + 2
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
 # ---------------------------------------------------------------------------
 # 1. 会话归一
 # ---------------------------------------------------------------------------
@@ -483,17 +444,14 @@ def refs_from_sql(sql: Any) -> set[tuple[str, int]]:
     # 99-108ms，10 条 1MB 步骤 +1.1s 事件循环，第 13 轮审计 P2）。
     if "upstream" not in sql:
         return set()
-    # 比 "upstream" 更精确：只有 `:upstream.` 才是绑定占位；注释/字段名里出现
-    # upstream 的 SQL 直接早退（0.9MB SQL 词法 88ms，第 13 轮审计 P2）。
-    # 先截断再判/剥：16MB 原文的注释状态机本身就要几十 ms（P2）。
+    # 只有 `:upstream.` 才是绑定占位；先截断再判（16MB 原文子串检查都贵）。
     sql = sql[:MAX_SQL_SCAN_CHARS]
     if ":upstream." not in sql:
         return set()
-    # 注释里的 :upstream. 不算：用**引号感知**的状态机剥注释（不能拿正则整段
-    # 替换——字符串字面量里的 `--` 会把后面的真引用一起剥掉，第 13 轮 P2）。
-    code = _strip_sql_comments(sql)
-    if ":upstream." not in code:
-        return set()
+    # ⚠️ 不做任何"剥注释"文本早退：那会引入第二套词法，与 step_runner._lex_sql
+    # 的 MySQL 规则不一致（MySQL 的 `--` 后必须有空白，`SELECT 1--2` 是代码
+    # 不是注释）→ 真引用被误剥、快照未加载、步骤 500。64KB 词法 ~5-8ms/op，
+    # 且引用在保存时才算一次（0054），成本可接受。
     cache_key = ("sql", len(sql), hash(sql))
     cached = _cache_get(cache_key)
     if cached is not None:
@@ -581,14 +539,28 @@ def refs_from_any(
     return set()
 
 
+def refs_from_column(value: Any) -> set[tuple[str, int]]:
+    """JSON 列值 → {(kind,id)}（模型层实现，服务层转发避免循环导入）。"""
+    from app.models.upstream_snapshot import refs_from_column as _impl
+
+    return _impl(value)
+
+
+def refs_to_column(refs: Any) -> list[dict]:
+    """{(kind,id)} → JSON 列值。"""
+    from app.models.upstream_snapshot import refs_to_column as _impl
+
+    return _impl(refs)
+
+
 async def collect_step_refs(
     session: AsyncSession, project_id: int, cfgs: Iterable[Any],
 ) -> set[tuple[str, int]]:
-    """扫描前置/后置步骤引用的操作 SQL，返回其中的 upstream 引用。
+    """返回前置/后置步骤引用到的上游快照（读 0054 保存时算好的列）。
 
-    单独查一次 BankOperation：mock.py 的执行器内部会再查一遍，但这里只取
-    `id + sql_text` 两列、且只在配了步骤时才发生，代价可控；换来的是
-    「加载快照必须早于步骤执行」这条时序不需要改执行器结构。
+    运行时**不再扫描 SQL**：扫描在保存时由 ORM 事件完成（每请求扫描是免认证
+    热路径上最大的 CPU 放大源）。0054 之前的存量行 `upstream_refs` 为 NULL，
+    此时才回退扫描一次（best-effort 回写列）。
     """
     op_ids: list[int] = []
     for cfg in cfgs:
@@ -601,26 +573,38 @@ async def collect_step_refs(
         return set()
     rows = (
         await session.execute(
-            select(
-                BankOperation.id,
-                # 只取前 MAX_SCAN_CHARS 字符：sql_text 是 MEDIUMTEXT(16MB)，
-                # 全列拉回会让免认证请求吃 50MB+ 内存（第 13 轮审计 P2）。
-                func.substr(BankOperation.sql_text, 1, MAX_SQL_SCAN_CHARS),
-            ).where(
+            select(BankOperation.id, BankOperation.upstream_refs).where(
                 BankOperation.id.in_(op_ids),
                 BankOperation.project_id == project_id,
-                # LIKE 也必须作用在前缀上：直接 LIKE 整列 MEDIUMTEXT 时 MySQL
-                # 要读完整 16MB（10×5MB 实测 163ms，第 13 轮审计 P2）；
-                # SUBSTR(...) LIKE 实测 49ms。
-                func.substr(
-                    BankOperation.sql_text, 1, MAX_SQL_SCAN_CHARS
-                ).like("%:upstream.%"),
             )
         )
     ).all()
     refs: set[tuple[str, int]] = set()
-    for _op_id, sql_text in rows:
-        refs |= refs_from_sql(sql_text)
+    legacy_ids: list[int] = []
+    for op_id, stored in rows:
+        if stored is None:
+            legacy_ids.append(op_id)
+        else:
+            refs |= refs_from_column(stored)
+    if legacy_ids:
+        legacy = (
+            await session.execute(
+                select(BankOperation.id, BankOperation.sql_text).where(
+                    BankOperation.id.in_(legacy_ids)
+                )
+            )
+        ).all()
+        for op_id, sql_text in legacy:
+            found = refs_from_sql(sql_text)
+            refs |= found
+            try:
+                await session.execute(
+                    BankOperation.__table__.update()
+                    .where(BankOperation.id == op_id)
+                    .values(upstream_refs=refs_to_column(found))
+                )
+            except Exception:  # noqa: BLE001
+                pass
     return refs
 
 

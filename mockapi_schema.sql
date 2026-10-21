@@ -179,6 +179,7 @@ CREATE TABLE mockplat_api_examples (
   -- 排在表末尾与 ADD COLUMN 的追加语义一致；且它**不能**让非位图绕开
   -- 强制下载那条 XSS 防线（mock 端点仍是免认证公开的）。
   asset_delivery VARCHAR(10) NULL,
+  upstream_refs JSON NULL,
   PRIMARY KEY (id),
   KEY ix_mockplat_api_examples_api_id (api_id),
   KEY ix_mockplat_api_examples_sort_order (sort_order)
@@ -342,6 +343,7 @@ CREATE TABLE mockplat_bank_operations (
   is_write TINYINT(1) NOT NULL DEFAULT 0,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  upstream_refs JSON NULL,
   PRIMARY KEY (id),
   KEY ix_mockplat_bank_operations_project_id (project_id),
   KEY ix_mockplat_bank_operations_datasource_id (datasource_id)

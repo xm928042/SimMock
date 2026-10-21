@@ -2504,3 +2504,53 @@ def test_0053_upstream_snapshots_reversible_mysql():
     finally:
         _restore_db_url(old_url)
         _run(_drop_mysql_db(db))
+
+
+def test_0054_upstream_refs_columns_reversible_mysql():
+    """0054：api_examples / bank_operations 加 upstream_refs 列并可逆。
+
+    临时库 mockapi_0054tmp。断 upgrade 后两列存在、downgrade 后消失；
+    回填逻辑在迁移里 best-effort（此处只验结构可逆，不验回填内容）。
+    """
+    db = "mockapi_0054tmp"
+    _run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    _precreate_system_settings_mysql(sync_url)
+    old_url = _set_async_db_url(async_url)
+    try:
+        cfg = _make_alembic_cfg(async_url)
+        command.upgrade(cfg, "0054")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            cols = {
+                (r[0], r[1]) for r in conn.execute(text(
+                    "SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS "
+                    "WHERE TABLE_SCHEMA=:db AND COLUMN_NAME='upstream_refs'"
+                ), {"db": db})
+            }
+            ver = conn.execute(text(
+                "SELECT version_num FROM alembic_version")).scalar()
+        engine.dispose()
+        assert ("mockplat_api_examples", "upstream_refs") in cols, cols
+        assert ("mockplat_bank_operations", "upstream_refs") in cols, cols
+        assert ver == "0054", ver
+
+        command.downgrade(cfg, "0053")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            cols = {
+                (r[0], r[1]) for r in conn.execute(text(
+                    "SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS "
+                    "WHERE TABLE_SCHEMA=:db AND COLUMN_NAME='upstream_refs'"
+                ), {"db": db})
+            }
+            ver = conn.execute(text(
+                "SELECT version_num FROM alembic_version")).scalar()
+        engine.dispose()
+        assert ("mockplat_api_examples", "upstream_refs") not in cols
+        assert ("mockplat_bank_operations", "upstream_refs") not in cols
+        assert ("mockplat_request_logs", "upstream_refs") in cols
+        assert ver == "0053", ver
+    finally:
+        _restore_db_url(old_url)
+        _run(_drop_mysql_db(db))
