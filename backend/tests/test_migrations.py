@@ -2459,6 +2459,10 @@ def test_0053_upstream_snapshots_reversible_mysql():
                 "SELECT DATA_TYPE FROM information_schema.COLUMNS "
                 "WHERE TABLE_SCHEMA=:db AND TABLE_NAME='mockplat_request_logs' "
                 "AND COLUMN_NAME='upstream_refs'"), {"db": db}).scalar_one()
+            coll = conn.execute(text(
+                "SELECT COLLATION_NAME FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA=:db AND TABLE_NAME='mockplat_upstream_snapshots' "
+                "AND COLUMN_NAME='session_key'"), {"db": db}).scalar_one()
         engine.dispose()
 
         assert int(prec) == 6, f"updated_at 精度 {prec}，期望微秒（6）"
@@ -2472,6 +2476,8 @@ def test_0053_upstream_snapshots_reversible_mysql():
         }
         assert expected <= indexes, f"缺索引：{sorted(expected - indexes)}"
         assert str(log_col).lower() == "json", log_col
+        # 会话值区分大小写（审计 G-1）：库默认 unicode_ci 会把 ABC/abc 合并
+        assert coll == "utf8mb4_bin", coll
 
         # ---- downgrade：表与列都要消失 ----
         command.downgrade(cfg, "0052")

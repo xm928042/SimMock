@@ -26,12 +26,12 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
-from sqlalchemy.dialects import mysql
 from sqlalchemy.dialects.mysql import MEDIUMTEXT
 
 from app.db import Base
-from app.models.types import UTCDateTime
+from app.models.types import UTCDateTime6
 
 
 def _utcnow():
@@ -45,8 +45,15 @@ class UpstreamSnapshot(Base):
 
     id = Column(BigInteger(), primary_key=True, autoincrement=True)
     project_id = Column(Integer, nullable=False)
-    # 请求头 X-Mock-Session 归一后的值；空串 = 未带会话（读取时回落"项目内最近一次"）
-    session_key = Column(String(64), nullable=False, default="", server_default="")
+    # 请求头 X-Mock-Session 归一后的值；空串 = 未带会话（读取时回落"项目内最近一次"）。
+    # ⚠️ 必须 `utf8mb4_bin`：库默认 `utf8mb4_unicode_ci` 是**大小写不敏感**的，
+    # 于是 "ABC" 与 "abc" 会被当成同一个会话 —— 唯一键合并、后写覆盖先写，
+    # 隔离边界取决于库 collation（审计 G-1 实测）。二进制比较让"值区分大小写"
+    # 成为 schema 层的事实（手册同步写明）。
+    session_key = Column(
+        String(64, collation="utf8mb4_bin"),
+        nullable=False, default="", server_default="",
+    )
     api_id = Column(Integer, nullable=False)
     example_id = Column(Integer, nullable=False)
     status_code = Column(Integer, nullable=False)
@@ -56,8 +63,10 @@ class UpstreamSnapshot(Base):
     # ORDER BY updated_at DESC 会取到**最旧**一条（审计 S-3 实测），
     # 而"最近一次"正是本功能的语义核心。三处（模型/迁移/schema.sql）同步。
     updated_at = Column(
-        UTCDateTime().with_variant(mysql.DATETIME(fsp=6), "mysql"),
-        default=_utcnow, onupdate=_utcnow, nullable=False,
+        UTCDateTime6(), default=_utcnow, onupdate=_utcnow, nullable=False,
+        # 与迁移 / schema.sql 的 DDL 对齐（create_all 建的测试库也带默认值）；
+        # 应用恒显式写 UTC，server_default 只是兜底。
+        server_default=text("CURRENT_TIMESTAMP(6)"),
     )
 
     __table_args__ = (

@@ -160,7 +160,10 @@ def _setup_cors(app: FastAPI) -> None:
         allow_origins=origins,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "Accept"],
+        # X-Mock-Session（0053）：上游快照的会话关联头。跨域部署时浏览器会
+        # 先发预检；不在 allow_headers 里 → 预检 400 "Disallowed CORS headers"，
+        # 请求根本发不出去，会话隔离在跨域下直接不可用（审计实测）。
+        allow_headers=["Authorization", "Content-Type", "Accept", "X-Mock-Session"],
         expose_headers=[
         "Content-Disposition", "X-Mock-Api-Id", "X-Mock-Example-Id",
         "X-Mock-Matched-Rule",

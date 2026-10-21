@@ -61,7 +61,7 @@ from app.services.upstream_snapshots import (
     normalize_session,
     record_snapshot,
     refs_from_any,
-    refs_from_text,
+    refs_from_template,
     refs_meta,
 )
 from app.services.mock_router import (
@@ -430,7 +430,7 @@ def _localize_captures(captures: dict) -> dict:
 #: **等价**（`context.py` 就是为"手册与 system prompt 教的命名"加的别名），
 #: 但 §6.2 的响应头名单漏了它 —— 于是同一个语义两个名字，一个渲染一个透出原文
 #: （2026-10-16 全局审计实测）。
-_HEADER_KNOWN_NS = ("request", "faker", "path", "path_params")
+_HEADER_KNOWN_NS = ("request", "faker", "path", "path_params", "upstream")
 _HEADER_KNOWN_PREFIX = ("vars.interface.", "vars.global.")
 #: 名字后面紧跟 `.` 或 `(` —— 两种都算"已知项"。
 #:
@@ -438,7 +438,9 @@ _HEADER_KNOWN_PREFIX = ("vars.interface.", "vars.global.")
 #: **命名空间 + 方法** 的写法整族落空：`faker_ar` 是函数库条目（56 个语言标记），
 #: 文档示例就是 `${faker_ar.name()}`，却在响应头里被原样透出（实测 74 条文档示例
 #: 不渲染：56 个 `faker_<lang>` + 17 个 `faker("xx_XX")` 形态）。
-_HEADER_FN_CALL_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*[.(]")
+# `[` 也认：`${upstream['api'][12].body.x}` 这种下标形态在响应头里同样该渲染
+# （0053；手册 §7.9b 写了三种等价写法）。未知裸名 + `[` 仍判 False，不会放宽。
+_HEADER_FN_CALL_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*[.(\[]")
 _HEADER_FN_NAMES = frozenset(f["name"] for f in list_functions())
 
 #: **平台自己必须掌控**的响应头名：用户设了会破坏响应完整性。
@@ -742,6 +744,9 @@ _MAX_RESPONSE_HEADERS = 64
 #: ⚠️ 不能按"字符数"计（第 21 轮审计 P1）：扫描器的单模板预算有 1M 下限，
 #: 64 条 4KB 病态头（总共才 256KB）能烧 64M 次比较 ≈ 4.3s。
 _HEADER_SCAN_WORK_BUDGET = 4_000_000
+#: 单条响应头占位符扫描的**工作量**上限（固定值，不随头长度放大）。
+#: 64KB 头在 1M 预算下实测 ~70ms；整批 4M 总预算兜住最坏情况。
+_HEADER_EXPR_SCAN_MAX_WORK = 1_000_000
 
 
 def _header_name_gate(ks: str, example_id: Any) -> bool:
@@ -867,8 +872,11 @@ def _header_render_plan(
     # 自动识别守卫：占位符不全“已知”则整值按字面量透出（不求值，防存量误伤；
     # 无占位符走 render_text 纯透出分支，与旧行为一致）
     # 单条头的扫描预算按长度给（64n，最少 64K），父进程热路径不享受 1M 下限。
+    # 固定工作量上限（第 11 轮审计）：原来 `max_work=max(64*len, 64K)` 随长度
+    # 线性放大，64KB 病态头单条 291ms。固定 1M 后单条约 70ms；整批仍受
+    # `_HEADER_SCAN_WORK_BUDGET`（4M）总预算约束。
     placeholders, truncated, _work = scan_placeholders_ex_work(
-        raw, max_work=max(64 * len(raw), 64 * 1024)
+        raw, max_work=_HEADER_EXPR_SCAN_MAX_WORK
     )
     if truncated:
         # 重扫预算耗尽 = 后面可能还有占位符没看到 —— 既不能安全求值，也不能当纯字面量
@@ -1250,31 +1258,50 @@ async def mock_entry(
     # 已写明不支持；漏扫的后果是 Undefined（模板可 default 兜底），不是 500。
     # 加载失败按"没有上游"继续：快照库的问题绝不能让免认证 mock 端点 500。
     upstream_refs = (
-        refs_from_text(example.response_body)
+        refs_from_template(example.response_body)
         | refs_from_any(example.response_headers)
     )
+    # 日志参数先取局部标量（rollback/异常后访问 ORM 属性会触发懒加载 → 500）
+    upstream_log_project_id = project.id
+    upstream_log_api_id = result.api.id
+    upstream_log_example_id = example.id
     if pre_cfg or post_cfg:
-        upstream_refs |= await collect_step_refs(
-            session, project.id, (pre_cfg, post_cfg)
-        )
+        # best-effort：步骤 SQL 扫描失败（表结构/DB 抖动）不能把 mock 打成 500，
+        # 也不能丢调用日志（审计 G1）。SAVEPOINT 只回滚这条失败查询。
+        try:
+            async with session.begin_nested():
+                upstream_refs |= await collect_step_refs(
+                    session, project.id, (pre_cfg, post_cfg)
+                )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(
+                "前置/后置步骤 SQL 的上游引用扫描失败（忽略）：project=%s api=%s "
+                "example=%s %s: %.300s",
+                upstream_log_project_id, upstream_log_api_id,
+                upstream_log_example_id, type(e).__name__, log_safe(e, 300),
+            )
     upstream_loaded: dict = {"api": {}, "example": {}}
+    # 日志参数已在上面取成局部标量：except 里 rollback 会 expire ORM 对象，
+    # 之后任何一次属性访问都会触发懒加载 → MissingGreenlet（实测 DROP 表 /
+    # monkeypatch load_snapshots 都会复现）。
     if upstream_refs:
         try:
-            upstream_loaded = await load_snapshots(
-                session, project.id, session_key, upstream_refs
-            )
+            # ⚠️ 必须用 SAVEPOINT：直接 rollback 会把请求 session 里已加载的
+            # project/api/example 全部 expire，之后任何一次属性访问（例如
+            # `result.project.faker_locale`、`example.status_code`）都会在
+            # greenlet 外触发懒加载 → MissingGreenlet → 200 变 500。
+            # 测试工程师实测：DROP 快照表 / monkeypatch load_snapshots 都能复现。
+            # SAVEPOINT 回滚只撤销这一条失败语句，不动外层事务与 ORM 对象。
+            async with session.begin_nested():
+                upstream_loaded = await load_snapshots(
+                    session, project.id, session_key, upstream_refs
+                )
         except Exception as e:  # noqa: BLE001 —— 见上：加载失败不能打断响应
-            # 回滚：失败的 SELECT 一般不会弄脏事务，但这里不能赌——后续还要
-            # write_log 提交，若 session 停在 "pending rollback" 状态，日志也丢。
-            try:
-                await session.rollback()
-            except Exception:  # noqa: BLE001
-                pass
             logger.warning(
                 "上游快照加载失败（按无上游继续）：project=%s api=%s example=%s "
                 "%s: %.300s",
-                project.id, result.api.id, example.id,
-                type(e).__name__, log_safe(e, 300),
+                upstream_log_project_id, upstream_log_api_id,
+                upstream_log_example_id, type(e).__name__, log_safe(e, 300),
             )
     upstream_header = format_refs_header(upstream_loaded)
     upstream_log_refs = refs_meta(upstream_loaded)

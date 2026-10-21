@@ -66,6 +66,8 @@ SELECT * FROM t WHERE x = :upstream.example.9.body.some_field
 - 会话 key **不是鉴权**：它只做关联；响应头不回显；调用日志的
   `request_headers` 里该头在落库前被掩码成 `***`（项目成员可见日志，
   原值会变成"可伪造他人会话快照"的投毒入口）。
+- **值区分大小写**：`session_key` 列用 `utf8mb4_bin`（库默认
+  `utf8mb4_unicode_ci` 会把 `ABC`/`abc` 合成同一会话，审计 G-1 实测）。
 - A、B 并行调用时 B 可能看不到 A —— 这是调用顺序问题，文档写明。
 
 ## 4. 存储
@@ -89,6 +91,8 @@ SELECT * FROM t WHERE x = :upstream.example.9.body.some_field
   清理 `(project_id, updated_at)`
 - 每个项目最多 5000 行（超限按 `updated_at` 淘汰最旧），防免认证端点被
   调用方控制的 session 值刷爆库
+- 单次请求最多加载 64 个不同引用（防"引用 1000 个 api"的模板让每次请求
+  加载 32MB 进渲染子进程）；超出部分按缺失处理（Undefined，可 default 兜底）
 - TTL：读取时 `updated_at >= now-30min`；写入时按项目 60s 节流清理过期行。
 - 只记录：**渲染成功且前置/后置均成功**、非资源（asset）响应。
 - 写入是 best-effort：失败只 warning，绝不影响 mock 响应。
@@ -167,3 +171,43 @@ SELECT * FROM t WHERE x = :upstream.example.9.body.some_field
 复跑证据：功能测试 26 passed；SQL 绑定 16 passed；测试工程师 59 条边界用例 59 passed；
 干净工作树全量回归 632 passed（唯一失败 `test_write_mysql_real_table` 是硬编码库名的
 环境依赖，非本次改动）；迁移临时库 upgrade→downgrade→upgrade 通过；`vue-tsc` 干净。
+
+### 9.1 第二轮（第 10 轮审计 + R2 边界测试）修复
+
+| 编号 | 问题 | 修复 |
+|---|---|---|
+| B-1（阻塞） | 每项目 5000 行上限**从未生效**：① ORM DELETE 默认 `synchronize_session=auto`，把 identity map 里 naive 的 `updated_at` 与 aware cutoff 比较 → TypeError；② `Delete` 不支持 `order_by/limit` → AttributeError。两处都被 `_maybe_cleanup` 吞成 warning | 新增 `UTCDateTime6`（只替换 `load_dialect_impl`，保留 aware 绑定/结果处理）；DELETE 显式 `synchronize_session=False`；淘汰改为"先查最旧 id 再按 id 删" |
+| S-1（严重） | `load_snapshots` 失败 → `rollback()` expire ORM 对象 → 后续访问 MissingGreenlet → 500 且调用日志丢失 | 改用 `session.begin_nested()` SAVEPOINT 只回滚失败语句；日志参数提前取局部标量 |
+| S-2（严重） | CORS 只补了 expose，`allow_headers` 缺 `X-Mock-Session` → 跨域预检 400，会话头发不出去 | `allow_headers` 加 `X-Mock-Session`，补 OPTIONS 预检回归 |
+| D3（严重） | 响应头模板 `${upstream...}` 不渲染、静默发原文 | `_HEADER_KNOWN_NS` 加 `upstream`，函数识别正则支持 `[` 形态 |
+| G-1 | 会话值大小写不敏感（库默认 `utf8mb4_unicode_ci`），ABC/abc 合并 | `session_key` 列改 `utf8mb4_bin`（模型/迁移/schema.sql 三处同步） |
+| G-2 | 字面量文本里的 `upstream.api[1]` 误加载/误发头/误记日志 | 新增 `refs_from_template`（只扫 `${...}` 与 `$` 指令值）与占位符感知的 `refs_from_any` |
+| G-3 | 单请求引用数无上限（1000 引用 → 32MB payload） | `MAX_REFS_PER_REQUEST=64` |
+| G-6 | 16MB 病态模板扫描 277ms，阻塞事件循环 | `MAX_SCAN_CHARS=1MB` + 60s 节流 warning |
+| G-4 | `$if`/过滤器里的未定义文案指向 `upper`/`paid` 等错误目标 | `friendly_undefined_error` 识别 upstream 引用并点名 + 给 default() 出路 |
+| N-3 | `upstream.api[0]` / `[012]` 被扫描成无意义 id | 扫描 id 收紧为正整数（无前导零） |
+| N-5 | 模型无 `server_default`，与迁移/schema DDL 漂移 | 模型补 `server_default CURRENT_TIMESTAMP(6)` |
+| N-2 | 前端丢弃 `snapshot_id:null` 条目，与后端归一不一致 | 前端保留该条并显示「快照 —」 |
+
+### 9.2 第三轮（第 11 轮审计）修复
+
+| 编号 | 问题 | 修复 |
+|---|---|---|
+| B-1（阻塞） | 扫描工作量随模板长度线性放大：`max_work=64*len`，100KB 病态模板 505ms、1MB 4446ms，冻结事件循环 | `MAX_SCAN_WORK=1_000_000` 固定上限（超出 truncated + warning） |
+| B-2（阻塞） | `load_snapshots` 用 `IN (...)+ORDER BY` 拉回同一 api 的全部 session 行（5000 行/165MB/1s） | 改为每个 id `LIMIT 1`（N≤64，走 `(project_id[, session_key], api_id, updated_at)` 索引）；兼容 MySQL 5.7（不用窗口函数） |
+| S-1（严重） | JSON 转义双引号的下标形态 `{"v":"${upstream[\"api\"][1]...}"}` 扫不到 → 漏加载 → 500 | 改为在 `json.loads` 后的 **JSON 树**上扫描（转义由解析器还原） |
+| G-1 | `$then/$else/$raw` 的普通字符串被整段当表达式扫 → 误加载/误发头 | JSON 树扫描：只有 `$if`/`$set` 的值按裸表达式扫；其它字符串只扫 `${...}` |
+| G-2 | `upstream['api'][012]` / `[0]` 仍被扫成 id | 第三形态也收紧为正整数 |
+| G-3 | >1MB 模板截断后 `json.loads` 失败 → 前 1MB 的 `$if` 裸引用也丢 | 手册写明"超限后 `$` 指令裸引用不加载"（占位符仍扫前 1MB） |
+| G-4 | `friendly_undefined_error` 把含 upstream 的所有未定义都归因"快照缺失" | 文案改为"快照缺失**或字段名写错**"，token 带完整字段路径 |
+| G-5 | 后端 `_HEADER_FN_CALL_RE` 支持 `[` 后，前端 `varTokens` 对 `request['method']` 判 unknown | 前端对全部已知命名空间支持 `[` 形态 |
+| O-2 | AI 知识条目缺 64/1MB/5000 上限 | 补一句 |
+
+### 9.3 第四轮（第 11 轮审计续）修复
+
+| 编号 | 问题 | 修复 |
+|---|---|---|
+| B-3（阻塞） | 响应头扫描按头逐个给 1M 工作预算、无条数/长度/总预算：1000×1KB 病态头 17.5s | `refs_from_any` 限制前 64 条、单值 ≤64KB、全部头共享一个 `MAX_SCAN_WORK` 工作量预算；`_header_render_plan` 单条扫描改固定 1M（原 `64*len`） |
+| B-4（阻塞） | JSON 正文逐字符串各 1M 预算：900×1KB 病态 JSON 16s | `refs_from_placeholders` 接受共享 `budget`；`refs_from_template` / `_refs_from_json_node` 整次请求共用一个 `MAX_SCAN_WORK` 预算，耗尽即停 + 节流 warning |
+| G-6 | 共享预算被"含 upstream 但没有 `${}`"的纯文本吃掉，后面的真引用静默漏加载 | `refs_from_placeholders` 先判 `"${" not in text` 直接返回（不消耗预算） |
+| G-7 | 完整 `json.loads` 不设长度闸：15MB/3M 节点 JSON 实测 1035ms | `refs_from_template` 对 `len > MAX_SCAN_CHARS` 的模板**不解析**，只扫前 1MB 占位符；≤1MB 的 JSON 加 `MAX_JSON_NODES=200k` 遍历预算 |

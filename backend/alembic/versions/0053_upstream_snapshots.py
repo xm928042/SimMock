@@ -62,8 +62,8 @@ def upgrade() -> None:
         sa.Column("id", sa.BigInteger(), autoincrement=True, nullable=False),
         sa.Column("project_id", sa.Integer(), nullable=False),
         sa.Column(
-            "session_key", sa.String(length=64), nullable=False,
-            server_default="",
+            "session_key", sa.String(length=64, collation="utf8mb4_bin"),
+            nullable=False, server_default="",
         ),
         sa.Column("api_id", sa.Integer(), nullable=False),
         sa.Column("example_id", sa.Integer(), nullable=False),

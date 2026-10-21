@@ -229,7 +229,7 @@ CREATE TABLE mockplat_request_logs (
 CREATE TABLE mockplat_upstream_snapshots (
   id BIGINT NOT NULL AUTO_INCREMENT,
   project_id INT NOT NULL,
-  session_key VARCHAR(64) NOT NULL DEFAULT '',
+  session_key VARCHAR(64) COLLATE utf8mb4_bin NOT NULL DEFAULT '',
   api_id INT NOT NULL,
   example_id INT NOT NULL,
   status_code INT NOT NULL,

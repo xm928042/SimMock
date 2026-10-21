@@ -56,8 +56,13 @@ async def _seed_api(session, project: Project, path: str) -> Api:
     return api
 
 
-async def _seed_example(session, api: Api, body: str) -> ApiExample:
-    ex = ApiExample(api_id=api.id, is_default=True, response_body=body)
+async def _seed_example(
+    session, api: Api, body: str, headers: dict | None = None,
+) -> ApiExample:
+    ex = ApiExample(
+        api_id=api.id, is_default=True, response_body=body,
+        response_headers=headers,
+    )
     session.add(ex)
     await session.commit()
     await session.refresh(ex)
@@ -77,8 +82,8 @@ def test_normalize_session_accepts_valid_and_rejects_dirty():
     assert svc.normalize_session({"X-Mock-Session": "abc-1.2_3:x"}) == "abc-1.2_3:x"
     # 头名大小写不敏感
     assert svc.normalize_session({"x-mock-session": "s1"}) == "s1"
-    # 值两端空白被去掉
-    assert svc.normalize_session({"X-Mock-Session": "  s1  "}) == "s1"
+    # 值两端空白按非法处理（不 strip，避免 " ABC " 与 "ABC" 静默合并）
+    assert svc.normalize_session({"X-Mock-Session": "  s1  "}) == ""
     # 非法：空、超长、空格、非 ASCII、控制字符
     assert svc.normalize_session({"X-Mock-Session": ""}) == ""
     assert svc.normalize_session({"X-Mock-Session": "x" * 65}) == ""
@@ -499,3 +504,467 @@ async def test_concurrent_mock_requests_same_key_all_200(session):
     assert [r.status_code for r in rs] == [200] * 6
     rows = (await session.execute(select(UpstreamSnapshot))).scalars().all()
     assert len(rows) == 1
+
+
+@pytest.mark.asyncio
+async def test_single_request_refs_are_capped(session):
+    """单次请求引用数上限（防免认证端点内存放大）：只加载前 N 个，不抛错。"""
+    p = await _seed_project(session, "cap")
+    session.add_all([
+        UpstreamSnapshot(
+            project_id=p.id, session_key="", api_id=i, example_id=i,
+            status_code=200, body=json.dumps({"i": i}),
+        )
+        for i in range(1, 101)
+    ])
+    await session.commit()
+    refs = {("api", i) for i in range(1, 101)}
+    loaded = await svc.load_snapshots(session, p.id, "", refs)
+    assert len(loaded["api"]) == svc.MAX_REFS_PER_REQUEST
+    assert set(loaded["api"]) == set(range(1, svc.MAX_REFS_PER_REQUEST + 1))
+
+
+
+@pytest.mark.asyncio
+async def test_json_null_body_normalized_to_empty_string(session):
+    """JSON 字面量 null 的 body 也归一空串（不能渲染出 "None"）。"""
+    p = await _seed_project(session, "jsonnull")
+    await svc.record_snapshot(
+        session, project_id=p.id, session_key="", api_id=1, example_id=2,
+        status_code=200, body_text="null",
+    )
+    loaded = await svc.load_snapshots(session, p.id, "", {("api", 1)})
+    assert loaded["api"][1]["body"] == ""
+
+
+
+@pytest.mark.asyncio
+async def test_cors_exposes_upstream_header(monkeypatch):
+    """跨域部署时前端要能读到 X-Mock-Upstream（否则抽屉静默不显示）。
+
+    测试环境的 `cors_origins` 默认为空（`_setup_cors` 直接不注册中间件），
+    所以这里用一个**新 FastAPI app** + monkeypatch settings 真实注册一次
+    CORSMiddleware，再发带 Origin 的请求验证 expose 头 —— 比只断言列表常量
+    更接近线上行为。
+    """
+    from fastapi import FastAPI
+    from fastapi.responses import JSONResponse
+
+    import app.main as main_mod
+
+    class _Settings:
+        cors_origins_list = ["http://example.com"]
+
+    monkeypatch.setattr(main_mod, "get_settings", lambda: _Settings())
+    test_app = FastAPI()
+    main_mod._setup_cors(test_app)
+
+    @test_app.get("/probe")
+    async def _probe():
+        return JSONResponse({"v": 1}, headers={"X-Mock-Upstream": "api:1#1"})
+
+    transport = ASGITransport(app=test_app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get("/probe", headers={"Origin": "http://example.com"})
+        assert r.status_code == 200
+        expose = r.headers.get("access-control-expose-headers", "")
+        assert "x-mock-upstream" in expose.lower(), expose
+
+        # 预检必须放行 X-Mock-Session：不放行则跨域请求发不出去，
+        # 会话隔离在跨域部署下不可用（审计实测 Starlette 400）。
+        pre = await c.options("/probe", headers={
+            "Origin": "http://example.com",
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "x-mock-session",
+        })
+    assert pre.status_code == 200, pre.text
+    allowed = pre.headers.get("access-control-allow-headers", "").lower()
+    assert "x-mock-session" in allowed, allowed
+
+
+
+@pytest.mark.asyncio
+async def test_lowercase_spoofed_header_is_stripped(session):
+    """项目级头用小写写 X-Mock-Upstream 也不能冒充（大小写不敏感剥离）。"""
+    from sqlalchemy import update
+
+    p = await _seed_project(session, "spoof2")
+    await session.execute(update(Project).where(Project.id == p.id).values(
+        global_headers={"x-mock-upstream": "api:999#1"}))
+    await session.commit()
+    b = await _seed_api(session, p, "/b")
+    await _seed_example(session, b, json.dumps({"v": 1}))
+    r = await _get(None, "/mock/spoof2/b")
+    assert r.status_code == 200
+    assert "x-mock-upstream" not in r.headers
+
+
+
+@pytest.mark.asyncio
+async def test_cleanup_with_rows_loaded_in_session_does_not_typeerror(session, monkeypatch):
+    """清理时 session 里已加载快照行也不能炸（历史 TypeError 根因）。
+
+    `DELETE ... WHERE updated_at < cutoff` 在 ORM 默认 synchronize_session=auto
+    下会对 identity map 里的对象做 Python 比较；若列类型丢了 aware 转换，
+    就会抛 `can't compare offset-naive and offset-aware datetimes`，清理静默失败
+    → 5000 行上限形同虚设。这里先把行加载进 session，再调用清理。
+    """
+    monkeypatch.setattr(svc, "MAX_ROWS_PER_PROJECT", 5)
+    p = await _seed_project(session, "cleanload")
+    session.add_all([
+        UpstreamSnapshot(
+            project_id=p.id, session_key="", api_id=i, example_id=i,
+            status_code=200, body=json.dumps({"i": i}),
+        )
+        for i in range(1, 8)
+    ])
+    await session.commit()
+    # 模拟 record_snapshot 的 select：行进入 identity map
+    loaded = (
+        await session.execute(
+            select(UpstreamSnapshot).where(UpstreamSnapshot.project_id == p.id)
+        )
+    ).scalars().all()
+    assert len(loaded) == 7
+
+    deleted = await svc.cleanup_expired(session, p.id)
+    await session.commit()
+    assert deleted == 2
+    rows = (
+        await session.execute(
+            select(UpstreamSnapshot).where(UpstreamSnapshot.project_id == p.id)
+        )
+    ).scalars().all()
+    assert len(rows) == 5
+    # 淘汰最旧（id/updated_at 最小的 1、2）
+    assert {r.api_id for r in rows} == {3, 4, 5, 6, 7}
+
+
+
+@pytest.mark.asyncio
+async def test_load_snapshot_failure_is_best_effort(session, monkeypatch):
+    """快照读取失败（表缺失/DB 抖动）→ 按无上游继续，响应仍 200。"""
+    async def boom(*a, **k):
+        raise RuntimeError("snapshot store down")
+
+    monkeypatch.setattr("app.routers.mock.load_snapshots", boom)
+    p = await _seed_project(session, "bestload")
+    a = await _seed_api(session, p, "/a")
+    await _seed_example(session, a, json.dumps({
+        "v": "${default(upstream.api[999].body.x, 'OK')}",
+    }))
+    r = await _get(None, "/mock/bestload/a")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"v": "OK"}
+
+
+
+@pytest.mark.asyncio
+async def test_response_header_template_can_reference_upstream(session):
+    """响应头模板也能引用 upstream（手册 §7.9b 的承诺；点号/下标两种写法）。"""
+    p = await _seed_project(session, "hdr")
+    a = await _seed_api(session, p, "/a")
+    await _seed_example(session, a, json.dumps({"order_id": "O-1"}))
+    b = await _seed_api(session, p, "/b")
+    await _seed_example(session, b, json.dumps({"v": "ok"}), headers={
+        "X-Up-Status": f"${{upstream.api[{a.id}].status}}",
+        "X-Up-Order": f"${{upstream.api[{a.id}].body.order_id}}",
+        "X-Up-Bracket": f"${{upstream['api'][{a.id}].body.order_id}}",
+    })
+    assert (await _get(None, "/mock/hdr/a")).status_code == 200
+    r = await _get(None, "/mock/hdr/b")
+    assert r.status_code == 200, r.text
+    assert r.headers.get("x-up-status") == "200", r.headers
+    assert r.headers.get("x-up-order") == "O-1", r.headers
+    assert r.headers.get("x-up-bracket") == "O-1", r.headers
+
+
+# ---------------------------------------------------------------------------
+# 7. 第二轮审计/测试发现的问题（2026-10-21）
+# ---------------------------------------------------------------------------
+def test_literal_text_is_not_scanned_but_placeholders_and_directives_are():
+    """字面量文本里的 `upstream.api[1]` 不算引用；`${...}` 与 `$` 指令值才算。"""
+    # 字面量文本（JSON 字符串值）不扫描
+    assert svc.refs_from_template('{"note": "upstream.api[1].body.x"}') == set()
+    # 占位符扫描
+    assert svc.refs_from_template(
+        '{"v": "${upstream.api[1].body.x}"}'
+    ) == {("api", 1)}
+    # $if 裸表达式扫描
+    assert svc.refs_from_template(
+        '{"$if": "upstream.api[2].body.pay == \'paid\'", "$then": {"a": 1}}'
+    ) == {("api", 2)}
+    # 响应头 value 只认占位符
+    assert svc.refs_from_any({"X-Note": "upstream.api[3]"}) == set()
+    assert svc.refs_from_any({"X-Up": "${upstream.api[3].body.x}"}) == {("api", 3)}
+
+
+def test_zero_and_leading_zero_ids_are_not_scanned():
+    """0 与前导零不是合法快照 id（自增从 1 开始；Jinja 里 `012` 是语法错误）。"""
+    assert svc.refs_from_text("${upstream.api[0].body}") == set()
+    assert svc.refs_from_text("${upstream.api[012].body}") == set()
+    assert svc.refs_from_text("${upstream.api[1].body}") == {("api", 1)}
+
+
+def test_scan_cap_ignores_refs_beyond_limit(monkeypatch):
+    """扫描上限：超限只扫前 N 字符（病态模板不能烧事件循环）。"""
+    monkeypatch.setattr(svc, "MAX_SCAN_CHARS", 40)
+    text = "${upstream.api[1].body.x}" + "x" * 100 + "${upstream.api[2].body.x}"
+    assert svc.refs_from_text(text) == {("api", 1)}
+
+
+def test_undefined_message_names_upstream_reference():
+    """过滤器/条件里的未定义要指向 upstream 引用，而不是过滤器名（审计 G-4）。"""
+    from app.template.errors import friendly_undefined_error
+
+    for expr in (
+        "upstream.api[12].body.pay == 'paid'",
+        "upstream.api[12].body.x | upper",
+        "upstream.api[12].body.x ~ '-suffix'",
+        "upstream['api'][12].body.x",
+    ):
+        msg = friendly_undefined_error(expr, {})
+        assert "upstream" in msg, (expr, msg)
+        assert "default(" in msg, (expr, msg)
+        assert "变量未定义：upper" not in msg
+        assert "变量未定义：paid" not in msg
+
+
+
+@pytest.mark.asyncio
+async def test_session_key_is_case_sensitive(session):
+    """会话值区分大小写（utf8mb4_bin）：ABC 与 abc 不能互相覆盖。"""
+    p = await _seed_project(session, "casesess")
+    await svc.record_snapshot(
+        session, project_id=p.id, session_key="ABC", api_id=1, example_id=1,
+        status_code=200, body_text='{"v":"upper"}',
+    )
+    # 小写读不到大写
+    assert (await svc.load_snapshots(session, p.id, "abc", {("api", 1)}))["api"] == {}
+    # 小写写入不覆盖大写：两行
+    await svc.record_snapshot(
+        session, project_id=p.id, session_key="abc", api_id=1, example_id=1,
+        status_code=200, body_text='{"v":"lower"}',
+    )
+    rows = (await session.execute(select(UpstreamSnapshot))).scalars().all()
+    assert len(rows) == 2
+    assert {r.session_key for r in rows} == {"ABC", "abc"}
+
+
+# ---------------------------------------------------------------------------
+# 8. 第三轮审计/测试发现的问题（2026-10-21 晚）
+# ---------------------------------------------------------------------------
+def test_json_escaped_quote_bracket_form_is_scanned():
+    """JSON 里转义双引号的下标形态（`${upstream[\"api\"][1]...}`）必须能扫到。"""
+    raw = '{"v": "${upstream[\\"api\\"][1].body.order_id}"}'
+    assert svc.refs_from_template(raw) == {("api", 1)}
+
+
+def test_then_else_literals_not_scanned_but_if_and_set_expressions_are():
+    """`$then/$else` 是模板内容（只扫 ${...}）；`$if`/`$set` 的裸表达式要扫。"""
+    assert svc.refs_from_template(
+        '{"$if": "1 == 1", "$then": {"note": "upstream.api[1].body.x"}}'
+    ) == set()
+    # $set 的裸串是字面量（引擎不求值），不加载；${...} 形态才加载
+    assert svc.refs_from_template(
+        '{"$set": {"x": "upstream.api[2].body.x"}, "v": "${x}"}'
+    ) == set()
+    assert svc.refs_from_template(
+        '{"$switch": [{"$if": "upstream.api[3].body.x == 1", "$then": {"a": 1}}]}'
+    ) == {("api", 3)}
+
+
+def test_pathological_scan_is_bounded(monkeypatch):
+    """病态模板（大量 `${`）的扫描工作量必须有硬上限，不能线性放大。"""
+    monkeypatch.setattr(svc, "MAX_SCAN_WORK", 20_000)
+    text = "upstream" + "${" * 50_000  # 100KB
+    import time as _t
+
+    t0 = _t.perf_counter()
+    refs = svc.refs_from_placeholders(text)
+    elapsed = (_t.perf_counter() - t0) * 1000
+    assert refs == set()
+    assert elapsed < 500, f"扫描耗时 {elapsed:.1f}ms，工作量上限失效"
+
+
+
+@pytest.mark.asyncio
+async def test_load_does_not_fetch_all_sessions_for_one_id(session):
+    """一个 api 有上千个 session 时只取最新一行（防 165MB 行放大）。"""
+    p = await _seed_project(session, "amp")
+    session.add_all([
+        UpstreamSnapshot(
+            project_id=p.id, session_key=f"s{i}", api_id=1, example_id=1,
+            status_code=200, body=json.dumps({"v": i}),
+        )
+        for i in range(300)
+    ])
+    await session.commit()
+    loaded = await svc.load_snapshots(session, p.id, "", {("api", 1)})
+    assert len(loaded["api"]) == 1
+    # 最新一行（最后插入、updated_at 最大）——不保证一定 v=299（同微秒），但必须是单条
+    assert loaded["api"][1]["body"]["v"] in range(300)
+
+
+
+@pytest.mark.asyncio
+async def test_escaped_bracket_reference_end_to_end(session):
+    """JSON 转义下标形态端到端可用（旧实现漏加载 → 500）。"""
+    p = await _seed_project(session, "esc")
+    a = await _seed_api(session, p, "/a")
+    await _seed_example(session, a, json.dumps({"order_id": "O-9"}))
+    b = await _seed_api(session, p, "/b")
+    # json.dumps 会把内层双引号转义成 \" —— 正是要覆盖的形态
+    await _seed_example(session, b, json.dumps({
+        "v": '${upstream["api"][%d].body.order_id}' % a.id,
+    }))
+    assert (await _get(None, "/mock/esc/a")).status_code == 200
+    r = await _get(None, "/mock/esc/b")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"v": "O-9"}
+
+
+def test_pathological_json_many_strings_is_bounded():
+    """900 个 1KB 病态字符串的合法 JSON：共享预算必须把总耗时压住。
+
+    没有跨字符串预算时实测 16s（每个字符串各烧 1M 工作量）。
+    """
+    import time as _t
+
+    evil = "upstream" + "${" * 500  # ~1KB
+    text = json.dumps([evil] * 900)
+    t0 = _t.perf_counter()
+    refs = svc.refs_from_template(text)
+    elapsed = (_t.perf_counter() - t0) * 1000
+    assert refs == set()
+    assert elapsed < 1000, f"病态 JSON 扫描耗时 {elapsed:.0f}ms，跨字符串预算失效"
+
+
+def test_pathological_headers_are_bounded():
+    """1000 个 1KB 病态响应头：条数/长度/总预算必须把耗时压住（原 17s）。"""
+    import time as _t
+
+    evil = "upstream" + "${" * 500
+    headers = {f"X-{i}": evil for i in range(1000)}
+    t0 = _t.perf_counter()
+    refs = svc.refs_from_any(headers)
+    elapsed = (_t.perf_counter() - t0) * 1000
+    assert refs == set()
+    assert elapsed < 1000, f"病态响应头扫描耗时 {elapsed:.0f}ms，上限失效"
+
+
+def test_header_scan_caps_count():
+    """只扫前 64 条头（与渲染侧 `_MAX_RESPONSE_HEADERS` 同口径）。"""
+    headers = {f"X-{i}": "${upstream.api[1].body.x}" for i in range(100)}
+    assert svc.refs_from_any(headers) == {("api", 1)}
+    headers2 = {f"X-{i}": "${upstream.api[1].body.x}" for i in range(70)}
+    headers2["X-Late"] = "${upstream.api[2].body.x}"
+    # 第 65 条之后的引用不加载（X-Late 排在第 71 位）
+    assert svc.refs_from_any(headers2) == {("api", 1)}
+
+
+def test_literal_upstream_headers_do_not_starve_real_reference():
+    """不含 `${}` 的纯文本头不能吃掉共享扫描预算（否则后面的真引用漏加载）。"""
+    lit = ("upstream " * 8000)[:65536]
+    headers = {f"X-Lit-{i}": lit for i in range(20)}
+    headers["X-Real"] = "${upstream.api[1].body.x}"
+    assert svc.refs_from_any(headers) == {("api", 1)}
+
+
+def test_large_node_count_json_is_not_parsed():
+    """>1MB 的合法 JSON 不解析（3M 节点实测 1s），只扫前 1MB 占位符。"""
+    import time as _t
+
+    big = json.dumps(["x"] * 1_000_000)  # ~5MB、百万节点
+    t0 = _t.perf_counter()
+    refs = svc.refs_from_template(big)
+    elapsed = (_t.perf_counter() - t0) * 1000
+    assert refs == set()
+    assert elapsed < 200, f"大 JSON 扫描耗时 {elapsed:.0f}ms，长度闸失效"
+
+
+def test_sql_literals_are_not_scanned_for_refs():
+    """SQL 字符串字面量/注释里的 :upstream 不算引用（审计 G6）。"""
+    sql = (
+        "SELECT 1 WHERE n=':upstream.api.9.body.x' "
+        "-- :upstream.api.8.body.x\n"
+        "AND m = :upstream.api.1.body.y"
+    )
+    assert svc.refs_from_sql(sql) == {("api", 1)}
+
+
+def test_set_bare_literal_and_if_string_literal_are_not_refs():
+    """`$set` 裸串是字面量、`$if` 字符串字面量不该被当引用（审计 G5）。"""
+    assert svc.refs_from_template(
+        '{"$set": {"x": "upstream.api[1].body.y"}, "a": "${x}"}'
+    ) == set()
+    assert svc.refs_from_template(
+        '{"$if": "note == \'upstream.api[3].body.x\'", "$then": 1}'
+    ) == set()
+    # 但 $set 里的 ${...} 仍要扫
+    assert svc.refs_from_template(
+        '{"$set": {"x": "${upstream.api[2].body.y}"}, "a": "${x}"}'
+    ) == {("api", 2)}
+
+
+def test_undefined_message_not_hijacked_by_unrelated_var():
+    """`missing_var ~ default(upstream...)` 不该把错误归因到 upstream（审计 G14）。"""
+    from app.template.errors import friendly_undefined_error
+
+    msg = friendly_undefined_error(
+        "missing_var ~ default(upstream.api[1].body.x, '')", {}
+    )
+    assert "upstream" not in msg or "missing_var" in msg, msg
+
+
+def test_deadlock_error_classification():
+    from app.services.upstream_snapshots import _is_retryable_db_error
+
+    class Orig(Exception):
+        def __init__(self, code):
+            self.args = (code, "msg")
+
+    class Wrapper(Exception):
+        def __init__(self, orig):
+            self.orig = orig
+
+    assert _is_retryable_db_error(Wrapper(Orig(1213)))
+    assert _is_retryable_db_error(Wrapper(Orig(1205)))
+    assert not _is_retryable_db_error(Wrapper(Orig(1062)))
+
+
+
+@pytest.mark.asyncio
+async def test_collect_step_refs_failure_is_best_effort(session, monkeypatch):
+    """步骤 SQL 引用扫描失败 → 200 + 调用日志，不 500（审计 G1）。"""
+    async def boom(*a, **k):
+        raise RuntimeError("step sql scan down")
+
+    monkeypatch.setattr("app.routers.mock.collect_step_refs", boom)
+
+    async def _no_steps(*a, **k):
+        return {}, {}
+
+    # 步骤执行本身也打桩：本用例只验"扫描失败 → 200 + 日志"，不验步骤能否跑
+    monkeypatch.setattr("app.routers.mock._resolve_and_run_steps", _no_steps)
+    p = await _seed_project(session, "collectfail")
+    a = await _seed_api(session, p, "/a")
+    # 配一个 pre_step 才会走 collect_step_refs
+    from app.models.bank_operation import BankOperation
+    op = BankOperation(project_id=p.id, name="noop", op_type="db_query",
+                       datasource_id=None, sql_text="SELECT 1", capture_rules=[])
+    session.add(op)
+    await session.commit()
+    await session.refresh(op)
+    a.pre_steps = [{"op_id": op.id}]
+    await _seed_example(session, a, json.dumps({"v": "OK"}))
+    await session.commit()
+    r = await _get(None, "/mock/collectfail/a")
+    assert r.status_code == 200, r.text
+    log = (
+        await session.execute(
+            select(RequestLog).where(RequestLog.api_id == a.id)
+            .order_by(RequestLog.id.desc()).limit(1)
+        )
+    ).scalar_one()
+    assert log.response_status == 200

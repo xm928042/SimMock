@@ -40,6 +40,7 @@ MySQL 的 `DATETIME` 又不存时区，于是：
 from datetime import timezone
 
 from sqlalchemy import DateTime
+from sqlalchemy.dialects import mysql
 from sqlalchemy.types import TypeDecorator
 
 
@@ -68,3 +69,24 @@ class UTCDateTime(TypeDecorator):
         if value.tzinfo is None:
             return value.replace(tzinfo=timezone.utc)
         return value.astimezone(timezone.utc)
+
+
+class UTCDateTime6(UTCDateTime):
+    """`UTCDateTime` 的**微秒精度**版本（MySQL `DATETIME(6)`）。
+
+    为什么不能直接 `UTCDateTime().with_variant(mysql.DATETIME(fsp=6), "mysql")`：
+    variant 会把整个 TypeDecorator 换掉，连带丢掉 `process_bind_param`
+    （aware→naive）与 `process_result_value`（naive→aware）。后果实测：
+    - 读回的 `updated_at` 是 **naive**，而查询 cutoff 是 aware；
+    - ORM 的 DELETE 默认 `synchronize_session="auto"` 会把 WHERE 条件拿到
+      Python 里对**已加载对象**求值 → `TypeError: can't compare offset-naive
+      and offset-aware datetimes`（清理静默失败、5000 行上限形同虚设）。
+    所以这里只替换 **DDL 方言实现**，绑定/结果处理沿用父类。
+    """
+
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        if dialect.name == "mysql":
+            return dialect.type_descriptor(mysql.DATETIME(fsp=6))
+        return super().load_dialect_impl(dialect)

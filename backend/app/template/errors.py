@@ -194,6 +194,17 @@ def _legacy_root_hint(old: str) -> str:
     )
 
 
+#: 从表达式里抠出一条 `upstream.api[12].body.x` 形态的引用（用于错误文案）。
+_UPSTREAM_TOKEN_RE = re.compile(
+    r"(?<![\w.])upstream\s*(?:"
+    r"\.\s*(?:api|example)\s*(?:\[\s*\d+\s*\]|\.\s*\d+)"
+    r"|\[\s*['\"](?:api|example)['\"]\s*\]\s*\[\s*\d+\s*\]"
+    r")"
+    # 后面的字段路径也带上（`.body.order_id` / `['body']['x']`），错误文案才指得准
+    r"(?:\.\s*[A-Za-z_]\w*|\[\s*['\"][^'\"\]]*['\"]\s*\]|\s*\[\s*\d+\s*\])*"
+)
+
+
 def friendly_undefined_error(expr: str, ctx: dict[str, Any] | None) -> str:
     """把 jinja2 的 UndefinedError 换成点名到变量的纯中文文案。
 
@@ -211,6 +222,25 @@ def friendly_undefined_error(expr: str, ctx: dict[str, Any] | None) -> str:
         if bad_at is not None:
             chain, bad = cand, bad_at
             break
+
+    # 上游响应引用（0053）：`$if` 条件、过滤器、字符串拼接里的未定义，链式回溯
+    # 会指到过滤器名/字符串字面量（实测 `... | upper` 报「变量未定义：upper」、
+    # `== 'paid'` 报「paid」），把用户/AI 指向完全错误的方向。只要表达式里出现
+    # upstream 引用、且正常链没落在 upstream 上，就直接点名那条引用 + 兜底办法。
+    _up = _UPSTREAM_TOKEN_RE.search(expr or "")
+    # 只在"表达式以 upstream 引用开头"时特判：`missing_var ~ default(upstream...)`
+    # 这种真正未定义的是别的变量，不能把用户指向 upstream（审计 G14）。
+    if _up and (expr or "").lstrip().startswith("upstream") and not (
+        chain and chain[0] == "upstream"
+    ):
+        token = _up.group(0)
+        if len(token) > _MAX_HINT_CHARS:
+            token = token[:_MAX_HINT_CHARS] + "…"
+        return (
+            f"变量未定义：{token}。"
+            "上游快照缺失（A 没调过 / 超过 30 分钟 / 会话不同）或字段名写错时"
+            "都会报这个错；请先用 default(...) 兜底，或先调用上游接口再调本接口。"
+        )
 
     # 连一条变量链都识别不出来（或全通）：通用兜底，只报表达式本身
     if not chain or bad is None:

@@ -23,6 +23,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -53,9 +54,35 @@ MAX_BODY_BYTES = 32 * 1024
 _CLEANUP_INTERVAL_S = 60.0
 #: 每个项目保留的最大快照行数（防免认证端点被大量 session 值刷爆库；超限淘汰最旧）
 MAX_ROWS_PER_PROJECT = 5000
+#: 响应头引用扫描的上限（与 mock.py 的 `_MAX_RESPONSE_HEADERS` /
+#: `_HEADER_VALUE_MAX_CHARS` 同量级；服务层不 import mock 以避免循环依赖）。
+#: 没有这三条上限时，1000 个 1KB 病态头实测 17.5s 冻结事件循环（第 11 轮审计）。
+MAX_HEADER_SCAN_COUNT = 64
+MAX_HEADER_SCAN_VALUE_CHARS = 64 * 1024
+#: 单次请求最多加载多少个不同引用。模板由项目成员编写，但 mock 端点**免认证**：
+#: 一个引用 1000 个 api 的模板会让每次请求加载 1000×32KB≈32MB 并 pickle 进渲染
+#: 子进程，构成内存放大。超过上限按 (kind,id) 排序取前 N 个并 warning ——
+#: 正常模板远小于此；被截掉的引用是 Undefined（可 default 兜底），不是 500。
+MAX_REFS_PER_REQUEST = 64
 _last_cleanup: dict[int, float] = {}
 #: 非法 session 头的 warning 节流（防止匿名调用方刷日志）
 _bad_session_warn_at = [0.0]
+#: 引用数超限 warning 的节流（审计 G9：避免每个请求刷日志）
+_refs_warn_at = [0.0]
+#: 单次引用扫描的最大字符数。模板上限 8MB（template_max_body_mb），但扫描在
+#: **父进程事件循环**里同步跑：16MB 病态模板实测 277ms（审计 G-6），并发几个就
+#: 冻住服务。1MB 已远大于正常模板；超限只扫前 1MB + warning（后面的引用按缺失
+#: 处理，Undefined 可 default 兜底）。
+MAX_SCAN_CHARS = 1_000_000
+#: 占位符扫描的**工作量**上限（不是长度上限）。引擎的 scan_placeholders_ex 按
+#: "字符比较次数"计预算；调用方若按 `64*len` 放大，病态模板 100KB 实测 505ms、
+#: 1MB 4446ms（第 11 轮审计，事件循环被冻住）。固定 1M 让最坏情况回到毫秒级；
+#: 超出即 truncated（后面的引用按缺失处理，有 warning）。
+MAX_SCAN_WORK = 1_000_000
+#: JSON 模板遍历的节点预算（防"3M 个节点的合法 JSON"把事件循环冻 1s）。
+#: 只约束遍历；解析前的长度闸（MAX_SCAN_CHARS）挡住超大文本。
+MAX_JSON_NODES = 200_000
+_scan_warn_at = [0.0]
 
 # 模板引用：upstream.api[12] / upstream.api.12 / upstream.example[9] / upstream.example.9
 # 只认字面量 id（最多 10 位数字）：动态 id 无法在渲染前加载，文档已写明不支持。
@@ -69,14 +96,14 @@ _TEMPLATE_REF_RE = re.compile(
     # `_UpstreamMap` 是 dict，本来就取得到；但**扫描**不认它 → 不加载 → 静默
     # 退化成兜底值。所以这里一并认，三种写法加载口径一致。
     r"upstream\s*(?:\.\s*(api|example)\s*"
-    r"(?:\[\s*(\d{1,10})\s*\]|\.\s*(\d{1,10})(?![0-9]))"
-    r"|\[\s*['\"](api|example)['\"]\s*\]\s*\[\s*(\d{1,10})\s*\])"
+    r"(?:\[\s*([1-9]\d{0,9})\s*\]|\.\s*([1-9]\d{0,9})(?![0-9]))"
+    r"|\[\s*['\"](api|example)['\"]\s*\]\s*\[\s*([1-9]\d{0,9})\s*\])"
 )
 # SQL 绑定引用：:upstream.api.12... / :upstream.example.9...
 # 同 `_TEMPLATE_REF_RE`：`(?![0-9])` 防止 11 位 id 被截成前 10 位（否则
 # collect_step_refs 会去加载一个错误 id 的快照，绑定阶段再因"id 对不上"400，
 # 归因指向错误的方向）。
-_SQL_REF_RE = re.compile(r":upstream\.(api|example)\.(\d{1,10})(?![0-9])")
+_SQL_REF_RE = re.compile(r":upstream\.(api|example)\.([1-9]\d{0,9})(?![0-9])")
 
 
 # ---------------------------------------------------------------------------
@@ -98,7 +125,11 @@ def normalize_session(headers: dict[str, Any] | None) -> str:
             break
     if raw is None:
         return ""
-    value = str(raw).strip()
+    value = str(raw)
+    # 不 strip：手册承诺"只允许 [A-Za-z0-9._:-]，含空格按非法处理"。strip 后接受
+    # 会让 " ABC " 与 "ABC" 静默合并（审计 G12）。
+    if value != value.strip():
+        value = ""
     if _SESSION_RE.match(value):
         return value
     now = time.monotonic()
@@ -114,10 +145,31 @@ def normalize_session(headers: dict[str, Any] | None) -> str:
 # ---------------------------------------------------------------------------
 # 2. 引用扫描
 # ---------------------------------------------------------------------------
+def _bounded_scan_text(text: str) -> str:
+    """扫描前按 `MAX_SCAN_CHARS` 截断（防病态模板在事件循环里烧 GIL）。"""
+    if len(text) <= MAX_SCAN_CHARS:
+        return text
+    now = time.monotonic()
+    if now - _scan_warn_at[0] >= 60.0:
+        _scan_warn_at[0] = now
+        logger.warning(
+            "模板长度 %d 超过引用扫描上限 %d，只扫描前 %d 字符（其余引用按缺失处理）",
+            len(text), MAX_SCAN_CHARS, MAX_SCAN_CHARS,
+        )
+    return text[:MAX_SCAN_CHARS]
+
+
 def refs_from_text(text: Any) -> set[tuple[str, int]]:
-    """从模板文本里抠出 `upstream.(api|example).<id>` 引用（去重）。"""
+    """从**一段文本**里抠出 `upstream.(api|example).<id>` 引用（低层入口）。
+
+    ⚠️ 这是"整段文本都当表达式"的低层扫描：`refs_from_template` /
+    `refs_from_any` 才是有语义的入口（只扫 `${...}` 与 `$` 指令值）。
+    直接对整段模板用它会把**字面量文本**里的 `upstream.api[12]` 也当成引用
+    （审计 G-2 的假阳性），mock.py 已改用 `refs_from_template`。
+    """
     if not isinstance(text, str) or not text:
         return set()
+    text = _bounded_scan_text(text)
     # 早退：绝大多数模板没有 upstream 引用。MEDIUMTEXT 上限 16MB，直接跑
     # 正则实测 6ms/请求（审计 A-7）；子串判断是 O(n) 但常数极小，先把常态成本
     # 压到接近零。注意不能因此漏掉 `upstream['api']` 形态——它们都含 "upstream"。
@@ -134,28 +186,200 @@ def refs_from_text(text: Any) -> set[tuple[str, int]]:
     return refs
 
 
+def refs_from_placeholders(
+    text: Any, *, budget: list[int] | None = None,
+) -> set[tuple[str, int]]:
+    """只扫 `${...}` 占位符**内部**的表达式（字面量文本不算）。
+
+    响应头 value、以及模板里的字符串字面量都该走这个入口。
+    `budget` 是**跨多次调用共享**的工作量计数器（列表里一个 int）：
+    `refs_from_template` / `refs_from_any` 会给整次请求一个总预算，避免
+    "每个字符串各 1M 工作量"叠加（900×1KB 病态 JSON 实测 16s，第 11 轮审计）。
+    """
+    if not isinstance(text, str) or not text or "upstream" not in text:
+        return set()
+    # 没有 `${` 的纯文本不可能含可求值引用：提前返回，别让它消耗共享预算
+    # （否则 20 个 64KB 的 "upstream " 字面量头就能把后面的真引用饿死，
+    # 第 11 轮审计实测）。`$${` 也含 `${`，仍进扫描（转义由引擎处理）。
+    if "${" not in text:
+        return set()
+    if budget is None:
+        budget = [MAX_SCAN_WORK]
+    if budget[0] <= 0:
+        return set()
+    text = _bounded_scan_text(text)
+    from app.template.engine import scan_placeholders_ex_work
+
+    spans, truncated, work = scan_placeholders_ex_work(
+        text, max_work=min(budget[0], MAX_SCAN_WORK),
+    )
+    budget[0] -= max(int(work), 1)
+    if truncated or budget[0] <= 0:
+        # 预算耗尽：后面可能还有引用。按"没扫到"处理（缺失 → Undefined），
+        # 但留一条 warning，避免"引用莫名不生效"无法排障（60s 节流防刷日志）。
+        now = time.monotonic()
+        if now - _scan_warn_at[0] >= 60.0:
+            _scan_warn_at[0] = now
+            logger.warning(
+                "上游引用扫描预算耗尽（引用可能漏加载）：len=%d truncated=%s",
+                len(text), truncated,
+            )
+    refs: set[tuple[str, int]] = set()
+    for _start, _end, expr in spans:
+        if expr:
+            refs |= refs_from_text(expr)
+    return refs
+
+
+_STR_LITERAL_RE = re.compile(r"'[^']*'|\"[^\"]*\"")
+
+
+def _strip_string_literals(expr: str) -> str:
+    """把表达式里的字符串字面量替换成空串（扫描引用前的去噪）。"""
+    return _STR_LITERAL_RE.sub("''", expr or "")
+
+
+def _refs_from_json_node(
+    node: Any, *, _depth: int = 0, budget: list[int] | None = None,
+    nodes: list[int] | None = None,
+) -> set[tuple[str, int]]:
+    """递归扫描已解析 JSON 模板里的引用。
+
+    规则（第 11 轮审计）：
+    - `$if` 的值是**裸表达式** → 整段扫；
+    - `$set` 的值是 `{变量: 表达式}` 映射 → 每个字符串值整段扫（手册示例虽写
+      `${...}`，但表达式形态也该认）；
+    - 其它 `$` 指令（`$then`/`$else`/`$raw`/`$switch` 的分支）是**模板内容** →
+      只扫其中的 `${...}` 占位符，不能把裸字面量文本当引用（旧实现把 `$then`
+      里的普通字符串整段扫，导致误加载/误发 `X-Mock-Upstream`）；
+    - 普通字符串字面量 → 只扫 `${...}`。
+
+    ⚠️ 走 JSON 树而不是在原始文本上跑正则，还顺带解决了 JSON 转义：
+    `{"v":"${upstream[\"api\"][1].body.x}"}` 解析后是正常的双引号，
+    旧实现在原始文本上匹配不到 `\"` 形态 → 漏加载 → 500（审计实测）。
+    """
+    if _depth > 100:  # 与 json_ast._MAX_NEST_DEPTH 对齐（审计 G4）
+        return set()
+    if budget is None:
+        budget = [MAX_SCAN_WORK]
+    if nodes is None:
+        nodes = [MAX_JSON_NODES]
+    if budget[0] <= 0 or nodes[0] <= 0:
+        return set()
+    nodes[0] -= 1
+    if isinstance(node, dict):
+        out: set[tuple[str, int]] = set()
+        for k, v in node.items():
+            if k == "$if" and isinstance(v, str):
+                # 条件里可能有字符串字面量（`== 'upstream.api[1]'`），先剥掉再扫，
+                # 否则字面量会被误当引用（审计 G5）。
+                out |= refs_from_text(_strip_string_literals(v))
+            elif k == "$set" and isinstance(v, dict):
+                for item in v.values():
+                    if isinstance(item, str):
+                        # `$set` 的值是模板/表达式：只认 `${...}`。裸串在引擎里
+                        # 就是字面量，整段扫会误加载（审计 G5）。
+                        out |= refs_from_placeholders(item, budget=budget)
+                    else:
+                        out |= _refs_from_json_node(item, _depth=_depth + 1, budget=budget, nodes=nodes)
+            else:
+                out |= _refs_from_json_node(v, _depth=_depth + 1, budget=budget, nodes=nodes)
+        return out
+    if isinstance(node, list):
+        out = set()
+        for item in node:
+            out |= _refs_from_json_node(item, _depth=_depth + 1, budget=budget, nodes=nodes)
+        return out
+    if isinstance(node, str):
+        return refs_from_placeholders(node, budget=budget)
+    return set()
+
+
+def refs_from_template(text: Any) -> set[tuple[str, int]]:
+    """模板正文的引用扫描：`${...}` 占位符 + `$` 指令里的裸表达式。
+
+    这就是 mock.py 该用的入口（审计 G-2：字面量里写一句 `upstream.api[1]`
+    不该加载快照、不该发 `X-Mock-Upstream`、不该写进调用日志）。
+
+    - 合法 JSON：走 JSON 树（转义引号、`$then` 字面量、`$if` 裸表达式都能正确处理）；
+    - 非 JSON / 坏 JSON：退回"只扫 `${...}` 占位符"（文本模式本就不支持指令）。
+    - 超过 `MAX_SCAN_CHARS` 的模板只扫前 1MB：`$` 指令的裸引用在超限后不加载
+      （手册已写明这条限制）。
+    """
+    if not isinstance(text, str) or not text or "upstream" not in text:
+        return set()
+    budget = [MAX_SCAN_WORK]
+    if len(text) > MAX_SCAN_CHARS:
+        # 大模板**不解析**：3M 节点的 15MB 合法 JSON 实测 json.loads+遍历
+        # 1035ms（第 11 轮审计）。只扫前 1MB 的 `${...}`；`$if/$switch/$set`
+        # 的裸引用在超限模板里不加载（手册已写明）。
+        return refs_from_placeholders(_bounded_scan_text(text), budget=budget)
+    try:
+        doc = json.loads(text)
+    except Exception:  # noqa: BLE001 —— 非 JSON/坏 JSON：只有占位符路径
+        return refs_from_placeholders(text, budget=budget)
+    return _refs_from_json_node(doc, budget=budget, nodes=[MAX_JSON_NODES])
+
+
 def refs_from_sql(sql: Any) -> set[tuple[str, int]]:
-    """从步骤 SQL 里抠出 `:upstream.(api|example).<id>` 引用。"""
+    """从步骤 SQL 里抠出 `:upstream.(api|example).<id>` 引用（字面量/注释不算）。
+
+    复用 step_runner 的 `_lex_sql` 代码区段：SQL 字符串字面量/注释里写
+    `':upstream.api.9.body.x'` 不该加载快照（审计 G6）。
+    """
     if not isinstance(sql, str) or not sql:
         return set()
-    return {(m.group(1), int(m.group(2))) for m in _SQL_REF_RE.finditer(sql)}
+    sql = _bounded_scan_text(sql)
+    try:
+        from app.services.step_runner import _lex_sql
+
+        spans = _lex_sql(sql).code_spans
+    except Exception:  # noqa: BLE001 —— 词法失败退回整段扫（fail-open 仅多加载）
+        spans = [(0, len(sql))]
+    out: set[tuple[str, int]] = set()
+    for start, end in spans:
+        for m in _SQL_REF_RE.finditer(sql, start, end):
+            out.add((m.group(1), int(m.group(2))))
+    return out
 
 
-def refs_from_any(value: Any, *, _depth: int = 0) -> set[tuple[str, int]]:
-    """递归扫描 dict/list 里的字符串（响应头模板等），返回 upstream 引用。"""
-    if _depth > 8:  # 防御脏结构；正常模板/头表深度远小于此
+def refs_from_any(
+    value: Any, *, _depth: int = 0, _budget: list[int] | None = None,
+) -> set[tuple[str, int]]:
+    """扫描响应头表里的 upstream 引用（只扫 `${...}`，且有硬上限）。
+
+    ⚠️ 三条上限都是**安全边界**（第 11 轮审计实测）：
+    - 条数 ≤ `MAX_HEADER_SCAN_COUNT`（渲染侧也只处理前 64 条）；
+    - 单值长度 ≤ `MAX_HEADER_SCAN_VALUE_CHARS`（渲染前同样会丢弃超长值）；
+    - 全部头共享一个 `MAX_SCAN_WORK` 工作量预算（跨头总预算，防"每个头各
+      1M 工作量"叠加成 17s）。
+    没有它们时，`response_headers` 是 JSON 列、保存侧无长度校验，项目成员可写
+    1000 个病态头，让每个**免认证** mock 请求在事件循环里烧十几秒。
+    """
+    if _budget is None:
+        _budget = [MAX_SCAN_WORK]
+    if _depth > 4:  # 响应头是扁平 dict；嵌套只做有限深度防御
         return set()
     if isinstance(value, str):
-        return refs_from_text(value)
+        if _budget[0] <= 0:
+            return set()
+        return refs_from_placeholders(value, budget=_budget)
     if isinstance(value, dict):
         out: set[tuple[str, int]] = set()
-        for k, v in value.items():
-            out |= refs_from_text(k) | refs_from_any(v, _depth=_depth + 1)
+        for i, (_k, v) in enumerate(value.items()):
+            if i >= MAX_HEADER_SCAN_COUNT or _budget[0] <= 0:
+                break
+            if isinstance(v, str) and len(v) > MAX_HEADER_SCAN_VALUE_CHARS:
+                # 渲染前 `_header_render_plan` 也会因超长丢弃它，不必为它付扫描成本
+                continue
+            out |= refs_from_any(v, _depth=_depth + 1, _budget=_budget)
         return out
     if isinstance(value, (list, tuple)):
         out = set()
-        for item in value:
-            out |= refs_from_any(item, _depth=_depth + 1)
+        for i, item in enumerate(value):
+            if i >= MAX_HEADER_SCAN_COUNT or _budget[0] <= 0:
+                break
+            out |= refs_from_any(item, _depth=_depth + 1, _budget=_budget)
         return out
     return set()
 
@@ -205,9 +429,12 @@ def _parse_body(text: str | None) -> Any:
     if text is None:
         return ""
     try:
-        return json.loads(text)
+        parsed = json.loads(text)
     except Exception:  # noqa: BLE001 —— 非 JSON 响应体是合法形态，原文返回
         return text
+    # JSON 字面量 `null`（A 的 body 就是 null）同样归一成空串：否则模板里
+    # `${upstream.api[12].body}` 会渲染出字面量 "None"（与 NULL 列同一个坑）。
+    return "" if parsed is None else parsed
 
 
 def _snapshot_dict(row: UpstreamSnapshot) -> dict[str, Any]:
@@ -238,6 +465,16 @@ async def load_snapshots(
     - 同一 id 多行时取 `updated_at` 最新的一行。
     """
     refs = set(refs)
+    if len(refs) > MAX_REFS_PER_REQUEST:
+        kept = sorted(refs, key=lambda x: (x[0], x[1]))[:MAX_REFS_PER_REQUEST]
+        now = time.monotonic()
+        if now - _refs_warn_at[0] >= 60.0:
+            _refs_warn_at[0] = now
+            logger.warning(
+                "单次请求上游引用 %d 个超过上限 %d，只加载前 %d 个（其余按缺失处理）",
+                len(refs), MAX_REFS_PER_REQUEST, MAX_REFS_PER_REQUEST,
+            )
+        refs = set(kept)
     cutoff = datetime.now(timezone.utc) - SNAPSHOT_TTL
     out: dict[str, dict[int, dict[str, Any]]] = {"api": {}, "example": {}}
     for kind in ("api", "example"):
@@ -248,24 +485,28 @@ async def load_snapshots(
             UpstreamSnapshot.api_id if kind == "api"
             else UpstreamSnapshot.example_id
         )
-        stmt = select(UpstreamSnapshot).where(
-            UpstreamSnapshot.project_id == project_id,
-            column.in_(ids),
-            UpstreamSnapshot.updated_at >= cutoff,
-        )
-        if session_key:
-            stmt = stmt.where(UpstreamSnapshot.session_key == session_key)
-        # id DESC 只是确定性 tiebreaker；"最近一次"的真正保证来自 updated_at
-        # 的 DATETIME(6) 微秒精度（审计 S-3：秒精度下同秒多行会取到最旧一条）。
-        stmt = stmt.order_by(
-            UpstreamSnapshot.updated_at.desc(), UpstreamSnapshot.id.desc()
-        )
-        rows = (await session.execute(stmt)).scalars().all()
-        for row in rows:
-            key = int(getattr(row, column.key))
-            if key in out[kind]:
-                continue  # 已取到最新的一条
-            out[kind][key] = _snapshot_dict(row)
+        for ref_id in ids:
+            # ⚠️ **每个 id 单独 LIMIT 1**，不能 `IN (...) + ORDER BY` 再 Python 去重：
+            # 同一个 api 可能有上千个 session 各一行（session 由调用方控制），
+            # 那样一次请求会拉回全量行 —— 实测 5000 行峰值 165MB / 1s
+            # （第 11 轮审计）。`IN` + 窗口函数在 MySQL 5.7 不可用（schema 声明
+            # 兼容 5.7.8+），所以用 N 次 LIMIT 1；N ≤ 64，每次走
+            # (project_id, [session_key,] api_id, updated_at) 索引的 range+limit。
+            stmt = select(UpstreamSnapshot).where(
+                UpstreamSnapshot.project_id == project_id,
+                column == ref_id,
+                UpstreamSnapshot.updated_at >= cutoff,
+            )
+            if session_key:
+                stmt = stmt.where(UpstreamSnapshot.session_key == session_key)
+            # id DESC 只是确定性 tiebreaker；"最近一次"的真正保证来自 updated_at
+            # 的 DATETIME(6) 微秒精度（审计 S-3：秒精度下同秒多行会取到最旧一条）。
+            stmt = stmt.order_by(
+                UpstreamSnapshot.updated_at.desc(), UpstreamSnapshot.id.desc()
+            ).limit(1)
+            row = (await session.execute(stmt)).scalars().first()
+            if row is not None:
+                out[kind][ref_id] = _snapshot_dict(row)
     return out
 
 
@@ -310,11 +551,15 @@ async def cleanup_expired(session: AsyncSession, project_id: int) -> int:
     不设上限时 30 分钟窗口内的行数可以无限增长（审计 S-2）。
     """
     cutoff = datetime.now(timezone.utc) - SNAPSHOT_TTL
+    # synchronize_session=False：清理的是临时快照，不需要同步 identity map；
+    # 开着 auto 会把 WHERE 条件拿到 Python 对已加载对象求值（历史 bug 源）。
     result = await session.execute(
-        delete(UpstreamSnapshot).where(
+        delete(UpstreamSnapshot)
+        .where(
             UpstreamSnapshot.project_id == project_id,
             UpstreamSnapshot.updated_at < cutoff,
         )
+        .execution_options(synchronize_session=False)
     )
     deleted = int(result.rowcount or 0)
     total = (
@@ -326,15 +571,42 @@ async def cleanup_expired(session: AsyncSession, project_id: int) -> int:
     ).scalar_one()
     overflow = int(total) - MAX_ROWS_PER_PROJECT
     if overflow > 0:
-        # 淘汰最旧的行；MySQL 支持 DELETE ... ORDER BY ... LIMIT
-        await session.execute(
-            delete(UpstreamSnapshot)
-            .where(UpstreamSnapshot.project_id == project_id)
-            .order_by(UpstreamSnapshot.updated_at.asc(), UpstreamSnapshot.id.asc())
-            .limit(overflow)
-        )
-        deleted += overflow
+        # 淘汰最旧的行：先查 id 再按 id 删（SQLAlchemy 的 delete() 没有
+        # order_by/limit；写裸 SQL 又会把 MySQL 方言焊死在这里）。
+        oldest_ids = (
+            await session.execute(
+                select(UpstreamSnapshot.id)
+                .where(UpstreamSnapshot.project_id == project_id)
+                .order_by(
+                    UpstreamSnapshot.updated_at.asc(),
+                    UpstreamSnapshot.id.asc(),
+                )
+                .limit(overflow)
+            )
+        ).scalars().all()
+        if oldest_ids:
+            result = await session.execute(
+                delete(UpstreamSnapshot)
+                .where(UpstreamSnapshot.id.in_(oldest_ids))
+                .execution_options(synchronize_session=False)
+            )
+            deleted += int(result.rowcount or 0)  # 并发清理时可能已被删，别虚报
     return deleted
+
+
+#: MySQL 可重试错误码：1213 死锁 / 1205 锁等待超时。并发 upsert 与清理 DELETE
+#: 争锁时可能出现（审计 G2：60 路并发实测 2–3 个 1213）。重试 2 次带 jitter，
+#: 失败仍由调用方 best-effort 吞掉。
+_RETRYABLE_MYSQL_CODES = (1213, 1205)
+
+
+def _is_retryable_db_error(exc: BaseException) -> bool:
+    orig = getattr(exc, "orig", None)
+    args = getattr(orig, "args", ())
+    if args and isinstance(args[0], int) and args[0] in _RETRYABLE_MYSQL_CODES:
+        return True
+    text = str(orig or exc)
+    return "Deadlock found" in text or "Lock wait timeout" in text
 
 
 async def record_snapshot(
@@ -389,22 +661,37 @@ async def record_snapshot(
             body=body,
             updated_at=now,
         )
-        await session.execute(stmt)
     else:  # pragma: no cover —— 应用自身存储只支持 MySQL（config 层拒绝其它方言）
-        row = (
-            await session.execute(select(UpstreamSnapshot).where(*where))
-        ).scalar_one_or_none()
-        if row is None:
-            session.add(UpstreamSnapshot(
-                project_id=project_id, session_key=session_key,
-                api_id=api_id, example_id=example_id,
-                status_code=status_code, body=body, updated_at=now,
-            ))
-        else:
-            row.status_code = status_code
-            row.body = body
-            row.updated_at = now
-    await session.commit()
+        stmt = None
+    for attempt in range(3):
+        try:
+            if stmt is not None:
+                await session.execute(stmt)
+            else:
+                row = (
+                    await session.execute(select(UpstreamSnapshot).where(*where))
+                ).scalar_one_or_none()
+                if row is None:
+                    session.add(UpstreamSnapshot(
+                        project_id=project_id, session_key=session_key,
+                        api_id=api_id, example_id=example_id,
+                        status_code=status_code, body=body, updated_at=now,
+                    ))
+                else:
+                    row.status_code = status_code
+                    row.body = body
+                    row.updated_at = now
+            await session.commit()
+            break
+        except Exception as e:  # noqa: BLE001
+            if attempt < 2 and _is_retryable_db_error(e):
+                try:
+                    await session.rollback()
+                except Exception:  # noqa: BLE001
+                    pass
+                await asyncio.sleep(0.02 * (attempt + 1))
+                continue
+            raise
     # 读回快照 id（upsert 更新分支拿不到 lastrowid，统一 select 一次）
     row = (
         await session.execute(select(UpstreamSnapshot).where(*where))

@@ -110,7 +110,9 @@
             >
               <el-tag size="small" type="info">{{ upstreamKindLabel(r.kind) }}</el-tag>
               <span class="ld-upstream-id">#{{ r.id }}</span>
-              <span class="ld-upstream-snap">快照 #{{ r.snapshotId }}</span>
+              <span class="ld-upstream-snap">
+                快照 {{ r.snapshotId === null ? '—' : '#' + r.snapshotId }}
+              </span>
               <span class="ld-upstream-at">{{ r.at ? formatTime(r.at) : '—' }}</span>
             </div>
           </div>
@@ -398,7 +400,8 @@ const fullUrl = computed(() => {
  * 「少一块」，不是整个抽屉白屏：
  * - 非数组（null / 对象 / 字符串）→ 空数组（模板整块不渲染）
  * - 元素非对象 → 跳过
- * - 元素缺 kind / id / snapshot_id → 跳过该条（缺字段的行没有可读信息）
+ * - 元素缺 kind / id → 跳过该条；缺 snapshot_id → 保留并显示「—」
+ *   （后端 schema 允许 None，且「引用了 api 12」本身就是排障信息）
  * - `at` 缺失/非字符串 → 空串（展示为 `—`，不影响整条）
  * - 数字接受 number 与纯数字字符串；NaN / Infinity / 其它形态 → 跳过
  *
@@ -408,7 +411,8 @@ const fullUrl = computed(() => {
 interface UpstreamRefItem {
   kind: string
   id: number
-  snapshotId: number
+  /** 快照 id；脏数据/缺字段时为 null（展示「—」，不丢整条） */
+  snapshotId: number | null
   at: string
 }
 type LogDetailWithUpstream = LogDetail & { upstream_refs?: unknown }
@@ -435,9 +439,13 @@ function normalizeUpstreamRefs(raw: unknown): UpstreamRefItem[] {
     const rec = item as Record<string, unknown>
     const kind = typeof rec.kind === 'string' ? rec.kind.trim() : ''
     const id = upstreamNum(rec.id)
-    const snapshotId = upstreamNum(rec.snapshot_id)
-    if (!kind || id === null || snapshotId === null) continue
-    out.push({ kind, id, snapshotId, at: typeof rec.at === 'string' ? rec.at : '' })
+    if (!kind || id === null) continue
+    out.push({
+      kind,
+      id,
+      snapshotId: upstreamNum(rec.snapshot_id),
+      at: typeof rec.at === 'string' ? rec.at : '',
+    })
   }
   return out
 }
