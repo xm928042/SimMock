@@ -548,6 +548,11 @@
               <div v-else class="preview-empty">预览加载中…</div>
               <!-- F4：warning 级校验文本出口（琥珀色小字；error 行沿用上方 inline 红字，两者可共存）。
                    放分支之外：preview ok 但 validate 有 warning 时同样需要出口。 -->
+              <!-- 被抑制的「模板文本不是合法 JSON」误报：给一个文本出口，
+                   否则用户完全不知道原始文本其实不是合法 JSON（审计建议 3）。 -->
+              <p v-if="suppressedParseCount > 0" class="preview-suppressed" data-testid="preview-suppressed-hint">
+                原始文本不是合法 JSON（含引号外的 <code>${…}</code>），已按渲染结果展示；真跑可正常返回。
+              </p>
               <ul v-if="warningIssues.length" class="preview-warns" aria-label="校验提醒">
                 <li v-for="(w, idx) in warningIssues" :key="`${w.code}-${idx}`">
                   <span v-if="w.line" class="warn-loc">第 {{ w.line }} 行</span>
@@ -618,7 +623,7 @@
         <!-- 与「实时预览放大」同一口径：88vw × 84vh，点遮罩/✕ 都能关 -->
         <el-dialog
           v-model="expandVisible" title="响应模板（放大编辑）" width="88%" top="8vh"
-          destroy-on-close class="ee-expand-dark" @opened="applyWrap"
+          destroy-on-close class="ee-expand-dark" @opened="onExpandOpened"
         >
           <!-- 放大框里的工具条：格式化 / 自动换行。
                与卡内那排图标同一套动作（onFormatBody / toggleWrap），
@@ -985,6 +990,12 @@ function applyWrap() {
   editorRef.value?.updateOptions?.(opt)
   expandEditorRef.value?.updateOptions?.(opt)
 }
+/** 放大弹窗每次打开：补下发换行设置 + marker（destroy-on-close 会重建实例） */
+function onExpandOpened() {
+  applyWrap()
+  applyMarkersToEditors()
+}
+
 function toggleWrap() {
   wrapOn.value = !wrapOn.value
   try {
@@ -1629,6 +1640,16 @@ interface TplEditorHandle {
 const editorRef = ref<TplEditorHandle | null>(null)
 /** 放大抽屉内第二个编辑器：同 update 链双向同步，换行态经 @opened 同步下发 */
 const expandEditorRef = ref<TplEditorHandle | null>(null)
+/**
+ * 最近一次算出的「要显示」的 marker（第 83 轮）。
+ * 放大编辑弹窗是 `destroy-on-close`，每次打开都新建一个 TemplateEditor 实例，
+ * 之前只在打开时下发 wordWrap，**没下发 marker** —— 于是卡内有红线、弹窗里干干净净
+ * （审计 Q4 指出的既有缺陷）。这里缓存一份，打开时补下发。
+ */
+type MarkerForEditor = { severity: 'warning' | 'error'; message: string; code?: string; line?: number; column?: number; endLine?: number; endColumn?: number }
+const lastMarkers = ref<MarkerForEditor[]>([])
+/** 被抑制的 json_parse_error 条数（>0 时在预览区给一条说明） */
+const suppressedParseCount = ref(0)
 
 /**
  * "未保存修改"追踪（按需对比，无持续监听）：
@@ -2461,10 +2482,18 @@ function syncCombinedMarkers(
     responseFormat.value,
   )
 
-  if (visible.length === 0) {
-    editorRef.value.clearMarkers()
-  } else {
-    editorRef.value.setMarkers(visible)
+  lastMarkers.value = visible as MarkerForEditor[]
+  suppressedParseCount.value = markers.length - visible.length
+  applyMarkersToEditors()
+}
+
+/** 把 `lastMarkers` 下发给卡内 + 放大弹窗两个编辑器（弹窗实例可能还没建） */
+function applyMarkersToEditors() {
+  const list = lastMarkers.value
+  for (const ed of [editorRef.value, expandEditorRef.value]) {
+    if (!ed) continue
+    if (list.length === 0) ed.clearMarkers()
+    else ed.setMarkers(list)
   }
 }
 
@@ -3834,6 +3863,21 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   align-items: center;
   gap: 4px;
   padding: 0 2px 8px;
+}
+
+
+/* 被抑制的「模板文本不是合法 JSON」提示（琥珀色小字，与 warning 同一视觉层级） */
+.preview-suppressed {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #e6a23c;
+}
+.preview-suppressed code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: rgba(230, 162, 60, 0.14);
+  padding: 0 3px;
+  border-radius: 3px;
 }
 
 </style>
