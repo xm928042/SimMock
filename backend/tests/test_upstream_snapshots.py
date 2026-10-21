@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.main import app
 from app.models.api import Api
@@ -968,3 +968,131 @@ async def test_collect_step_refs_failure_is_best_effort(session, monkeypatch):
         )
     ).scalar_one()
     assert log.response_status == 200
+
+
+
+@pytest.mark.asyncio
+async def test_cleanup_converges_to_cap_in_one_call(session, monkeypatch):
+    """预算内循环批删：一次调用就把行数压回 cap（审计 P2-1 回归）。"""
+    monkeypatch.setattr(svc, "MAX_ROWS_PER_PROJECT", 10)
+    monkeypatch.setattr(svc, "CLEANUP_BATCH", 100)
+    p = await _seed_project(session, "conv")
+    session.add_all([
+        UpstreamSnapshot(
+            project_id=p.id, session_key=f"s{i}", api_id=i, example_id=i,
+            status_code=200, body="{}",
+        )
+        for i in range(1, 301)
+    ])
+    await session.commit()
+    import time as _t
+
+    t0 = _t.perf_counter()
+    deleted = await svc.cleanup_expired(session, p.id)
+    await session.commit()
+    elapsed = (_t.perf_counter() - t0) * 1000
+    left = (
+        await session.execute(
+            select(func.count()).select_from(UpstreamSnapshot).where(
+                UpstreamSnapshot.project_id == p.id
+            )
+        )
+    ).scalar_one()
+    assert deleted == 290, deleted
+    assert left == 10, left
+    assert elapsed < 500, f"清理耗时 {elapsed:.0f}ms"
+
+
+@pytest.mark.asyncio
+async def test_cleanup_failure_clears_throttle(session, monkeypatch):
+    """清理失败后清掉节流时间戳，下一次请求立即重试（审计 P3-4）。"""
+    async def boom(*a, **k):
+        raise RuntimeError("cleanup down")
+
+    monkeypatch.setattr(svc, "cleanup_expired", boom)
+    svc._last_cleanup.clear()
+    await svc._maybe_cleanup(session, 424242)
+    # 失败后不立即重试、也不等 60s：排到约 5s 后
+    import time as _t
+
+    retry_at = svc._last_cleanup[424242]
+    # 下一次允许清理的时间 = retry_at + interval；距现在应约 CLEANUP_RETRY_AFTER_S
+    wait = retry_at + svc._CLEANUP_INTERVAL_S - _t.monotonic()
+    assert 0 < wait <= svc.CLEANUP_RETRY_AFTER_S + 1, wait
+
+
+def test_refs_header_skips_none_snapshot_id():
+    """防御：snapshot_id 为 None 时不发 `api:12#None`（审计 P3-3）。"""
+    loaded = {"api": {12: {"snapshot_id": None}}, "example": {}}
+    assert svc.format_refs_header(loaded) is None
+
+
+@pytest.mark.asyncio
+async def test_cascade_delete_projects_removes_snapshots(session):
+    """删项目必须带走快照，避免永久孤儿行（审计 P3-2）。"""
+    from app.services.cascade import cascade_delete_projects
+
+    p = await _seed_project(session, "cascade")
+    session.add(UpstreamSnapshot(
+        project_id=p.id, session_key="", api_id=1, example_id=1,
+        status_code=200, body="{}",
+    ))
+    await session.commit()
+    await cascade_delete_projects(session, [p.id])
+    await session.commit()
+    assert (
+        await session.execute(
+            select(func.count()).select_from(UpstreamSnapshot).where(
+                UpstreamSnapshot.project_id == p.id
+            )
+        )
+    ).scalar_one() == 0
+
+
+def test_large_node_count_json_keeps_trailing_reference():
+    """>20 万节点的 ≤1MB JSON 末尾引用不能静默丢（第 13 轮测试 P2 回归）。"""
+    # 紧凑分隔符：20 万节点约 800KB（默认 `", "` 会到 1MB 触发长度闸）
+    big = json.dumps(["x"] * 200_000 + ["${upstream.api[1].body.x}"],
+                     separators=(",", ":"))
+    assert len(big) < svc.MAX_SCAN_CHARS
+    assert svc.refs_from_template(big) == {("api", 1)}
+
+
+
+@pytest.mark.asyncio
+async def test_long_forwarded_for_does_not_500(session):
+    """长 X-Forwarded-For 不能撑爆 request_logs.client_ip(50) 把成功响应变 500。"""
+    p = await _seed_project(session, "xff")
+    a = await _seed_api(session, p, "/a")
+    await _seed_example(session, a, json.dumps({"v": 1}))
+    r = await _get(None, "/mock/xff/a", {"X-Forwarded-For": "1.1.1.1" + "x" * 60})
+    assert r.status_code == 200, r.text
+    log = (
+        await session.execute(
+            select(RequestLog).where(RequestLog.api_id == a.id)
+            .order_by(RequestLog.id.desc()).limit(1)
+        )
+    ).scalar_one()
+    assert len(log.client_ip) <= 50
+
+
+
+@pytest.mark.asyncio
+async def test_long_path_does_not_500(session):
+    """>255 的长路径不能撑爆 request_logs.request_path(255) 把成功响应变 500。"""
+    p = await _seed_project(session, "longpath")
+    a = Api(project_id=p.id, method="GET", path="/lp", match_type="contains")
+    session.add(a)
+    await session.commit()
+    await session.refresh(a)
+    await _seed_example(session, a, json.dumps({"v": 1}))
+    long_path = "/mock/longpath/lp/" + "a" * 300
+    r = await _get(None, long_path)
+    assert r.status_code == 200, r.text
+    log = (
+        await session.execute(
+            select(RequestLog).where(RequestLog.api_id == a.id)
+            .order_by(RequestLog.id.desc()).limit(1)
+        )
+    ).scalar_one()
+    assert len(log.request_path) <= 255

@@ -51,6 +51,20 @@ def _redact_request_headers(
     return out
 
 
+def _fit(value: Any, limit: int) -> Any:
+    """按**列宽**截断字符串（防 1406 Data too long → commit 失败 → rollback → 500）。
+
+    request_logs 的 VARCHAR 列有长度上限（request_path 255 / client_ip 50 /
+    api_name 200 / example_name 100 / request_method 10 / matched_rule 100），
+    而 `X-Forwarded-For` 与长路径都能超过它们（第 13 轮审计 P1 实测：60 字符
+    XFF 或 >255 路径 → 日志 INSERT 失败 → 成功响应变 500 且日志丢失）。
+    """
+    if value is None:
+        return None
+    s = str(value)
+    return s if len(s) <= limit else s[:limit]
+
+
 def _truncate_body(value: str | None, limit: int = _MAX_LOG_BODY_BYTES) -> str | None:
     """按 UTF-8 字节数截断字符串，避免超长 body 撑爆日志列。"""
     if value is None:
@@ -99,11 +113,11 @@ async def write_log(
     log = RequestLog(
         project_id=project_id,
         api_id=api_id,
-        api_name=api_name,
+        api_name=_fit(api_name, 200),
         example_id=example_id,
-        example_name=example_name,
-        request_method=request_method,
-        request_path=request_path,
+        example_name=_fit(example_name, 100),
+        request_method=_fit(request_method, 10),
+        request_path=_fit(request_path, 255),
         request_headers=_redact_request_headers(request_headers),
         request_query=request_query,
         request_body=_truncate_body(request_body),
@@ -113,8 +127,8 @@ async def write_log(
         latency_ms=latency_ms,
         delay_ms=delay_ms or 0,
         total_ms=(latency_ms or 0) + (delay_ms or 0),
-        client_ip=client_ip,
-        matched_rule=matched_rule,
+        client_ip=_fit(client_ip, 50),
+        matched_rule=_fit(matched_rule, 100),
         steps_detail=steps_detail,
         upstream_refs=upstream_refs,
     )
@@ -130,6 +144,9 @@ async def write_log(
         log.request_body = None
         log.response_headers = None
         log.response_body = None
+        # 列宽类失败（1406）重试时必须把这两列也截短/清掉，否则重试仍撞同一错误
+        log.request_path = _fit(log.request_path, 255)
+        log.client_ip = _fit(log.client_ip, 50)
         session.add(log)
         try:
             await session.commit()

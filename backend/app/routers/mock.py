@@ -1970,12 +1970,23 @@ async def mock_entry(
             # 占位），否则日志里的 CT 与调用方看到的对不上
             log_headers = _merge_asset_headers(final_headers, asset_headers)
 
+    # write_log 内部 commit 失败会 rollback（expire 全部 ORM 对象）；之后构造
+    # 响应若再读 result.api.id / example.status_code 会触发懒加载 → 500。
+    # 先把响应需要的标量全部取出来（第 13 轮审计 P1 根因之一）。
+    resp_api_id = result.api.id
+    resp_example_id = example.id
+    resp_matched_rule = result.matched_rule or ""
+    resp_status = example.status_code
+    # project.id 也必须在 write_log 之前取：write_log 双次 commit 失败会 rollback
+    # 并 expire ORM 对象，之后再读 project.id 就是 MissingGreenlet → 500
+    # （第 13 轮测试 P1 实测）。
+    snapshot_project_id = project.id
     await write_log(
         session,
         project_id=project.id,
-        api_id=result.api.id,
+        api_id=resp_api_id,
         api_name=result.api.name or result.api.path,
-        example_id=example.id,
+        example_id=resp_example_id,
         example_name=example.name,
         request_method=request.method,
         request_path=str(request.url.path),
@@ -1987,7 +1998,7 @@ async def mock_entry(
         response_body=log_body,
         latency_ms=elapsed,
         client_ip=_client_ip(request),
-        matched_rule=result.matched_rule,
+        matched_rule=resp_matched_rule,
         delay_ms=delay_ms,
         steps_detail=steps_detail,
         upstream_refs=upstream_log_refs,
@@ -2003,9 +2014,9 @@ async def mock_entry(
         # 静默错内容比空内容更难查。空字节也比它好认（理由同上面的 `data`）。
         # REQ-021：试一试跳转与排查用（调用方无感知的附加头）
         debug_headers = {
-            "X-Mock-Api-Id": str(result.api.id),
-            "X-Mock-Example-Id": str(example.id),
-            "X-Mock-Matched-Rule": result.matched_rule or "",
+            "X-Mock-Api-Id": str(resp_api_id),
+            "X-Mock-Example-Id": str(resp_example_id),
+            "X-Mock-Matched-Rule": resp_matched_rule,
         }
         if upstream_header:
             debug_headers["X-Mock-Upstream"] = upstream_header
@@ -2025,9 +2036,9 @@ async def mock_entry(
     resp_headers = {
         **_strip_header(final_headers, "x-mock-upstream"),
         # REQ-021：试一试跳转与排查用（调用方无感知的附加头）
-        "X-Mock-Api-Id": str(result.api.id),
-        "X-Mock-Example-Id": str(example.id),
-        "X-Mock-Matched-Rule": result.matched_rule or "",
+        "X-Mock-Api-Id": str(resp_api_id),
+        "X-Mock-Example-Id": str(resp_example_id),
+        "X-Mock-Matched-Rule": resp_matched_rule,
     }
     if upstream_header:
         # 0053：本次实际加载到的上游快照（api:12#5,example:9#5）
@@ -2040,13 +2051,11 @@ async def mock_entry(
     # greenlet 外触发懒加载 → MissingGreenlet → 成功响应变 500（best-effort 契约
     # 直接失效）。所以先捕获标量、把响应构造完，再记录；记录失败只回滚+warning。
     # 资源响应（asset）在上面的分支已经 return，天然不记录（body 只是 asset:<id>）。
-    # ⚠️ 连 project.id 都要先取成局部变量：except 里 rollback 之后**任何** ORM
-    # 属性访问都会触发懒加载 → MissingGreenlet（测试工程师实测 B1 就是死在这里，
-    # 当时以为只有 result.api/example 有问题，漏了 logger 参数里的 project.id）。
-    snapshot_project_id = project.id
-    snapshot_api_id = result.api.id
-    snapshot_example_id = example.id
-    snapshot_status = example.status_code
+    # project.id / api_id / example_id / status 都已在 write_log 之前捕获
+    # （rollback 之后任何 ORM 属性访问都会触发懒加载 → MissingGreenlet）。
+    snapshot_api_id = resp_api_id
+    snapshot_example_id = resp_example_id
+    snapshot_status = resp_status
     if error_payload is None and fmt != "asset":
         try:
             await record_snapshot(

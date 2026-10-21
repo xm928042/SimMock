@@ -23,6 +23,7 @@ from app.models.bank_variable import BankVariable
 from app.models.directory import Directory
 from app.models.example import ApiExample
 from app.models.project import Project, ProjectMember
+from app.models.upstream_snapshot import UpstreamSnapshot
 
 
 async def purge_interface_variables_for_apis(
@@ -144,5 +145,12 @@ async def cascade_delete_projects(
         update(AuditLog)
         .where(AuditLog.project_id.in_(project_ids))
         .values(project_id=None)
+    )
+    # 上游响应快照（0053）：临时数据，但按项目隔离；项目删了必须显式清，
+    # 否则成永久孤儿行（每项目最多 5000 行，审计 P3-2）。
+    await session.execute(
+        delete(UpstreamSnapshot).where(
+            UpstreamSnapshot.project_id.in_(project_ids)
+        )
     )
     await session.execute(delete(Project).where(Project.id.in_(project_ids)))

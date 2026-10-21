@@ -33,7 +33,6 @@ from typing import Any, Iterable
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.mysql import insert as mysql_insert
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.bank_operation import BankOperation
@@ -79,9 +78,18 @@ MAX_SCAN_CHARS = 1_000_000
 #: 1MB 4446ms（第 11 轮审计，事件循环被冻住）。固定 1M 让最坏情况回到毫秒级；
 #: 超出即 truncated（后面的引用按缺失处理，有 warning）。
 MAX_SCAN_WORK = 1_000_000
-#: JSON 模板遍历的节点预算（防"3M 个节点的合法 JSON"把事件循环冻 1s）。
-#: 只约束遍历；解析前的长度闸（MAX_SCAN_CHARS）挡住超大文本。
-MAX_JSON_NODES = 200_000
+#: JSON 模板遍历的节点预算。≤1MB 的 JSON 最多约 50 万节点（`["x",...]` 每项
+#: 至少 4 字节），2M 等于对合法输入不设限；保留它只是防御异常结构。
+#: 旧值 200k 会把 600KB/20 万节点 JSON 末尾的引用静默丢掉 → 渲染侧 500
+#: （第 13 轮测试 P2 实测），所以必须远高于 1MB 文本的可能节点数。
+MAX_JSON_NODES = 2_000_000
+#: 单次清理最多删多少行（过期删除与上限淘汰都按这个批次；剩余下一分钟继续）。
+CLEANUP_BATCH = 2000
+#: 单次清理的时间预算：在预算内循环批删直到 ≤cap；超时留到下一分钟。
+#: 2 万行实测 ~108ms，预算 120ms 足够一次压回；同时保证单请求延迟有界。
+CLEANUP_TIME_BUDGET_S = 0.12
+#: 清理失败后的重试间隔（比正常 60s 短，但不至于每个请求都重试刷日志）。
+CLEANUP_RETRY_AFTER_S = 5.0
 _scan_warn_at = [0.0]
 
 # 模板引用：upstream.api[12] / upstream.api.12 / upstream.example[9] / upstream.example.9
@@ -264,7 +272,13 @@ def _refs_from_json_node(
         budget = [MAX_SCAN_WORK]
     if nodes is None:
         nodes = [MAX_JSON_NODES]
-    if budget[0] <= 0 or nodes[0] <= 0:
+    if budget[0] <= 0:
+        return set()
+    if nodes[0] <= 0:
+        now = time.monotonic()
+        if now - _scan_warn_at[0] >= 60.0:
+            _scan_warn_at[0] = now
+            logger.warning("上游引用扫描节点预算耗尽（引用可能漏加载）")
         return set()
     nodes[0] -= 1
     if isinstance(node, dict):
@@ -538,6 +552,11 @@ async def _maybe_cleanup(session: AsyncSession, project_id: int) -> None:
     try:
         await cleanup_expired(session, project_id)
     except Exception as e:  # noqa: BLE001 —— 清理失败不能影响快照写入/响应
+        # 失败后 5s 再重试（不是每请求重试——持久失败时会在免认证路径刷日志，
+        # 也不是再等 60s——死锁/锁超时后 cap 被推迟一分钟）。
+        _last_cleanup[project_id] = (
+            now - _CLEANUP_INTERVAL_S + CLEANUP_RETRY_AFTER_S
+        )
         logger.warning(
             "上游快照清理失败（忽略）：project=%s %s: %.200s",
             project_id, type(e).__name__, e,
@@ -547,56 +566,96 @@ async def _maybe_cleanup(session: AsyncSession, project_id: int) -> None:
 async def cleanup_expired(session: AsyncSession, project_id: int) -> int:
     """删除过期快照 + 把项目行数压到 `MAX_ROWS_PER_PROJECT` 以内。
 
-    返回删除行数。行数上限是**免认证端点**的兜底：session_key 由调用方控制，
-    不设上限时 30 分钟窗口内的行数可以无限增长（审计 S-2）。
+    在 `CLEANUP_TIME_BUDGET_S` 预算内**循环批删**（每批 `CLEANUP_BATCH`）：
+    - 只做一批会让"持续流入 > 2000 行/分钟"时 cap 永不收敛（审计 P2-1 实测
+      45s 堆到 10634 行）；循环直到 ≤cap 或预算用尽，2 万行一次 ~108ms。
+    - 预算用尽时剩余留到下一分钟（单请求延迟有界）。
+    返回删除行数。行数上限是**免认证端点**的兜底：session_key 由调用方控制。
     """
+    deadline = time.monotonic() + CLEANUP_TIME_BUDGET_S
     cutoff = datetime.now(timezone.utc) - SNAPSHOT_TTL
-    # synchronize_session=False：清理的是临时快照，不需要同步 identity map；
-    # 开着 auto 会把 WHERE 条件拿到 Python 对已加载对象求值（历史 bug 源）。
-    result = await session.execute(
-        delete(UpstreamSnapshot)
-        .where(
-            UpstreamSnapshot.project_id == project_id,
-            UpstreamSnapshot.updated_at < cutoff,
-        )
-        .execution_options(synchronize_session=False)
-    )
-    deleted = int(result.rowcount or 0)
-    total = (
-        await session.execute(
-            select(func.count()).select_from(UpstreamSnapshot).where(
-                UpstreamSnapshot.project_id == project_id
-            )
-        )
-    ).scalar_one()
-    overflow = int(total) - MAX_ROWS_PER_PROJECT
-    if overflow > 0:
-        # 淘汰最旧的行：先查 id 再按 id 删（SQLAlchemy 的 delete() 没有
-        # order_by/limit；写裸 SQL 又会把 MySQL 方言焊死在这里）。
-        oldest_ids = (
+    deleted = 0
+
+    # 1) 过期行：分批删，直到删完或预算用尽
+    while time.monotonic() < deadline:
+        expired_ids = (
             await session.execute(
                 select(UpstreamSnapshot.id)
+                .where(
+                    UpstreamSnapshot.project_id == project_id,
+                    UpstreamSnapshot.updated_at < cutoff,
+                )
+                .order_by(
+                    UpstreamSnapshot.updated_at.asc(),
+                    UpstreamSnapshot.id.asc(),
+                )
+                .limit(CLEANUP_BATCH)
+            )
+        ).scalars().all()
+        if not expired_ids:
+            break
+        result = await session.execute(
+            delete(UpstreamSnapshot)
+            .where(
+                UpstreamSnapshot.id.in_(expired_ids),
+                # 竞态防护（审计 P3-1）：SELECT 与 DELETE 之间被 upsert 刷新的
+                # 行 updated_at 会 >= cutoff，不能被当过期删掉。
+                UpstreamSnapshot.updated_at < cutoff,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        affected = int(result.rowcount or 0)
+        deleted += affected
+        if affected == 0 or len(expired_ids) < CLEANUP_BATCH:
+            break  # 行被并发刷新/删除 → 本轮无进展，别自旋烧预算
+
+    # 2) 行数上限：循环淘汰最旧，直到 ≤cap 或预算用尽
+    while time.monotonic() < deadline:
+        total = (
+            await session.execute(
+                select(func.count()).select_from(UpstreamSnapshot).where(
+                    UpstreamSnapshot.project_id == project_id
+                )
+            )
+        ).scalar_one()
+        overflow = int(total) - MAX_ROWS_PER_PROJECT
+        if overflow <= 0:
+            break
+        take = min(overflow, CLEANUP_BATCH)
+        oldest_rows = (
+            await session.execute(
+                select(UpstreamSnapshot.id, UpstreamSnapshot.updated_at)
                 .where(UpstreamSnapshot.project_id == project_id)
                 .order_by(
                     UpstreamSnapshot.updated_at.asc(),
                     UpstreamSnapshot.id.asc(),
                 )
-                .limit(overflow)
+                .limit(take)
             )
-        ).scalars().all()
-        if oldest_ids:
-            result = await session.execute(
-                delete(UpstreamSnapshot)
-                .where(UpstreamSnapshot.id.in_(oldest_ids))
-                .execution_options(synchronize_session=False)
+        ).all()
+        if not oldest_rows:
+            break
+        oldest_ids = [row[0] for row in oldest_rows]
+        max_ts = max(row[1] for row in oldest_rows)
+        result = await session.execute(
+            delete(UpstreamSnapshot)
+            .where(
+                UpstreamSnapshot.id.in_(oldest_ids),
+                # 竞态防护（审计 P3-1）：被 upsert 刷新的行 updated_at 更大，
+                # 不能被这轮淘汰误删。
+                UpstreamSnapshot.updated_at <= max_ts,
             )
-            deleted += int(result.rowcount or 0)  # 并发清理时可能已被删，别虚报
+            .execution_options(synchronize_session=False)
+        )
+        affected = int(result.rowcount or 0)  # 并发清理时可能已被删，别虚报
+        deleted += affected
+        if affected == 0 or len(oldest_rows) < take:
+            break  # 选中行被刷新（updated_at 变大）→ 本轮无进展，退出防自旋
     return deleted
 
 
 #: MySQL 可重试错误码：1213 死锁 / 1205 锁等待超时。并发 upsert 与清理 DELETE
-#: 争锁时可能出现（审计 G2：60 路并发实测 2–3 个 1213）。重试 2 次带 jitter，
-#: 失败仍由调用方 best-effort 吞掉。
+#: 争锁时可能出现；重试 2 次带退避，失败仍由调用方 best-effort 吞掉。
 _RETRYABLE_MYSQL_CODES = (1213, 1205)
 
 
@@ -736,7 +795,10 @@ def format_refs_header(loaded: dict[str, dict[int, dict[str, Any]]] | None) -> s
     for kind in ("api", "example"):
         for ref_id in sorted(loaded.get(kind, {})):
             snap = loaded[kind][ref_id]
-            parts.append(f"{kind}:{ref_id}#{snap.get('snapshot_id')}")
+            snap_id = snap.get("snapshot_id")
+            if snap_id is None:
+                continue  # 防御：绝不发 `api:12#None`（审计 P3-3）
+            parts.append(f"{kind}:{ref_id}#{snap_id}")
     return ",".join(parts) or None
 
 
