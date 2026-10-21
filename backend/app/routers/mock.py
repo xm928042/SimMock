@@ -744,6 +744,10 @@ _MAX_RESPONSE_HEADERS = 64
 #: ⚠️ 不能按"字符数"计（第 21 轮审计 P1）：扫描器的单模板预算有 1M 下限，
 #: 64 条 4KB 病态头（总共才 256KB）能烧 64M 次比较 ≈ 4.3s。
 _HEADER_SCAN_WORK_BUDGET = 4_000_000
+#: 响应头**父进程扫描**的 wall-clock 预算（与 upstream_snapshots 的 30ms 同口径）：
+#: 63×64KB 病态头实测父进程烧 ~321ms、e2e >1s（第 13 轮审计 P2）。到点停止
+#: 处理剩余头（丢弃 + warning），保证免认证请求的事件循环有界。
+_HEADER_SCAN_TIME_BUDGET = 0.03
 #: 单条响应头占位符扫描的**工作量**上限（固定值，不随头长度放大）。
 #: 64KB 头在 1M 预算下实测 ~70ms；整批 4M 总预算兜住最坏情况。
 _HEADER_EXPR_SCAN_MAX_WORK = 1_000_000
@@ -1401,6 +1405,7 @@ async def mock_entry(
         pending: list[tuple[str, str]] = []
         _rh_items = list(example.response_headers.items())
         _scan_budget = _HEADER_SCAN_WORK_BUDGET
+        _scan_deadline = time.monotonic() + _HEADER_SCAN_TIME_BUDGET
         if len(_rh_items) > _MAX_RESPONSE_HEADERS:
             logger.warning(
                 "Stub 响应头条数 %d 超过上限 %d，只处理前 %d 条：example=%s",
@@ -1409,6 +1414,12 @@ async def mock_entry(
             )
             _rh_items = _rh_items[:_MAX_RESPONSE_HEADERS]
         for k, v in _rh_items:
+            if time.monotonic() >= _scan_deadline:
+                logger.warning(
+                    "响应头扫描 wall-clock 预算用尽，剩余头不再处理：example=%s",
+                    example.id,
+                )
+                break
             # 「保留但不生效」形态（第 82 轮）：{"value": "...", "enabled": false}
             # → 该响应头**不下发**；启用的对象形态只取 value。
             # 存量数据是纯字符串，走 else 分支，行为不变。
@@ -1932,7 +1943,12 @@ async def mock_entry(
     # 解析的 try 里，一次日志侧的异常就会被报成 `invalid_asset_body` ——
     # 归因错了，排查方向也错了（资源本身是好的）。
     log_body = body_out
-    log_headers = final_headers
+    # 日志记**实际发出去的**头：用户可在项目级头里伪造 X-Mock-Upstream，
+    # 响应侧已剥离，日志若照抄 final_headers 就会与客户端看到的不一致
+    # （第 13 轮审计 P3）。
+    log_headers = _strip_header(final_headers, "x-mock-upstream")
+    if upstream_header:
+        log_headers["X-Mock-Upstream"] = upstream_header
     log_status = example.status_code
     if asset_fmt_active:
         # 不变式：`asset_early is None` ⟹ `asset_bytes` 已赋值（上面两个分支
@@ -1968,7 +1984,12 @@ async def mock_entry(
             )
             # 记**真正发出去**的头（不是 final_headers 里那个 application/json
             # 占位），否则日志里的 CT 与调用方看到的对不上
-            log_headers = _merge_asset_headers(final_headers, asset_headers)
+            log_headers = _merge_asset_headers(
+                _strip_header(final_headers, "x-mock-upstream"),
+                asset_headers,
+            )
+            if upstream_header:
+                log_headers["X-Mock-Upstream"] = upstream_header
 
     # write_log 内部 commit 失败会 rollback（expire 全部 ORM 对象）；之后构造
     # 响应若再读 result.api.id / example.status_code 会触发懒加载 → 500。

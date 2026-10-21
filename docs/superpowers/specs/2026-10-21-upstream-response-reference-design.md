@@ -85,7 +85,7 @@ SELECT * FROM t WHERE x = :upstream.example.9.body.some_field
 | body | MEDIUMTEXT NULL | 响应体，UTF-8 截断 32KB |
 | updated_at | DATETIME(6) NOT NULL | 微秒精度（秒精度下同秒多行"最近一次"不确定）；upsert 时刷新 |
 
-- 唯一键 `uq_upstream_scope (project_id, session_key, api_id, example_id)`
+- 唯一键 `uq_upstream_snapshots_scope (project_id, session_key, api_id, example_id)`
 - 查询索引：带会话 `(project_id, session_key, api_id, updated_at)`；
   无会话回落 `(project_id, api_id, updated_at)` / `(project_id, example_id, updated_at)`；
   清理 `(project_id, updated_at)`

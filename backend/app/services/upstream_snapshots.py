@@ -66,6 +66,9 @@ MAX_HEADER_SCAN_WORK = 4_000_000
 #: （第 13 轮审计 P2）；到点停止扫描后续头，优先保证事件循环不被冻住。
 #: 极端病态头下可能出现"扫描截断未加载、渲染仍求值"的头回退字面量（P3）。
 MAX_HEADER_SCAN_TIME_S = 0.03
+#: 单个响应头值的扫描工作量上限（≈20ms）：防止一个 64KB 病态头把 4M 总预算
+#: 吃光、后面的真引用被饿死（第 13 轮 list 绕过回归）。
+MAX_HEADER_SCAN_PER_VALUE_WORK = 200_000
 #: 单次请求最多加载多少个不同引用。模板由项目成员编写，但 mock 端点**免认证**：
 #: 一个引用 1000 个 api 的模板会让每次请求加载 1000×32KB≈32MB 并 pickle 进渲染
 #: 子进程，构成内存放大。超过上限按 (kind,id) 排序取前 N 个并 warning ——
@@ -203,7 +206,7 @@ def refs_from_text(text: Any) -> set[tuple[str, int]]:
 
 
 def refs_from_placeholders(
-    text: Any, *, budget: list[int] | None = None,
+    text: Any, *, budget: list[int] | None = None, max_work: int | None = None,
 ) -> set[tuple[str, int]]:
     """只扫 `${...}` 占位符**内部**的表达式（字面量文本不算）。
 
@@ -227,7 +230,8 @@ def refs_from_placeholders(
     from app.template.engine import scan_placeholders_ex_work
 
     spans, truncated, work = scan_placeholders_ex_work(
-        text, max_work=min(budget[0], MAX_SCAN_WORK),
+        text,
+        max_work=min(budget[0], MAX_SCAN_WORK, max_work or MAX_SCAN_WORK),
     )
     budget[0] -= max(int(work), 1)
     if truncated or budget[0] <= 0:
@@ -376,6 +380,7 @@ def refs_from_sql(sql: Any) -> set[tuple[str, int]]:
 
 def refs_from_any(
     value: Any, *, _depth: int = 0, _budget: list[int] | None = None,
+    _deadline: float | None = None,
 ) -> set[tuple[str, int]]:
     """扫描响应头表里的 upstream 引用（只扫 `${...}`，且有硬上限）。
 
@@ -389,13 +394,20 @@ def refs_from_any(
     """
     if _budget is None:
         _budget = [MAX_HEADER_SCAN_WORK]
-    deadline = time.monotonic() + MAX_HEADER_SCAN_TIME_S
+    # deadline 只算一次并下传：原来每次递归重算，list/tuple 分支又完全不查，
+    # 一个 list 值可绕过 30ms 预算扫到 4M 耗尽（第 13 轮审计 P2）。
+    if _deadline is None:
+        _deadline = time.monotonic() + MAX_HEADER_SCAN_TIME_S
+    deadline = _deadline
     if _depth > 4:  # 响应头是扁平 dict；嵌套只做有限深度防御
         return set()
     if isinstance(value, str):
-        if _budget[0] <= 0:
+        if _budget[0] <= 0 or time.monotonic() >= deadline:
             return set()
-        return refs_from_placeholders(value, budget=_budget)
+        return refs_from_placeholders(
+            value, budget=_budget,
+            max_work=MAX_HEADER_SCAN_PER_VALUE_WORK,
+        )
     if isinstance(value, dict):
         out: set[tuple[str, int]] = set()
         for i, (_k, v) in enumerate(value.items()):
@@ -412,15 +424,20 @@ def refs_from_any(
             if isinstance(v, str) and len(v) > MAX_HEADER_SCAN_VALUE_CHARS:
                 # 渲染前 `_header_render_plan` 也会因超长丢弃它，不必为它付扫描成本
                 continue
-            out |= refs_from_any(v, _depth=_depth + 1, _budget=_budget)
+            out |= refs_from_any(v, _depth=_depth + 1, _budget=_budget, _deadline=_deadline)
         return out
     if isinstance(value, (list, tuple)):
-        out = set()
-        for i, item in enumerate(value):
-            if i >= MAX_HEADER_SCAN_COUNT or _budget[0] <= 0:
-                break
-            out |= refs_from_any(item, _depth=_depth + 1, _budget=_budget)
-        return out
+        # 渲染侧对非 str 头值是 `str(v)` 后渲染；扫描侧也按同一形态处理：
+        # 先 str + 64KB 长度闸，再当一段模板扫，不再逐项无闸递归。
+        if time.monotonic() >= deadline or _budget[0] <= 0:
+            return set()
+        text = str(value)
+        if len(text) > MAX_HEADER_SCAN_VALUE_CHARS:
+            text = text[:MAX_HEADER_SCAN_VALUE_CHARS]
+        return refs_from_placeholders(
+            text, budget=_budget,
+            max_work=MAX_HEADER_SCAN_PER_VALUE_WORK,
+        )
     return set()
 
 
@@ -586,8 +603,12 @@ async def _maybe_cleanup(session: AsyncSession, project_id: int) -> None:
     # 临时把本连接的锁等待压到 1s，finally 恢复；非 MySQL 跳过（应用存储只支持
     # MySQL，这里防御替身/测试）。
     is_mysql = getattr(getattr(session.bind, "dialect", None), "name", "") == "mysql"
+    orig_lock_wait: int | None = None
     if is_mysql:
         try:
+            orig_lock_wait = int((await session.execute(
+                text("SELECT @@SESSION.innodb_lock_wait_timeout")
+            )).scalar_one())
             await session.execute(text("SET SESSION innodb_lock_wait_timeout=1"))
         except Exception:  # noqa: BLE001
             is_mysql = False
@@ -606,7 +627,11 @@ async def _maybe_cleanup(session: AsyncSession, project_id: int) -> None:
     finally:
         if is_mysql:
             try:
-                await session.execute(text("SET SESSION innodb_lock_wait_timeout=50"))
+                # 恢复**原值**（部署可能不是 50；硬编码 50 会永久改掉池连接）
+                await session.execute(text(
+                    "SET SESSION innodb_lock_wait_timeout="
+                    + str(orig_lock_wait if orig_lock_wait is not None else 50)
+                ))
             except Exception:  # noqa: BLE001
                 pass
 

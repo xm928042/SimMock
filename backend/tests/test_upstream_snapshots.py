@@ -1217,3 +1217,40 @@ def test_raw_literals_do_not_consume_ref_cap():
     raw["real"] = "${upstream.api[65].status}"
     refs = svc.refs_from_template(json.dumps(raw))
     assert refs == {("api", 65)}
+
+
+def test_list_header_values_cannot_bypass_scan_budget():
+    """list 形态头值不能绕过 wall-clock 预算（第 13 轮 P2 回归）。"""
+    import time as _t
+
+    evil = "upstream" + "${" * 800  # ~1.6KB/项
+    headers = {"X-Bad": [evil] * 8, "X-Real": "${upstream.api[1].body.x}"}
+    t0 = _t.perf_counter()
+    refs = svc.refs_from_any(headers)
+    elapsed = (_t.perf_counter() - t0) * 1000
+    assert refs == {("api", 1)}
+    assert elapsed < 300, f"list 头扫描耗时 {elapsed:.0f}ms，预算被绕过"
+
+
+
+@pytest.mark.asyncio
+async def test_spoofed_header_not_recorded_in_log(session):
+    """日志 response_headers 必须记录实际发出的头（不含被剥掉的伪造头）。"""
+    from sqlalchemy import update
+
+    p = await _seed_project(session, "spoof3")
+    await session.execute(update(Project).where(Project.id == p.id).values(
+        global_headers={"X-Mock-Upstream": "api:999#1"}))
+    await session.commit()
+    b = await _seed_api(session, p, "/b")
+    await _seed_example(session, b, json.dumps({"v": 1}))
+    r = await _get(None, "/mock/spoof3/b")
+    assert r.status_code == 200
+    assert "x-mock-upstream" not in r.headers
+    log = (
+        await session.execute(
+            select(RequestLog).where(RequestLog.api_id == b.id)
+            .order_by(RequestLog.id.desc()).limit(1)
+        )
+    ).scalar_one()
+    assert "x-mock-upstream" not in json.dumps(log.response_headers or {}).lower()
