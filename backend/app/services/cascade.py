@@ -57,6 +57,41 @@ async def purge_interface_variables_for_apis(
     await session.execute(
         delete(BankVariable).where(BankVariable.api_id.in_(api_ids))
     )
+    # 上游快照（0053）同样按 api_id 清：所有"直接 delete(Api)"的真实路由都
+    # 调本函数（apis.py/tree.py/directories.py/port.py），放在这里一处覆盖全部，
+    # 避免"只在 cascade_delete_apis 里清"的假绿（第 13 轮审计 P2）。
+    await purge_upstream_snapshots_for_apis(session, api_ids)
+
+
+async def purge_upstream_snapshots_for_apis(
+    session: AsyncSession, api_ids: list[int],
+) -> None:
+    """删除一组接口名下的上游快照（0053）。
+
+    所有"直接 delete(Api)"的真实路由都必须调它：快照按 api_id/example_id
+    存，删接口后若不清就是孤儿行 —— 占项目 5000 行 cap、id 复用时 TTL 内
+    可能读到陈旧数据（第 13 轮测试 P2）。
+    """
+    if not api_ids:
+        return
+    await session.execute(
+        delete(UpstreamSnapshot).where(
+            UpstreamSnapshot.api_id.in_(api_ids)
+        )
+    )
+
+
+async def purge_upstream_snapshots_for_examples(
+    session: AsyncSession, example_ids: list[int],
+) -> None:
+    """删除一组模板名下的上游快照（删单个/批量模板时用）。"""
+    if not example_ids:
+        return
+    await session.execute(
+        delete(UpstreamSnapshot).where(
+            UpstreamSnapshot.example_id.in_(example_ids)
+        )
+    )
 
 
 async def cascade_delete_apis(session: AsyncSession, api_ids: list[int]) -> None:
@@ -87,11 +122,7 @@ async def cascade_delete_apis(session: AsyncSession, api_ids: list[int]) -> None
 
     # 上游响应快照（0053）：按 api_id 显式清；否则删接口后成孤儿行，
     # 占用项目 5000 行 cap，id 复用时 TTL 内可能串读（第 13 轮测试 P3-2）。
-    await session.execute(
-        delete(UpstreamSnapshot).where(
-            UpstreamSnapshot.api_id.in_(api_ids)
-        )
-    )
+    await purge_upstream_snapshots_for_apis(session, api_ids)
     await session.execute(
         delete(ApiExample).where(ApiExample.api_id.in_(api_ids))
     )

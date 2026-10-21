@@ -288,6 +288,11 @@ def _refs_from_json_node(
     if isinstance(node, dict):
         out: set[tuple[str, int]] = set()
         for k, v in node.items():
+            if k == "$raw":
+                # `$raw` 的值按手册 §7.7 不参与渲染（json_ast 直接 deepcopy），
+                # 扫描它会产生假引用：白加载快照、误发 X-Mock-Upstream，甚至
+                # 挤占 64 引用上限把真引用饿死 → 500（第 13 轮测试 P2）。
+                continue
             if k == "$if" and isinstance(v, str):
                 # 条件里可能有字符串字面量（`== 'upstream.api[1]'`），先剥掉再扫，
                 # 否则字面量会被误当引用（审计 G5）。
@@ -387,6 +392,10 @@ def refs_from_any(
         for i, (_k, v) in enumerate(value.items()):
             if i >= MAX_HEADER_SCAN_COUNT or _budget[0] <= 0:
                 break
+            if isinstance(v, dict) and v.get("enabled") is False:
+                # 渲染侧 `_header_render_plan` 会直接跳过 disabled 头（0 工作量）；
+                # 扫描侧不跳会白吃预算，把后面的真引用饿死（第 13 轮审计 P3）。
+                continue
             if isinstance(v, str) and len(v) > MAX_HEADER_SCAN_VALUE_CHARS:
                 # 渲染前 `_header_render_plan` 也会因超长丢弃它，不必为它付扫描成本
                 continue

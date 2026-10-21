@@ -37,6 +37,7 @@ from app.schemas.example import (
 )
 from app.services import off_loop
 from app.services.audit_writer import write_audit
+from app.services.cascade import purge_upstream_snapshots_for_examples
 from app.services.example_versions import (
     ensure_initial_version,
     record_version,
@@ -327,6 +328,7 @@ async def delete_example(
         snapshot_before=snapshot_before,
         snapshot_after=None,
     )
+    await purge_upstream_snapshots_for_examples(session, [example.id])
     await session.execute(delete(ApiExample).where(ApiExample.id == example.id))
     await session.commit()
 
@@ -948,6 +950,17 @@ async def batch_delete_examples(
     project = await load_project_or_404(session, api.project_id)
     await assert_member_strict(session, project, current_user)
 
+    # 只清**确实属于本 api** 的模板快照：body.ids 是调用方给的，可能混入
+    # 别的接口的 id；直接按 body.ids 清会跨接口误删（第 13 轮自查）。
+    owned_example_ids = (
+        await session.execute(
+            select(ApiExample.id).where(
+                ApiExample.id.in_(body.ids),
+                ApiExample.api_id == api_id,
+            )
+        )
+    ).scalars().all()
+    await purge_upstream_snapshots_for_examples(session, list(owned_example_ids))
     await session.execute(
         delete(ApiExample).where(
             ApiExample.id.in_(body.ids),

@@ -1161,3 +1161,54 @@ async def test_asset_response_survives_write_log_rollback(session, monkeypatch):
     r = await _get(None, "/mock/assetroll/a")
     assert r.status_code == 200, r.text
     assert r.content == data
+
+
+
+@pytest.mark.asyncio
+async def test_real_api_delete_path_purges_snapshots(session):
+    """真实删接口路径统一调 purge_interface_variables_for_apis（P2 回归）。"""
+    from app.services.cascade import purge_interface_variables_for_apis
+
+    p = await _seed_project(session, "delapi")
+    a = await _seed_api(session, p, "/a")
+    session.add(UpstreamSnapshot(
+        project_id=p.id, session_key="", api_id=a.id, example_id=1,
+        status_code=200, body="{}",
+    ))
+    await session.commit()
+    await purge_interface_variables_for_apis(session, [a.id])
+    await session.commit()
+    assert (
+        await session.execute(
+            select(func.count()).select_from(UpstreamSnapshot).where(
+                UpstreamSnapshot.api_id == a.id
+            )
+        )
+    ).scalar_one() == 0
+
+
+def test_disabled_headers_do_not_consume_scan_budget():
+    """disabled 头渲染侧跳过、扫描侧也必须跳过（第 13 轮 P3）。"""
+    headers = {
+        "X-Dis": {"value": "${upstream.api[1].body.x}", "enabled": False},
+        "X-On": {"value": "${upstream.api[2].body.x}", "enabled": True},
+    }
+    assert svc.refs_from_any(headers) == {("api", 2)}
+
+
+def test_raw_directive_is_not_scanned():
+    """`$raw` 的值不参与渲染，扫描侧必须整棵跳过（第 13 轮 P2）。"""
+    assert svc.refs_from_template(
+        '{"$raw": {"x": "${upstream.api[1].body.x}"}}'
+    ) == set()
+    assert svc.refs_from_template(
+        '{"$raw": {"$if": "upstream.api[2].body.x == 1"}}'
+    ) == set()
+
+
+def test_raw_literals_do_not_consume_ref_cap():
+    """`$raw` 里的字面量不能挤占 64 引用上限，把真引用饿死。"""
+    raw = {"doc": {"$raw": {f"k{i}": f"upstream.api[{i}].body.x" for i in range(1, 65)}}}
+    raw["real"] = "${upstream.api[65].status}"
+    refs = svc.refs_from_template(json.dumps(raw))
+    assert refs == {("api", 65)}
