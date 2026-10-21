@@ -32,7 +32,7 @@ from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, func, or_, select, text
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -356,10 +356,13 @@ def _refs_from_json_node(
                         # `$set` 的值是模板/表达式：只认 `${...}`。裸串在引擎里
                         # 就是字面量，整段扫会误加载（审计 G5）。
                         out |= refs_from_placeholders(
-                            item, budget=budget, deadline=deadline,
+                            item, budget=budget, deadline=deadline, full=full,
                         )
                     else:
-                        out |= _refs_from_json_node(item, _depth=_depth + 1, budget=budget, nodes=nodes, deadline=deadline)
+                        out |= _refs_from_json_node(
+                            item, _depth=_depth + 1, budget=budget,
+                            nodes=nodes, deadline=deadline, full=full,
+                        )
             else:
                 out |= _refs_from_json_node(
                     v, _depth=_depth + 1, budget=budget, nodes=nodes,
@@ -624,21 +627,26 @@ async def collect_step_refs(
     if legacy_ids:
         legacy = (
             await session.execute(
-                select(
-                    BankOperation.id,
-                    func.substr(BankOperation.sql_text, 1, MAX_SQL_SCAN_CHARS),
-                ).where(
+                select(BankOperation.id, BankOperation.sql_text).where(
                     BankOperation.id.in_(legacy_ids)
                 )
             )
         ).all()
         for op_id, sql_text in legacy:
-            found = refs_from_sql(sql_text)
+            # legacy 行必须全量扫描（截断结果回写会让运行时永久漏引用）
+            found = refs_for_save_sql(sql_text)
             refs |= found
             try:
                 await session.execute(
                     BankOperation.__table__.update()
-                    .where(BankOperation.id == op_id)
+                    .where(
+                        BankOperation.id == op_id,
+                        # 并发保存可能已算好列，不能覆盖；JSON null 也要匹配
+                        or_(
+                            BankOperation.upstream_refs.is_(None),
+                            func.json_type(BankOperation.upstream_refs) == "NULL",
+                        ),
+                    )
                     .values(upstream_refs=refs_to_column(found))
                 )
             except Exception:  # noqa: BLE001

@@ -253,7 +253,7 @@ def test_mysql_upgrade_downgrade_with_existing_rows():
         engine = create_engine(sync_url)
         with engine.begin() as conn:
             assert conn.execute(text(
-                "SELECT version_num FROM alembic_version")).scalar() == "0052"
+                "SELECT version_num FROM alembic_version")).scalar() >= "0052"
             assert conn.execute(text(
                 "SELECT COUNT(*) FROM information_schema.TABLES "
                 "WHERE TABLE_SCHEMA=DATABASE() "

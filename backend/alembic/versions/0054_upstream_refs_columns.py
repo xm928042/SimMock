@@ -58,34 +58,48 @@ def _backfill() -> None:
             [{"kind": k, "id": i} for k, i in items], ensure_ascii=False
         )
 
-    rows = conn.execute(sa.text(
-        f"SELECT id, response_body, response_headers FROM {_EXAMPLE}"
-    )).mappings().all()
-    for row in rows:
-        try:
-            headers = row["response_headers"]
-            if isinstance(headers, str):
-                headers = json.loads(headers)
-            refs = refs_for_save_template(row["response_body"], headers)
-            conn.execute(
-                sa.text(f"UPDATE {_EXAMPLE} SET upstream_refs=:v WHERE id=:i"),
-                {"v": _json(refs), "i": row["id"]},
-            )
-        except Exception:  # noqa: BLE001
-            continue
+    # keyset 分批（每批 500）：一次性 .all() 会把全表 MEDIUMTEXT 读进内存，
+    # 大库迁移有 OOM / 长事务风险（第 14 轮 P3）。
+    last_id = 0
+    while True:
+        rows = conn.execute(sa.text(
+            f"SELECT id, response_body, response_headers FROM {_EXAMPLE} "
+            "WHERE id > :last ORDER BY id LIMIT 500"
+        ), {"last": last_id}).mappings().all()
+        if not rows:
+            break
+        for row in rows:
+            last_id = row["id"]
+            try:
+                headers = row["response_headers"]
+                if isinstance(headers, str):
+                    headers = json.loads(headers)
+                refs = refs_for_save_template(row["response_body"], headers)
+                conn.execute(
+                    sa.text(f"UPDATE {_EXAMPLE} SET upstream_refs=:v WHERE id=:i"),
+                    {"v": _json(refs), "i": row["id"]},
+                )
+            except Exception:  # noqa: BLE001
+                continue
 
-    rows = conn.execute(sa.text(
-        f"SELECT id, sql_text FROM {_OP}"
-    )).mappings().all()
-    for row in rows:
-        try:
-            refs = refs_for_save_sql(row["sql_text"])
-            conn.execute(
-                sa.text(f"UPDATE {_OP} SET upstream_refs=:v WHERE id=:i"),
-                {"v": _json(refs), "i": row["id"]},
-            )
-        except Exception:  # noqa: BLE001
-            continue
+    last_id = 0
+    while True:
+        rows = conn.execute(sa.text(
+            f"SELECT id, sql_text FROM {_OP} "
+            "WHERE id > :last ORDER BY id LIMIT 500"
+        ), {"last": last_id}).mappings().all()
+        if not rows:
+            break
+        for row in rows:
+            last_id = row["id"]
+            try:
+                refs = refs_for_save_sql(row["sql_text"])
+                conn.execute(
+                    sa.text(f"UPDATE {_OP} SET upstream_refs=:v WHERE id=:i"),
+                    {"v": _json(refs), "i": row["id"]},
+                )
+            except Exception:  # noqa: BLE001
+                continue
 
 
 def upgrade() -> None:
