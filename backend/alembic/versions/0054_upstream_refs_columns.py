@@ -46,9 +46,8 @@ def _require_mysql() -> None:
 def _backfill() -> None:
     """best-effort 回填存量行的引用列（失败只跳过该行）。"""
     from app.services.upstream_snapshots import (
-        refs_from_any,
-        refs_from_sql,
-        refs_from_template,
+        refs_for_save_sql,
+        refs_for_save_template,
     )
 
     conn = op.get_bind()
@@ -67,7 +66,7 @@ def _backfill() -> None:
             headers = row["response_headers"]
             if isinstance(headers, str):
                 headers = json.loads(headers)
-            refs = refs_from_template(row["response_body"]) | refs_from_any(headers)
+            refs = refs_for_save_template(row["response_body"], headers)
             conn.execute(
                 sa.text(f"UPDATE {_EXAMPLE} SET upstream_refs=:v WHERE id=:i"),
                 {"v": _json(refs), "i": row["id"]},
@@ -80,7 +79,7 @@ def _backfill() -> None:
     )).mappings().all()
     for row in rows:
         try:
-            refs = refs_from_sql(row["sql_text"])
+            refs = refs_for_save_sql(row["sql_text"])
             conn.execute(
                 sa.text(f"UPDATE {_OP} SET upstream_refs=:v WHERE id=:i"),
                 {"v": _json(refs), "i": row["id"]},
