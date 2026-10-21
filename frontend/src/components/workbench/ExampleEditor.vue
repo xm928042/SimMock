@@ -1657,7 +1657,7 @@ const suppressedParseCount = ref(0)
  * 更新（400ms 防抖 + 渲染 0.2~1.5s）。粘贴坏模板后立刻 Cmd+S 时计数还是上一版的
  * → 不告警（或误报）。所以在途时改弹一句"正在校验"，不要用陈旧计数。
  */
-const previewInFlight = ref(false)
+const previewInFlight = ref(0)
 /**
  * 预览要用的 `is_json`（第 87 轮审计 N1-b）。
  *
@@ -2405,7 +2405,9 @@ async function runPreview() {
   // （在途请求已在函数开头 abort 过，这里只需建新的）
   const abort = new AbortController()
   previewAbort = abort
-  previewInFlight.value = true
+  // 用**计数**而不是 bool（第 89 轮自查）：连续快速输入时会有多轮并发，
+  // 单个 bool 会被先结束的那一轮 finally 清掉，导致后一轮被当成"不在途"。
+  previewInFlight.value += 1
   try {
     // M10-B：preview 与 validate 并行跑，markers 合并显示
     //   - preview 反映"实际渲染时会不会失败"，含表达式求值错误
@@ -2483,8 +2485,8 @@ async function runPreview() {
       error: { code: 'request_failed', message: '预览接口请求失败' },
     }
   } finally {
-    // 在途标志复位（N6-4）：无论成功/失败/提前 return，都要落回 false
-    previewInFlight.value = false
+    // 在途计数递减（N6-4）：无论成功/失败/提前 return 都要减
+    previewInFlight.value = Math.max(0, previewInFlight.value - 1)
   }
 }
 
@@ -2589,7 +2591,7 @@ async function onSave(opts: { silent?: boolean; source?: 'manual' | 'ai_apply' }
       // 审计 Q2：保存**不拦**坏模板（允许存草稿是刻意的），但至少要提醒 ——
       // 否则用户看到"已保存"以为没问题，真跑才 500。
       const errCount = lastMarkers.value.filter((m) => m.severity === 'error').length
-      if (previewTimer || previewInFlight.value) {
+      if (previewTimer || previewInFlight.value > 0) {
         // 结果还没回来：不要用陈旧计数（粘贴后立刻保存是常见路径）
         ElMessage.info({ message: '正在校验最新模板，结果稍后看编辑器红线', duration: 3000 })
       } else if (errCount > 0) {
