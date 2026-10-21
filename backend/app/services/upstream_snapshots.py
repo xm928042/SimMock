@@ -114,17 +114,17 @@ _scan_warn_at = [0.0]
 #: 扫描结果 LRU 缓存（键 = (len, hash(text))）：同一模板/头/SQL 在保存后会被
 #: 反复请求，缓存把冷启动的一次性成本摊掉（单 worker 部署保存即预热）。
 _REF_CACHE_MAX = 512
-_ref_cache: "OrderedDict[tuple[int, int], frozenset[tuple[str, int]]]" = OrderedDict()
+_ref_cache: "OrderedDict[tuple[str, int, int], frozenset[tuple[str, int]]]" = OrderedDict()
 
 
-def _cache_get(key: tuple[int, int]):
+def _cache_get(key: tuple[str, int, int]):
     hit = _ref_cache.get(key)
     if hit is not None:
         _ref_cache.move_to_end(key)
     return hit
 
 
-def _cache_put(key: tuple[int, int], refs: set[tuple[str, int]]) -> None:
+def _cache_put(key: tuple[str, int, int], refs: set[tuple[str, int]]) -> None:
     _ref_cache[key] = frozenset(refs)
     _ref_cache.move_to_end(key)
     while len(_ref_cache) > _REF_CACHE_MAX:
@@ -150,9 +150,43 @@ _TEMPLATE_REF_RE = re.compile(
 # collect_step_refs 会去加载一个错误 id 的快照，绑定阶段再因"id 对不上"400，
 # 归因指向错误的方向）。
 _SQL_REF_RE = re.compile(r":upstream\.(api|example)\.([1-9]\d{0,9})(?![0-9])")
-#: 剥 SQL 注释（行注释 + 块注释）用于廉价早退；字符串字面量里的 `--` 可能误剥，
-#: 但那只影响"是否值得跑词法"的优化，不影响最终扫描结果（真引用仍在代码区段）。
-_SQL_COMMENT_RE = re.compile(r"--[^\n]*|/\*.*?\*/", re.S)
+def _strip_sql_comments(sql: str) -> str:
+    """剥掉 SQL 注释（引号感知，O(n)）；用于"值不值得跑词法"的廉价早退。
+
+    ⚠️ 不能用正则整段替换：`SELECT '--' AS x, :upstream.api.7...` 会把字符串
+    字面量之后的真引用一起剥掉，早退返回空集 → 步骤 500（第 13 轮 P2）。
+    """
+    out: list[str] = []
+    i, n = 0, len(sql)
+    quote: str | None = None
+    while i < n:
+        ch = sql[i]
+        if quote is not None:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(sql[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "-" and i + 1 < n and sql[i + 1] == "-":
+            j = sql.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if ch == "/" and i + 1 < n and sql[i + 1] == "*":
+            j = sql.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 # ---------------------------------------------------------------------------
@@ -407,7 +441,8 @@ def refs_from_template(text: Any) -> set[tuple[str, int]]:
     # 否则每次请求白花 23ms 解析+遍历（第 13 轮审计 P2）。
     if "$" not in text and "\\u0024" not in text:
         return set()
-    cache_key = (len(text), hash(text))
+    # 键带扫描类型：同一段文本既可能是模板也可能是 SQL，缓存不能串味。
+    cache_key = ("tpl", len(text), hash(text))
     cached = _cache_get(cache_key)
     if cached is not None:
         return set(cached)
@@ -421,7 +456,8 @@ def refs_from_template(text: Any) -> set[tuple[str, int]]:
             _bounded_scan_text(text), budget=budget, deadline=deadline,
             max_work=MAX_TEMPLATE_SCAN_PER_CALL_WORK,
         )
-        _cache_put(cache_key, refs)
+        if budget[0] > 0 and time.monotonic() < deadline:
+            _cache_put(cache_key, refs)
         return refs
     try:
         doc = json.loads(text)
@@ -430,7 +466,8 @@ def refs_from_template(text: Any) -> set[tuple[str, int]]:
     refs = _refs_from_json_node(
         doc, budget=budget, nodes=[MAX_JSON_NODES], deadline=deadline,
     )
-    _cache_put(cache_key, refs)
+    if budget[0] > 0 and time.monotonic() < deadline:
+        _cache_put(cache_key, refs)
     return refs
 
 
@@ -448,14 +485,16 @@ def refs_from_sql(sql: Any) -> set[tuple[str, int]]:
         return set()
     # 比 "upstream" 更精确：只有 `:upstream.` 才是绑定占位；注释/字段名里出现
     # upstream 的 SQL 直接早退（0.9MB SQL 词法 88ms，第 13 轮审计 P2）。
+    # 先截断再判/剥：16MB 原文的注释状态机本身就要几十 ms（P2）。
+    sql = sql[:MAX_SQL_SCAN_CHARS]
     if ":upstream." not in sql:
         return set()
-    # 注释里的 :upstream. 不算：先剥注释再判（避免 20 条 256KB SQL 全跑词法）。
-    code = _SQL_COMMENT_RE.sub("", sql)
+    # 注释里的 :upstream. 不算：用**引号感知**的状态机剥注释（不能拿正则整段
+    # 替换——字符串字面量里的 `--` 会把后面的真引用一起剥掉，第 13 轮 P2）。
+    code = _strip_sql_comments(sql)
     if ":upstream." not in code:
         return set()
-    sql = sql[:MAX_SQL_SCAN_CHARS]
-    cache_key = (len(sql), hash(sql))
+    cache_key = ("sql", len(sql), hash(sql))
     cached = _cache_get(cache_key)
     if cached is not None:
         return set(cached)

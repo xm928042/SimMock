@@ -1124,8 +1124,8 @@ SELECT * FROM orders WHERE status = :upstream.api.12.status
 SELECT * FROM t WHERE x = :upstream.example.9.body.some_field
 ```
 
-- 步骤 SQL 的引用扫描只看**前 256KB**（正常步骤 SQL 远小于此）；引用写在
-  256KB 之后会按缺失处理，请把引用放在 SQL 前部
+- 步骤 SQL 的引用扫描只看**前 64KB**（正常步骤 SQL 远小于此）；引用写在
+  64KB 之后会按缺失处理，请把引用放在 SQL 前部
 - 引用缺失、或取到的不是标量（对象/数组）→ **该步失败并点名完整占位符**，
   不会把半截值丢给驱动换一个看不懂的语法错误；文案同时给两条出路：
   先调用上游接口，或按下一行配 `required: false` + `fallback` 兜底

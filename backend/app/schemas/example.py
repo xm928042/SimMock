@@ -39,8 +39,11 @@ _ASSET_DELIVERY_MSG = "资源展示方式只能是「直接显示」或「下载
 
 
 def _check_response_headers_size(headers: dict[str, Any] | None) -> None:
-    """response_headers 序列化后上限 64KB：防止项目成员写入 4MB/10MB 头，
+    """response_headers 序列化后上限 256KB：防止项目成员写入 4MB/10MB 头，
     让每个免认证 mock 请求在父进程付 100ms+ 扫描/str 成本（第 13 轮 P2）。
+
+    上限取 256KB（不是 64KB）：存量可能有 80KB 级的头，PUT 整表单原样回传
+    不能因"没改头"被 422（第 13 轮 P2 兼容性）；运行时仍按单值 64KB 丢弃。
     """
     if not headers:
         return
@@ -48,9 +51,9 @@ def _check_response_headers_size(headers: dict[str, Any] | None) -> None:
         size = len(json.dumps(headers, ensure_ascii=False).encode("utf-8"))
     except Exception:  # noqa: BLE001 —— 不可序列化交给后续校验
         return
-    if size > 64 * 1024:
+    if size > 256 * 1024:
         raise ValueError(
-            f"响应头总大小 {size} 字节超过上限 65536 字节（64KB），"
+            f"响应头总大小 {size} 字节超过上限 262144 字节（256KB），"
             "请精简响应头或把大内容放进响应体"
         )
 

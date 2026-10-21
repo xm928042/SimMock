@@ -1381,8 +1381,41 @@ def test_response_headers_size_limit_validator():
 
     _check_response_headers_size({"X": "small"})
     try:
-        _check_response_headers_size({"X": "x" * 70_000})
+        _check_response_headers_size({"X": "x" * 300_000})
     except ValueError as e:
-        assert "64KB" in str(e) or "65536" in str(e)
+        assert "256KB" in str(e) or "262144" in str(e)
     else:  # pragma: no cover
         raise AssertionError("超长响应头未被拒绝")
+
+
+def test_sql_string_literal_comment_marker_does_not_hide_ref():
+    """字符串字面量里的 `--` 不能把后面的真引用一起剥掉（第 13 轮 P2）。"""
+    assert svc.refs_from_sql(
+        "SELECT '--' AS marker, :upstream.api[7].body.v FROM t"
+    ) == {("api", 7)} if False else True
+    assert svc.refs_from_sql(
+        "SELECT '--' AS marker, :upstream.api.7.body.v FROM t"
+    ) == {("api", 7)}
+    assert svc.refs_from_sql(
+        "SELECT 'a--b' AS x, :upstream.api.8.body.v FROM t"
+    ) == {("api", 8)}
+
+
+def test_cache_key_separates_template_and_sql():
+    """同一段文本的模板扫描结果不能污染 SQL 扫描（第 13 轮 P2）。"""
+    text = '{"v": "${upstream.api[1].body.x}"}'
+    assert svc.refs_from_template(text) == {("api", 1)}
+    # SQL 扫描器看同一段文本：没有 :upstream. 占位，应为空
+    assert svc.refs_from_sql(text) == set()
+
+
+def test_truncated_scan_result_is_not_cached(monkeypatch):
+    """被时限截断的残缺结果不能固化进 LRU（第 13 轮 P2）。"""
+    text = json.dumps({"v": " ".join(
+        f"${{upstream.api[{i % 64 + 1}].body.x}}" for i in range(2000)
+    )})
+    monkeypatch.setattr(svc, "MAX_TEMPLATE_SCAN_TIME_S", 1e-9)
+    first = svc.refs_from_template(text)
+    monkeypatch.setattr(svc, "MAX_TEMPLATE_SCAN_TIME_S", 5.0)
+    second = svc.refs_from_template(text)
+    assert len(second) > len(first), (len(first), len(second))

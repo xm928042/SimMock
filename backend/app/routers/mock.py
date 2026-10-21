@@ -1956,11 +1956,25 @@ async def mock_entry(
     # ⚠️ 这一段**必须在 try 之外**：脱敏/摘要属于「写日志」这一步，把它塞进
     # 解析的 try 里，一次日志侧的异常就会被报成 `invalid_asset_body` ——
     # 归因错了，排查方向也错了（资源本身是好的）。
+    # write_log / record_snapshot 失败都会 rollback 并 expire ORM 对象；
+    # 响应构造（含 asset 分支日志头）需要的标量必须提前取出（P1 根因）。
+    resp_api_id = result.api.id
+    resp_example_id = example.id
+    resp_matched_rule = result.matched_rule or ""
+    resp_status = example.status_code
+    snapshot_project_id = project.id
+
     log_body = body_out
     # 日志记**实际发出去的**头：用户可在项目级头里伪造 X-Mock-Upstream，
     # 响应侧已剥离，日志若照抄 final_headers 就会与客户端看到的不一致
     # （第 13 轮审计 P3）。
     log_headers = _strip_platform_headers(final_headers)
+    # 实际响应会带这 3 个诊断头（resp_headers 里加），日志必须与客户端一致
+    log_headers.update({
+        "X-Mock-Api-Id": str(resp_api_id),
+        "X-Mock-Example-Id": str(resp_example_id),
+        "X-Mock-Matched-Rule": resp_matched_rule,
+    })
     if upstream_header:
         log_headers["X-Mock-Upstream"] = upstream_header
     log_status = example.status_code
@@ -2002,20 +2016,14 @@ async def mock_entry(
                 _strip_platform_headers(final_headers),
                 asset_headers,
             )
+            log_headers.update({
+                "X-Mock-Api-Id": str(resp_api_id),
+                "X-Mock-Example-Id": str(resp_example_id),
+                "X-Mock-Matched-Rule": resp_matched_rule,
+            })
             if upstream_header:
                 log_headers["X-Mock-Upstream"] = upstream_header
 
-    # write_log 内部 commit 失败会 rollback（expire 全部 ORM 对象）；之后构造
-    # 响应若再读 result.api.id / example.status_code 会触发懒加载 → 500。
-    # 先把响应需要的标量全部取出来（第 13 轮审计 P1 根因之一）。
-    resp_api_id = result.api.id
-    resp_example_id = example.id
-    resp_matched_rule = result.matched_rule or ""
-    resp_status = example.status_code
-    # project.id 也必须在 write_log 之前取：write_log 双次 commit 失败会 rollback
-    # 并 expire ORM 对象，之后再读 project.id 就是 MissingGreenlet → 500
-    # （第 13 轮测试 P1 实测）。
-    snapshot_project_id = project.id
     await write_log(
         session,
         project_id=project.id,
