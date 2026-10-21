@@ -69,6 +69,11 @@ MAX_HEADER_SCAN_TIME_S = 0.03
 #: 单个响应头值的扫描工作量上限（≈20ms）：防止一个 64KB 病态头把 4M 总预算
 #: 吃光、后面的真引用被饿死（第 13 轮 list 绕过回归）。
 MAX_HEADER_SCAN_PER_VALUE_WORK = 200_000
+#: 正文模板扫描的 wall-clock 预算：0.87MB/3 万引用实测 123ms、0.95MB 病态
+#: 文本 192ms（第 13 轮审计 P2）；到点停止扫描，剩余引用按缺失处理。
+MAX_TEMPLATE_SCAN_TIME_S = 0.05
+#: 步骤 SQL 扫描长度上限（1MB SQL 词法实测 88ms；正常步骤 SQL 远小于 256KB）。
+MAX_SQL_SCAN_CHARS = 256 * 1024
 #: 单次请求最多加载多少个不同引用。模板由项目成员编写，但 mock 端点**免认证**：
 #: 一个引用 1000 个 api 的模板会让每次请求加载 1000×32KB≈32MB 并 pickle 进渲染
 #: 子进程，构成内存放大。超过上限按 (kind,id) 排序取前 N 个并 warning ——
@@ -207,6 +212,7 @@ def refs_from_text(text: Any) -> set[tuple[str, int]]:
 
 def refs_from_placeholders(
     text: Any, *, budget: list[int] | None = None, max_work: int | None = None,
+    deadline: float | None = None,
 ) -> set[tuple[str, int]]:
     """只扫 `${...}` 占位符**内部**的表达式（字面量文本不算）。
 
@@ -225,6 +231,8 @@ def refs_from_placeholders(
     if budget is None:
         budget = [MAX_SCAN_WORK]
     if budget[0] <= 0:
+        return set()
+    if deadline is not None and time.monotonic() >= deadline:
         return set()
     text = _bounded_scan_text(text)
     from app.template.engine import scan_placeholders_ex_work
@@ -261,7 +269,7 @@ def _strip_string_literals(expr: str) -> str:
 
 def _refs_from_json_node(
     node: Any, *, _depth: int = 0, budget: list[int] | None = None,
-    nodes: list[int] | None = None,
+    nodes: list[int] | None = None, deadline: float | None = None,
 ) -> set[tuple[str, int]]:
     """递归扫描已解析 JSON 模板里的引用。
 
@@ -285,6 +293,8 @@ def _refs_from_json_node(
     if nodes is None:
         nodes = [MAX_JSON_NODES]
     if budget[0] <= 0:
+        return set()
+    if deadline is not None and time.monotonic() >= deadline:
         return set()
     if nodes[0] <= 0:
         now = time.monotonic()
@@ -312,17 +322,30 @@ def _refs_from_json_node(
                         # 就是字面量，整段扫会误加载（审计 G5）。
                         out |= refs_from_placeholders(item, budget=budget)
                     else:
-                        out |= _refs_from_json_node(item, _depth=_depth + 1, budget=budget, nodes=nodes)
+                        out |= _refs_from_json_node(item, _depth=_depth + 1, budget=budget, nodes=nodes, deadline=deadline)
             else:
-                out |= _refs_from_json_node(v, _depth=_depth + 1, budget=budget, nodes=nodes)
+                out |= _refs_from_json_node(v, _depth=_depth + 1, budget=budget, nodes=nodes, deadline=deadline)
         return out
     if isinstance(node, list):
         out = set()
         for item in node:
-            out |= _refs_from_json_node(item, _depth=_depth + 1, budget=budget, nodes=nodes)
+            if isinstance(item, str):
+                # 内联快路径：20 万个 "x" 这种无 upstream 的字符串不必进函数
+                if "upstream" in item:
+                    out |= refs_from_placeholders(
+                        item, budget=budget, deadline=deadline,
+                    )
+                continue
+            out |= _refs_from_json_node(
+                item, _depth=_depth + 1, budget=budget, nodes=nodes,
+                deadline=deadline,
+            )
         return out
     if isinstance(node, str):
-        return refs_from_placeholders(node, budget=budget)
+        # 大量无 upstream 的字符串（如 20 万个 "x"）不要逐个进扫描函数
+        if "upstream" not in node:
+            return set()
+        return refs_from_placeholders(node, budget=budget, deadline=deadline)
     return set()
 
 
@@ -339,7 +362,13 @@ def refs_from_template(text: Any) -> set[tuple[str, int]]:
     """
     if not isinstance(text, str) or not text or "upstream" not in text:
         return set()
+    # 引用只可能出现在 `${...}` 或 `$if/$set` 裸表达式里，二者都含 `$`。
+    # 0.82MB 合法 JSON 只在字段名里出现 upstream（现实形态）时直接早退，
+    # 否则每次请求白花 23ms 解析+遍历（第 13 轮审计 P2）。
+    if "$" not in text:
+        return set()
     budget = [MAX_SCAN_WORK]
+    deadline = time.monotonic() + MAX_TEMPLATE_SCAN_TIME_S
     if len(text) > MAX_SCAN_CHARS:
         # 大模板**不解析**：3M 节点的 15MB 合法 JSON 实测 json.loads+遍历
         # 1035ms（第 11 轮审计）。只扫前 1MB 的 `${...}`；`$if/$switch/$set`
@@ -348,8 +377,10 @@ def refs_from_template(text: Any) -> set[tuple[str, int]]:
     try:
         doc = json.loads(text)
     except Exception:  # noqa: BLE001 —— 非 JSON/坏 JSON：只有占位符路径
-        return refs_from_placeholders(text, budget=budget)
-    return _refs_from_json_node(doc, budget=budget, nodes=[MAX_JSON_NODES])
+        return refs_from_placeholders(text, budget=budget, deadline=deadline)
+    return _refs_from_json_node(
+        doc, budget=budget, nodes=[MAX_JSON_NODES], deadline=deadline,
+    )
 
 
 def refs_from_sql(sql: Any) -> set[tuple[str, int]]:
@@ -364,7 +395,11 @@ def refs_from_sql(sql: Any) -> set[tuple[str, int]]:
     # 99-108ms，10 条 1MB 步骤 +1.1s 事件循环，第 13 轮审计 P2）。
     if "upstream" not in sql:
         return set()
-    sql = _bounded_scan_text(sql)
+    # 比 "upstream" 更精确：只有 `:upstream.` 才是绑定占位；注释/字段名里出现
+    # upstream 的 SQL 直接早退（0.9MB SQL 词法 88ms，第 13 轮审计 P2）。
+    if ":upstream." not in sql:
+        return set()
+    sql = sql[:MAX_SQL_SCAN_CHARS]
     try:
         from app.services.step_runner import _lex_sql
 

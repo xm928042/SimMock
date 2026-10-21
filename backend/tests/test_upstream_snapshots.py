@@ -1254,3 +1254,43 @@ async def test_spoofed_header_not_recorded_in_log(session):
         )
     ).scalar_one()
     assert "x-mock-upstream" not in json.dumps(log.response_headers or {}).lower()
+
+
+def test_large_json_with_upstream_text_but_no_dollar_early_exits():
+    """0.8MB JSON 只在字段名里出现 upstream、无 $ 时必须早退（现实形态）。"""
+    import time as _t
+
+    doc = {f"upstream_{i}": "x" * 40 for i in range(15_000)}
+    text = json.dumps(doc)
+    assert len(text) > 700_000
+    t0 = _t.perf_counter()
+    refs = svc.refs_from_template(text)
+    elapsed = (_t.perf_counter() - t0) * 1000
+    assert refs == set()
+    assert elapsed < 20, f"无 $ 的大 JSON 扫描 {elapsed:.1f}ms，早退失效"
+
+
+def test_sql_with_upstream_text_but_no_placeholder_early_exits():
+    """SQL 里只有 upstream 字样（注释/字段名）时不应跑词法。"""
+    import time as _t
+
+    sql = "-- upstream note\n" + "SELECT " + "x, " * 200_000 + "1"
+    t0 = _t.perf_counter()
+    refs = svc.refs_from_sql(sql)
+    elapsed = (_t.perf_counter() - t0) * 1000
+    assert refs == set()
+    assert elapsed < 10, f"无 :upstream. 的大 SQL 扫描 {elapsed:.1f}ms，早退失效"
+
+
+def test_pathological_template_scan_is_time_bounded():
+    """0.9MB 病态模板（大量 upstream 引用）扫描有时间上限。"""
+    import time as _t
+
+    text = json.dumps({"v": " ".join(
+        f"${{upstream.api[{i % 64 + 1}].body.x}}" for i in range(30_000)
+    )})
+    t0 = _t.perf_counter()
+    refs = svc.refs_from_template(text)
+    elapsed = (_t.perf_counter() - t0) * 1000
+    assert len(refs) <= 64
+    assert elapsed < 150, f"病态模板扫描 {elapsed:.1f}ms，时限失效"
