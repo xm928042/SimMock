@@ -369,3 +369,36 @@ def test_broken_template_still_reports_error():
     """确实坏掉的模板仍要报错，不能被"补引号"掩盖。"""
     with pytest.raises(TemplateRenderError):
         render_json('{"a": }', _ctx())
+
+
+def test_quote_bare_placeholders_has_bounded_work():
+    """病态输入不能把补引号变成 DoS（第 84 轮自查）。
+
+    实测修前 `"${" * 10000` 要 9.08s（O(n²)）；加前瞻窗口 + 工作预算后
+    应在 1s 内返回，且**放弃修复**（返回原文），让调用方按原 json_parse_error 报错。
+    """
+    import time
+
+    from app.template.json_ast import _quote_bare_placeholders
+
+    pathological = '{"a": ' + "${" * 10000 + "}"
+    t0 = time.perf_counter()
+    out = _quote_bare_placeholders(pathological)
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 2.0, f"补引号耗时 {elapsed:.2f}s，超出预算"
+    assert out == pathological  # 放弃修复 → 返回原文
+
+
+def test_quote_bare_placeholders_normal_still_works():
+    """正常占位符仍然补引号（不能被预算误伤）。"""
+    from app.template.json_ast import _quote_bare_placeholders
+
+    assert _quote_bare_placeholders('{"a": ${faker.name()}}') == '{"a": "${faker.name()}"}'
+
+
+def test_quote_bare_placeholders_ignores_inside_string():
+    """字符串内的占位符不动（否则会双重加引号）。"""
+    from app.template.json_ast import _quote_bare_placeholders
+
+    src = '{"a": "${faker.name()}"}'
+    assert _quote_bare_placeholders(src) == src

@@ -626,6 +626,14 @@ def _expand_repeat(
     return result
 
 
+#: 补引号时的前瞻窗口（字符）。超窗视为「不是占位符」，避免 O(n²)。
+_BARE_PLACEHOLDER_LOOKAHEAD = 512
+
+#: 补引号的总扫描预算（字符比较次数）。超预算就**放弃修复**、返回原文，
+#: 让调用方按原来的 `json_parse_error` 报错 —— 修复是尽力而为，不能变成 DoS 面。
+_BARE_PLACEHOLDER_WORK_BUDGET = 2_000_000
+
+
 def _quote_bare_placeholders(template_str: str) -> str:
     """把 JSON 字符串**外面**的 `${...}` 自动包成 `"${...}"`。
 
@@ -646,6 +654,7 @@ def _quote_bare_placeholders(template_str: str) -> str:
     out: list[str] = []
     i = 0
     n = len(template_str)
+    work = 0
     in_string = False
     escape = False
     while i < n:
@@ -672,7 +681,16 @@ def _quote_bare_placeholders(template_str: str) -> str:
             inner_string = False
             inner_escape = False
             end = -1
-            while j < n:
+            # ⚠️ **前瞻窗口上限**（第 84 轮自查）：没有这个上限时，
+            # `"${" * 10000` 这种「大量未闭合 ${」会让内层扫描每次都扫到结尾 →
+            # 实测 9.08s（O(n²)），渲染 worker 被白占。真实占位符不会超过几百字符，
+            # 超窗就当作普通文本（后面的 json.loads 仍会报错，不会吞问题）。
+            limit = min(n, j + _BARE_PLACEHOLDER_LOOKAHEAD)
+            while j < limit:
+                work += 1
+                if work > _BARE_PLACEHOLDER_WORK_BUDGET:
+                    # 预算耗尽：放弃修复，交给调用方按原 json_parse_error 报错
+                    return template_str
                 cj = template_str[j]
                 if inner_string:
                     if inner_escape:
