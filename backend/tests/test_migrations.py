@@ -2519,7 +2519,42 @@ def test_0054_upstream_refs_columns_reversible_mysql():
     old_url = _set_async_db_url(async_url)
     try:
         cfg = _make_alembic_cfg(async_url)
+        # 先在 0053 造存量行（含 >1MB 模板末尾引用 / >64KB SQL 末尾引用），
+        # 验证 0054 回填用**全量扫描**、不会写残缺结果。
+        command.upgrade(cfg, "0053")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO mockplat_users(id, username, password_hash) "
+                "VALUES (1, 'u', 'x')"))
+            conn.execute(text(
+                "INSERT INTO mockplat_projects(id, code, name, owner_id) "
+                "VALUES (1, 'p1', 'p1', 1)"))
+            conn.execute(text(
+                "INSERT INTO mockplat_apis(id, project_id, method, path) "
+                "VALUES (1, 1, 'GET', '/a')"))
+            big_body = '{"pad": "' + "x" * 1_200_000 + '", "v": "${upstream.api[12].body.x}"}'
+            conn.execute(text(
+                "INSERT INTO mockplat_api_examples(id, api_id, name, response_body) "
+                "VALUES (1, 1, 'e', :b)"), {"b": big_body})
+            big_sql = "SELECT 1 WHERE a = 1 -- " + "x" * 70_000 + "\nAND b = :upstream.api.9.body.x"
+            conn.execute(text(
+                "INSERT INTO mockplat_bank_operations(id, project_id, name, op_type, sql_text) "
+                "VALUES (1, 1, 'op', 'db_query', :s)"), {"s": big_sql})
+        engine.dispose()
         command.upgrade(cfg, "0054")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            refs = conn.execute(text(
+                "SELECT upstream_refs FROM mockplat_api_examples WHERE id=1"
+            )).scalar_one()
+            op_refs = conn.execute(text(
+                "SELECT upstream_refs FROM mockplat_bank_operations WHERE id=1"
+            )).scalar_one()
+        engine.dispose()
+        assert refs and '"id": 12' in refs, refs
+        assert op_refs and '"id": 9' in op_refs, op_refs
+
         engine = create_engine(sync_url)
         with engine.begin() as conn:
             cols = {

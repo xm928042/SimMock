@@ -474,7 +474,13 @@ def refs_from_sql(sql: Any, *, full: bool = False) -> set[tuple[str, int]]:
     try:
         from app.services.step_runner import _lex_sql
 
-        spans = _lex_sql(sql).code_spans
+        # 数据源方言未知（保存事件里没有 datasource 上下文）：取 MySQL + PG
+        # 两种词法的代码区段**并集**。多加载无害；只取一种会把另一种方言的
+        # 合法代码当注释漏掉（PG `#>>` 在 MySQL 词法里是 `#` 注释，第 14 轮 P2）。
+        spans = (
+            _lex_sql(sql, "mysql").code_spans
+            + _lex_sql(sql, "postgres").code_spans
+        )
     except Exception:  # noqa: BLE001 —— 词法失败退回整段扫（fail-open 仅多加载）
         spans = [(0, len(sql))]
     out: set[tuple[str, int]] = set()
