@@ -1474,3 +1474,64 @@ async def test_mock_uses_stored_refs_without_scanning(session, monkeypatch):
     r = await _get(None, "/mock/noscan/b")
     assert r.status_code == 200, r.text
     assert r.json() == {"v": "O-1"}
+
+
+
+@pytest.mark.asyncio
+async def test_legacy_null_example_is_backfilled_on_first_request(session):
+    """存量 NULL 行回退扫描后必须回写列，避免每请求重扫（第 14 轮 P2-1）。"""
+    from sqlalchemy import update
+
+    p = await _seed_project(session, "legacy")
+    a = await _seed_api(session, p, "/a")
+    await _seed_example(session, a, json.dumps({"order_id": "O-1"}))
+    b = await _seed_api(session, p, "/b")
+    b_ex = await _seed_example(session, b, json.dumps({
+        "v": "${upstream.api[%d].body.order_id}" % a.id,
+    }))
+    # 模拟 0054 之前的存量行
+    await session.execute(update(ApiExample).where(
+        ApiExample.id == b_ex.id).values(upstream_refs=None))
+    await session.commit()
+    assert (await _get(None, "/mock/legacy/a")).status_code == 200
+    assert (await _get(None, "/mock/legacy/b")).status_code == 200
+    await session.refresh(b_ex)
+    assert b_ex.upstream_refs is not None
+    assert {x["id"] for x in b_ex.upstream_refs} == {a.id}
+
+
+
+@pytest.mark.asyncio
+async def test_save_time_scan_ignores_runtime_deadline(session, monkeypatch):
+    """保存时扫描必须用全量模式：运行时时限不能把残缺结果落库（第 14 轮 P2-2）。"""
+    monkeypatch.setattr(svc, "MAX_TEMPLATE_SCAN_TIME_S", 1e-9)
+    p = await _seed_project(session, "savefull")
+    a = await _seed_api(session, p, "/a")
+    ex = ApiExample(
+        api_id=a.id, is_default=True,
+        response_body='{"v": "${upstream.api[7].body.x}"}',
+    )
+    session.add(ex)
+    await session.commit()
+    await session.refresh(ex)
+    assert svc.refs_from_column(ex.upstream_refs) == {("api", 7)}
+
+
+
+@pytest.mark.asyncio
+async def test_unrelated_update_keeps_good_refs(session):
+    """只改名字不能重算/覆盖已算好的引用列（第 14 轮 P2-2）。"""
+    p = await _seed_project(session, "unrel")
+    a = await _seed_api(session, p, "/a")
+    ex = ApiExample(
+        api_id=a.id, is_default=True,
+        response_body='{"v": "${upstream.api[7].body.x}"}',
+    )
+    session.add(ex)
+    await session.commit()
+    await session.refresh(ex)
+    before = svc.refs_from_column(ex.upstream_refs)
+    ex.name = "renamed"
+    await session.commit()
+    await session.refresh(ex)
+    assert svc.refs_from_column(ex.upstream_refs) == before == {("api", 7)}

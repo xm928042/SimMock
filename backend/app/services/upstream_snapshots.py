@@ -232,7 +232,7 @@ def refs_from_text(text: Any) -> set[tuple[str, int]]:
 
 def refs_from_placeholders(
     text: Any, *, budget: list[int] | None = None, max_work: int | None = None,
-    deadline: float | None = None,
+    deadline: float | None = None, full: bool = False,
 ) -> set[tuple[str, int]]:
     """只扫 `${...}` 占位符**内部**的表达式（字面量文本不算）。
 
@@ -261,7 +261,7 @@ def refs_from_placeholders(
         text,
         max_work=min(
             budget[0], MAX_SCAN_WORK,
-            max_work or MAX_TEMPLATE_SCAN_PER_CALL_WORK,
+            max_work or (50_000_000 if full else MAX_TEMPLATE_SCAN_PER_CALL_WORK),
         ),
     )
     budget[0] -= max(int(work), 1)
@@ -303,6 +303,7 @@ def _strip_string_literals(expr: str) -> str:
 def _refs_from_json_node(
     node: Any, *, _depth: int = 0, budget: list[int] | None = None,
     nodes: list[int] | None = None, deadline: float | None = None,
+    full: bool = False,
 ) -> set[tuple[str, int]]:
     """递归扫描已解析 JSON 模板里的引用。
 
@@ -359,7 +360,10 @@ def _refs_from_json_node(
                     else:
                         out |= _refs_from_json_node(item, _depth=_depth + 1, budget=budget, nodes=nodes, deadline=deadline)
             else:
-                out |= _refs_from_json_node(v, _depth=_depth + 1, budget=budget, nodes=nodes, deadline=deadline)
+                out |= _refs_from_json_node(
+                    v, _depth=_depth + 1, budget=budget, nodes=nodes,
+                    deadline=deadline, full=full,
+                )
         return out
     if isinstance(node, list):
         out = set()
@@ -368,23 +372,25 @@ def _refs_from_json_node(
                 # 内联快路径：20 万个 "x" 这种无 upstream 的字符串不必进函数
                 if "upstream" in item:
                     out |= refs_from_placeholders(
-                        item, budget=budget, deadline=deadline,
+                        item, budget=budget, deadline=deadline, full=full,
                     )
                 continue
             out |= _refs_from_json_node(
                 item, _depth=_depth + 1, budget=budget, nodes=nodes,
-                deadline=deadline,
+                deadline=deadline, full=full,
             )
         return out
     if isinstance(node, str):
         # 大量无 upstream 的字符串（如 20 万个 "x"）不要逐个进扫描函数
         if "upstream" not in node:
             return set()
-        return refs_from_placeholders(node, budget=budget, deadline=deadline)
+        return refs_from_placeholders(
+            node, budget=budget, deadline=deadline, full=full,
+        )
     return set()
 
 
-def refs_from_template(text: Any) -> set[tuple[str, int]]:
+def refs_from_template(text: Any, *, full: bool = False) -> set[tuple[str, int]]:
     """模板正文的引用扫描：`${...}` 占位符 + `$` 指令里的裸表达式。
 
     这就是 mock.py 该用的入口（审计 G-2：字面量里写一句 `upstream.api[1]`
@@ -404,35 +410,42 @@ def refs_from_template(text: Any) -> set[tuple[str, int]]:
         return set()
     # 键带扫描类型：同一段文本既可能是模板也可能是 SQL，缓存不能串味。
     cache_key = ("tpl", len(text), hash(text))
-    cached = _cache_get(cache_key)
-    if cached is not None:
-        return set(cached)
-    budget = [MAX_SCAN_WORK]
-    deadline = time.monotonic() + MAX_TEMPLATE_SCAN_TIME_S
-    if len(text) > MAX_SCAN_CHARS:
+    if not full:
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            return set(cached)
+    budget = [50_000_000 if full else MAX_SCAN_WORK]
+    deadline = None if full else (time.monotonic() + MAX_TEMPLATE_SCAN_TIME_S)
+    if not full and len(text) > MAX_SCAN_CHARS:
         # 大模板**不解析**：3M 节点的 15MB 合法 JSON 实测 json.loads+遍历
         # 1035ms（第 11 轮审计）。只扫前 1MB 的 `${...}`；`$if/$switch/$set`
         # 的裸引用在超限模板里不加载（手册已写明）。
         refs = refs_from_placeholders(
-            _bounded_scan_text(text), budget=budget, deadline=deadline,
-            max_work=MAX_TEMPLATE_SCAN_PER_CALL_WORK,
+            _bounded_scan_text(text) if not full else text,
+            budget=budget, deadline=deadline,
+            max_work=50_000_000 if full else MAX_TEMPLATE_SCAN_PER_CALL_WORK,
+            full=full,
         )
-        if budget[0] > 0 and time.monotonic() < deadline:
+        if not full and budget[0] > 0 and time.monotonic() < deadline:
             _cache_put(cache_key, refs)
         return refs
     try:
         doc = json.loads(text)
     except Exception:  # noqa: BLE001 —— 非 JSON/坏 JSON：只有占位符路径
-        return refs_from_placeholders(text, budget=budget, deadline=deadline)
+        return refs_from_placeholders(
+            text, budget=budget, deadline=deadline, full=full,
+        )
     refs = _refs_from_json_node(
-        doc, budget=budget, nodes=[MAX_JSON_NODES], deadline=deadline,
+        doc, budget=budget,
+        nodes=[10_000_000 if full else MAX_JSON_NODES],
+        deadline=deadline,
     )
-    if budget[0] > 0 and time.monotonic() < deadline:
+    if not full and budget[0] > 0 and time.monotonic() < deadline:
         _cache_put(cache_key, refs)
     return refs
 
 
-def refs_from_sql(sql: Any) -> set[tuple[str, int]]:
+def refs_from_sql(sql: Any, *, full: bool = False) -> set[tuple[str, int]]:
     """从步骤 SQL 里抠出 `:upstream.(api|example).<id>` 引用（字面量/注释不算）。
 
     复用 step_runner 的 `_lex_sql` 代码区段：SQL 字符串字面量/注释里写
@@ -445,7 +458,8 @@ def refs_from_sql(sql: Any) -> set[tuple[str, int]]:
     if "upstream" not in sql:
         return set()
     # 只有 `:upstream.` 才是绑定占位；先截断再判（16MB 原文子串检查都贵）。
-    sql = sql[:MAX_SQL_SCAN_CHARS]
+    if not full:
+        sql = sql[:MAX_SQL_SCAN_CHARS]
     if ":upstream." not in sql:
         return set()
     # ⚠️ 不做任何"剥注释"文本早退：那会引入第二套词法，与 step_runner._lex_sql
@@ -453,9 +467,10 @@ def refs_from_sql(sql: Any) -> set[tuple[str, int]]:
     # 不是注释）→ 真引用被误剥、快照未加载、步骤 500。64KB 词法 ~5-8ms/op，
     # 且引用在保存时才算一次（0054），成本可接受。
     cache_key = ("sql", len(sql), hash(sql))
-    cached = _cache_get(cache_key)
-    if cached is not None:
-        return set(cached)
+    if not full:
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            return set(cached)
     try:
         from app.services.step_runner import _lex_sql
 
@@ -466,13 +481,14 @@ def refs_from_sql(sql: Any) -> set[tuple[str, int]]:
     for start, end in spans:
         for m in _SQL_REF_RE.finditer(sql, start, end):
             out.add((m.group(1), int(m.group(2))))
-    _cache_put(cache_key, out)
+    if not full:
+        _cache_put(cache_key, out)
     return out
 
 
 def refs_from_any(
     value: Any, *, _depth: int = 0, _budget: list[int] | None = None,
-    _deadline: float | None = None,
+    _deadline: float | None = None, full: bool = False,
 ) -> set[tuple[str, int]]:
     """扫描响应头表里的 upstream 引用（只扫 `${...}`，且有硬上限）。
 
@@ -485,12 +501,12 @@ def refs_from_any(
     1000 个病态头，让每个**免认证** mock 请求在事件循环里烧十几秒。
     """
     if _budget is None:
-        _budget = [MAX_HEADER_SCAN_WORK]
+        _budget = [50_000_000 if full else MAX_HEADER_SCAN_WORK]
     # deadline 只算一次并下传：原来每次递归重算，list/tuple 分支又完全不查，
     # 一个 list 值可绕过 30ms 预算扫到 4M 耗尽（第 13 轮审计 P2）。
-    if _deadline is None:
+    if _deadline is None and not full:
         _deadline = time.monotonic() + MAX_HEADER_SCAN_TIME_S
-    deadline = _deadline
+    deadline = _deadline if _deadline is not None else float("inf")
     if _depth > 4:  # 响应头是扁平 dict；嵌套只做有限深度防御
         return set()
     if isinstance(value, str):
@@ -498,7 +514,8 @@ def refs_from_any(
             return set()
         return refs_from_placeholders(
             value, budget=_budget,
-            max_work=MAX_HEADER_SCAN_PER_VALUE_WORK,
+            max_work=50_000_000 if full else MAX_HEADER_SCAN_PER_VALUE_WORK,
+            full=full,
         )
     if isinstance(value, dict):
         out: set[tuple[str, int]] = set()
@@ -522,7 +539,7 @@ def refs_from_any(
             if isinstance(v, str) and len(v) > MAX_HEADER_SCAN_VALUE_CHARS:
                 # 渲染前 `_header_render_plan` 也会因超长丢弃它，不必为它付扫描成本
                 continue
-            out |= refs_from_any(v, _depth=_depth + 1, _budget=_budget, _deadline=_deadline)
+            out |= refs_from_any(v, _depth=_depth + 1, _budget=_budget, _deadline=_deadline, full=full)
         return out
     if isinstance(value, (list, tuple)):
         # 渲染侧对非 str 头值是 `str(v)` 后渲染；扫描侧也按同一形态处理：
@@ -534,9 +551,20 @@ def refs_from_any(
             text = text[:MAX_HEADER_SCAN_VALUE_CHARS]
         return refs_from_placeholders(
             text, budget=_budget,
-            max_work=MAX_HEADER_SCAN_PER_VALUE_WORK,
+            max_work=50_000_000 if full else MAX_HEADER_SCAN_PER_VALUE_WORK,
+            full=full,
         )
     return set()
+
+
+def refs_for_save_template(body: Any, headers: Any) -> set[tuple[str, int]]:
+    """保存时扫描（无 deadline/预算截断）：截断结果落库会让运行时永久漏引用。"""
+    return refs_from_template(body, full=True) | refs_from_any(headers, full=True)
+
+
+def refs_for_save_sql(sql: Any) -> set[tuple[str, int]]:
+    """保存时扫描步骤 SQL（无截断）。"""
+    return refs_from_sql(sql, full=True)
 
 
 def refs_from_column(value: Any) -> set[tuple[str, int]]:

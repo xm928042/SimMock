@@ -117,6 +117,7 @@ class UpstreamSnapshot(Base):
 # 扫描是免认证热路径上最大的 CPU 放大源（第 13 轮审计多轮 P2 的根因）。
 # ---------------------------------------------------------------------------
 from sqlalchemy import event as _event  # noqa: E402
+from sqlalchemy import inspect as _sa_inspect  # noqa: E402
 
 from app.models.bank_operation import BankOperation  # noqa: E402
 from app.models.example import ApiExample  # noqa: E402
@@ -150,19 +151,37 @@ def refs_from_column(value) -> set[tuple[str, int]]:
     return out
 
 
-def _fill_example_refs(_mapper, _connection, target) -> None:
-    from app.services.upstream_snapshots import refs_from_any, refs_from_template
+def _attr_changed(target, name: str) -> bool:
+    try:
+        return _sa_inspect(target).attrs[name].history.has_changes()
+    except Exception:  # noqa: BLE001
+        return True
 
-    target.upstream_refs = refs_to_column(
-        refs_from_template(target.response_body)
-        | refs_from_any(target.response_headers)
-    )
+
+def _fill_example_refs(_mapper, _connection, target) -> None:
+    from app.services.upstream_snapshots import refs_for_save_template
+
+    # 只在 body/headers 真变化时重算：无关更新（改名/排序）不能把已算好的列
+    # 用一次超时/截断的扫描覆盖掉（第 14 轮审计 P2）。
+    if target.__dict__.get("id") is not None and not (
+        _attr_changed(target, "response_body")
+        or _attr_changed(target, "response_headers")
+    ):
+        return
+    target.upstream_refs = refs_to_column(refs_for_save_template(
+        target.__dict__.get("response_body"),
+        target.__dict__.get("response_headers"),
+    ))
 
 
 def _fill_operation_refs(_mapper, _connection, target) -> None:
-    from app.services.upstream_snapshots import refs_from_sql
+    from app.services.upstream_snapshots import refs_for_save_sql
 
-    target.upstream_refs = refs_to_column(refs_from_sql(target.sql_text))
+    if target.__dict__.get("id") is not None and not _attr_changed(target, "sql_text"):
+        return
+    target.upstream_refs = refs_to_column(
+        refs_for_save_sql(target.__dict__.get("sql_text"))
+    )
 
 
 for _cls, _fn in ((ApiExample, _fill_example_refs), (BankOperation, _fill_operation_refs)):
