@@ -133,6 +133,24 @@ eq(
   '前置：VarInput 那条仍在（它的缺席意味着第 6 组的"死载体"结论要重审）',
 )
 
+// ---- 第 8 组：预览必须把「示例真实格式」传给后端（第 88 轮审计 N6-1） ----
+// 背景：后端按 Content-Type 决定走不走 JSON 渲染，预览若只按内容嗅探，
+// 会出现「预览绿、真跑 500」。修法依赖前端传 is_json / format 两个字段 ——
+// 这两个字段一旦被删，`npm test` 与 `vue-tsc` 都发现不了（变异实测过），
+// 所以必须在这里钉住。
+{
+  const ex = readFileSync(new URL('../src/components/workbench/ExampleEditor.vue', import.meta.url), 'utf8')
+  const start = ex.indexOf('previewTemplate({')
+  eq(start > 0, true, '前置：找到 previewTemplate 调用点')
+  const slice = ex.slice(start, ex.indexOf('})', start) + 2)
+  eq(/is_json:\s*effectiveIsJson\.value/.test(slice), true,
+    '★ 预览请求必须带 is_json: effectiveIsJson.value（删了 = N1-b 的假红线回归）')
+  eq(/format:\s*responseFormat\.value/.test(slice), true,
+    '★ 预览请求必须带 format: responseFormat.value（删了 = asset 预览 0 红线、真跑 500）')
+  eq(/const effectiveIsJson = computed\(/.test(ex), true,
+    '★ effectiveIsJson 必须存在（它是上面两个字段的唯一数据源）')
+}
+
 if (fails) {
   console.error(`\n接线守卫失败：${fails} / ${checks} 条`)
   process.exit(1)

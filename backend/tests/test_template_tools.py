@@ -1347,7 +1347,10 @@ def test_preview_asset_format_accepts_static_ref():
     assert mode == "asset"
 
 
-@pytest.mark.parametrize("body", ["asset:${1+1}", "asset:0", "asset:12 后面还有字", "asset:abc", ""])
+# ⚠️ 空 body **不在**这里（第 88 轮审计 N6-3）：真跑 `if not raw_body` 短路在
+# asset 解析之前 → 200 空体；预览也短路。空 body 由
+# `test_preview_endpoint_asset_empty_body_is_ok` 单独覆盖。
+@pytest.mark.parametrize("body", ["asset:${1+1}", "asset:0", "asset:12 后面还有字", "asset:abc"])
 def test_preview_asset_format_rejects_non_static(body):
     """插值/非法引用在真跑会 500，预览也必须失败（否则 0 红线、真跑 500）。"""
     from app.routers.template_tools import _render_preview_sync
@@ -1375,3 +1378,60 @@ def test_deep_nesting_reports_friendly_error_not_recursion(depth):
     with pytest.raises(TemplateRenderError) as ei:
         _render_preview_sync(tpl, build_default_context(), "json", "auto", True)
     assert ei.value.code == "nesting_limit_exceeded", ei.value.code
+
+
+# ---------------------------------------------------------------------------
+# N6-1（第 88 轮审计）：端点层必须把 is_json / format 透传到渲染层
+# 之前的新测试都直调 `_render_preview_sync`，删掉端点里的字段传递也全绿。
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_preview_endpoint_passes_format_for_asset(session):
+    """端点层传 format=asset 时，`asset:${1+1}` 必须失败（与真跑 500 一致）。"""
+    headers = await _auth_headers(session)
+    async with await _client() as c:
+        r = await c.post(
+            "/api/v1/template/preview",
+            headers=headers,
+            json={"template": "asset:${1+1}", "mode": "auto", "format": "asset"},
+        )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is False, body
+    assert body["error"]["code"] == "invalid_asset_body", body
+
+
+@pytest.mark.asyncio
+async def test_preview_endpoint_asset_empty_body_is_ok(session):
+    """asset + 空 body：真跑是 200 空体（短路在解析之前），预览也必须 ok。"""
+    headers = await _auth_headers(session)
+    async with await _client() as c:
+        r = await c.post(
+            "/api/v1/template/preview",
+            headers=headers,
+            json={"template": "", "mode": "auto", "format": "asset"},
+        )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True, body
+
+
+@pytest.mark.asyncio
+async def test_preview_endpoint_is_json_flag_forces_json_semantics(session):
+    """端点层传 is_json=true 时，不以 `{` 开头的指令泄漏模板必须失败。"""
+    headers = await _auth_headers(session)
+    async with await _client() as c:
+        r = await c.post(
+            "/api/v1/template/preview",
+            headers=headers,
+            json={
+                "template": 'x {"a": ${1}, "$if": "true", "$then": {"s": 1}}',
+                "mode": "auto",
+                "is_json": True,
+            },
+        )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is False, body
+    assert body["error"]["code"] == "json_parse_error", body

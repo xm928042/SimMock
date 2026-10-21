@@ -648,7 +648,7 @@ def _tree_has_directive_keys(node: Any, _depth: int = 0) -> bool:
     # 逃到 worker 层，错误码从可执行的「嵌套超过 100 层」降级成
     # `render_worker_error: RecursionError…`（英文内部文案直接进响应体）。
     # 超过 100 层直接返回 False：后面 `_eval_node` 会用同一口径报友好错误。
-    if _depth > 100:
+    if _depth > _MAX_NEST_DEPTH:
         return False
     if isinstance(node, dict):
         for k, v in node.items():

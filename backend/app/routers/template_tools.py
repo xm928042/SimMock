@@ -228,6 +228,12 @@ def _ctx_payload(req: _RequestCtx, faker_locale: str | None = None) -> dict[str,
         path_params=req.path_params,
         client_ip=req.client_ip,
         faker_locale=faker_locale,
+        # 上游响应快照（0053）：预览/试用没有真实调用链，恒为 None。
+        # 但**必须显式给出**：`test_preview_ctx_payload_covers_build_default_context_signature`
+        # 对签名做差集校验，漏了就说明"父/子 ctx 会一起静默少一个字段"。
+        # 命名空间在 build_default_context 里恒存在（空映射），
+        # `${upstream.api[1].body.x | default('N/A')}` 在预览里能兜底渲染。
+        upstream=None,
     )
 
 
@@ -771,6 +777,11 @@ def _render_preview_sync(
     if fmt == "asset":
         from app.services.asset_refs import parse_asset_ref
 
+        # ⚠️ 空 body 必须短路（第 88 轮审计 N6-3）：真跑里
+        # `if not raw_body: body_out = ""` 在 asset 解析**之前**，
+        # 所以空 body 是 200 空体 + application/json，而不是 invalid_asset_body。
+        if not template:
+            return template, "asset"
         try:
             parse_asset_ref(template)
         except ValueError as e:

@@ -1651,6 +1651,14 @@ const lastMarkers = ref<MarkerForEditor[]>([])
 /** 被抑制的 json_parse_error 条数（>0 时在预览区给一条说明） */
 const suppressedParseCount = ref(0)
 /**
+ * 预览/校验是否在途（第 88 轮审计 N6-4）。
+ *
+ * `onSave` 的「仍有 N 处错误」告警读的是 `lastMarkers`，而它只由 `runPreview`
+ * 更新（400ms 防抖 + 渲染 0.2~1.5s）。粘贴坏模板后立刻 Cmd+S 时计数还是上一版的
+ * → 不告警（或误报）。所以在途时改弹一句"正在校验"，不要用陈旧计数。
+ */
+const previewInFlight = ref(false)
+/**
  * 预览要用的 `is_json`（第 87 轮审计 N1-b）。
  *
  * 真跑的 `is_json_mode` 取的是**合并后的响应头**里的 Content-Type
@@ -1670,7 +1678,15 @@ const effectiveIsJson = computed(() => {
     explicit = typeof v === 'string' ? v : String((v as any)?.value ?? '')
     break
   }
-  const ct = explicit || RESP_FORMAT_TO_CT[responseFormat.value] || 'application/json'
+  // 与后端逐条对齐（第 88 轮审计 N6-2）：
+  // ① 显式 CT 是**空串** → 后端 `str(v) or "application/json"` 回落 JSON；
+  // ② 显式 CT 是**可渲染模板**（含 `${`）→ 前端求不了值，退回「按格式派发」，
+  //    不能当成 text（否则真跑 JSON、预览 text → 漏红线）。
+  const fromFormat = RESP_FORMAT_TO_CT[responseFormat.value] || 'application/json'
+  let ct: string
+  if (explicit === '') ct = 'application/json'
+  else if (explicit.includes('${')) ct = fromFormat
+  else ct = explicit
   return ct.toLowerCase().split(';', 1)[0].trim() === 'application/json'
 })
 
@@ -1941,7 +1957,12 @@ let previewAbort: AbortController | null = null
 
 function schedulePreview() {
   if (previewTimer) clearTimeout(previewTimer)
-  previewTimer = setTimeout(runPreview, 400)
+  // ⚠️ 触发后必须置 null（第 88 轮审计 N6-4）：原来从不置空，
+  // 于是 `previewTimer` 永远非空、无法当"在途"指示器，onSave 只能读陈旧 marker。
+  previewTimer = setTimeout(() => {
+    previewTimer = null
+    runPreview()
+  }, 400)
 }
 
 /**
@@ -2384,6 +2405,7 @@ async function runPreview() {
   // （在途请求已在函数开头 abort 过，这里只需建新的）
   const abort = new AbortController()
   previewAbort = abort
+  previewInFlight.value = true
   try {
     // M10-B：preview 与 validate 并行跑，markers 合并显示
     //   - preview 反映"实际渲染时会不会失败"，含表达式求值错误
@@ -2460,6 +2482,9 @@ async function runPreview() {
       mode: 'auto',
       error: { code: 'request_failed', message: '预览接口请求失败' },
     }
+  } finally {
+    // 在途标志复位（N6-4）：无论成功/失败/提前 return，都要落回 false
+    previewInFlight.value = false
   }
 }
 
@@ -2564,7 +2589,10 @@ async function onSave(opts: { silent?: boolean; source?: 'manual' | 'ai_apply' }
       // 审计 Q2：保存**不拦**坏模板（允许存草稿是刻意的），但至少要提醒 ——
       // 否则用户看到"已保存"以为没问题，真跑才 500。
       const errCount = lastMarkers.value.filter((m) => m.severity === 'error').length
-      if (errCount > 0) {
+      if (previewTimer || previewInFlight.value) {
+        // 结果还没回来：不要用陈旧计数（粘贴后立刻保存是常见路径）
+        ElMessage.info({ message: '正在校验最新模板，结果稍后看编辑器红线', duration: 3000 })
+      } else if (errCount > 0) {
         ElMessage.warning({
           message: `模板仍有 ${errCount} 处错误，已保存；真跑可能失败，请按编辑器红线修正`,
           duration: 5000,
