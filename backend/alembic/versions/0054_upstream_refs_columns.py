@@ -53,7 +53,7 @@ def _backfill() -> None:
     conn = op.get_bind()
 
     def _json(refs) -> str:
-        items = sorted(refs or (), key=lambda x: (x[0], x[1]))
+        items = sorted(refs or (), key=lambda x: (x[0], x[1]))[:64]
         return json.dumps(
             [{"kind": k, "id": i} for k, i in items], ensure_ascii=False
         )

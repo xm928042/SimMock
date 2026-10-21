@@ -1468,22 +1468,20 @@ async def mock_entry(
                         example.id, str(k)[:100],
                     )
                     continue
-            if _scan_budget <= 0:
-                logger.warning(
-                    "响应头扫描总工作量预算已用尽，剩余头不再处理：example=%s",
-                    example.id,
-                )
-                break
             _raw_v = str(v)
             ks = str(k)
-            # 静态头永远处理（无扫描成本）；只有动态头受 wall-clock 预算约束，
-            # 否则病态头会把后面的合法静态头（含显式 Content-Type）一起丢。
-            if "${" in _raw_v and time.monotonic() >= _scan_deadline:
+            _is_dynamic = "${" in _raw_v
+            # 静态头永远处理（无扫描成本）；动态头超预算时**逐条跳过**（continue），
+            # 不能 break —— 否则后面的合法静态头（含显式 Content-Type）会被一起
+            # 丢掉（第 17 轮 P2）。
+            if _is_dynamic and (
+                _scan_budget <= 0 or time.monotonic() >= _scan_deadline
+            ):
                 logger.warning(
-                    "响应头扫描 wall-clock 预算用尽，剩余动态头不再处理：example=%s",
-                    example.id,
+                    "响应头扫描预算用尽，跳过该动态头：example=%s key=%s",
+                    example.id, ks[:100],
                 )
-                break
+                continue
             plan, _work = _header_render_plan(_raw_v, example.id, ks)
             # ⚠️ **先扣工作量再判丢弃**（第 21 轮 P1）：病态头会被丢弃，但扫描成本
             # 已经付了。名字/长度闸的丢弃返回 0，不会误伤后面的头（P3-1）。

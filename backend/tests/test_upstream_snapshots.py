@@ -1596,3 +1596,19 @@ def test_refs_column_is_capped_and_parsed_fast():
     # 脏列：超出上限的列表也只解析前 64，不随长度放大
     dirty = [{"kind": "api", "id": i} for i in range(1, 200_001)]
     assert refs_from_column(dirty) == {("api", i) for i in range(1, 65)}
+
+
+
+@pytest.mark.asyncio
+async def test_static_content_type_survives_dynamic_header_budget(session, monkeypatch):
+    """动态头预算耗尽不能丢掉后面的静态 Content-Type（第 17 轮 P2）。"""
+    monkeypatch.setattr("app.routers.mock._HEADER_SCAN_TIME_BUDGET", 0.0)
+    p = await _seed_project(session, "ctkeep")
+    a = await _seed_api(session, p, "/a")
+    await _seed_example(session, a, json.dumps({"v": "ok"}), headers={
+        "X-Dyn": "${upstream.api[%d].body.x}" % a.id,
+        "Content-Type": "text/html; charset=utf-8",
+    })
+    r = await _get(None, "/mock/ctkeep/a")
+    assert r.status_code == 200, r.text
+    assert r.headers.get("content-type", "").startswith("text/html")
