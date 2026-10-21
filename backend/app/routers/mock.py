@@ -61,6 +61,7 @@ from app.services.upstream_snapshots import (
     normalize_session,
     record_snapshot,
     refs_from_any,
+    refs_for_save_template,
     refs_from_column,
     refs_from_template,
     refs_meta,
@@ -84,7 +85,7 @@ from app.services.step_runner import (
 from app.utils.redact import redact_url
 from app.utils.datetimes import localize_datetimes
 from app.models.project import Project
-from sqlalchemy import select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import load_only
 from app.template import (
     TemplateRenderError,
@@ -1275,14 +1276,21 @@ async def mock_entry(
         # 扫描本身也必须 best-effort：辅助能力（引用预加载）失败不能把公开端点
         # 打成 500（第 14 轮 P2）。
         try:
-            upstream_refs = (
-                refs_from_template(example.response_body)
-                | refs_from_any(example.response_headers)
+            # 回退必须用 full 扫描：截断结果写回会让运行时永久漏引用。
+            upstream_refs = refs_for_save_template(
+                example.response_body, example.response_headers,
             )
+            # 只回写仍是 NULL 的行：并发保存可能已经算好列，不能被旧扫描覆盖。
             await session.execute(
-                update(ApiExample).where(ApiExample.id == example.id).values(
-                    upstream_refs=refs_to_column(upstream_refs)
-                )
+                update(ApiExample).where(
+                    ApiExample.id == example.id,
+                    # ORM 写 None 到 JSON 列会存成 JSON null（不是 SQL NULL），
+                    # 两种形态都要匹配，否则回写 rowcount=0（第 14 轮 P2）。
+                    or_(
+                        ApiExample.upstream_refs.is_(None),
+                        func.json_type(ApiExample.upstream_refs) == "NULL",
+                    ),
+                ).values(upstream_refs=refs_to_column(upstream_refs))
             )
         except Exception as e:  # noqa: BLE001
             upstream_refs = set()

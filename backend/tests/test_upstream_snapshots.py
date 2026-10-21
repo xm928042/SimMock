@@ -1583,3 +1583,16 @@ async def test_save_full_scans_single_string_over_1mb(session):
     await session.commit()
     await session.refresh(ex)
     assert svc.refs_from_column(ex.upstream_refs) == {("api", 7)}
+
+
+def test_refs_column_is_capped_and_parsed_fast():
+    """引用列最多 64 个；解析大列表只取前 64（第 14 轮 P2）。"""
+    from app.models.upstream_snapshot import MAX_REFS_COLUMN, refs_from_column, refs_to_column
+
+    many = {("api", i) for i in range(1, 5001)}
+    col = refs_to_column(many)
+    assert len(col) == MAX_REFS_COLUMN
+    assert refs_from_column(col) == {("api", i) for i in range(1, 65)}
+    # 脏列：超出上限的列表也只解析前 64，不随长度放大
+    dirty = [{"kind": "api", "id": i} for i in range(1, 200_001)]
+    assert refs_from_column(dirty) == {("api", i) for i in range(1, 65)}

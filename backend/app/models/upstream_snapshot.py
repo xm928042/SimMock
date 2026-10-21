@@ -123,13 +123,18 @@ from app.models.bank_operation import BankOperation  # noqa: E402
 from app.models.example import ApiExample  # noqa: E402
 
 
+#: 引用列最多存多少个（与 load_snapshots 的 MAX_REFS_PER_REQUEST 一致）。
+#: 运行时只加载前 64 个，存全量没有收益，反而让每请求解析 3MB JSON（第 14 轮 P2）。
+MAX_REFS_COLUMN = 64
+
+
 def refs_to_column(refs) -> list[dict]:
-    """{(kind,id)} → JSON 列值（稳定排序，便于 diff/测试）。
+    """{(kind,id)} → JSON 列值（稳定排序、最多 MAX_REFS_COLUMN 个）。
 
     空集写成 `[]`（不是 NULL）：NULL 专门表示"0054 之前的存量行、尚未计算"，
     运行时据此决定是否回退扫描。两者混用会让"没有引用的模板"每次都回退扫描。
     """
-    items = sorted(refs or (), key=lambda x: (x[0], x[1]))
+    items = sorted(refs or (), key=lambda x: (x[0], x[1]))[:MAX_REFS_COLUMN]
     return [{"kind": k, "id": i} for k, i in items]
 
 
@@ -138,7 +143,7 @@ def refs_from_column(value) -> set[tuple[str, int]]:
     out: set[tuple[str, int]] = set()
     if not isinstance(value, list):
         return out
-    for item in value:
+    for item in value[:MAX_REFS_COLUMN]:
         if not isinstance(item, dict):
             continue
         kind = item.get("kind")
