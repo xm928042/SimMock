@@ -2564,6 +2564,9 @@ function syncCombinedMarkers(
   // asset 格式：引用语法合法但**资源不存在**时，真跑会 500（invalid_asset_body），
   // 而 preview 只做语法解析 → 绿。前端已经查过资源（referencedAsset），据此补一条红线
   // （第 89 轮审计 N7-6，既有缺陷）。
+  // ⚠️ 抑制计数必须在 push **之前**算（第 90 轮自查）：push 会改变 visible.length，
+  // 算在后面会让「被抑制的 parse 错」计数偏小（甚至为 0），琥珀提示就不出现了。
+  const suppressedCount = markers.length - visible.length
   if (isBinaryFormat.value && refState.value === 'ready' && !referencedAsset.value) {
     visible.push({
       severity: 'error',
@@ -2572,7 +2575,7 @@ function syncCombinedMarkers(
     } as MarkerForEditor)
   }
   lastMarkers.value = visible as MarkerForEditor[]
-  suppressedParseCount.value = markers.length - visible.length
+  suppressedParseCount.value = suppressedCount
   applyMarkersToEditors()
   // 在途时点过保存 → 现在结果到了，补一次告警（否则这次保存的"仍有错误"提示永不出现）
   if (pendingSaveWarn.value) {

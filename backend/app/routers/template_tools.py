@@ -121,7 +121,9 @@ class PreviewRequest(BaseModel):
     #: 传了就以它为准推算 Content-Type → is_json（第 89 轮审计 N7-5）：
     #: 前端自算 CT 与真跑永远对不齐（模板渲染、空串回落、禁用行、项目级头），
     #: 让后端用**同一套规则**算，预览与真跑才真正同源。
-    response_headers: dict[str, Any] | None = None
+    #: 上限 64 条（与真跑 `_MAX_RESPONSE_HEADERS` 同量级）：否则客户端可传超大 dict
+    #: 让 worker 逐条渲染，构成 DoS 面。
+    response_headers: dict[str, Any] | None = Field(default=None, max_length=64)
 
 
 class PreviewResponse(BaseModel):
