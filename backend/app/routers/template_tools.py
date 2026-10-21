@@ -104,6 +104,13 @@ class PreviewRequest(BaseModel):
     # 前端 RequestCtx 类型（api/template.ts）也随之不用改。
     # 缺省/传 null = 不读接口级（行为与改动前一致，但那时连 global 也读错表）。
     api_id: int | None = None
+    #: 该示例**真实**走不走 JSON 渲染（第 86 轮审计 D1，严重）。
+    #: 真跑的 `is_json_mode` 来自 **Content-Type**（示例 response_format / 响应头），
+    #: 而预览原来用**内容嗅探** `_detect_mode` —— 两个来源不同，于是
+    #: 「JSON 示例 + body 不以 `{`/`[` 开头」（如前面误粘一个字母）这一支
+    #: 预览走 text、真跑走 JSON+守卫 → 预览 ok 但真跑 500，且 validate 0 条。
+    #: 传了就以它为准；缺省 null 保持旧的嗅探行为（向后兼容）。
+    is_json: bool | None = None
 
 
 class PreviewResponse(BaseModel):
@@ -740,7 +747,11 @@ async def _release_db_before_render(session: AsyncSession) -> None:
 
 
 def _render_preview_sync(
-    template: str, ctx: dict, mode: str, declared_mode: str
+    template: str,
+    ctx: dict,
+    mode: str,
+    declared_mode: str,
+    is_json: bool | None = None,
 ) -> tuple[str, str]:
     """预览的同步渲染（返回 `(输出, 实际模式)`）—— **要丢线程池**，见调用点。
 
@@ -748,6 +759,16 @@ def _render_preview_sync(
     渲染是同步 CPU 密集的，直接在 async 端点里跑会把**整个事件循环**占住 ——
     编辑器实时预览吃的是任意用户输入（粘一份大模板进去），同样会卡住所有用户。
     """
+    # 示例真实格式优先（第 86 轮审计 D1）：真跑按 Content-Type 决定 is_json_mode，
+    # 这里必须用同一个事实源，否则「JSON 示例 + 不以 { 开头的 body」会预览 ok、真跑 500。
+    if is_json is True:
+        from app.routers.mock import render_body_with_fallback  # 局部导入避免循环依赖
+
+        # 真跑语义：JSON 渲染失败时内部还会按既有规则回退/守卫，这里原样返回。
+        # mode 只作信息（前端不消费），示例是 json 就报 json。
+        return render_body_with_fallback(template, ctx, is_json_mode=True), "json"
+    if is_json is False:
+        return render_text(template, ctx), "text"
     if mode == "json":
         try:
             return render_json(template, ctx), mode
@@ -802,6 +823,7 @@ async def preview(
                 "template": payload.template,
                 "mode": mode,
                 "declared_mode": payload.mode,
+                "is_json": payload.is_json,
                 "ctx": ctx_payload,
                 # 普查是**父进程**的归因元数据（不是渲染输入），单独带过去。
                 "census": ctx.get(_VARS_CENSUS_KEY),

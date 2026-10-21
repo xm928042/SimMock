@@ -634,6 +634,26 @@ _BARE_PLACEHOLDER_LOOKAHEAD = 512
 _BARE_PLACEHOLDER_WORK_BUDGET = 2_000_000
 
 
+def _tree_has_directive_keys(node: Any) -> bool:
+    """解析后的 JSON 树里是否出现**指令键**（`$if` / `$set` / `$raw` …）。
+
+    为什么不能用「原文子串搜索」（第 86 轮审计 D2）：
+    `{"note": "see $set doc", "addr": ${faker.address()}}` 里 `$set` 只是**值**里的
+    文字，子串判定却会因此关掉补引号 → 本该 200 的模板变成 500（假失败）。
+    改成看**解析结果**的键，值里的 `$set` 不再误伤。
+    """
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if isinstance(k, str) and (k in _RESERVED_KEYS or looks_like_directive_typo(k)):
+                return True
+            if _tree_has_directive_keys(v):
+                return True
+        return False
+    if isinstance(node, list):
+        return any(_tree_has_directive_keys(x) for x in node)
+    return False
+
+
 def _quote_bare_placeholders(template_str: str) -> str:
     """把 JSON 字符串**外面**的 `${...}` 自动包成 `"${...}"`。
 
@@ -743,18 +763,17 @@ def render_json(template_str: str, ctx: dict[str, Any]) -> str:
             # 那条路径有既有守卫（`test_fallback_must_not_silently_emit_directive_keys`），
             # 补引号会让它绕过守卫直接按 AST 渲染，改变既定契约。
             # 只对「纯数据模板 + 引号外占位符」这一常见误用做修复。
-            has_directive = any(k in template_str for k in _RESERVED_KEYS)
-            repaired = template_str if has_directive else _quote_bare_placeholders(template_str)
+            repaired = _quote_bare_placeholders(template_str)
+            tree = None
             if repaired != template_str:
                 try:
                     tree = json.loads(repaired)
                 except json.JSONDecodeError:
-                    raise TemplateRenderError(
-                        "json_parse_error",
-                        f"第 {e.lineno} 行第 {e.colno} 列：{friendly_json_error(e)}",
-                        original=e,
-                    ) from e
-            else:
+                    tree = None
+            # 结构里有指令键 → **放弃修复**（交给既有守卫按原错误报），
+            # 避免补引号绕过 `test_fallback_must_not_silently_emit_directive_keys`。
+            # 注意这里看的是**解析结果**，不是原文子串（见 `_tree_has_directive_keys`）。
+            if tree is None or _tree_has_directive_keys(tree):
                 raise TemplateRenderError(
                     "json_parse_error",
                     f"第 {e.lineno} 行第 {e.colno} 列：{friendly_json_error(e)}",

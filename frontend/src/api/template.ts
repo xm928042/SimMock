@@ -106,6 +106,13 @@ export function previewTemplate(
      * 缺省 = 不读接口级，`${vars.interface.X}` 在预览里判未定义。
      */
     api_id?: number | null
+    /**
+     * 该示例**真实**走不走 JSON 渲染（后端 `PreviewRequest.is_json`）。
+     * 真跑按 Content-Type 决定，预览原来按内容嗅探 —— 两者不同会让
+     * 「JSON 示例 + body 不以 `{` 开头」出现「预览 ok、真跑 500」。
+     * 传了后端就以它为准；缺省 = 沿用嗅探（向后兼容）。
+     */
+    is_json?: boolean | null
   },
   config?: AxiosRequestConfig,
 ) {

@@ -551,7 +551,7 @@
               <!-- 被抑制的「模板文本不是合法 JSON」误报：给一个文本出口，
                    否则用户完全不知道原始文本其实不是合法 JSON（审计建议 3）。 -->
               <p v-if="suppressedParseCount > 0" class="preview-suppressed" data-testid="preview-suppressed-hint">
-                原始文本不是合法 JSON（含引号外的 <code>${…}</code>），已按 JSON 正常渲染 —— 与真跑同一条链路。
+                原始文本不是合法 JSON（含引号外的 <code>${…}</code>），已按 JSON 正常渲染。
               </p>
               <ul v-if="warningIssues.length" class="preview-warns" aria-label="校验提醒">
                 <li v-for="(w, idx) in warningIssues" :key="`${w.code}-${idx}`">
@@ -2342,6 +2342,11 @@ function previewRejectError(reason: any): { code: string; message: string; path?
 async function runPreview() {
   const tpl = form.response_body ?? ''
   const fmtMode: 'json' | 'text' = responseFormat.value === 'json' ? 'json' : 'text'
+  // ⚠️ abort 必须在空模板早退**之前**（第 86 轮审计 D3）：
+  // 否则在途的慢预览（0.2~1.5s）落地后会把旧模板的 marker 重新画回去，
+  // 竞态下「清空后重开弹窗又出现红线」。
+  previewAbort?.abort()
+  previewAbort = null
   if (!tpl.trim()) {
     preview.value = { ok: true, mode: 'text', output: '' }
     issues.value = []
@@ -2354,8 +2359,7 @@ async function runPreview() {
     applyMarkersToEditors()
     return
   }
-  // 打断上一次在途预览：旧结果已作废，不该占用渲染池，也不该在迟到时覆盖新结果
-  previewAbort?.abort()
+  // （在途请求已在函数开头 abort 过，这里只需建新的）
   const abort = new AbortController()
   previewAbort = abort
   try {
@@ -2373,6 +2377,9 @@ async function runPreview() {
       previewTemplate({
         template: tpl,
         mode: 'auto',
+        // 示例真实格式（与真跑的 Content-Type 判据同源）：资源格式也按 JSON 之外的
+        // 语义处理，所以这里用「是不是 json」而不是三态。
+        is_json: responseFormat.value === 'json',
         request: requestCtx.value,
         // project_id 只用于读该项目的**项目级持久变量**，让
         // ${vars.global.*} 在编辑器里直接渲染得出来（不必每次点「试一试」）。

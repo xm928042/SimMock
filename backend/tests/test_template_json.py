@@ -420,3 +420,29 @@ def test_quote_bare_placeholders_escapes_backslash():
     # 表达式里的两个反斜杠必须原样保留（不能被 JSON 解码成 \t）
     assert "\\\\" in expr, repr(expr)
     assert "\t" not in expr, "反斜杠被吃掉一层，\\t 变成了 TAB"
+
+
+def test_directive_key_in_value_does_not_disable_quoting():
+    """D2（第 86 轮审计）：`$set` 只出现在**值**里时不该关掉补引号。
+
+    原来用「整段原文子串搜索」判定指令键，于是
+    `{"note": "see $set doc", "addr": ${faker.address()}}` 从 200 变 500。
+    """
+    import json as _json
+
+    from app.template import render_json
+    from app.template.context import build_default_context
+
+    tpl = '{"note": "see $set doc", "addr": ${faker.address()}}'
+    out = _json.loads(render_json(tpl, build_default_context()))
+    assert out["note"] == "see $set doc"
+    assert isinstance(out["addr"], str) and out["addr"]
+
+
+def test_real_mixed_directive_still_rejected():
+    """真·混合指令模板（`$if` 作为**键**）仍然放弃补引号 → 报 json_parse_error。"""
+    from app.template import render_json, TemplateRenderError
+    from app.template.context import build_default_context
+
+    with pytest.raises(TemplateRenderError):
+        render_json('{"a": ${1}, "$if": "true", "$then": {"x": 1}}', build_default_context())

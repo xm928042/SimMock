@@ -151,6 +151,7 @@ def _worker_main(conn) -> None:
                     _render_preview_sync(
                         payload["template"], ctx,
                         payload["mode"], payload["declared_mode"],
+                        payload.get("is_json"),
                     ),
                 ))
                 continue

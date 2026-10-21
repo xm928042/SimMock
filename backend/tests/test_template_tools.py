@@ -1290,3 +1290,44 @@ def test_preview_still_ok_for_bare_placeholder():
     out, mode = _render_preview_sync('{"a": ${1+1}}', build_default_context(), "json", "auto")
     assert mode == "json"
     assert out == '{"a": 2}'
+
+
+# ---------------------------------------------------------------------------
+# D1（第 86 轮审计，严重）：预览必须按**示例真实格式**判定，而不是内容嗅探
+#
+# 真跑的 is_json_mode 来自 Content-Type；预览原来用 _detect_mode 嗅探内容。
+# 于是「JSON 示例 + body 不以 { 开头」（如前面误粘一个字母）预览走 text、
+# 真跑走 JSON+守卫 → 预览 ok 但真跑 500，且 validate 0 条 → 前端 0 红线。
+# ---------------------------------------------------------------------------
+
+
+def test_preview_with_is_json_true_rejects_text_looking_directive_leak():
+    """is_json=True（JSON 示例）时，即使 body 不以 { 开头，也必须与真跑同失败。"""
+    from app.routers.template_tools import _render_preview_sync
+    from app.template.context import build_default_context
+    from app.template.errors import TemplateRenderError
+
+    tpl = 'x {"a": ${1}, "$if": "true", "$then": {"secret": 1}}'
+    with pytest.raises(TemplateRenderError):
+        _render_preview_sync(tpl, build_default_context(), "text", "auto", True)
+
+
+def test_preview_with_is_json_none_keeps_old_sniffing_behavior():
+    """不传 is_json（向后兼容）时，仍按内容嗅探：同一条模板走 text 不报错。"""
+    from app.routers.template_tools import _render_preview_sync
+    from app.template.context import build_default_context
+
+    tpl = 'x {"a": ${1}, "$if": "true", "$then": {"secret": 1}}'
+    out, mode = _render_preview_sync(tpl, build_default_context(), "text", "auto", None)
+    assert mode == "text"
+    assert out.startswith("x {")
+
+
+def test_preview_is_json_false_uses_text_semantics():
+    """纯文本示例（is_json=False）：`$if` 就是字面量，不该被守卫拦。"""
+    from app.routers.template_tools import _render_preview_sync
+    from app.template.context import build_default_context
+
+    out, mode = _render_preview_sync('hello ${1+1} {"$if": 1}', build_default_context(), "text", "auto", False)
+    assert mode == "text"
+    assert "hello 2" in out
