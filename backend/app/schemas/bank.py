@@ -210,7 +210,7 @@ class OperationBase(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     op_type: Literal["db_query", "http_request"]
     datasource_id: int | None = None
-    sql_text: str | None = None
+    sql_text: str | None = Field(None, max_length=262_144)
     http_method: str | None = Field(None, max_length=10)
     http_url: str | None = Field(None, max_length=500)
     http_headers: dict[str, str] | None = None
@@ -246,7 +246,7 @@ class OperationCreate(OperationBase):
 class OperationUpdate(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=100)
     datasource_id: int | None = None
-    sql_text: str | None = None
+    sql_text: str | None = Field(None, max_length=262_144)
     http_method: str | None = Field(None, max_length=10)
     http_url: str | None = Field(None, max_length=500)
     http_headers: dict[str, str] | None = None

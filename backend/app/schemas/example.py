@@ -93,7 +93,7 @@ class ExampleBase(BaseModel):
     pre_steps: list[dict[str, Any]] | None = Field(None, max_length=10)
     status_code: int = Field(200, ge=100, le=599)
     response_headers: dict[str, Any] | None = None
-    response_body: str | None = None
+    response_body: str | None = Field(None, max_length=1_000_000)
     # M18：响应格式，与编辑器上方的格式 tab 一一对应。允许为 None（老数据兼容）。
     # 后端运行时优先用显式 response_headers.Content-Type，其次按本字段派发 CT。
     response_format: Literal[*RESPONSE_FORMATS] | None = None
@@ -170,7 +170,7 @@ class ExampleUpdate(BaseModel):
     pre_steps: list[dict[str, Any]] | None = Field(None, max_length=10)
     status_code: int | None = Field(None, ge=100, le=599)
     response_headers: dict[str, Any] | None = None
-    response_body: str | None = None
+    response_body: str | None = Field(None, max_length=1_000_000)
     response_format: Literal[*RESPONSE_FORMATS] | None = None
     response_delay: int | None = Field(None, ge=0, le=600_000)
     delay_strategy: Literal[
@@ -247,7 +247,7 @@ class ExampleRead(BaseModel):
     pre_steps: list[dict[str, Any]] | None = None
     status_code: int
     response_headers: dict[str, Any] | None
-    response_body: str | None
+    response_body: str | None = Field(max_length=1_000_000)
     response_format: str | None
     response_delay: int
     delay_strategy: str

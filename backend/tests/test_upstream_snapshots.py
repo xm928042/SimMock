@@ -1612,3 +1612,25 @@ async def test_static_content_type_survives_dynamic_header_budget(session, monke
     r = await _get(None, "/mock/ctkeep/a")
     assert r.status_code == 200, r.text
     assert r.headers.get("content-type", "").startswith("text/html")
+
+
+def test_save_schema_rejects_oversize_template_and_sql():
+    """保存侧体积闸：模板 >1MB / SQL >256KB 直接 422，避免全量扫描冻结事件循环。"""
+    import pydantic
+
+    from app.schemas.bank import OperationCreate
+    from app.schemas.example import ExampleCreate
+
+    ExampleCreate(name="e", response_body="x" * 1_000_001) if False else None
+    try:
+        ExampleCreate(name="e", response_body="x" * 1_000_001)
+    except pydantic.ValidationError:
+        pass
+    else:  # pragma: no cover
+        raise AssertionError("1MB+ 模板未被拒绝")
+    try:
+        OperationCreate(name="q", op_type="db_query", sql_text="x" * 262_145)
+    except pydantic.ValidationError:
+        pass
+    else:  # pragma: no cover
+        raise AssertionError("256KB+ SQL 未被拒绝")
