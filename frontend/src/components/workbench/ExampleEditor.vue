@@ -2,10 +2,13 @@
   ApiExample 编辑器：响应头 / 状态码 / 模板 / 预览 / 校验 / 函数库。
 
   设计取舍：
-  - 模板用 el-input textarea 而不是 Monaco；M4 先把链路打通，编辑器升级留 V2。
-  - 预览实时（debounce 400ms）调用 POST /template/preview。
+  - 模板用 Monaco（自定义语言 `mockapi-template`，见 TemplateEditor.vue）；
+    「放大编辑」弹窗里是第二个编辑器实例。
+  - 预览实时（debounce）调用 POST /template/preview。
   - 格式化对 JSON 模板做 JSON.parse + JSON.stringify(2)；非 JSON 跳过。
-  - 校验调用 /template/validate；问题列表显示在右下。
+  - 校验调用 /template/validate；**问题只以编辑器红线（marker）呈现**，
+    右下角的文本问题列表已在 F2 删除。哪些 marker 要显示由
+    `utils/previewMarkers.filterMarkersForDisplay`（纯函数、有单测）决定。
 -->
 <template>
   <div class="example-editor">
@@ -844,6 +847,7 @@ import TryRunner from './TryRunner.vue'
 import { fetchAssetBlob, formatBytes, listAssets, type Asset } from '@/api/assets'
 import { smartFillCtx } from '@/utils/smartRequest'
 import { readTasks, readUnread, checkTaskSilent, notifyCountOf } from '@/utils/aiNotify'
+import { filterMarkersForDisplay } from '@/utils/previewMarkers'
 import { confirmAction } from '@/utils/confirm'
 import { formatTime } from '@/utils/datetime'
 // 裸数字判定：与 BankOpDialog、放大窗（CodeExpandDialog）共用一份 ——
@@ -2393,6 +2397,8 @@ async function runPreview() {
 /**
  * 把 validate + preview 错误合并成 monaco markers。
  *
+ * 显示与否交给 `utils/previewMarkers.filterMarkersForDisplay`（纯函数、有单测）。
+ *
  * 合并策略：
  *   - validate 的每条 issue 单独一条 marker
  *   - 如果 preview 也失败：再加一条 preview 错误 marker（多半是表达式/
@@ -2445,15 +2451,15 @@ function syncCombinedMarkers(
   // 把 `${...}` 写在引号外 —— 原始文本不是合法 JSON，validate 报 JSON 语法错，
   // 但渲染后是合法数字，预览完全成功。这种"红线"只会误导用户去改一个没问题的模板。
   // 预览失败时仍然全部展示（那才是真有问题）。
-  // ⚠️ 审计发现（2026-10-21）：`preview.ok` **不等于**真跑能成功。
-  // 后端 `_render_preview_sync` 在 JSON 解析失败时会**静默回退文本模式**并返回 ok=true
-  // （`mode` 变成 'text'），而真跑 `render_body_with_fallback` 对同样的模板会 500。
-  // 所以只有「JSON 格式且确实按 JSON 渲染成功」才算真的没问题；
-  // 回退成 text 时保留红线 —— 否则用户看到 0 报错、真跑却 500。
-  const degraded =
-    previewData?.mode === 'text' && responseFormat.value === 'json'
-  const clean = !!previewData?.ok && !degraded
-  const visible = clean ? markers.filter((m) => m.severity === 'warning') : markers
+  // 显示哪些 marker 由纯函数决定（可单测，见 utils/previewMarkers.ts）：
+  // 只抑制「模板文本不是合法 JSON」且「渲染结果本身是合法 JSON」的误报；
+  // `orphan_branch_key` / `set_not_first` / `sibling_key_dropped` 这类
+  // 引擎静默丢键的 error 永远保留（preview 看不到它们，validate 才有）。
+  const visible = filterMarkersForDisplay(
+    markers,
+    { ok: previewData?.ok, mode: previewData?.mode, output: previewData?.output },
+    responseFormat.value,
+  )
 
   if (visible.length === 0) {
     editorRef.value.clearMarkers()
