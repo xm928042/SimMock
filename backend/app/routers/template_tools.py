@@ -762,11 +762,17 @@ def _render_preview_sync(
     # 示例真实格式优先（第 86 轮审计 D1）：真跑按 Content-Type 决定 is_json_mode，
     # 这里必须用同一个事实源，否则「JSON 示例 + 不以 { 开头的 body」会预览 ok、真跑 500。
     if is_json is True:
-        from app.routers.mock import render_body_with_fallback  # 局部导入避免循环依赖
+        # 真跑语义：先按 JSON 渲染；失败时交给 `render_body_with_fallback`
+        # 走同一条回退链（含指令键守卫）。
+        # 这样 `mode` 也准确：JSON 渲染成功 = "json"，回退成功 = "text"。
+        try:
+            return render_json(template, ctx), "json"
+        except TemplateRenderError as e:
+            if e.code != "json_parse_error":
+                raise
+            from app.routers.mock import render_body_with_fallback  # 局部导入避免循环依赖
 
-        # 真跑语义：JSON 渲染失败时内部还会按既有规则回退/守卫，这里原样返回。
-        # mode 只作信息（前端不消费），示例是 json 就报 json。
-        return render_body_with_fallback(template, ctx, is_json_mode=True), "json"
+            return render_body_with_fallback(template, ctx, is_json_mode=True), "text"
     if is_json is False:
         return render_text(template, ctx), "text"
     if mode == "json":
