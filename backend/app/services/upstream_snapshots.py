@@ -62,6 +62,10 @@ MAX_HEADER_SCAN_VALUE_CHARS = 64 * 1024
 #: 对齐（4M）。低于渲染侧预算时会出现"扫描被截断没加载、渲染侧仍求值" →
 #: 响应头回退字面量（第 13 轮测试 P3-1）。服务层不 import mock 避免循环依赖。
 MAX_HEADER_SCAN_WORK = 4_000_000
+#: 响应头扫描的 wall-clock 预算：工作量预算（4M）在病态头上可烧 300ms+
+#: （第 13 轮审计 P2）；到点停止扫描后续头，优先保证事件循环不被冻住。
+#: 极端病态头下可能出现"扫描截断未加载、渲染仍求值"的头回退字面量（P3）。
+MAX_HEADER_SCAN_TIME_S = 0.03
 #: 单次请求最多加载多少个不同引用。模板由项目成员编写，但 mock 端点**免认证**：
 #: 一个引用 1000 个 api 的模板会让每次请求加载 1000×32KB≈32MB 并 pickle 进渲染
 #: 子进程，构成内存放大。超过上限按 (kind,id) 排序取前 N 个并 warning ——
@@ -286,13 +290,13 @@ def _refs_from_json_node(
         return set()
     nodes[0] -= 1
     if isinstance(node, dict):
+        if "$raw" in node:
+            # 引擎 `_eval_object` 遇 `$raw` 立即返回、**丢弃同对象所有兄弟键**；
+            # 扫描侧只跳过 `$raw` 自己的值不够，兄弟键仍是"不会渲染的内容"，
+            # 会把假引用算进去、挤占 64 上限（第 13 轮审计 P2）。
+            return set()
         out: set[tuple[str, int]] = set()
         for k, v in node.items():
-            if k == "$raw":
-                # `$raw` 的值按手册 §7.7 不参与渲染（json_ast 直接 deepcopy），
-                # 扫描它会产生假引用：白加载快照、误发 X-Mock-Upstream，甚至
-                # 挤占 64 引用上限把真引用饿死 → 500（第 13 轮测试 P2）。
-                continue
             if k == "$if" and isinstance(v, str):
                 # 条件里可能有字符串字面量（`== 'upstream.api[1]'`），先剥掉再扫，
                 # 否则字面量会被误当引用（审计 G5）。
@@ -352,6 +356,10 @@ def refs_from_sql(sql: Any) -> set[tuple[str, int]]:
     """
     if not isinstance(sql, str) or not sql:
         return set()
+    # 早退：绝大多数步骤 SQL 没有 upstream 字样，没必要跑词法（1MB SQL 实测
+    # 99-108ms，10 条 1MB 步骤 +1.1s 事件循环，第 13 轮审计 P2）。
+    if "upstream" not in sql:
+        return set()
     sql = _bounded_scan_text(sql)
     try:
         from app.services.step_runner import _lex_sql
@@ -381,6 +389,7 @@ def refs_from_any(
     """
     if _budget is None:
         _budget = [MAX_HEADER_SCAN_WORK]
+    deadline = time.monotonic() + MAX_HEADER_SCAN_TIME_S
     if _depth > 4:  # 响应头是扁平 dict；嵌套只做有限深度防御
         return set()
     if isinstance(value, str):
@@ -390,7 +399,11 @@ def refs_from_any(
     if isinstance(value, dict):
         out: set[tuple[str, int]] = set()
         for i, (_k, v) in enumerate(value.items()):
-            if i >= MAX_HEADER_SCAN_COUNT or _budget[0] <= 0:
+            if (
+                i >= MAX_HEADER_SCAN_COUNT
+                or _budget[0] <= 0
+                or time.monotonic() >= deadline
+            ):
                 break
             if isinstance(v, dict) and v.get("enabled") is False:
                 # 渲染侧 `_header_render_plan` 会直接跳过 disabled 头（0 工作量）；
@@ -431,9 +444,16 @@ async def collect_step_refs(
         return set()
     rows = (
         await session.execute(
-            select(BankOperation.id, BankOperation.sql_text).where(
+            select(
+                BankOperation.id,
+                # 只取前 MAX_SCAN_CHARS 字符：sql_text 是 MEDIUMTEXT(16MB)，
+                # 全列拉回会让免认证请求吃 50MB+ 内存（第 13 轮审计 P2）。
+                func.substr(BankOperation.sql_text, 1, MAX_SCAN_CHARS),
+            ).where(
                 BankOperation.id.in_(op_ids),
                 BankOperation.project_id == project_id,
+                # 没有 upstream 字样的步骤直接不进结果集（避免无谓的全列读取）
+                BankOperation.sql_text.like("%upstream%"),
             )
         )
     ).all()

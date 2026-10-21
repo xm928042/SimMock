@@ -210,13 +210,13 @@ SELECT * FROM t WHERE x = :upstream.example.9.body.some_field
 | B-3（阻塞） | 响应头扫描按头逐个给 1M 工作预算、无条数/长度/总预算：1000×1KB 病态头 17.5s | `refs_from_any` 限制前 64 条、单值 ≤64KB、全部头共享一个 `MAX_SCAN_WORK` 工作量预算；`_header_render_plan` 单条扫描改固定 1M（原 `64*len`） |
 | B-4（阻塞） | JSON 正文逐字符串各 1M 预算：900×1KB 病态 JSON 16s | `refs_from_placeholders` 接受共享 `budget`；`refs_from_template` / `_refs_from_json_node` 整次请求共用一个 `MAX_SCAN_WORK` 预算，耗尽即停 + 节流 warning |
 | G-6 | 共享预算被"含 upstream 但没有 `${}`"的纯文本吃掉，后面的真引用静默漏加载 | `refs_from_placeholders` 先判 `"${" not in text` 直接返回（不消耗预算） |
-| G-7 | 完整 `json.loads` 不设长度闸：15MB/3M 节点 JSON 实测 1035ms | `refs_from_template` 对 `len > MAX_SCAN_CHARS` 的模板**不解析**，只扫前 1MB 占位符；≤1MB 的 JSON 加 `MAX_JSON_NODES=200k` 遍历预算 |
+| G-7 | 完整 `json.loads` 不设长度闸：15MB/3M 节点 JSON 实测 1035ms | `refs_from_template` 对 `len > MAX_SCAN_CHARS` 的模板**不解析**，只扫前 1MB 占位符；≤1MB 的 JSON 加 `MAX_JSON_NODES=2M` 遍历预算 |
 
 ### 9.4 第 12 轮（收敛轮 1）修复
 
 | 编号 | 问题 | 修复 |
 |---|---|---|
-| P2-1 | 分批清理把 5000 行硬上限降级为软上限：持续流入 >2000 行/分钟时表无界增长（45s 实测 10634 行） | `cleanup_expired` 改为**时间预算内循环批删**（`CLEANUP_TIME_BUDGET_S=0.12`，每批 2000）：120ms 预算约删 1 万行/次（2 万行需 2 次）；预算用尽才留到下一分钟 |
+| P2-1 | 分批清理把 5000 行硬上限降级为软上限：持续流入 >2000 行/分钟时表无界增长（45s 实测 10634 行） | `cleanup_expired` 改为**时间预算内循环批删**（`CLEANUP_TIME_BUDGET_S=0.12`，每批 2000）：120ms 预算约删 8k 行/次（2 万行需 2-3 次）；预算用尽才留到下一分钟 |
 | P3-1 | 文档未同步分批机制 | 手册/规格同步"120ms 预算内循环、剩余下一分钟" |
 | P3-2 | 删项目不级联清快照 → 永久孤儿行 | `cascade_delete_projects` 显式删除该项目的快照 |
 | P3-3 | `format_refs_header` 可能发 `api:12#None` | snapshot_id 为 None 时跳过该条 |
@@ -228,6 +228,6 @@ SELECT * FROM t WHERE x = :upstream.example.9.body.some_field
 | 编号 | 问题 | 修复 |
 |---|---|---|
 | P3-1 | 清理 SELECT→DELETE 竞态：两步之间被 upsert 刷新的行会被当过期/最旧删掉 | 过期 DELETE 加 `updated_at < cutoff`；cap DELETE 加选中行的 `updated_at <= max_ts` 上界 |
-| P3-2 | 手册"随后压回"在超过清理能力时过承诺 | 改为"持续写入超过清理能力（约 167 req/s）时暂时高于上限，降速后压回" |
-| P3-3 | 文档称 2 万行一次压回，实测需 2 次 | 改为"120ms 预算约删 1 万行/次" |
+| P3-2 | 手册"随后压回"在超过清理能力时过承诺 | 改为"持续写入超过清理能力（约 130 req/s）时暂时高于上限，降速后压回" |
+| P3-3 | 文档称 2 万行一次压回，实测需 2 次 | 改为"120ms 预算约删 8k 行/次" |
 | P3-4 | AI 知识条目未同步清理机制 | 补一句 |

@@ -1201,6 +1201,10 @@ def test_raw_directive_is_not_scanned():
     assert svc.refs_from_template(
         '{"$raw": {"x": "${upstream.api[1].body.x}"}}'
     ) == set()
+    # 引擎遇 $raw 会丢弃同对象所有兄弟键：兄弟键也不能扫
+    assert svc.refs_from_template(
+        '{"$raw": "x", "y": "${upstream.api[3].body.x}"}'
+    ) == set()
     assert svc.refs_from_template(
         '{"$raw": {"$if": "upstream.api[2].body.x == 1"}}'
     ) == set()
@@ -1209,6 +1213,7 @@ def test_raw_directive_is_not_scanned():
 def test_raw_literals_do_not_consume_ref_cap():
     """`$raw` 里的字面量不能挤占 64 引用上限，把真引用饿死。"""
     raw = {"doc": {"$raw": {f"k{i}": f"upstream.api[{i}].body.x" for i in range(1, 65)}}}
+    raw["sibling"] = {"$raw": "doc", "x": "${upstream.api[64].status}"}
     raw["real"] = "${upstream.api[65].status}"
     refs = svc.refs_from_template(json.dumps(raw))
     assert refs == {("api", 65)}
