@@ -551,7 +551,7 @@
               <!-- 被抑制的「模板文本不是合法 JSON」误报：给一个文本出口，
                    否则用户完全不知道原始文本其实不是合法 JSON（审计建议 3）。 -->
               <p v-if="suppressedParseCount > 0" class="preview-suppressed" data-testid="preview-suppressed-hint">
-                原始文本不是合法 JSON（含引号外的 <code>${…}</code>），已按渲染结果展示；真跑可正常返回。
+                原始文本不是合法 JSON（含引号外的 <code>${…}</code>），已按 JSON 正常渲染 —— 与真跑同一条链路。
               </p>
               <ul v-if="warningIssues.length" class="preview-warns" aria-label="校验提醒">
                 <li v-for="(w, idx) in warningIssues" :key="`${w.code}-${idx}`">
@@ -2345,7 +2345,13 @@ async function runPreview() {
   if (!tpl.trim()) {
     preview.value = { ok: true, mode: 'text', output: '' }
     issues.value = []
-    editorRef.value?.clearMarkers()
+    // ⚠️ 必须走统一的 applyMarkersToEditors（第 85 轮审计 B）：
+    // 原来只清卡内编辑器，没更新 lastMarkers / suppressedParseCount，
+    // 于是「弹窗里把内容删空」→ 卡内 0 条、弹窗仍 1 条；
+    // 关掉再打开还会把旧红线经 @opened 重放回来（连卡内也被污染）。
+    lastMarkers.value = []
+    suppressedParseCount.value = 0
+    applyMarkersToEditors()
     return
   }
   // 打断上一次在途预览：旧结果已作废，不该占用渲染池，也不该在迟到时覆盖新结果

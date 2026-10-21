@@ -714,7 +714,11 @@ def _quote_bare_placeholders(template_str: str) -> str:
                 i += 1
                 continue
             expr = template_str[i:end + 1]
-            out.append('"' + expr.replace('"', '\\"') + '"')
+            # ⚠️ 先转义反斜杠再转义引号（第 85 轮审计 C）：
+            # 只转引号的话，表达式里的 `\\`（如 `${"C:\\temp"}`）会被 JSON 层
+            # 吃掉一层，`\t` 变成 TAB —— 用户意图丢失。
+            escaped = expr.replace("\\", "\\\\").replace('"', '\\"')
+            out.append('"' + escaped + '"')
             i = end + 1
             continue
         out.append(ch)

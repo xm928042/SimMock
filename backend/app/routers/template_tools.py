@@ -752,9 +752,19 @@ def _render_preview_sync(
         try:
             return render_json(template, ctx), mode
         except TemplateRenderError as e:
-            # auto 模式下：声明 json 但实际不是，回退文本，便于排查
+            # auto 模式下：声明 json 但实际不是，回退文本，便于排查。
+            #
+            # ⚠️ **必须走真跑同一条回退链**（第 85 轮审计 A，严重）：
+            # 原来这里直接 `render_text`，比真跑少了 `render_body_with_fallback` 里的
+            # 「指令键泄漏守卫」（`_template_has_directive_key`）和不可见字符处理 →
+            # 出现「预览 ok、真跑 500」的分歧：
+            #   `{"a": ${1}, "$if": "false", "$then": {...}}`、`\ufeff{"a": 1}` 都是
+            #   preview 返回 ok + 输出合法 JSON，而真跑 500。
+            # 前端据此抑制红线 → 用户看到 0 报错、保存后真跑 500。
             if e.code == "json_parse_error" and declared_mode == "auto":
-                return render_text(template, ctx), "text"
+                from app.routers.mock import render_body_with_fallback  # 局部导入避免循环依赖
+
+                return render_body_with_fallback(template, ctx, is_json_mode=True), "text"
             raise
     return render_text(template, ctx), mode
 

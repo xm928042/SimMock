@@ -402,3 +402,21 @@ def test_quote_bare_placeholders_ignores_inside_string():
 
     src = '{"a": "${faker.name()}"}'
     assert _quote_bare_placeholders(src) == src
+
+
+def test_quote_bare_placeholders_escapes_backslash():
+    """补引号时必须先转义反斜杠（第 85 轮审计 C）。
+
+    只转引号的话，表达式里的 `\\\\` 会被 JSON 层吃掉一层：
+    `${"C:\\\\temp"}` 渲染出的值会变成 `C:<TAB>emp`，用户意图丢失。
+    """
+    import json as _json
+
+    from app.template.json_ast import _quote_bare_placeholders
+
+    src = '{"a": ${"C:\\\\temp"}}'          # 源码里两个反斜杠
+    quoted = _quote_bare_placeholders(src)
+    expr = _json.loads(quoted)["a"]
+    # 表达式里的两个反斜杠必须原样保留（不能被 JSON 解码成 \t）
+    assert "\\\\" in expr, repr(expr)
+    assert "\t" not in expr, "反斜杠被吃掉一层，\\t 变成了 TAB"

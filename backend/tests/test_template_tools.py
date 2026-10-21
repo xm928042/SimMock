@@ -1250,3 +1250,43 @@ async def test_template_rate_limit_invalid_spec_raises_not_silently_degrades(mon
     assert _parse_template_limit("600/minute") == (600, 60.0)
     assert _parse_template_limit("5/second") == (5, 1.0)
     assert _parse_template_limit("100/hour") == (100, 3600.0)
+
+
+# ---------------------------------------------------------------------------
+# 预览与真跑必须同语义（第 85 轮审计 A，严重）
+#
+# 真跑 `render_body_with_fallback` 在文本回退时还有「指令键泄漏守卫」，
+# 而预览原来直接 `render_text`，少了这道守卫 →
+# `{"a": ${1}, "$if": "false", "$then": {...}}` 预览 ok + 输出合法 JSON，
+# 真跑 500。前端据此抑制红线 → 用户看到 0 报错、保存后真跑 500。
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        '{"a": ${1}, "$if": "false", "$then": {"secret": 1}}',  # 指令键泄漏
+        '\ufeff{"a": 1}',                                        # BOM（Python json 拒绝）
+        '{"a": 1 "b": 2}',                                       # 缺逗号
+        '{"a": 1,}',                                             # 尾逗号
+        '{"a": 1',                                               # 截断
+    ],
+)
+def test_preview_fails_where_real_run_fails(template):
+    """这些模板真跑都会 500，预览也必须失败（不能返回 ok 骗前端）。"""
+    from app.routers.template_tools import _render_preview_sync
+    from app.template.context import build_default_context
+    from app.template.errors import TemplateRenderError
+
+    with pytest.raises(TemplateRenderError):
+        _render_preview_sync(template, build_default_context(), "json", "auto")
+
+
+def test_preview_still_ok_for_bare_placeholder():
+    """引号外的普通占位符：预览 ok 且走 JSON 模式（与真跑 200 一致）。"""
+    from app.routers.template_tools import _render_preview_sync
+    from app.template.context import build_default_context
+
+    out, mode = _render_preview_sync('{"a": ${1+1}}', build_default_context(), "json", "auto")
+    assert mode == "json"
+    assert out == '{"a": 2}'
