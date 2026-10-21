@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from datetime import datetime
 from typing import Any, Literal
 
@@ -34,6 +36,23 @@ ASSET_DELIVERIES = ("inline", "attachment")
 # `routers/assets` 的同名常量：assets 那边是「资源级」字段、这边是「模板级」，
 # 语义相近但不是同一件事，将来改一边不该顺带改掉另一边的文案。
 _ASSET_DELIVERY_MSG = "资源展示方式只能是「直接显示」或「下载」"
+
+
+def _check_response_headers_size(headers: dict[str, Any] | None) -> None:
+    """response_headers 序列化后上限 64KB：防止项目成员写入 4MB/10MB 头，
+    让每个免认证 mock 请求在父进程付 100ms+ 扫描/str 成本（第 13 轮 P2）。
+    """
+    if not headers:
+        return
+    try:
+        size = len(json.dumps(headers, ensure_ascii=False).encode("utf-8"))
+    except Exception:  # noqa: BLE001 —— 不可序列化交给后续校验
+        return
+    if size > 64 * 1024:
+        raise ValueError(
+            f"响应头总大小 {size} 字节超过上限 65536 字节（64KB），"
+            "请精简响应头或把大内容放进响应体"
+        )
 
 
 def _check_asset_delivery(value: str | None) -> None:
@@ -100,6 +119,7 @@ class ExampleBase(BaseModel):
         任一个提前 return 都不影响另一个跑。
         """
         _check_asset_delivery(self.asset_delivery)
+        _check_response_headers_size(self.response_headers)
         return self
 
     @model_validator(mode="after")
@@ -173,6 +193,7 @@ class ExampleUpdate(BaseModel):
         return，两者必须互不依赖。
         """
         _check_asset_delivery(self.asset_delivery)
+        _check_response_headers_size(self.response_headers)
         return self
 
     @model_validator(mode="after")

@@ -1344,3 +1344,45 @@ async def test_other_platform_headers_cannot_be_spoofed(session):
     assert r.headers.get("x-mock-api-id") == str(b.id)
     assert r.headers.get("x-mock-example-id") != "888"
     assert r.headers.get("x-mock-matched-rule") != "fake"
+
+
+def test_huge_list_header_is_skipped_before_str():
+    """10MB list 头不能先 str() 再判长度（第 13 轮 P2）。"""
+    import time as _t
+
+    big = ["x" * 1000 for _ in range(10_000)]  # ~10MB
+    t0 = _t.perf_counter()
+    refs = svc.refs_from_any({"X-Big": big})
+    elapsed = (_t.perf_counter() - t0) * 1000
+    assert refs == set()
+    assert elapsed < 50, f"10MB list 头扫描 {elapsed:.1f}ms，str 前长度闸失效"
+
+
+def test_unicode_escaped_dollar_is_not_early_exited():
+    """JSON `\u0024{...}` 解析后是 `${...}`，不能因原文没有 `$` 而早退。"""
+    raw = '{"v": "\\u0024{upstream.api[1].body.x}"}'
+    assert svc.refs_from_template(raw) == {("api", 1)}
+
+
+def test_sql_comment_only_placeholder_early_exits():
+    """只在注释里出现 :upstream. 的 SQL 不跑词法。"""
+    import time as _t
+
+    sql = "-- :upstream.api.1.body.x\n" + "SELECT " + "x, " * 200_000 + "1"
+    t0 = _t.perf_counter()
+    refs = svc.refs_from_sql(sql)
+    elapsed = (_t.perf_counter() - t0) * 1000
+    assert refs == set()
+    assert elapsed < 10, f"注释占位 SQL 扫描 {elapsed:.1f}ms，早退失效"
+
+
+def test_response_headers_size_limit_validator():
+    from app.schemas.example import _check_response_headers_size
+
+    _check_response_headers_size({"X": "small"})
+    try:
+        _check_response_headers_size({"X": "x" * 70_000})
+    except ValueError as e:
+        assert "64KB" in str(e) or "65536" in str(e)
+    else:  # pragma: no cover
+        raise AssertionError("超长响应头未被拒绝")

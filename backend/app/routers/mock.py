@@ -1427,6 +1427,20 @@ async def mock_entry(
                 if v.get("enabled") is False:
                     continue
                 v = v.get("value", "")
+            if isinstance(v, (list, tuple)):
+                # str(list) 可能巨大（10MB 列表头实测 str 本身 108ms）：
+                # 按元素长度和先估，超 64KB 直接丢弃该头（渲染侧也会丢）。
+                _total = 0
+                for _item in v:
+                    _total += len(_item) if isinstance(_item, str) else 32
+                    if _total > _HEADER_VALUE_MAX_CHARS:
+                        break
+                if _total > _HEADER_VALUE_MAX_CHARS:
+                    logger.warning(
+                        "响应头 value 过大（list），已丢弃该头：example=%s key=%s",
+                        example.id, str(k)[:100],
+                    )
+                    continue
             if _scan_budget <= 0:
                 logger.warning(
                     "响应头扫描总工作量预算已用尽，剩余头不再处理：example=%s",

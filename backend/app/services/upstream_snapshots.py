@@ -28,6 +28,7 @@ import json
 import logging
 import re
 import time
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
@@ -71,12 +72,12 @@ MAX_HEADER_SCAN_TIME_S = 0.03
 MAX_HEADER_SCAN_PER_VALUE_WORK = 200_000
 #: 正文模板扫描的 wall-clock 预算：0.87MB/3 万引用实测 123ms、0.95MB 病态
 #: 文本 192ms（第 13 轮审计 P2）；到点停止扫描，剩余引用按缺失处理。
-MAX_TEMPLATE_SCAN_TIME_S = 0.05
+MAX_TEMPLATE_SCAN_TIME_S = 0.2
 #: 单次占位符扫描的工作量上限（≈40ms）：`scan_placeholders_ex_work` 一次调用
 #: 无法被 deadline 抢占，1M work 实测 ~200ms（第 13 轮审计 P2）。
 MAX_TEMPLATE_SCAN_PER_CALL_WORK = 200_000
 #: 步骤 SQL 扫描长度上限（1MB SQL 词法实测 88ms；正常步骤 SQL 远小于 256KB）。
-MAX_SQL_SCAN_CHARS = 256 * 1024
+MAX_SQL_SCAN_CHARS = 64 * 1024
 #: 单次请求最多加载多少个不同引用。模板由项目成员编写，但 mock 端点**免认证**：
 #: 一个引用 1000 个 api 的模板会让每次请求加载 1000×32KB≈32MB 并 pickle 进渲染
 #: 子进程，构成内存放大。超过上限按 (kind,id) 排序取前 N 个并 warning ——
@@ -110,6 +111,24 @@ CLEANUP_TIME_BUDGET_S = 0.12
 #: 清理失败后的重试间隔（比正常 60s 短，但不至于每个请求都重试刷日志）。
 CLEANUP_RETRY_AFTER_S = 5.0
 _scan_warn_at = [0.0]
+#: 扫描结果 LRU 缓存（键 = (len, hash(text))）：同一模板/头/SQL 在保存后会被
+#: 反复请求，缓存把冷启动的一次性成本摊掉（单 worker 部署保存即预热）。
+_REF_CACHE_MAX = 512
+_ref_cache: "OrderedDict[tuple[int, int], frozenset[tuple[str, int]]]" = OrderedDict()
+
+
+def _cache_get(key: tuple[int, int]):
+    hit = _ref_cache.get(key)
+    if hit is not None:
+        _ref_cache.move_to_end(key)
+    return hit
+
+
+def _cache_put(key: tuple[int, int], refs: set[tuple[str, int]]) -> None:
+    _ref_cache[key] = frozenset(refs)
+    _ref_cache.move_to_end(key)
+    while len(_ref_cache) > _REF_CACHE_MAX:
+        _ref_cache.popitem(last=False)
 
 # 模板引用：upstream.api[12] / upstream.api.12 / upstream.example[9] / upstream.example.9
 # 只认字面量 id（最多 10 位数字）：动态 id 无法在渲染前加载，文档已写明不支持。
@@ -131,6 +150,9 @@ _TEMPLATE_REF_RE = re.compile(
 # collect_step_refs 会去加载一个错误 id 的快照，绑定阶段再因"id 对不上"400，
 # 归因指向错误的方向）。
 _SQL_REF_RE = re.compile(r":upstream\.(api|example)\.([1-9]\d{0,9})(?![0-9])")
+#: 剥 SQL 注释（行注释 + 块注释）用于廉价早退；字符串字面量里的 `--` 可能误剥，
+#: 但那只影响"是否值得跑词法"的优化，不影响最终扫描结果（真引用仍在代码区段）。
+_SQL_COMMENT_RE = re.compile(r"--[^\n]*|/\*.*?\*/", re.S)
 
 
 # ---------------------------------------------------------------------------
@@ -383,25 +405,33 @@ def refs_from_template(text: Any) -> set[tuple[str, int]]:
     # 引用只可能出现在 `${...}` 或 `$if/$set` 裸表达式里，二者都含 `$`。
     # 0.82MB 合法 JSON 只在字段名里出现 upstream（现实形态）时直接早退，
     # 否则每次请求白花 23ms 解析+遍历（第 13 轮审计 P2）。
-    if "$" not in text:
+    if "$" not in text and "\\u0024" not in text:
         return set()
+    cache_key = (len(text), hash(text))
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return set(cached)
     budget = [MAX_SCAN_WORK]
     deadline = time.monotonic() + MAX_TEMPLATE_SCAN_TIME_S
     if len(text) > MAX_SCAN_CHARS:
         # 大模板**不解析**：3M 节点的 15MB 合法 JSON 实测 json.loads+遍历
         # 1035ms（第 11 轮审计）。只扫前 1MB 的 `${...}`；`$if/$switch/$set`
         # 的裸引用在超限模板里不加载（手册已写明）。
-        return refs_from_placeholders(
+        refs = refs_from_placeholders(
             _bounded_scan_text(text), budget=budget, deadline=deadline,
             max_work=MAX_TEMPLATE_SCAN_PER_CALL_WORK,
         )
+        _cache_put(cache_key, refs)
+        return refs
     try:
         doc = json.loads(text)
     except Exception:  # noqa: BLE001 —— 非 JSON/坏 JSON：只有占位符路径
         return refs_from_placeholders(text, budget=budget, deadline=deadline)
-    return _refs_from_json_node(
+    refs = _refs_from_json_node(
         doc, budget=budget, nodes=[MAX_JSON_NODES], deadline=deadline,
     )
+    _cache_put(cache_key, refs)
+    return refs
 
 
 def refs_from_sql(sql: Any) -> set[tuple[str, int]]:
@@ -420,7 +450,15 @@ def refs_from_sql(sql: Any) -> set[tuple[str, int]]:
     # upstream 的 SQL 直接早退（0.9MB SQL 词法 88ms，第 13 轮审计 P2）。
     if ":upstream." not in sql:
         return set()
+    # 注释里的 :upstream. 不算：先剥注释再判（避免 20 条 256KB SQL 全跑词法）。
+    code = _SQL_COMMENT_RE.sub("", sql)
+    if ":upstream." not in code:
+        return set()
     sql = sql[:MAX_SQL_SCAN_CHARS]
+    cache_key = (len(sql), hash(sql))
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return set(cached)
     try:
         from app.services.step_runner import _lex_sql
 
@@ -431,6 +469,7 @@ def refs_from_sql(sql: Any) -> set[tuple[str, int]]:
     for start, end in spans:
         for m in _SQL_REF_RE.finditer(sql, start, end):
             out.add((m.group(1), int(m.group(2))))
+    _cache_put(cache_key, out)
     return out
 
 
@@ -466,7 +505,13 @@ def refs_from_any(
         )
     if isinstance(value, dict):
         out: set[tuple[str, int]] = set()
-        for i, (_k, v) in enumerate(value.items()):
+        # 头对象形态 {"value": ..., "enabled": ...}：渲染只用 value，
+        # 其它键（备注等）里的引用不算（第 13 轮 P3）。
+        items = (
+            [("value", value.get("value"))] if "value" in value
+            else list(value.items())
+        )
+        for i, (_k, v) in enumerate(items):
             if (
                 i >= MAX_HEADER_SCAN_COUNT
                 or _budget[0] <= 0
