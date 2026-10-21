@@ -99,6 +99,10 @@ class UpstreamSnapshot(Base):
             "ix_upstream_snapshots_cleanup",
             "project_id", "updated_at",
         ),
+        # 删接口/模板时按 api_id / example_id 清快照：没有这两条索引就是
+        # 全表扫描（10 万行 32.5ms，随全表线性增长，第 13 轮 P3）。
+        Index("ix_upstream_snapshots_api_id", "api_id"),
+        Index("ix_upstream_snapshots_example_id", "example_id"),
     )
 
     def __repr__(self) -> str:  # pragma: no cover

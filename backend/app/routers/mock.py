@@ -750,7 +750,7 @@ _HEADER_SCAN_WORK_BUDGET = 4_000_000
 _HEADER_SCAN_TIME_BUDGET = 0.03
 #: 单条响应头占位符扫描的**工作量**上限（固定值，不随头长度放大）。
 #: 64KB 头在 1M 预算下实测 ~70ms；整批 4M 总预算兜住最坏情况。
-_HEADER_EXPR_SCAN_MAX_WORK = 1_000_000
+_HEADER_EXPR_SCAN_MAX_WORK = 200_000
 
 
 def _header_name_gate(ks: str, example_id: Any) -> bool:
@@ -1946,7 +1946,7 @@ async def mock_entry(
     # 日志记**实际发出去的**头：用户可在项目级头里伪造 X-Mock-Upstream，
     # 响应侧已剥离，日志若照抄 final_headers 就会与客户端看到的不一致
     # （第 13 轮审计 P3）。
-    log_headers = _strip_header(final_headers, "x-mock-upstream")
+    log_headers = _strip_platform_headers(final_headers)
     if upstream_header:
         log_headers["X-Mock-Upstream"] = upstream_header
     log_status = example.status_code
@@ -1985,7 +1985,7 @@ async def mock_entry(
             # 记**真正发出去**的头（不是 final_headers 里那个 application/json
             # 占位），否则日志里的 CT 与调用方看到的对不上
             log_headers = _merge_asset_headers(
-                _strip_header(final_headers, "x-mock-upstream"),
+                _strip_platform_headers(final_headers),
                 asset_headers,
             )
             if upstream_header:
@@ -2051,14 +2051,14 @@ async def mock_entry(
             # final_headers 先剥掉 `X-Mock-Upstream`：用户可以在项目级响应头里
             # 写同名头伪造"引用了哪条上游快照"（审计实测），平台头不允许被冒充。
             headers=_merge_asset_headers(
-                _strip_header(final_headers, "x-mock-upstream"),
+                _strip_platform_headers(final_headers),
                 debug_headers, asset_headers),
         )
 
     # 平台诊断头不能被用户同名头冒充（审计实测：项目级 global_headers 写了
     # `X-Mock-Upstream: api:999#1`，在没有加载任何快照时原样发出去了）。
     resp_headers = {
-        **_strip_header(final_headers, "x-mock-upstream"),
+        **_strip_platform_headers(final_headers),
         # REQ-021：试一试跳转与排查用（调用方无感知的附加头）
         "X-Mock-Api-Id": str(resp_api_id),
         "X-Mock-Example-Id": str(resp_example_id),
@@ -2134,14 +2134,20 @@ def _merge_asset_headers(*layers: dict[str, str]) -> dict[str, str]:
     return out
 
 
-def _strip_header(headers: dict[str, str], name: str) -> dict[str, str]:
-    """返回去掉指定头（大小写不敏感）的副本 —— 平台诊断头防伪造用。
+#: 平台自己掌控的诊断头：用户可在项目级响应头里写同名（含小写）头伪造，
+#: 响应与日志都必须先统一剥离，再由平台按实际值加回（第 13 轮审计 P3-2）。
+_PLATFORM_HEADERS = frozenset({
+    "x-mock-api-id", "x-mock-example-id",
+    "x-mock-matched-rule", "x-mock-upstream",
+})
 
-    为什么不直接 `headers.pop(name)`：用户写 `x-mock-upstream`（小写）时
-    dict 精确匹配删不掉，浏览器/前端仍然读得到；必须按 lowercase 比。
-    """
-    lowered = name.lower()
-    return {k: v for k, v in (headers or {}).items() if k.lower() != lowered}
+
+def _strip_platform_headers(headers: dict[str, str]) -> dict[str, str]:
+    """去掉所有平台诊断头（大小写不敏感）的副本。"""
+    return {
+        k: v for k, v in (headers or {}).items()
+        if k.lower() not in _PLATFORM_HEADERS
+    }
 
 
 def _pick_content_type(headers: dict[str, str]) -> str:

@@ -2473,6 +2473,8 @@ def test_0053_upstream_snapshots_reversible_mysql():
             "ix_upstream_snapshots_lookup_api_nosession",
             "ix_upstream_snapshots_lookup_example_nosession",
             "ix_upstream_snapshots_cleanup",
+            "ix_upstream_snapshots_api_id",
+            "ix_upstream_snapshots_example_id",
         }
         assert expected <= indexes, f"缺索引：{sorted(expected - indexes)}"
         assert str(log_col).lower() == "json", log_col

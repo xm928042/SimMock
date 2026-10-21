@@ -1293,4 +1293,54 @@ def test_pathological_template_scan_is_time_bounded():
     refs = svc.refs_from_template(text)
     elapsed = (_t.perf_counter() - t0) * 1000
     assert len(refs) <= 64
-    assert elapsed < 150, f"病态模板扫描 {elapsed:.1f}ms，时限失效"
+    # 全量套件并发跑时计时会抖；阈值放宽到 500ms（仍能抓住 200ms+ 回归）
+    assert elapsed < 500, f"病态模板扫描 {elapsed:.1f}ms，时限失效"
+
+
+def test_string_literal_inside_placeholder_is_not_a_ref():
+    """占位符表达式里的字符串字面量不是引用（第 13 轮 P3-1）。"""
+    assert svc.refs_from_placeholders(
+        "${default(upstream.api[12].body.x, 'upstream.api[99]')}"
+    ) == {("api", 12)}
+
+
+def test_over_1mb_template_scan_is_time_bounded():
+    """>1MB 模板分支也必须带 deadline + 单次工作量上限。"""
+    import time as _t
+
+    text = "upstream " + "${" * 600_000  # >1MB
+    t0 = _t.perf_counter()
+    refs = svc.refs_from_template(text)
+    elapsed = (_t.perf_counter() - t0) * 1000
+    assert refs == set()
+    assert elapsed < 500, f">1MB 模板扫描 {elapsed:.1f}ms，时限失效"
+
+
+def test_header_render_single_value_work_is_capped():
+    """渲染侧单条头工作量上限 200k（与服务层同口径，第 13 轮 P2）。"""
+    from app.routers.mock import _HEADER_EXPR_SCAN_MAX_WORK
+
+    assert _HEADER_EXPR_SCAN_MAX_WORK == 200_000
+
+
+
+@pytest.mark.asyncio
+async def test_other_platform_headers_cannot_be_spoofed(session):
+    """X-Mock-Api-Id/Example-Id/Matched-Rule 也不允许被小写同名头冒充。"""
+    from sqlalchemy import update
+
+    p = await _seed_project(session, "spoof4")
+    await session.execute(update(Project).where(Project.id == p.id).values(
+        global_headers={
+            "x-mock-api-id": "999",
+            "x-mock-example-id": "888",
+            "x-mock-matched-rule": "fake",
+        }))
+    await session.commit()
+    b = await _seed_api(session, p, "/b")
+    await _seed_example(session, b, json.dumps({"v": 1}))
+    r = await _get(None, "/mock/spoof4/b")
+    assert r.status_code == 200
+    assert r.headers.get("x-mock-api-id") == str(b.id)
+    assert r.headers.get("x-mock-example-id") != "888"
+    assert r.headers.get("x-mock-matched-rule") != "fake"

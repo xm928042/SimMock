@@ -243,7 +243,9 @@ CREATE TABLE mockplat_upstream_snapshots (
   KEY ix_upstream_snapshots_lookup_example (project_id, session_key, example_id, updated_at),
   KEY ix_upstream_snapshots_lookup_api_nosession (project_id, api_id, updated_at),
   KEY ix_upstream_snapshots_lookup_example_nosession (project_id, example_id, updated_at),
-  KEY ix_upstream_snapshots_cleanup (project_id, updated_at)
+  KEY ix_upstream_snapshots_cleanup (project_id, updated_at),
+  KEY ix_upstream_snapshots_api_id (api_id),
+  KEY ix_upstream_snapshots_example_id (example_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE mockplat_audit_logs (

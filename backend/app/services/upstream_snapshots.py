@@ -72,6 +72,9 @@ MAX_HEADER_SCAN_PER_VALUE_WORK = 200_000
 #: 正文模板扫描的 wall-clock 预算：0.87MB/3 万引用实测 123ms、0.95MB 病态
 #: 文本 192ms（第 13 轮审计 P2）；到点停止扫描，剩余引用按缺失处理。
 MAX_TEMPLATE_SCAN_TIME_S = 0.05
+#: 单次占位符扫描的工作量上限（≈40ms）：`scan_placeholders_ex_work` 一次调用
+#: 无法被 deadline 抢占，1M work 实测 ~200ms（第 13 轮审计 P2）。
+MAX_TEMPLATE_SCAN_PER_CALL_WORK = 200_000
 #: 步骤 SQL 扫描长度上限（1MB SQL 词法实测 88ms；正常步骤 SQL 远小于 256KB）。
 MAX_SQL_SCAN_CHARS = 256 * 1024
 #: 单次请求最多加载多少个不同引用。模板由项目成员编写，但 mock 端点**免认证**：
@@ -239,7 +242,10 @@ def refs_from_placeholders(
 
     spans, truncated, work = scan_placeholders_ex_work(
         text,
-        max_work=min(budget[0], MAX_SCAN_WORK, max_work or MAX_SCAN_WORK),
+        max_work=min(
+            budget[0], MAX_SCAN_WORK,
+            max_work or MAX_TEMPLATE_SCAN_PER_CALL_WORK,
+        ),
     )
     budget[0] -= max(int(work), 1)
     if truncated or budget[0] <= 0:
@@ -255,16 +261,26 @@ def refs_from_placeholders(
     refs: set[tuple[str, int]] = set()
     for _start, _end, expr in spans:
         if expr:
-            refs |= refs_from_text(expr)
+            # 表达式里的字符串字面量不是引用（`default(..., 'upstream.api[99]')`）
+            refs |= refs_from_text(_strip_string_literals(expr))
     return refs
 
 
 _STR_LITERAL_RE = re.compile(r"'[^']*'|\"[^\"]*\"")
+#: 下标形态 `upstream['api']` / `upstream["example"]` 里的 key 是**命名空间**，
+#: 不能当普通字符串字面量剥掉（否则转义双引号形态会漏扫）。
+_NS_LITERAL = frozenset({"'api'", '"api"', "'example'", '"example"'})
 
 
 def _strip_string_literals(expr: str) -> str:
-    """把表达式里的字符串字面量替换成空串（扫描引用前的去噪）。"""
-    return _STR_LITERAL_RE.sub("''", expr or "")
+    """把表达式里的普通字符串字面量替换成空串（扫描引用前的去噪）。
+
+    保留 `['api']` / `["example"]` 这类命名空间 key。
+    """
+    def _repl(m: re.Match) -> str:
+        return m.group(0) if m.group(0) in _NS_LITERAL else "''"
+
+    return _STR_LITERAL_RE.sub(_repl, expr or "")
 
 
 def _refs_from_json_node(
@@ -275,8 +291,8 @@ def _refs_from_json_node(
 
     规则（第 11 轮审计）：
     - `$if` 的值是**裸表达式** → 整段扫；
-    - `$set` 的值是 `{变量: 表达式}` 映射 → 每个字符串值整段扫（手册示例虽写
-      `${...}`，但表达式形态也该认）；
+    - `$set` 的值是 `{变量: 表达式}` 映射 → 字符串值按模板扫 `${...}`
+      （裸串在引擎里是字面量，不整段扫）；
     - 其它 `$` 指令（`$then`/`$else`/`$raw`/`$switch` 的分支）是**模板内容** →
       只扫其中的 `${...}` 占位符，不能把裸字面量文本当引用（旧实现把 `$then`
       里的普通字符串整段扫，导致误加载/误发 `X-Mock-Upstream`）；
@@ -320,7 +336,9 @@ def _refs_from_json_node(
                     if isinstance(item, str):
                         # `$set` 的值是模板/表达式：只认 `${...}`。裸串在引擎里
                         # 就是字面量，整段扫会误加载（审计 G5）。
-                        out |= refs_from_placeholders(item, budget=budget)
+                        out |= refs_from_placeholders(
+                            item, budget=budget, deadline=deadline,
+                        )
                     else:
                         out |= _refs_from_json_node(item, _depth=_depth + 1, budget=budget, nodes=nodes, deadline=deadline)
             else:
@@ -373,7 +391,10 @@ def refs_from_template(text: Any) -> set[tuple[str, int]]:
         # 大模板**不解析**：3M 节点的 15MB 合法 JSON 实测 json.loads+遍历
         # 1035ms（第 11 轮审计）。只扫前 1MB 的 `${...}`；`$if/$switch/$set`
         # 的裸引用在超限模板里不加载（手册已写明）。
-        return refs_from_placeholders(_bounded_scan_text(text), budget=budget)
+        return refs_from_placeholders(
+            _bounded_scan_text(text), budget=budget, deadline=deadline,
+            max_work=MAX_TEMPLATE_SCAN_PER_CALL_WORK,
+        )
     try:
         doc = json.loads(text)
     except Exception:  # noqa: BLE001 —— 非 JSON/坏 JSON：只有占位符路径
@@ -500,12 +521,16 @@ async def collect_step_refs(
                 BankOperation.id,
                 # 只取前 MAX_SCAN_CHARS 字符：sql_text 是 MEDIUMTEXT(16MB)，
                 # 全列拉回会让免认证请求吃 50MB+ 内存（第 13 轮审计 P2）。
-                func.substr(BankOperation.sql_text, 1, MAX_SCAN_CHARS),
+                func.substr(BankOperation.sql_text, 1, MAX_SQL_SCAN_CHARS),
             ).where(
                 BankOperation.id.in_(op_ids),
                 BankOperation.project_id == project_id,
-                # 没有 upstream 字样的步骤直接不进结果集（避免无谓的全列读取）
-                BankOperation.sql_text.like("%upstream%"),
+                # LIKE 也必须作用在前缀上：直接 LIKE 整列 MEDIUMTEXT 时 MySQL
+                # 要读完整 16MB（10×5MB 实测 163ms，第 13 轮审计 P2）；
+                # SUBSTR(...) LIKE 实测 49ms。
+                func.substr(
+                    BankOperation.sql_text, 1, MAX_SQL_SCAN_CHARS
+                ).like("%:upstream.%"),
             )
         )
     ).all()

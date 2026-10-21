@@ -108,6 +108,13 @@ def upgrade() -> None:
         "ix_upstream_snapshots_cleanup",
         _TBL, ["project_id", "updated_at"], unique=False,
     )
+    # 删接口/模板时按 api_id / example_id 清快照
+    op.create_index(
+        "ix_upstream_snapshots_api_id", _TBL, ["api_id"], unique=False,
+    )
+    op.create_index(
+        "ix_upstream_snapshots_example_id", _TBL, ["example_id"], unique=False,
+    )
     op.add_column(
         _LOG_TBL,
         sa.Column("upstream_refs", sa.JSON(), nullable=True),
@@ -117,6 +124,8 @@ def upgrade() -> None:
 def downgrade() -> None:
     _require_mysql()
     op.drop_column(_LOG_TBL, "upstream_refs")
+    op.drop_index("ix_upstream_snapshots_example_id", table_name=_TBL)
+    op.drop_index("ix_upstream_snapshots_api_id", table_name=_TBL)
     op.drop_index("ix_upstream_snapshots_cleanup", table_name=_TBL)
     op.drop_index("ix_upstream_snapshots_lookup_example_nosession", table_name=_TBL)
     op.drop_index("ix_upstream_snapshots_lookup_api_nosession", table_name=_TBL)

@@ -502,7 +502,7 @@ Stub 自己的响应头 value 支持 `${...}` 模板表达式，命中后按请�
 
 - **自动识别**：仅已知项才渲染。**以「已知命名空间名」或「函数库里的名字」开头，且后面紧跟 `.` 或 `(`**
   才算已知项：
-  - 命名空间：`request` / `faker` / `path` / `path_params`（`path.id` 与 `path_params.id` 等价）、
+  - 命名空间：`request` / `faker` / `path` / `path_params` / `upstream`（`path.id` 与 `path_params.id` 等价）、
     `vars.interface.`（接口级：本接口的变量）、`vars.global.`（项目级：落库变量）
   - 函数库名字：`${random_str(10)}`、`${faker_ar.name()}`、`${faker("en_US").ein()}` 都算
   - **裸名不算**：`${now}` 不渲染（必须带括号或点号，如 `${now()}`）
@@ -1074,7 +1074,9 @@ repeat 永远写在数组首元素，后面跟一个或多个模板元素。多�
   是**截断后的文本**（截断规则见下文 32KB）
 - 只认**字面量数字 id**：`upstream.api[12]` 可以，`upstream.api[some_var]` 不行
   —— 动态 id 在渲染前无法加载，按缺失处理
-- 响应头模板里同样可以引用，扫描规则与正文一致
+- 响应头模板里同样可以引用，扫描规则与正文一致。⚠️ 响应头渲染失败按 §6.2
+  的"原文保底"处理：缺失上游又没写 `default()` 时，该头会把 `${...}` 原文
+  发给客户端（不报错），所以响应头里的上游引用务必用 `default()` 兜底
 - 缺失时「变量未定义」的文案会点名 `upstream.api[12].xxx`，与引用一个拼错的
   变量是同一类错误 —— 所以凡是用 `upstream.` 的地方，先想清楚「A 一定调过了吗」
 
@@ -1122,6 +1124,8 @@ SELECT * FROM orders WHERE status = :upstream.api.12.status
 SELECT * FROM t WHERE x = :upstream.example.9.body.some_field
 ```
 
+- 步骤 SQL 的引用扫描只看**前 256KB**（正常步骤 SQL 远小于此）；引用写在
+  256KB 之后会按缺失处理，请把引用放在 SQL 前部
 - 引用缺失、或取到的不是标量（对象/数组）→ **该步失败并点名完整占位符**，
   不会把半截值丢给驱动换一个看不懂的语法错误；文案同时给两条出路：
   先调用上游接口，或按下一行配 `required: false` + `fallback` 兜底
