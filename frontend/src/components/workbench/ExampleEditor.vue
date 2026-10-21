@@ -1662,10 +1662,13 @@ const effectiveIsJson = computed(() => {
   const headers = (form.response_headers || {}) as Record<string, unknown>
   let explicit = ''
   for (const [k, v] of Object.entries(headers)) {
-    if (k.toLowerCase() === 'content-type') {
-      explicit = typeof v === 'string' ? v : String((v as any)?.value ?? '')
-      break
-    }
+    if (k.toLowerCase() !== 'content-type') continue
+    // ⚠️ 与后端一致：**未勾选（enabled:false）的响应头不参与**（第 88 轮自查）。
+    // 后端先跳过禁用头再 `_pick_content_type`，前端若不跳会拿一个"不会下发"的 CT
+    // 去推断 is_json → 预览与真跑方向不一致。
+    if (v !== null && typeof v === 'object' && (v as any).enabled === false) continue
+    explicit = typeof v === 'string' ? v : String((v as any)?.value ?? '')
+    break
   }
   const ct = explicit || RESP_FORMAT_TO_CT[responseFormat.value] || 'application/json'
   return ct.toLowerCase().split(';', 1)[0].trim() === 'application/json'
