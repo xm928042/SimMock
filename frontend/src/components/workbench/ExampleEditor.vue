@@ -2439,10 +2439,19 @@ function syncCombinedMarkers(
     }
   }
 
-  if (markers.length === 0) {
+  // 预览成功 = 模板**确实能渲染**。此时把 error 级 marker 全部丢掉，只留 warning。
+  //
+  // 典型场景（用户 2026-10-21 反馈）：`"EBELN": 410${random_float(0,1,4)}004306`
+  // 把 `${...}` 写在引号外 —— 原始文本不是合法 JSON，validate 报 JSON 语法错，
+  // 但渲染后是合法数字，预览完全成功。这种"红线"只会误导用户去改一个没问题的模板。
+  // 预览失败时仍然全部展示（那才是真有问题）。
+  const previewOk = !!previewData?.ok
+  const visible = previewOk ? markers.filter((m) => m.severity === 'warning') : markers
+
+  if (visible.length === 0) {
     editorRef.value.clearMarkers()
   } else {
-    editorRef.value.setMarkers(markers)
+    editorRef.value.setMarkers(visible)
   }
 }
 
