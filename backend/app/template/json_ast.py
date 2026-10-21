@@ -626,6 +626,84 @@ def _expand_repeat(
     return result
 
 
+def _quote_bare_placeholders(template_str: str) -> str:
+    """把 JSON 字符串**外面**的 `${...}` 自动包成 `"${...}"`。
+
+    场景（2026-10-21 用户反馈）：
+        {"ZSW_ID": ${faker.address()}}
+    模板本身不是合法 JSON（`${` 在引号外），`json.loads` 直接失败 →
+    上层回退到**文本模式**，于是字符串结果被原样拼进去、**不带引号**：
+        {"ZSW_ID": 云南省武汉市…,}      ← 非法 JSON，但预览还显示"成功"
+
+    这里在解析前把引号外的占位符补上引号，让它能按 JSON 走正规渲染，
+    字符串结果自然会被 `dumps_safe` 正确转义加引号。
+
+    规则：
+    - 只在**字符串外**动手（字符串内的 `${}` 原样保留，由 JSON 渲染处理）；
+    - `${` 与匹配的 `}` 之间允许嵌套 `{}` 与引号（表达式里可能有字符串字面量）；
+    - 找不到闭合的 `${` 原样返回（交给后面的 JSON 解析报错，不吞问题）。
+    """
+    out: list[str] = []
+    i = 0
+    n = len(template_str)
+    in_string = False
+    escape = False
+    while i < n:
+        ch = template_str[i]
+        if in_string:
+            out.append(ch)
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "$" and i + 1 < n and template_str[i + 1] == "{":
+            # 找匹配的右花括号（支持嵌套 + 表达式内的引号）
+            depth = 0
+            j = i + 1
+            inner_string = False
+            inner_escape = False
+            end = -1
+            while j < n:
+                cj = template_str[j]
+                if inner_string:
+                    if inner_escape:
+                        inner_escape = False
+                    elif cj == "\\":
+                        inner_escape = True
+                    elif cj == '"':
+                        inner_string = False
+                elif cj == '"':
+                    inner_string = True
+                elif cj == "{":
+                    depth += 1
+                elif cj == "}":
+                    depth -= 1
+                    if depth == 0:
+                        end = j
+                        break
+                j += 1
+            if end == -1:
+                out.append(ch)
+                i += 1
+                continue
+            expr = template_str[i:end + 1]
+            out.append('"' + expr.replace('"', '\\"') + '"')
+            i = end + 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def render_json(template_str: str, ctx: dict[str, Any]) -> str:
     """JSON 模式渲染：输入 JSON 字符串，输出 JSON 字符串。"""
     begin_render()
@@ -636,11 +714,30 @@ def render_json(template_str: str, ctx: dict[str, Any]) -> str:
         try:
             tree = json.loads(template_str)
         except json.JSONDecodeError as e:
-            raise TemplateRenderError(
-                "json_parse_error",
-                f"第 {e.lineno} 行第 {e.colno} 列：{friendly_json_error(e)}",
-                original=e,
-            ) from e
+            # 引号外的 `${...}`（如 `{"id": ${faker.address()}}`）会让模板不是合法 JSON。
+            # 先试着给这些占位符补引号再解析；成功就按 JSON 正规渲染
+            # （字符串结果才会被正确转义、加引号），失败仍按原错误抛出。
+            # ⚠️ 含指令键（$if/$set/$raw/$switch…）的模板**不做补引号**：
+            # 那条路径有既有守卫（`test_fallback_must_not_silently_emit_directive_keys`），
+            # 补引号会让它绕过守卫直接按 AST 渲染，改变既定契约。
+            # 只对「纯数据模板 + 引号外占位符」这一常见误用做修复。
+            has_directive = any(k in template_str for k in _RESERVED_KEYS)
+            repaired = template_str if has_directive else _quote_bare_placeholders(template_str)
+            if repaired != template_str:
+                try:
+                    tree = json.loads(repaired)
+                except json.JSONDecodeError:
+                    raise TemplateRenderError(
+                        "json_parse_error",
+                        f"第 {e.lineno} 行第 {e.colno} 列：{friendly_json_error(e)}",
+                        original=e,
+                    ) from e
+            else:
+                raise TemplateRenderError(
+                    "json_parse_error",
+                    f"第 {e.lineno} 行第 {e.colno} 列：{friendly_json_error(e)}",
+                    original=e,
+                ) from e
 
         result = _eval_node(tree, ctx, depth=0)
         if result is _REMOVE:

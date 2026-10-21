@@ -323,3 +323,49 @@ def test_short_legit_dollar_keys_are_not_false_positives(key: str) -> None:
     from app.template.json_ast import render_json
 
     assert json.loads(render_json('{"%s": 1}' % key, build_default_context())) == {key: 1}
+
+
+# ---------------------------------------------------------------------------
+# 引号外的 ${...}：自动补引号（2026-10-21 用户反馈）
+#
+# 模板 `{"ZSW_ID": ${faker.address()}}` 不是合法 JSON，原来会回退到文本模式，
+# 字符串结果被原样拼进去**不带引号** → 输出非法 JSON，但预览仍显示成功。
+# 现在 JSON 模式会先给引号外的占位符补引号，再按 JSON 正规渲染。
+# ---------------------------------------------------------------------------
+
+
+def test_bare_placeholder_string_gets_quoted():
+    """引号外的字符串占位符 → 输出合法 JSON，且值是字符串。"""
+    out = json.loads(render_json('{"ZSW_ID": ${faker.address()}, "n": 1}', _ctx()))
+    assert isinstance(out["ZSW_ID"], str)
+    assert out["ZSW_ID"] != ""
+    assert out["n"] == 1
+
+
+def test_bare_placeholder_number_keeps_numeric_type():
+    """数字占位符仍然是数字（不能被引号变成字符串）。"""
+    out = json.loads(render_json('{"a": ${random_float(0, 1, 4)}}', _ctx()))
+    assert isinstance(out["a"], (int, float))
+
+
+def test_quoted_placeholder_unchanged():
+    """引号内的占位符行为不变。"""
+    out = json.loads(render_json('{"a": "${faker.name()}", "b": 2}', _ctx()))
+    assert isinstance(out["a"], str) and out["a"] != ""
+    assert out["b"] == 2
+
+
+def test_bare_placeholder_with_nested_braces_and_quotes():
+    """表达式内含字符串字面量/花括号时也能正确配对（$if 的 then 分支）。"""
+    tpl = '{"x": ${ $if(1 == 1) }}'
+    # 该写法本身无意义，重点是不崩、不误伤：能解析就解析，不能就报 json_parse_error
+    try:
+        json.loads(render_json(tpl, _ctx()))
+    except TemplateRenderError:
+        pass
+
+
+def test_broken_template_still_reports_error():
+    """确实坏掉的模板仍要报错，不能被"补引号"掩盖。"""
+    with pytest.raises(TemplateRenderError):
+        render_json('{"a": }', _ctx())

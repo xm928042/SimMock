@@ -2445,8 +2445,15 @@ function syncCombinedMarkers(
   // 把 `${...}` 写在引号外 —— 原始文本不是合法 JSON，validate 报 JSON 语法错，
   // 但渲染后是合法数字，预览完全成功。这种"红线"只会误导用户去改一个没问题的模板。
   // 预览失败时仍然全部展示（那才是真有问题）。
-  const previewOk = !!previewData?.ok
-  const visible = previewOk ? markers.filter((m) => m.severity === 'warning') : markers
+  // ⚠️ 审计发现（2026-10-21）：`preview.ok` **不等于**真跑能成功。
+  // 后端 `_render_preview_sync` 在 JSON 解析失败时会**静默回退文本模式**并返回 ok=true
+  // （`mode` 变成 'text'），而真跑 `render_body_with_fallback` 对同样的模板会 500。
+  // 所以只有「JSON 格式且确实按 JSON 渲染成功」才算真的没问题；
+  // 回退成 text 时保留红线 —— 否则用户看到 0 报错、真跑却 500。
+  const degraded =
+    previewData?.mode === 'text' && responseFormat.value === 'json'
+  const clean = !!previewData?.ok && !degraded
+  const visible = clean ? markers.filter((m) => m.severity === 'warning') : markers
 
   if (visible.length === 0) {
     editorRef.value.clearMarkers()
