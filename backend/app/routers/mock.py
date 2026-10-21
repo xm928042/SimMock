@@ -2021,7 +2021,10 @@ async def mock_entry(
         if upstream_header:
             debug_headers["X-Mock-Upstream"] = upstream_header
         return Response(
-            status_code=example.status_code,
+            # 必须用 write_log 之前捕获的标量：write_log 失败会 rollback 并
+            # expire ORM 对象，这里再读 example.status_code 会 MissingGreenlet
+            # → 成功响应变 500（第 13 轮测试 P1 实测，asset 分支漏用）。
+            status_code=resp_status,
             content=asset_bytes or b"",
             # asset_headers 在后：CT 优先级只对这两个新格式反转（见 M18-b）
             # final_headers 先剥掉 `X-Mock-Upstream`：用户可以在项目级响应头里

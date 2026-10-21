@@ -1127,3 +1127,37 @@ def test_header_scan_budget_matches_render_budget():
     from app.routers.mock import _HEADER_SCAN_WORK_BUDGET
 
     assert svc.MAX_HEADER_SCAN_WORK == _HEADER_SCAN_WORK_BUDGET
+
+
+
+@pytest.mark.asyncio
+async def test_asset_response_survives_write_log_rollback(session, monkeypatch):
+    """write_log 失败 rollback 后，asset 分支不能再读 example.status_code（P1 回归）。"""
+    import base64
+
+    from app.models.asset import Asset
+
+    p = await _seed_project(session, "assetroll")
+    a = await _seed_api(session, p, "/a")
+    data = b"\x89PNG\r\n\x1a\n" + b"x" * 20
+    asset = Asset(
+        project_id=p.id, kind="upload", name="p", mime="image/png",
+        filename="p.png", size_bytes=len(data),
+        content_b64=base64.b64encode(data).decode(), delivery="attachment",
+    )
+    session.add(asset)
+    await session.commit()
+    await session.refresh(asset)
+    session.add(ApiExample(
+        api_id=a.id, is_default=True, response_format="asset",
+        response_body=f"asset:{asset.id}",
+    ))
+    await session.commit()
+
+    async def fake_write_log(session, **kw):
+        await session.rollback()  # 模拟 log_writer 双次 commit 失败
+
+    monkeypatch.setattr("app.routers.mock.write_log", fake_write_log)
+    r = await _get(None, "/mock/assetroll/a")
+    assert r.status_code == 200, r.text
+    assert r.content == data
