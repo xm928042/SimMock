@@ -31,7 +31,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -58,6 +58,10 @@ MAX_ROWS_PER_PROJECT = 5000
 #: 没有这三条上限时，1000 个 1KB 病态头实测 17.5s 冻结事件循环（第 11 轮审计）。
 MAX_HEADER_SCAN_COUNT = 64
 MAX_HEADER_SCAN_VALUE_CHARS = 64 * 1024
+#: 响应头引用扫描的**总工作量**预算，与 mock.py 的 `_HEADER_SCAN_WORK_BUDGET`
+#: 对齐（4M）。低于渲染侧预算时会出现"扫描被截断没加载、渲染侧仍求值" →
+#: 响应头回退字面量（第 13 轮测试 P3-1）。服务层不 import mock 避免循环依赖。
+MAX_HEADER_SCAN_WORK = 4_000_000
 #: 单次请求最多加载多少个不同引用。模板由项目成员编写，但 mock 端点**免认证**：
 #: 一个引用 1000 个 api 的模板会让每次请求加载 1000×32KB≈32MB 并 pickle 进渲染
 #: 子进程，构成内存放大。超过上限按 (kind,id) 排序取前 N 个并 warning ——
@@ -86,7 +90,7 @@ MAX_JSON_NODES = 2_000_000
 #: 单次清理最多删多少行（过期删除与上限淘汰都按这个批次；剩余下一分钟继续）。
 CLEANUP_BATCH = 2000
 #: 单次清理的时间预算：在预算内循环批删直到 ≤cap；超时留到下一分钟。
-#: 2 万行实测 ~108ms，预算 120ms 足够一次压回；同时保证单请求延迟有界。
+#: 120ms 预算约删 8k 行/次（2 万行需 2-3 次）；同时保证单请求延迟有界。
 CLEANUP_TIME_BUDGET_S = 0.12
 #: 清理失败后的重试间隔（比正常 60s 短，但不至于每个请求都重试刷日志）。
 CLEANUP_RETRY_AFTER_S = 5.0
@@ -371,7 +375,7 @@ def refs_from_any(
     1000 个病态头，让每个**免认证** mock 请求在事件循环里烧十几秒。
     """
     if _budget is None:
-        _budget = [MAX_SCAN_WORK]
+        _budget = [MAX_HEADER_SCAN_WORK]
     if _depth > 4:  # 响应头是扁平 dict；嵌套只做有限深度防御
         return set()
     if isinstance(value, str):
@@ -549,6 +553,15 @@ async def _maybe_cleanup(session: AsyncSession, project_id: int) -> None:
     if len(_last_cleanup) > 4096:
         _last_cleanup.clear()
     _last_cleanup[project_id] = now
+    # 清理的 DELETE 可能等 InnoDB 行锁（默认 50s），而它发生在响应 return 之前。
+    # 临时把本连接的锁等待压到 1s，finally 恢复；非 MySQL 跳过（应用存储只支持
+    # MySQL，这里防御替身/测试）。
+    is_mysql = getattr(getattr(session.bind, "dialect", None), "name", "") == "mysql"
+    if is_mysql:
+        try:
+            await session.execute(text("SET SESSION innodb_lock_wait_timeout=1"))
+        except Exception:  # noqa: BLE001
+            is_mysql = False
     try:
         await cleanup_expired(session, project_id)
     except Exception as e:  # noqa: BLE001 —— 清理失败不能影响快照写入/响应
@@ -561,6 +574,12 @@ async def _maybe_cleanup(session: AsyncSession, project_id: int) -> None:
             "上游快照清理失败（忽略）：project=%s %s: %.200s",
             project_id, type(e).__name__, e,
         )
+    finally:
+        if is_mysql:
+            try:
+                await session.execute(text("SET SESSION innodb_lock_wait_timeout=50"))
+            except Exception:  # noqa: BLE001
+                pass
 
 
 async def cleanup_expired(session: AsyncSession, project_id: int) -> int:

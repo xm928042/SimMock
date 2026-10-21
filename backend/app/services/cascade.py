@@ -85,6 +85,13 @@ async def cascade_delete_apis(session: AsyncSession, api_ids: list[int]) -> None
     if not api_ids:
         return
 
+    # 上游响应快照（0053）：按 api_id 显式清；否则删接口后成孤儿行，
+    # 占用项目 5000 行 cap，id 复用时 TTL 内可能串读（第 13 轮测试 P3-2）。
+    await session.execute(
+        delete(UpstreamSnapshot).where(
+            UpstreamSnapshot.api_id.in_(api_ids)
+        )
+    )
     await session.execute(
         delete(ApiExample).where(ApiExample.api_id.in_(api_ids))
     )

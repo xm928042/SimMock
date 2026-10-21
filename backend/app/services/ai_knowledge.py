@@ -177,7 +177,7 @@ _BUILTIN_ENTRIES: list[dict] = [
             "\"required\": false + \"fallback\" 兜底；数据银行「试运行」没有上游上下文，"
             "含 :upstream. 的 SQL 明确 400\n"
             "- 上限：单次请求最多 64 个不同引用、模板扫描最多 1MB、每项目最多 5000 行；"
-            "清理在约 120ms 预算内循环批删（约 1 万行/次），剩余下一分钟继续"
+            "清理在约 120ms 预算内循环批删（约 8k 行/次），剩余下一分钟继续"
             "（超限部分按缺失处理）\n"
             "- 可观测：成功响应头 X-Mock-Upstream: api:12#5,example:9#5；"
             "调用日志 upstream_refs 记录 kind/id/snapshot_id/at\n"

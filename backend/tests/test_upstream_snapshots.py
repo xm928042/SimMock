@@ -1096,3 +1096,34 @@ async def test_long_path_does_not_500(session):
         )
     ).scalar_one()
     assert len(log.request_path) <= 255
+
+
+
+@pytest.mark.asyncio
+async def test_cascade_delete_apis_removes_snapshots(session):
+    """删接口必须带走快照（防孤儿占 cap / id 复用串读，第 13 轮 P3-2）。"""
+    from app.services.cascade import cascade_delete_apis
+
+    p = await _seed_project(session, "cascadeapi")
+    a = await _seed_api(session, p, "/a")
+    session.add(UpstreamSnapshot(
+        project_id=p.id, session_key="", api_id=a.id, example_id=1,
+        status_code=200, body="{}",
+    ))
+    await session.commit()
+    await cascade_delete_apis(session, [a.id])
+    await session.commit()
+    assert (
+        await session.execute(
+            select(func.count()).select_from(UpstreamSnapshot).where(
+                UpstreamSnapshot.api_id == a.id
+            )
+        )
+    ).scalar_one() == 0
+
+
+def test_header_scan_budget_matches_render_budget():
+    """引用扫描总预算必须与响应头渲染总预算对齐（第 13 轮 P3-1）。"""
+    from app.routers.mock import _HEADER_SCAN_WORK_BUDGET
+
+    assert svc.MAX_HEADER_SCAN_WORK == _HEADER_SCAN_WORK_BUDGET
