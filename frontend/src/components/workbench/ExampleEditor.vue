@@ -3799,6 +3799,10 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   height: 100%;
   max-height: 100% !important;
   overflow: auto;
+  /* 审计实测：这里仍是 BodyPreviewBox 默认的 #262626，而编辑器/内嵌预览是 #1e1e1e，
+     放大后一眼能看出色差。统一成 #1e1e1e。 */
+  background: #1e1e1e;
+  border-color: #3e3e3e;
 }
 
 

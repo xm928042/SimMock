@@ -149,6 +149,13 @@ check('匹配条件页签按方法/模式显隐（POST+template → 四组）', 
     return total
   })
   check('放大浮层只有一个滚动容器', scrollers === 1, `滚动容器=${scrollers}`)
+
+  // 浮层里预览框的底色必须与编辑器一致（曾出现 #262626 vs #1e1e1e）
+  const colors = await page.evaluate(() => {
+    const bg = (s) => { const e = document.querySelector(s); return e ? getComputedStyle(e).backgroundColor : null }
+    return { editor: bg('.tpl-monaco'), box: bg('.preview-modal__body .mp-body-box') }
+  })
+  check('放大浮层预览框底色 = 编辑器底色', !!colors.editor && colors.editor === colors.box, JSON.stringify(colors))
   await page.locator('.preview-modal__close').click().catch(() => {})
   await page.waitForTimeout(300)
 }
