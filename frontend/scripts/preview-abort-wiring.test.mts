@@ -189,14 +189,6 @@ eq(
   '★ 推进序号必须**先于**写 expr —— 否则表达式变了而序号没变，在途响应照样写入（第 4 轮 P1-2）',
 )
 
-// ---- 8) 报告 ----
-if (fails === 0) {
-  console.log(`全部通过（preview-abort-wiring：${checks} 条断言）`)
-  process.exit(0)
-}
-console.error(`\n${fails}/${checks} 条失败`)
-process.exit(1)
-
 // ---- 6) N3（第 87 轮审计）：abort 后迟到的 allSettled 结果不能再落地 ----
 // Promise.allSettled 要两个都 settle 才返回；validate 往往几十毫秒就 fulfilled，
 // 只中和 previewRes 不够 —— 迟到的 validate issues 照样写回 issues/markers。
@@ -208,3 +200,26 @@ eq(
   /if \(abort\.signal\.aborted\) \{[\s\S]*?lastMarkers\.value = \[\]/.test(runPreview), true,
   '★ abort 分支要清 lastMarkers（否则重开弹窗又重放旧红线）',
 )
+
+// ---- 7) N6-4 / N7-3（第 89 轮审计）：在途标志必须是**计数**，不是 bool ----
+// 变异实测：把计数退回 bool，`npm test` 仍全绿 —— 所以必须在这里钉住。
+{
+  const ex = readFileSync(new URL('../src/components/workbench/ExampleEditor.vue', import.meta.url), 'utf8')
+  eq(/const previewInFlight = ref\(0\)/.test(ex), true,
+    '★ previewInFlight 是计数（ref(0)），不是 ref(false)')
+  eq(/previewInFlight\.value \+= 1/.test(ex), true, '★ 进入预览时计数 +1')
+  eq(/previewInFlight\.value = Math\.max\(0, previewInFlight\.value - 1\)/.test(ex), true,
+    '★ finally 里计数 -1 且不越界')
+  eq(/previewInFlight\.value > 0/.test(ex), true,
+    '★ onSave 用 > 0 判断在途（写成真值判断会让 0 也算在途）')
+  eq(/previewTimer = null\n\s*runPreview\(\)/.test(ex), true,
+    '★ 防抖触发后要把 previewTimer 置 null（否则它永远是"在途"）')
+}
+
+// ---- 8) 报告 ----
+if (fails === 0) {
+  console.log(`全部通过（preview-abort-wiring：${checks} 条断言）`)
+  process.exit(0)
+}
+console.error(`\n${fails}/${checks} 条失败`)
+process.exit(1)

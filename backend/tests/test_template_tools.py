@@ -946,6 +946,12 @@ def test_preview_ctx_payload_covers_build_default_context_signature():
     keys = set(_ctx_payload(_RequestCtx()))
     missing = expected - keys - {"vars"}
     assert not missing, f"_ctx_payload 漏了 {sorted(missing)}"
+    # ⚠️ **反向也要查**（第 89 轮审计 N7-2）：原来只查「漏」（expected - keys），
+    # 于是 `_ctx_payload` 多出一个签名里**不存在**的参数时无人发现 ——
+    # `build_default_context(**payload)` 会 TypeError → 预览/试跑全 500，
+    # 而这条用例仍然绿着放行（实测在 03a7448 上就是如此）。
+    extra = keys - expected - {"vars"}
+    assert not extra, f"_ctx_payload 多了签名外的参数 {sorted(extra)}（build_default_context 会 TypeError → 500）"
 
 
 def test_referenced_vars_by_ns_is_linear_on_pathological_template():
@@ -1435,3 +1441,55 @@ async def test_preview_endpoint_is_json_flag_forces_json_semantics(session):
     body = r.json()
     assert body["ok"] is False, body
     assert body["error"]["code"] == "json_parse_error", body
+
+
+# ---------------------------------------------------------------------------
+# N7-5（第 89 轮审计）：CT → is_json 必须由后端按真跑规则推算
+# 前端自算对不齐「CT 是模板」「CT 空串」「CT 行被禁用」等边界。
+# ---------------------------------------------------------------------------
+
+
+def test_is_json_derived_from_static_response_header():
+    from app.routers.template_tools import _is_json_from_response_headers
+    from app.template.context import build_default_context
+
+    ctx = build_default_context()
+    assert _is_json_from_response_headers({"Content-Type": "text/plain"}, ctx) is False
+    assert _is_json_from_response_headers({"content-type": "Application/JSON; charset=utf-8"}, ctx) is True
+
+
+def test_is_json_derived_skips_disabled_header():
+    """`enabled: false` 的 CT 行真跑会跳过 → 回落 JSON。"""
+    from app.routers.template_tools import _is_json_from_response_headers
+    from app.template.context import build_default_context
+
+    ctx = build_default_context()
+    assert _is_json_from_response_headers(
+        {"Content-Type": {"value": "text/plain", "enabled": False}}, ctx
+    ) is True
+
+
+def test_is_json_derived_from_empty_header_value():
+    """空串 CT → 真跑 `str(v) or "application/json"` 回落 JSON。"""
+    from app.routers.template_tools import _is_json_from_response_headers
+    from app.template.context import build_default_context
+
+    assert _is_json_from_response_headers({"Content-Type": ""}, build_default_context()) is True
+
+
+def test_is_json_derived_from_rendered_template():
+    """CT 是模板时按**渲染结果**判定（前端算不了，必须后端算）。"""
+    from app.routers.template_tools import _is_json_from_response_headers
+    from app.template.context import build_default_context
+
+    ctx = build_default_context()
+    assert _is_json_from_response_headers({"Content-Type": '${"application/json"}'}, ctx) is True
+    assert _is_json_from_response_headers({"Content-Type": '${"text/plain"}'}, ctx) is False
+
+
+def test_is_json_derived_returns_none_without_ct():
+    from app.routers.template_tools import _is_json_from_response_headers
+    from app.template.context import build_default_context
+
+    assert _is_json_from_response_headers({}, build_default_context()) is None
+    assert _is_json_from_response_headers({"X-Other": "1"}, build_default_context()) is None

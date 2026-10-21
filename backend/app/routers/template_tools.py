@@ -117,6 +117,11 @@ class PreviewRequest(BaseModel):
     #: `parse_redirect_body` 严格解析 `asset:<数字>`；而预览原来走 render_text，
     #: 于是 `asset:${1+1}` 预览成 `asset:2`（绿），真跑 500。
     format: str | None = None
+    #: 该示例的**响应头原始值**（可能含 `{value, enabled}` 形态与 `${...}` 模板）。
+    #: 传了就以它为准推算 Content-Type → is_json（第 89 轮审计 N7-5）：
+    #: 前端自算 CT 与真跑永远对不齐（模板渲染、空串回落、禁用行、项目级头），
+    #: 让后端用**同一套规则**算，预览与真跑才真正同源。
+    response_headers: dict[str, Any] | None = None
 
 
 class PreviewResponse(BaseModel):
@@ -758,6 +763,45 @@ async def _release_db_before_render(session: AsyncSession) -> None:
         )
 
 
+def _is_json_from_response_headers(
+    raw_headers: dict[str, Any], ctx: dict
+) -> bool | None:
+    """按**真跑同一套规则**从原始响应头推算 is_json；算不出返回 None。
+
+    规则（对齐 `mock.py` 的 `_pick_content_type` + `is_json_mode`）：
+    - `enabled: false` 的头跳过（真跑先跳禁用再取 CT）；
+    - 取**第一个** Content-Type（大小写不敏感）；
+    - 值可能是 `${...}` 模板：用 `render_text` 渲染，失败则按原文（真跑 §6.2 保底）；
+    - 空串回落 `application/json`（`str(v) or "application/json"`）。
+    """
+    if not raw_headers:
+        return None
+    saw_ct = False
+    for k, v in raw_headers.items():
+        if str(k).lower() != "content-type":
+            continue
+        saw_ct = True
+        if isinstance(v, dict):
+            if v.get("enabled") is False:
+                # 被禁用 = 这条头不下发；真跑 `_pick_content_type` 拿不到 CT 时
+                # 回落 application/json，所以整体仍是 JSON 语义。
+                continue
+            v = v.get("value", "")
+        raw = "" if v is None else str(v)
+        rendered = raw
+        if "${" in raw:
+            try:
+                from app.template import render_text
+
+                rendered = render_text(raw, ctx)
+            except Exception:  # noqa: BLE001 —— 渲染失败按原文（与真跑保底一致）
+                rendered = raw
+        ct = rendered or "application/json"
+        return ct.split(";", 1)[0].strip().lower() == "application/json"
+    # 只有「CT 行存在但全被禁用」时走到这里：真跑回落 application/json
+    return True if saw_ct else None
+
+
 def _render_preview_sync(
     template: str,
     ctx: dict,
@@ -765,6 +809,7 @@ def _render_preview_sync(
     declared_mode: str,
     is_json: bool | None = None,
     fmt: str | None = None,
+    response_headers: dict[str, Any] | None = None,
 ) -> tuple[str, str]:
     """预览的同步渲染（返回 `(输出, 实际模式)`）—— **要丢线程池**，见调用点。
 
@@ -787,6 +832,13 @@ def _render_preview_sync(
         except ValueError as e:
             raise TemplateRenderError("invalid_asset_body", str(e)) from e
         return template, "asset"
+
+    # 有原始响应头时，**由后端按真跑同款规则**推算 is_json（第 89 轮审计 N7-5），
+    # 覆盖前端传来的估算值（前端看不到模板渲染结果/空串回落/项目级头）。
+    if response_headers is not None:
+        derived = _is_json_from_response_headers(response_headers, ctx)
+        if derived is not None:
+            is_json = derived
 
     # 示例真实格式优先（第 86 轮审计 D1）：真跑按 Content-Type 决定 is_json_mode，
     # 这里必须用同一个事实源，否则「JSON 示例 + 不以 { 开头的 body」会预览 ok、真跑 500。
@@ -860,6 +912,7 @@ async def preview(
                 "declared_mode": payload.mode,
                 "is_json": payload.is_json,
                 "format": payload.format,
+                "response_headers": payload.response_headers,
                 "ctx": ctx_payload,
                 # 普查是**父进程**的归因元数据（不是渲染输入），单独带过去。
                 "census": ctx.get(_VARS_CENSUS_KEY),

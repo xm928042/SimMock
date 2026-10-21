@@ -119,6 +119,11 @@ export function previewTemplate(
      * 严格解析 `asset:<数字>`，预览同语义才不会出现「预览绿、真跑 500」。
      */
     format?: string | null
+    /**
+     * 该示例的**响应头原始值**。后端用它按真跑同款规则推算 Content-Type → is_json
+     * （第 89 轮审计 N7-5）：前端自算对不齐模板渲染/空串回落/禁用行等边界。
+     */
+    response_headers?: Record<string, unknown> | null
   },
   config?: AxiosRequestConfig,
 ) {

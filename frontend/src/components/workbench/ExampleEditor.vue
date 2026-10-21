@@ -1658,6 +1658,8 @@ const suppressedParseCount = ref(0)
  * → 不告警（或误报）。所以在途时改弹一句"正在校验"，不要用陈旧计数。
  */
 const previewInFlight = ref(0)
+/** 在途时点过保存 → 结果落地后补一次告警（第 89 轮审计 N7-4） */
+const pendingSaveWarn = ref(false)
 /**
  * 预览要用的 `is_json`（第 87 轮审计 N1-b）。
  *
@@ -2427,6 +2429,8 @@ async function runPreview() {
         is_json: effectiveIsJson.value,
         // asset 格式真跑**不渲染**、只做严格解析，预览必须同语义
         format: responseFormat.value,
+        // 原始响应头交给后端推算 CT→is_json（前端自算在模板渲染/空串/禁用行上对不齐）
+        response_headers: (form.response_headers || {}) as Record<string, unknown>,
         request: requestCtx.value,
         // project_id 只用于读该项目的**项目级持久变量**，让
         // ${vars.global.*} 在编辑器里直接渲染得出来（不必每次点「试一试」）。
@@ -2557,9 +2561,30 @@ function syncCombinedMarkers(
     responseFormat.value,
   )
 
+  // asset 格式：引用语法合法但**资源不存在**时，真跑会 500（invalid_asset_body），
+  // 而 preview 只做语法解析 → 绿。前端已经查过资源（referencedAsset），据此补一条红线
+  // （第 89 轮审计 N7-6，既有缺陷）。
+  if (isBinaryFormat.value && refState.value === 'ready' && !referencedAsset.value) {
+    visible.push({
+      severity: 'error',
+      message: '引用的资源不存在或已被删除，真跑会 500',
+      code: 'invalid_asset_body',
+    } as MarkerForEditor)
+  }
   lastMarkers.value = visible as MarkerForEditor[]
   suppressedParseCount.value = markers.length - visible.length
   applyMarkersToEditors()
+  // 在途时点过保存 → 现在结果到了，补一次告警（否则这次保存的"仍有错误"提示永不出现）
+  if (pendingSaveWarn.value) {
+    pendingSaveWarn.value = false
+    const errCount = visible.filter((m) => m.severity === 'error').length
+    if (errCount > 0) {
+      ElMessage.warning({
+        message: `刚才保存的模板仍有 ${errCount} 处错误，真跑可能失败，请按编辑器红线修正`,
+        duration: 5000,
+      })
+    }
+  }
 }
 
 /** 把 `lastMarkers` 下发给卡内 + 放大弹窗两个编辑器（弹窗实例可能还没建） */
@@ -2593,6 +2618,7 @@ async function onSave(opts: { silent?: boolean; source?: 'manual' | 'ai_apply' }
       const errCount = lastMarkers.value.filter((m) => m.severity === 'error').length
       if (previewTimer || previewInFlight.value > 0) {
         // 结果还没回来：不要用陈旧计数（粘贴后立刻保存是常见路径）
+        pendingSaveWarn.value = true
         ElMessage.info({ message: '正在校验最新模板，结果稍后看编辑器红线', duration: 3000 })
       } else if (errCount > 0) {
         ElMessage.warning({

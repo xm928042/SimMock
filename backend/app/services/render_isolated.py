@@ -153,6 +153,7 @@ def _worker_main(conn) -> None:
                         payload["mode"], payload["declared_mode"],
                         payload.get("is_json"),
                         payload.get("format"),
+                        payload.get("response_headers"),
                     ),
                 ))
                 continue
