@@ -225,9 +225,13 @@ async def create_example(
     ).scalar() or 0
     example.sort_order = max_order + 1
     # 保存扫描放线程：全量扫描是同步 CPU，不能占住事件循环（第 20 轮 P2）。
-    _refs = await asyncio.to_thread(
-        refs_for_save_template, body.response_body, body.response_headers,
-    )
+    try:
+        _refs = await asyncio.to_thread(
+            refs_for_save_template, body.response_body, body.response_headers,
+            strict=True,
+        )
+    except ValueError as e:
+        raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
     example.upstream_refs = refs_to_column(_refs)
     example._upstream_refs_precomputed = True
     session.add(example)
@@ -287,20 +291,24 @@ async def update_example(
     for field, value in body.model_dump(exclude_unset=True).items():
         setattr(example, field, value)
 
-    if body.is_default is True:
-        await _clear_other_defaults(session, api.id, keep_id=example.id)
-
-    # 只有正文/响应头真变化才重算引用列；改名等无关更新不扫描、不回填
-    # （存量 NULL 行保持 NULL，避免"改个名字"触发一次全量扫描）。
+    # 只有正文/响应头真变化才重算引用列；改名等无关更新不扫描、不回填。
+    # ⚠️ 必须在 `_clear_other_defaults` 之前：那个 execute 会 autoflush，
+    # 把 setattr 后的脏 example 交给 before_update 同步扫描（第 24 轮 P2）。
     if {"response_body", "response_headers"} & set(
         body.model_dump(exclude_unset=True)
     ):
-        _refs = await asyncio.to_thread(
-            refs_for_save_template, example.response_body,
-            example.response_headers,
-        )
+        try:
+            _refs = await asyncio.to_thread(
+                refs_for_save_template, example.response_body,
+                example.response_headers, strict=True,
+            )
+        except ValueError as e:
+            raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
         example.upstream_refs = refs_to_column(_refs)
         example._upstream_refs_precomputed = True
+
+    if body.is_default is True:
+        await _clear_other_defaults(session, api.id, keep_id=example.id)
 
     await session.flush()
     await session.refresh(example)
@@ -573,9 +581,13 @@ async def clone_example(
     if source.upstream_refs is not None:
         cloned._upstream_refs_precomputed = True
     else:
-        _refs = await asyncio.to_thread(
-            refs_for_save_template, source.response_body, source.response_headers,
-        )
+        try:
+            _refs = await asyncio.to_thread(
+                refs_for_save_template, source.response_body,
+                source.response_headers, strict=True,
+            )
+        except ValueError as e:
+            raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
         cloned.upstream_refs = refs_to_column(_refs)
         cloned._upstream_refs_precomputed = True
     # 排到同 API 下最后

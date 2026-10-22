@@ -636,7 +636,12 @@ async def create_operation(
         project_id=project.id,
         **payload.model_dump(),
     )
-    _refs = await asyncio.to_thread(refs_for_save_sql, op.sql_text)
+    try:
+        _refs = await asyncio.to_thread(
+            refs_for_save_sql, op.sql_text, strict=True,
+        )
+    except ValueError as e:
+        raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
     op.upstream_refs = refs_to_column(_refs)
     op._upstream_refs_precomputed = True
     session.add(op)
@@ -698,7 +703,12 @@ async def update_operation(
         setattr(op, key, value)
     # 只有 SQL 真变化才重算；改名等无关更新不扫描、不回填存量 NULL
     if "sql_text" in data:
-        _refs = await asyncio.to_thread(refs_for_save_sql, op.sql_text)
+        try:
+            _refs = await asyncio.to_thread(
+                refs_for_save_sql, op.sql_text, strict=True,
+            )
+        except ValueError as e:
+            raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
         op.upstream_refs = refs_to_column(_refs)
         op._upstream_refs_precomputed = True
     await session.commit()

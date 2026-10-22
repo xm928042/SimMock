@@ -236,6 +236,7 @@ def refs_from_text(text: Any) -> set[tuple[str, int]]:
 def refs_from_placeholders(
     text: Any, *, budget: list[int] | None = None, max_work: int | None = None,
     deadline: float | None = None, full: bool = False,
+    report: list[bool] | None = None,
 ) -> set[tuple[str, int]]:
     """只扫 `${...}` 占位符**内部**的表达式（字面量文本不算）。
 
@@ -261,13 +262,15 @@ def refs_from_placeholders(
         text = _bounded_scan_text(text)
     from app.template.engine import scan_placeholders_ex_work
 
-    spans, truncated, work = scan_placeholders_ex_work(
-        text,
-        max_work=min(
-            budget[0], (MAX_SAVE_SCAN_WORK if full else MAX_SCAN_WORK),
-            max_work or (MAX_SAVE_SCAN_WORK if full else MAX_TEMPLATE_SCAN_PER_CALL_WORK),
-        ),
+    # full（保存）用引擎的线性默认预算（32n / 8M 封顶）：2B 的 max_work 会
+    # 让未闭合 `${` 的重扫接近无界（20KB 实测 7s、90KB 分钟级，第 24 轮 P2）。
+    _limit = None if full else min(
+        budget[0], MAX_SCAN_WORK,
+        max_work or MAX_TEMPLATE_SCAN_PER_CALL_WORK,
     )
+    spans, truncated, work = scan_placeholders_ex_work(text, max_work=_limit)
+    if truncated and report is not None:
+        report.append(True)
     budget[0] -= max(int(work), 1)
     if truncated or budget[0] <= 0:
         # 预算耗尽：后面可能还有引用。按"没扫到"处理（缺失 → Undefined），
@@ -307,7 +310,7 @@ def _strip_string_literals(expr: str) -> str:
 def _refs_from_json_node(
     node: Any, *, _depth: int = 0, budget: list[int] | None = None,
     nodes: list[int] | None = None, deadline: float | None = None,
-    full: bool = False,
+    full: bool = False, report: list[bool] | None = None,
 ) -> set[tuple[str, int]]:
     """递归扫描已解析 JSON 模板里的引用。
 
@@ -359,17 +362,19 @@ def _refs_from_json_node(
                         # `$set` 的值是模板/表达式：只认 `${...}`。裸串在引擎里
                         # 就是字面量，整段扫会误加载（审计 G5）。
                         out |= refs_from_placeholders(
-                            item, budget=budget, deadline=deadline, full=full,
+                            item, budget=budget, deadline=deadline,
+                            full=full, report=report,
                         )
                     else:
                         out |= _refs_from_json_node(
                             item, _depth=_depth + 1, budget=budget,
                             nodes=nodes, deadline=deadline, full=full,
+                            report=report,
                         )
             else:
                 out |= _refs_from_json_node(
                     v, _depth=_depth + 1, budget=budget, nodes=nodes,
-                    deadline=deadline, full=full,
+                    deadline=deadline, full=full, report=report,
                 )
         return out
     if isinstance(node, list):
@@ -379,12 +384,13 @@ def _refs_from_json_node(
                 # 内联快路径：20 万个 "x" 这种无 upstream 的字符串不必进函数
                 if "upstream" in item:
                     out |= refs_from_placeholders(
-                        item, budget=budget, deadline=deadline, full=full,
+                        item, budget=budget, deadline=deadline,
+                        full=full, report=report,
                     )
                 continue
             out |= _refs_from_json_node(
                 item, _depth=_depth + 1, budget=budget, nodes=nodes,
-                deadline=deadline, full=full,
+                deadline=deadline, full=full, report=report,
             )
         return out
     if isinstance(node, str):
@@ -393,11 +399,14 @@ def _refs_from_json_node(
             return set()
         return refs_from_placeholders(
             node, budget=budget, deadline=deadline, full=full,
+            report=report,
         )
     return set()
 
 
-def refs_from_template(text: Any, *, full: bool = False) -> set[tuple[str, int]]:
+def refs_from_template(
+    text: Any, *, full: bool = False, report: list[bool] | None = None,
+) -> set[tuple[str, int]]:
     """模板正文的引用扫描：`${...}` 占位符 + `$` 指令里的裸表达式。
 
     这就是 mock.py 该用的入口（审计 G-2：字面量里写一句 `upstream.api[1]`
@@ -431,7 +440,7 @@ def refs_from_template(text: Any, *, full: bool = False) -> set[tuple[str, int]]
             _bounded_scan_text(text) if not full else text,
             budget=budget, deadline=deadline,
             max_work=MAX_SAVE_SCAN_WORK if full else MAX_TEMPLATE_SCAN_PER_CALL_WORK,
-            full=full,
+            full=full, report=report,
         )
         if not full and budget[0] > 0 and time.monotonic() < deadline:
             _cache_put(cache_key, refs)
@@ -440,12 +449,12 @@ def refs_from_template(text: Any, *, full: bool = False) -> set[tuple[str, int]]
         doc = json.loads(text)
     except Exception:  # noqa: BLE001 —— 非 JSON/坏 JSON：只有占位符路径
         return refs_from_placeholders(
-            text, budget=budget, deadline=deadline, full=full,
+            text, budget=budget, deadline=deadline, full=full, report=report,
         )
     refs = _refs_from_json_node(
         doc, budget=budget,
         nodes=[10_000_000 if full else MAX_JSON_NODES],
-        deadline=deadline, full=full,
+        deadline=deadline, full=full, report=report,
     )
     if not full and budget[0] > 0 and time.monotonic() < deadline:
         _cache_put(cache_key, refs)
@@ -502,6 +511,7 @@ def refs_from_sql(sql: Any, *, full: bool = False) -> set[tuple[str, int]]:
 def refs_from_any(
     value: Any, *, _depth: int = 0, _budget: list[int] | None = None,
     _deadline: float | None = None, full: bool = False,
+    report: list[bool] | None = None,
 ) -> set[tuple[str, int]]:
     """扫描响应头表里的 upstream 引用（只扫 `${...}`，且有硬上限）。
 
@@ -532,7 +542,7 @@ def refs_from_any(
         return refs_from_placeholders(
             value, budget=_budget,
             max_work=MAX_SAVE_SCAN_WORK if full else MAX_HEADER_SCAN_PER_VALUE_WORK,
-            full=full,
+            full=full, report=report,
         )
     if isinstance(value, dict):
         out: set[tuple[str, int]] = set()
@@ -556,7 +566,10 @@ def refs_from_any(
             if isinstance(v, str) and len(v) > MAX_HEADER_SCAN_VALUE_CHARS:
                 # 渲染前 `_header_render_plan` 也会因超长丢弃它，不必为它付扫描成本
                 continue
-            out |= refs_from_any(v, _depth=_depth + 1, _budget=_budget, _deadline=_deadline, full=full)
+            out |= refs_from_any(
+                v, _depth=_depth + 1, _budget=_budget,
+                _deadline=_deadline, full=full, report=report,
+            )
         return out
     if isinstance(value, (list, tuple)):
         # 渲染侧对非 str 头值是 `str(v)` 后渲染；扫描侧也按同一形态处理：
@@ -576,18 +589,29 @@ def refs_from_any(
         return refs_from_placeholders(
             text, budget=_budget,
             max_work=MAX_SAVE_SCAN_WORK if full else MAX_HEADER_SCAN_PER_VALUE_WORK,
-            full=full,
+            full=full, report=report,
         )
     return set()
 
 
-def refs_for_save_template(body: Any, headers: Any) -> set[tuple[str, int]]:
-    """保存时扫描（无 deadline/预算截断）：截断结果落库会让运行时永久漏引用。"""
-    return refs_from_template(body, full=True) | refs_from_any(headers, full=True)
+def refs_for_save_template(
+    body: Any, headers: Any, *, strict: bool = False,
+) -> set[tuple[str, int]]:
+    """保存时扫描（线性预算）。strict=True 时截断抛错，禁止落库残缺引用。"""
+    report: list[bool] = []
+    refs = refs_from_template(body, full=True, report=report) | refs_from_any(
+        headers, full=True, report=report,
+    )
+    if strict and report:
+        raise ValueError(
+            "模板包含过多未闭合的 ${ 占位符，无法完整计算上游引用；"
+            "请检查并修复模板后重试"
+        )
+    return refs
 
 
-def refs_for_save_sql(sql: Any) -> set[tuple[str, int]]:
-    """保存时扫描步骤 SQL（无截断）。"""
+def refs_for_save_sql(sql: Any, *, strict: bool = False) -> set[tuple[str, int]]:
+    """保存时扫描步骤 SQL（full）。SQL 走词法，不受占位符预算影响。"""
     return refs_from_sql(sql, full=True)
 
 

@@ -168,6 +168,18 @@ async def rollback_to_version(
     for field in SNAPSHOT_FIELDS:
         if field in snap:
             setattr(example, field, snap[field])
+    # 回滚写回正文后，引用列必须同步重算；放线程避免病态模板冻结事件循环。
+    # ⚠️ 必须在 is_default 的 execute 之前：execute 会 autoflush，把脏 example
+    # 交给 before_update 同步扫描（第 24 轮 P2）。
+    from app.services.upstream_snapshots import (
+        refs_for_save_template, refs_to_column,
+    )
+
+    _refs = await asyncio.to_thread(
+        refs_for_save_template, example.response_body, example.response_headers,
+    )
+    example.upstream_refs = refs_to_column(_refs)
+    example._upstream_refs_precomputed = True
     if snap.get("is_default") is True:
         # 与手动保存同语义：default 唯一性（独立实现，避免 service→router 循环导入）
         from sqlalchemy import update as _update
@@ -181,16 +193,6 @@ async def rollback_to_version(
             )
             .values(is_default=False)
         )
-    # 回滚写回正文后，引用列必须同步重算；放线程避免病态模板冻结事件循环
-    from app.services.upstream_snapshots import (
-        refs_for_save_template, refs_to_column,
-    )
-
-    _refs = await asyncio.to_thread(
-        refs_for_save_template, example.response_body, example.response_headers,
-    )
-    example.upstream_refs = refs_to_column(_refs)
-    example._upstream_refs_precomputed = True
     await session.flush()
     await session.refresh(example)
     await record_version(session, example, source="rollback", user_id=user_id)
