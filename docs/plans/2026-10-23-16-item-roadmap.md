@@ -669,3 +669,17 @@ challenger 结论：**需修订后执行**。已逐项处理：
 - **验证**：`tests/test_mock_scenario_fault_state.py` 12 passed（场景优先级/回退、4 类故障、error_rate=0、state inc/set/隔离、日志、API 持久化、非法配置、100 并发、reset）；`test_projects` 新增新字段持久化 1 passed；`test_mock_*` 121 passed；`test_projects+examples+port+example_versions+recycle+logs` 103 passed；迁移临时库 `mockapi_mig_wp6` upgrade head → downgrade 0056 → upgrade head；fresh `mockapi_schema.sql` 导入成功；`test_migrations.py` 33 passed（含 0057）。
 - **手册**：`docs/user-manual.md` 新增 §4.5（场景/故障/状态），§7.2 请求上下文加 `state.foo`。
 - **未做/边界**：计数器不随 Stub 版本回滚；`abort` 只能返回 502（HTTP 层不能真断连）；场景头对公开端点可见，属于设计选择。
+
+---
+
+## 11. M6 收尾记录（2026-10-23）
+
+- 16 项验收全部完成，另完成 WP17 项目管理员角色；迁移链新增 0055–0062（共 8 个），全部在临时库 upgrade/downgrade 通过，`mockapi_schema.sql` 与模型逐字段同步。
+- 全量后端回归（隔离库 `mockapi_test_final`）：`17 failed, 4979 passed, 11 skipped, 1 xfailed`（750.52s）。17 个失败均为本次开工前基线已有：`test_agent_round1::test_diagnose_respects_operator`、`test_ai_cov_boost` 3 个、`test_ai_multiprotocol` 3 个、`test_bank::test_write_mysql_real_table`、benchmark 9 个；无本次新增失败。
+- 前端：`vue-tsc --noEmit` exit 0；`npm test` 22/22 模板断言 + 212 条 icon 断言全过。
+- 已知未做（诚实记录）：
+  1. WP10 前端评论面板、Webhook 管理面板未做，仅后端 API；版本 diff 已有 API，前端历史版本弹窗尚未接左右对比。
+  2. WP8 SSE 是「生成完成后按 80 字符分块」，不是上游 token 级流式；上游仍整段返回。
+  3. WP7 录制未做自动去重/清理策略，未命中录制按 api+status+body 幂等，长期可能积累 recorded 模板。
+  4. 未做真实高 QPS 压测，WP14 缓存收益未写入数字；`bench_mock.py` 已提供脚本。
+  5. 评论/Webhook 未做前端，故未做浏览器 E2E。
