@@ -45,6 +45,8 @@ SNAPSHOT_FIELDS: tuple[str, ...] = (
     "match_path_params",
     "pre_steps",
     "is_default",
+    # 展示档位是用户决策，回滚必须一起恢复（2026-10-22 P3-2）。
+    "asset_delivery",
 )
 
 
@@ -54,8 +56,16 @@ def snapshot_of(example: ApiExample) -> dict[str, Any]:
 
 
 def _canonical(snap: dict[str, Any]) -> str:
-    """规范化 JSON 串，用于"内容相同不重复记录"判断。"""
-    return json.dumps(snap, ensure_ascii=False, sort_keys=True, default=str)
+    """规范化 JSON 串，用于"内容相同不重复记录"判断。
+
+    2026-10-22 P3-6：`asset_delivery` 是后加进 SNAPSHOT_FIELDS 的；旧快照
+    没有这个键，新快照是显式 None。两者语义相同（都=继承），比较时把 None
+    去掉，避免上线后每个模板第一次保存都多记一版。
+    """
+    normalized = dict(snap)
+    if normalized.get("asset_delivery") is None:
+        normalized.pop("asset_delivery", None)
+    return json.dumps(normalized, ensure_ascii=False, sort_keys=True, default=str)
 
 
 async def ensure_initial_version(
@@ -175,10 +185,12 @@ async def rollback_to_version(
         refs_for_save_template, refs_to_column,
     )
 
+    _report: list[bool] = []
     _refs = await asyncio.to_thread(
         refs_for_save_template, example.response_body, example.response_headers,
+        report=_report,
     )
-    example.upstream_refs = refs_to_column(_refs)
+    example.upstream_refs = None if _report else refs_to_column(_refs)
     example._upstream_refs_precomputed = True
     if snap.get("is_default") is True:
         # 与手动保存同语义：default 唯一性（独立实现，避免 service→router 循环导入）

@@ -548,6 +548,8 @@ async def clone_api(
                 delay_strategy=ex.delay_strategy,
                 delay_min=ex.delay_min,
                 delay_max=ex.delay_max,
+                # 展示档位是用户决策，克隆接口时副本必须一起带走（2026-10-22 P3-2）。
+                asset_delivery=ex.asset_delivery,
                 sort_order=ex.sort_order or 0,
                 is_default=keep_default,
             )
@@ -555,10 +557,15 @@ async def clone_api(
         if ex.upstream_refs is not None:
             _cloned_example._upstream_refs_precomputed = True
         else:
+            _report: list[bool] = []
             _refs = await asyncio.to_thread(
                 refs_for_save_template, ex.response_body, ex.response_headers,
+                report=_report,
             )
-            _cloned_example.upstream_refs = refs_to_column(_refs)
+            # 截断写 NULL，让运行时回退扫描；写残缺列会永久漏引用。
+            _cloned_example.upstream_refs = (
+                None if _report else refs_to_column(_refs)
+            )
             _cloned_example._upstream_refs_precomputed = True
         session.add(_cloned_example)
 

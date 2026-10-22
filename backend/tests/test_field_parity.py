@@ -36,6 +36,7 @@ EXPECTED_COPY_FIELDS = {
     "delay_strategy",
     "delay_min",
     "delay_max",
+    "asset_delivery",
 }
 
 _FULL = {
@@ -53,6 +54,7 @@ _FULL = {
     "delay_strategy": "fixed",
     "delay_min": 50,
     "delay_max": 50,
+    "asset_delivery": "attachment",
 }
 
 

@@ -178,6 +178,7 @@ async def test_clone_example_copies_fields_and_renames(session):
         match_headers={"X-User": "1"},
         match_query={"flag": "1"},
         response_delay=100,
+        asset_delivery="attachment",
         is_default=True,
     )
     session.add(src)
@@ -198,6 +199,7 @@ async def test_clone_example_copies_fields_and_renames(session):
     assert body["match_headers"] == {"X-User": "1"}
     assert body["match_query"] == {"flag": "1"}
     assert body["response_delay"] == 100
+    assert body["asset_delivery"] == "attachment"
     # 不可继承源 is_default，避免破坏 "唯一默认" 约束
     assert body["is_default"] is False
     assert body["id"] != src.id
@@ -577,3 +579,56 @@ async def test_match_test_explains_all_disabled_conds(session):
     assert body["would_be_selected"] is False
     assert body["selected_example_name"] == "d"
     assert "全部取消勾选" in body["reason"]
+
+
+@pytest.mark.asyncio
+async def test_full_form_put_allows_legacy_oversize_unchanged(session):
+    """存量 >1MB 正文 / >256KB 头：整表单原样回传 200，改大才 400（P3-4）。"""
+    _, _, api = await _setup(session)
+    big_body = "${" * 500_000 + "upstream.api[1].body.x"
+    big_headers = {"X-Big": "y" * 300_000}
+    ex = ApiExample(
+        api_id=api.id, name="legacy", status_code=200,
+        response_body=big_body, response_headers=big_headers,
+        is_default=True,
+    )
+    session.add(ex)
+    await session.commit()
+    await session.refresh(ex)
+
+    base = {
+        "name": "legacy-renamed",
+        "status_code": 200,
+        "response_body": big_body,
+        "response_headers": big_headers,
+        "is_default": True,
+    }
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        # 前端整表单 PUT：正文/头未变，只改名 → 必须放行
+        r = await c.put(
+            f"/api/v1/examples/{ex.id}", headers=_bearer("alice"), json=base
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["name"] == "legacy-renamed"
+
+        # 真的把正文改大 → 400，且不落库
+        r = await c.put(
+            f"/api/v1/examples/{ex.id}", headers=_bearer("alice"),
+            json={**base, "response_body": "z" * 1_000_001},
+        )
+        assert r.status_code == 400, r.text
+        assert "响应体" in r.text
+
+        # 真的把响应头改大 → 400
+        r = await c.put(
+            f"/api/v1/examples/{ex.id}", headers=_bearer("alice"),
+            json={**base, "response_headers": {"X-Big": "y" * 300_001}},
+        )
+        assert r.status_code == 400, r.text
+        assert "响应头" in r.text
+
+    await session.refresh(ex)
+    assert ex.response_body == big_body
+    assert ex.response_headers == big_headers

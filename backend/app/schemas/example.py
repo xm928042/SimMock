@@ -32,29 +32,41 @@ RESPONSE_FORMATS = ("json", "xml", "html", "text", "asset")
 # 手写，**文案由我们自己给**。
 ASSET_DELIVERIES = ("inline", "attachment")
 
+# 保存体积闸的唯一口径。创建侧在 schema 层直接拦；更新侧要兼容「存量 >1MB
+# 行整表单原样回传」（2026-10-22 P3-4），所以 ExampleUpdate 不设 max_length，
+# 由 examples.py 在拿到旧行后按「是否真的改了」判定。
+MAX_RESPONSE_BODY_CHARS = 1_000_000
+MAX_RESPONSE_HEADERS_BYTES = 256 * 1024
+
 # 该字段非法时的 400/422 文案。**独立抄写**而不是 import `app.errors` 或
 # `routers/assets` 的同名常量：assets 那边是「资源级」字段、这边是「模板级」，
 # 语义相近但不是同一件事，将来改一边不该顺带改掉另一边的文案。
 _ASSET_DELIVERY_MSG = "资源展示方式只能是「直接显示」或「下载」"
 
 
+def response_headers_size(headers: dict[str, Any] | None) -> int:
+    """response_headers 序列化后的 UTF-8 字节数；不可序列化按 0 交给后续校验。"""
+    if not headers:
+        return 0
+    try:
+        return len(json.dumps(headers, ensure_ascii=False).encode("utf-8"))
+    except Exception:  # noqa: BLE001 —— 不可序列化交给后续校验
+        return 0
+
+
 def _check_response_headers_size(headers: dict[str, Any] | None) -> None:
     """response_headers 序列化后上限 256KB：防止项目成员写入 4MB/10MB 头，
     让每个免认证 mock 请求在父进程付 100ms+ 扫描/str 成本（第 13 轮 P2）。
 
-    上限取 256KB（不是 64KB）：存量可能有 80KB 级的头，PUT 整表单原样回传
-    不能因"没改头"被 422（第 13 轮 P2 兼容性）；运行时仍按单值 64KB 丢弃。
+    上限取 256KB（不是 64KB）：存量可能有 80KB 级的头，创建侧不能把
+    历史合法值判死；更新侧已改到 `examples.py`（先拿旧行，只对“与旧行不同且
+    修改后仍超限”拒绝，见 P3-4）。运行时仍按单值 64KB 丢弃。
     """
-    if not headers:
-        return
-    try:
-        size = len(json.dumps(headers, ensure_ascii=False).encode("utf-8"))
-    except Exception:  # noqa: BLE001 —— 不可序列化交给后续校验
-        return
-    if size > 256 * 1024:
+    size = response_headers_size(headers)
+    if size > MAX_RESPONSE_HEADERS_BYTES:
         raise ValueError(
-            f"响应头总大小 {size} 字节超过上限 262144 字节（256KB），"
-            "请精简响应头或把大内容放进响应体"
+            f"响应头总大小 {size} 字节超过上限 {MAX_RESPONSE_HEADERS_BYTES} 字节"
+            "（256KB），请精简响应头或把大内容放进响应体"
         )
 
 
@@ -93,7 +105,7 @@ class ExampleBase(BaseModel):
     pre_steps: list[dict[str, Any]] | None = Field(None, max_length=10)
     status_code: int = Field(200, ge=100, le=599)
     response_headers: dict[str, Any] | None = None
-    response_body: str | None = Field(None, max_length=1_000_000)
+    response_body: str | None = Field(None, max_length=MAX_RESPONSE_BODY_CHARS)
     # M18：响应格式，与编辑器上方的格式 tab 一一对应。允许为 None（老数据兼容）。
     # 后端运行时优先用显式 response_headers.Content-Type，其次按本字段派发 CT。
     response_format: Literal[*RESPONSE_FORMATS] | None = None
@@ -171,7 +183,10 @@ class ExampleImportBase(ExampleBase):
 
     @model_validator(mode="after")
     def _check_asset_delivery_value(self) -> "ExampleImportBase":
-        # 覆盖基类同名 validator：导入不跑保存体积闸（含 256KB 响应头闸）。
+        # 只覆盖基类同名 validator 里的**保存体积闸**；白名单必须保留，
+        # 否则导入可把 "bogus" / 40 字符串直接落进 String(10) 列，
+        # 前者破坏三态契约，后者触发 MySQL 1406 → 500（P1-1）。
+        _check_asset_delivery(self.asset_delivery)
         return self
 
 
@@ -185,7 +200,10 @@ class ExampleUpdate(BaseModel):
     pre_steps: list[dict[str, Any]] | None = Field(None, max_length=10)
     status_code: int | None = Field(None, ge=100, le=599)
     response_headers: dict[str, Any] | None = None
-    response_body: str | None = Field(None, max_length=1_000_000)
+    # ⚠️ 更新侧**不设 max_length**：存量 >1MB 行在 UI 里是整表单 PUT，
+    # 原样回传不能 422（2026-10-22 P3-4）。真正的体积闸在 examples.py：
+    # 与旧行相同就放行，改了且超限才拒绝。
+    response_body: str | None = None
     response_format: Literal[*RESPONSE_FORMATS] | None = None
     response_delay: int | None = Field(None, ge=0, le=600_000)
     delay_strategy: Literal[
@@ -211,7 +229,7 @@ class ExampleUpdate(BaseModel):
         return，两者必须互不依赖。
         """
         _check_asset_delivery(self.asset_delivery)
-        _check_response_headers_size(self.response_headers)
+        # 响应头体积闸也移到 examples.py（与 body 同一理由：先拿旧行再比较）。
         return self
 
     @model_validator(mode="after")

@@ -1438,6 +1438,29 @@ async def test_example_save_populates_upstream_refs_column(session):
 
 
 @pytest.mark.asyncio
+async def test_truncated_save_scan_writes_null_not_partial(session):
+    """扫描被预算截断时保存 NULL，不能把残缺引用写进列（P3-2）。
+
+    NULL 会在运行时回退扫描；残缺列非 NULL 后运行时不再回退，引用永久丢。
+    """
+    p = await _seed_project(session, "truncsave")
+    a = await _seed_api(session, p, "/t")
+    # 大量未闭合 ${ 会让全量扫描触发引擎的重扫预算（report=True）
+    patho = (
+        "x" * 20_000
+        + "".join("${" for _ in range(4_000))
+        + "${upstream.api[7].body.x}"
+    )
+    ex = ApiExample(
+        api_id=a.id, is_default=True, response_body=patho,
+    )
+    session.add(ex)
+    await session.commit()
+    await session.refresh(ex)
+    assert ex.upstream_refs is None
+
+
+@pytest.mark.asyncio
 async def test_operation_save_populates_upstream_refs_column(session):
     """保存数据银行操作时把 SQL 引用算好落库。"""
     from app.models.bank_operation import BankOperation

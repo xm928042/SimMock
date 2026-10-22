@@ -553,11 +553,7 @@ def refs_from_any(
             else list(value.items())
         )
         for i, (_k, v) in enumerate(items):
-            if (
-                i >= MAX_HEADER_SCAN_COUNT
-                or _budget[0] <= 0
-                or time.monotonic() >= deadline
-            ):
+            if i >= MAX_HEADER_SCAN_COUNT or _budget[0] <= 0:
                 break
             if isinstance(v, dict) and v.get("enabled") is False:
                 # 渲染侧 `_header_render_plan` 会直接跳过 disabled 头（0 工作量）；
@@ -565,6 +561,14 @@ def refs_from_any(
                 continue
             if isinstance(v, str) and len(v) > MAX_HEADER_SCAN_VALUE_CHARS:
                 # 渲染前 `_header_render_plan` 也会因超长丢弃它，不必为它付扫描成本
+                continue
+            # 大值超时只跳过它自己（continue），不能 break：否则后面的短头
+            # （真实引用通常很短）会被一起丢掉，列表头测试实测 refs 变空。
+            if (
+                isinstance(v, str)
+                and len(v) > 4096
+                and time.monotonic() >= deadline
+            ):
                 continue
             out |= refs_from_any(
                 v, _depth=_depth + 1, _budget=_budget,
@@ -596,13 +600,19 @@ def refs_from_any(
 
 def refs_for_save_template(
     body: Any, headers: Any, *, strict: bool = False,
+    report: list[bool] | None = None,
 ) -> set[tuple[str, int]]:
-    """保存时扫描（线性预算）。strict=True 时截断抛错，禁止落库残缺引用。"""
-    report: list[bool] = []
-    refs = refs_from_template(body, full=True, report=report) | refs_from_any(
-        headers, full=True, report=report,
+    """保存时扫描（线性预算）。strict=True 时截断抛错，禁止落库残缺引用。
+
+    `report` 可选：调用方传入列表时，扫描被预算截断会 append True。
+    非 strict 的复制/还原路径据此写 NULL（运行时再回退），而不是把残缺
+    引用写进列后永久不再回退（2026-10-22 P3-2）。
+    """
+    out = report if report is not None else []
+    refs = refs_from_template(body, full=True, report=out) | refs_from_any(
+        headers, full=True, report=out,
     )
-    if strict and report:
+    if strict and out:
         raise ValueError(
             "模板包含过多未闭合的 ${ 占位符，无法完整计算上游引用；"
             "请检查并修复模板后重试"
@@ -610,8 +620,9 @@ def refs_for_save_template(
     return refs
 
 
-def refs_for_save_sql(sql: Any, *, strict: bool = False) -> set[tuple[str, int]]:
-    """保存时扫描步骤 SQL（full）。SQL 走词法，不受占位符预算影响。"""
+def refs_for_save_sql(sql: Any) -> set[tuple[str, int]]:
+    """保存时扫描步骤 SQL（full）。SQL 走词法、不截断，不存在“扫描不全”
+    的截断态，因此没有 strict 开关；引用要么完整算出，要么为空。"""
     return refs_from_sql(sql, full=True)
 
 

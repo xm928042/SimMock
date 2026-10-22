@@ -947,6 +947,10 @@ if ((_initial.delay_strategy as string) === 'weak_network') {
   if (_initial.delay_max == null) _initial.delay_max = 3000
 }
 const form = reactive<ApiExample>(_initial)
+// 载入时的正文基线：保存前只在“用户真的改过正文”时才静默格式化。
+// 不能用长度阈值判断（P2-1）：600KB~1MB 的紧凑 JSON 美化后会膨胀过 1MB，
+// 用户只改名字也会被后端判成“改大了”。基线随载入/回滚/保存成功同步。
+let loadedBody = _initial.response_body || ''
 const saving = ref(false)
 const preview = ref<PreviewResult | null>(null)
 const issues = ref<ValidateIssue[]>([])
@@ -1917,6 +1921,7 @@ async function onRollback(no: number) {
   try {
     const { data } = await rollbackExample(exampleId.value, no)
     Object.assign(form, data)
+    loadedBody = data.response_body || ''
     savedSnapshot = snapshotOf(toRaw(form)) // 回滚即保存态，后续对比以此为准
     versionDetail.value = null
     versionsVisible.value = false
@@ -2616,7 +2621,13 @@ async function onSave(opts: { silent?: boolean; source?: 'manual' | 'ai_apply' }
   try {
     // 保存前自动格式化（静默）：JSON 美化缩进；含 ${} 模板表达式
     // 无法标准解析时保持原文，不阻断保存
-    onFormatBody({ silent: true })
+    // 2026-10-22 P3-4/P2-1：只在用户真的改过正文时格式化。存量 >1MB 或
+    // 600KB~1MB 的紧凑 JSON 若被“保存前美化”改动，后端会把用户没改过的
+    // 大模板判成“改大了”而 400；未改正文时整表单原样回传，改个名字仍能保存。
+    // 用户真编辑了正文则照常格式化/提交，由后端给出明确的上限错误。
+    if ((form.response_body || '') !== loadedBody) {
+      onFormatBody({ silent: true })
+    }
     const payload = toRaw(form)
     // ⚠️ 快照必须在 `await` **之前**取（第 92 轮审计 N9-4）：保存请求在途时
     // 用户仍可继续编辑（saving 不锁编辑器），`await` 之后读 `form` 拿到的是
@@ -2644,6 +2655,7 @@ async function onSave(opts: { silent?: boolean; source?: 'manual' | 'ai_apply' }
     // 先把服务器返回值合入 form，再用 form 当前状态做 snapshot，
     // 保证 snapshot 的属性顺序与 form 一致，避免对比误判为有修改
     Object.assign(form, data)
+    loadedBody = data.response_body || ''
     savedSnapshot = snapshotOf(toRaw(form))
     emit('saved', data)
   } finally {
@@ -2729,6 +2741,7 @@ watch(
   () => props.modelValue,
   (next) => {
     Object.assign(form, next)
+    loadedBody = next.response_body || ''
     preview.value = null
     issues.value = []
     // 反推 responseFormat：让"返回格式"和响应头里的 Content-Type 一致

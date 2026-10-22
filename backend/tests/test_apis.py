@@ -280,6 +280,7 @@ async def test_clone_api_copies_examples_and_picks_unique_path(session):
         ApiExample(
             api_id=api.id, name="success",
             status_code=200, response_body='{"ok":1}', is_default=True,
+            asset_delivery="attachment",
         ),
         ApiExample(
             api_id=api.id, name="forbidden",
@@ -320,6 +321,9 @@ async def test_clone_api_copies_examples_and_picks_unique_path(session):
     # match_headers 透传
     forbidden = next(e for e in exs if e["name"] == "forbidden（副本）")
     assert forbidden["match_headers"] == {"X-Role": "guest"}
+    # 展示档位随接口克隆一起复制（2026-10-22 P3-2）
+    cloned_success = next(e for e in exs if e["name"] == "success（副本）")
+    assert cloned_success["asset_delivery"] == "attachment"
 
 
 @pytest.mark.asyncio

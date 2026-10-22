@@ -277,6 +277,42 @@ async def test_import_rejects_bad_example_fields(session):
 
 
 @pytest.mark.asyncio
+async def test_import_rejects_invalid_asset_delivery(session):
+    """导入也必须走三态白名单：非法值 400，不能落库后 500/脏数据（P1-1）。"""
+    _, src = await _seed_project(session, code="srcadbad")
+    dst = Project(code="dstadbad", name="dstadbad", owner_id=src.owner_id)
+    session.add(dst)
+    await session.commit()
+    await session.refresh(dst)
+    payload = {
+        "schema_version": 2,
+        "project": {"code": src.code, "name": src.name},
+        "directories": [],
+        "apis": [{
+            "directory_path": "", "method": "GET", "path": "/badad",
+            "match_type": "exact", "priority": 0,
+            "examples": [{
+                "name": "bad-ad", "status_code": 200,
+                "response_body": "{}", "asset_delivery": "bogus",
+            }],
+        }],
+    }
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/projects/{dst.id}/import",
+            headers=_bearer("alice"),
+            json={"data": payload},
+        )
+    assert r.status_code == 400, r.text
+    assert "资源展示方式" in r.text
+    assert (await session.execute(
+        select(Api).where(Api.project_id == dst.id, Api.path == "/badad")
+    )).scalars().first() is None
+
+
+@pytest.mark.asyncio
 async def test_import_renames_on_path_conflict(session):
     """目标项目已有同 method+path 时，导入侧自动追加 -copy/-copy-2 后缀。"""
     _, src = await _seed_project(session, code="src2")
@@ -814,3 +850,96 @@ async def test_import_regex_path_budget_actually_decrements(session, monkeypatch
     assert r.status_code == 400, r.text
     assert "regex 接口过多" in r.text
     assert len(calls) == 2, f"预算没有递减（试跑了 {len(calls)} 个）"
+
+
+@pytest.mark.asyncio
+async def test_roundtrip_preserves_asset_delivery(session):
+    """导出/导入必须带走模板级展示档位（2026-10-22 P3-2）。"""
+    _, src = await _seed_project(session, code="srcad")
+    api = Api(
+        project_id=src.id, directory_id=0, method="GET", path="/ad",
+        match_type="exact", name="ad",
+    )
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    session.add(ApiExample(
+        api_id=api.id, name="默认", status_code=200,
+        response_body="asset:1", asset_delivery="attachment", is_default=True,
+    ))
+    await session.commit()
+    dst = Project(code="dstad", name="dstad", owner_id=src.owner_id)
+    session.add(dst)
+    await session.commit()
+    await session.refresh(dst)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r_exp = await c.post(
+            f"/api/v1/projects/{src.id}/export", headers=_bearer("alice")
+        )
+        assert r_exp.status_code == 200, r_exp.text
+        ex_out = next(a for a in r_exp.json()["apis"] if a["path"] == "/ad")[
+            "examples"][0]
+        assert ex_out["asset_delivery"] == "attachment"
+        r_imp = await c.post(
+            f"/api/v1/projects/{dst.id}/import",
+            headers=_bearer("alice"),
+            json={"data": r_exp.json()},
+        )
+    assert r_imp.status_code == 200, r_imp.text
+    imported = (await session.execute(
+        select(ApiExample).join(Api, Api.id == ApiExample.api_id)
+        .where(Api.project_id == dst.id, Api.path == "/ad")
+    )).scalars().one()
+    assert imported.asset_delivery == "attachment"
+
+
+@pytest.mark.asyncio
+async def test_import_rejects_truncated_ref_scan(session):
+    """导入与保存同口径：病态模板扫描截断时 400，不落残缺引用列（P3-1）。"""
+    _, project = await _seed_project(session, code="srcpatho")
+    patho = (
+        "x" * 20_000
+        + "".join("${" for _ in range(4_000))
+        + "${upstream.api[7].body.x}"
+    )
+    payload = {
+        "schema_version": 2,
+        "project": {"code": project.code, "name": project.name},
+        "directories": [],
+        "apis": [{
+            "directory_path": "", "method": "GET", "path": "/bad",
+            "match_type": "exact", "priority": 0,
+            "examples": [{"name": "bad", "status_code": 200,
+                          "response_body": patho}],
+        }],
+    }
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/projects/{project.id}/import",
+            headers=_bearer("alice"),
+            json={"data": payload},
+        )
+    assert r.status_code == 400, r.text
+    assert "占位符" in r.text
+    assert (await session.execute(
+        select(Api).where(Api.project_id == project.id, Api.path == "/bad")
+    )).scalars().first() is None
+
+
+def test_import_size_limit_counts_utf8_bytes():
+    """10MB 闸按 UTF-8 字节计，中文包不能因字符数少而绕过（P3-3）。"""
+    from app.errors import AppError
+    from app.routers.port import _validate_payload
+
+    ok = {"schema_version": 2, "apis": [], "x": "中" * 3_300_000}
+    _validate_payload(ok)  # 9.9MB 字节，放行
+
+    too_big = {"schema_version": 2, "apis": [], "x": "中" * 3_500_000}
+    with pytest.raises(AppError) as ei:
+        _validate_payload(too_big)
+    assert "10MB" in str(ei.value)

@@ -44,6 +44,10 @@ def example_kwargs(snapshot: dict[str, Any], *, api_id: int, force_non_default: 
         "delay_strategy": snapshot.get("delay_strategy", "none"),
         "delay_min": snapshot.get("delay_min"),
         "delay_max": snapshot.get("delay_max"),
+        # 展示档位随快照还原；旧快照没有该键时回落 None（继承资源库）。
+        # 与版本回滚“缺键保留当前值”不同是有意的：回收站是重建已删除行，
+        # 版本回滚是改现有行；两者对“未知旧值”的安全方向相反。
+        "asset_delivery": snapshot.get("asset_delivery"),
         "sort_order": snapshot.get("sort_order", 0) or 0,
         "is_default": False if force_non_default else bool(snapshot.get("is_default")),
     }
@@ -146,11 +150,13 @@ async def restore_example_from_snapshot(
         refs_for_save_template, refs_to_column,
     )
 
+    _report: list[bool] = []
     _refs = await asyncio.to_thread(
         refs_for_save_template,
         kwargs.get("response_body"), kwargs.get("response_headers"),
+        report=_report,
     )
-    kwargs["upstream_refs"] = refs_to_column(_refs)
+    kwargs["upstream_refs"] = None if _report else refs_to_column(_refs)
     example = ApiExample(**kwargs)
     example._upstream_refs_precomputed = True
     session.add(example)

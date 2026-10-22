@@ -44,6 +44,7 @@ async def _setup_tree(session):
         api_id=a1.id, name="ok", is_default=True,
         match_body={"amt": "1"}, match_mode="any", pre_steps=[{"op_id": 9}],
         response_format="json", response_body='{"r":1}',
+        asset_delivery="attachment",
     ))
     session.add(ApiExample(api_id=a1.id, name="err", status_code=500))
     a2 = Api(project_id=p.id, directory_id=0, method="GET", path="/ping", name="心跳")
@@ -141,6 +142,7 @@ async def test_single_example_restore_keeps_all_fields(session):
         b = back[0]
         assert b.match_body == {"amt": "1"} and b.match_mode == "any"
         assert b.pre_steps == [{"op_id": 9}] and b.response_format == "json"
+        assert b.asset_delivery == "attachment"
         assert b.is_default is False  # 单条还原强制非默认，防顶掉
 
 

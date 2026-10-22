@@ -177,10 +177,14 @@ def _fill_example_refs(_mapper, _connection, target) -> None:
         or _attr_changed(target, "response_headers")
     ):
         return
-    target.upstream_refs = refs_to_column(refs_for_save_template(
+    _report: list[bool] = []
+    _refs = refs_for_save_template(
         target.__dict__.get("response_body"),
         target.__dict__.get("response_headers"),
-    ))
+        report=_report,
+    )
+    # 截断时写 NULL 而不是残缺引用：NULL 会在运行时回退扫描，残缺列则永久漏引用。
+    target.upstream_refs = None if _report else refs_to_column(_refs)
 
 
 def _fill_operation_refs(_mapper, _connection, target) -> None:

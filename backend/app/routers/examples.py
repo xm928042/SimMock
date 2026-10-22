@@ -29,11 +29,14 @@ from app.models.example import ApiExample
 from app.models.example_version import ExampleVersion
 from app.models.user import User
 from app.schemas.example import (
+    MAX_RESPONSE_BODY_CHARS,
+    MAX_RESPONSE_HEADERS_BYTES,
     ExampleCreate,
     ExampleRead,
     ExampleUpdate,
     ExampleVersionDetail,
     ExampleVersionRead,
+    response_headers_size,
 )
 from app.services import off_loop
 from app.services.audit_writer import write_audit
@@ -284,19 +287,56 @@ async def update_example(
     except ValueError as e:
         raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
 
+    provided = body.model_dump(exclude_unset=True)
+    # 存量 >1MB 模板/256KB 响应头的整表单 PUT 兼容（2026-10-22 P3-4）：
+    # schema 层不再设 max_length，这里拿旧行比较 —— 原样回传放行，
+    # 与旧行不同、且修改后仍超限才拒绝。只按「传了该字段」判断，
+    # name-only PUT 不触发。
+    if "response_body" in provided and body.response_body is not None:
+        if (
+            len(body.response_body) > MAX_RESPONSE_BODY_CHARS
+            and body.response_body != example.response_body
+        ):
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"响应体 {len(body.response_body)} 字符超过上限 "
+                f"{MAX_RESPONSE_BODY_CHARS} 字符；存量模板未修改可原样保存，"
+                "修改时请精简到上限以内",
+            )
+    if "response_headers" in provided and body.response_headers is not None:
+        header_size = response_headers_size(body.response_headers)
+        if (
+            header_size > MAX_RESPONSE_HEADERS_BYTES
+            and body.response_headers != example.response_headers
+        ):
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"响应头总大小 {header_size} 字节超过上限 "
+                f"{MAX_RESPONSE_HEADERS_BYTES} 字节（256KB）；存量模板未修改"
+                "可原样保存，修改时请精简响应头",
+            )
+
     # 写回字段（仅传入字段才覆盖）
     # 存量 example 兜底：没有版本历史时先记「修改前」为 v1，保证可回滚
     await ensure_initial_version(session, example, user_id=current_user.id)
     snapshot_before = ExampleRead.model_validate(example).model_dump(mode="json")
-    for field, value in body.model_dump(exclude_unset=True).items():
+    for field, value in provided.items():
         setattr(example, field, value)
 
     # 只有正文/响应头真变化才重算引用列；改名等无关更新不扫描、不回填。
     # ⚠️ 必须在 `_clear_other_defaults` 之前：那个 execute 会 autoflush，
     # 把 setattr 后的脏 example 交给 before_update 同步扫描（第 24 轮 P2）。
-    if {"response_body", "response_headers"} & set(
-        body.model_dump(exclude_unset=True)
-    ):
+    # 2026-10-22 P3-4：整表单 PUT 会把未改的正文/头也带上，必须按“是否真变”
+    # 判断，否则存量 >1MB 的病态模板连改名都会被 strict 扫描拒绝。
+    body_changed = (
+        "response_body" in provided
+        and body.response_body != snapshot_before.get("response_body")
+    )
+    headers_changed = (
+        "response_headers" in provided
+        and body.response_headers != snapshot_before.get("response_headers")
+    )
+    if body_changed or headers_changed:
         try:
             _refs = await asyncio.to_thread(
                 refs_for_save_template, example.response_body,

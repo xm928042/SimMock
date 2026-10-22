@@ -1278,22 +1278,28 @@ async def mock_entry(
         try:
             # 回退必须用 full 扫描：截断结果写回会让运行时永久漏引用；
             # 放线程避免病态存量正文冻结事件循环（第 22 轮 P2，免认证可达）。
+            _report: list[bool] = []
             upstream_refs = await asyncio.to_thread(
                 refs_for_save_template,
                 example.response_body, example.response_headers,
+                report=_report,
             )
-            # 只回写仍是 NULL 的行：并发保存可能已经算好列，不能被旧扫描覆盖。
-            await session.execute(
-                update(ApiExample).where(
-                    ApiExample.id == example.id,
-                    # ORM 写 None 到 JSON 列会存成 JSON null（不是 SQL NULL），
-                    # 两种形态都要匹配，否则回写 rowcount=0（第 14 轮 P2）。
-                    or_(
-                        ApiExample.upstream_refs.is_(None),
-                        func.json_type(ApiExample.upstream_refs) == "NULL",
-                    ),
-                ).values(upstream_refs=refs_to_column(upstream_refs))
-            )
+            if _report:
+                # 截断结果既不能用于本次请求，也不能写回（写回后永久漏引用）。
+                upstream_refs = set()
+            else:
+                # 只回写仍是 NULL 的行：并发保存可能已经算好列，不能被旧扫描覆盖。
+                await session.execute(
+                    update(ApiExample).where(
+                        ApiExample.id == example.id,
+                        # ORM 写 None 到 JSON 列会存成 JSON null（不是 SQL NULL），
+                        # 两种形态都要匹配，否则回写 rowcount=0（第 14 轮 P2）。
+                        or_(
+                            ApiExample.upstream_refs.is_(None),
+                            func.json_type(ApiExample.upstream_refs) == "NULL",
+                        ),
+                    ).values(upstream_refs=refs_to_column(upstream_refs))
+                )
         except Exception as e:  # noqa: BLE001
             upstream_refs = set()
             logger.warning(

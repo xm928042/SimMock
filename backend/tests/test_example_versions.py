@@ -147,6 +147,7 @@ async def test_rollback_restores_fields_and_records(session):
                 "response_format": "json",
                 "delay_strategy": "fixed",
                 "delay_min": 100,
+                "asset_delivery": "attachment",
             },
         )
         assert r.status_code == 200
@@ -165,6 +166,8 @@ async def test_rollback_restores_fields_and_records(session):
         assert rolled["match_headers"] in (None, {})
         assert rolled["pre_steps"] in (None, [])
         assert rolled["delay_strategy"] in ("none", None)
+        # 展示档位也属于可回滚字段（2026-10-22 P3-2）
+        assert rolled["asset_delivery"] is None
 
         versions = await _versions(c, ex["id"])
         assert versions[0]["version_no"] == 3
@@ -306,3 +309,14 @@ def test_asset_refs_not_in_version_snapshot():
 
     assert "asset_refs" not in SNAPSHOT_FIELDS, (
         "asset_refs 是派生列，进了快照就会在版本回滚时恢复过期引用列表")
+
+
+def test_canonical_ignores_missing_vs_none_asset_delivery():
+    """旧快照缺 asset_delivery 与新快照 None 语义相同，不能多记一版（P3-6）。"""
+    from app.services.example_versions import _canonical
+
+    old = {"name": "e", "response_body": "{}"}
+    new = {"name": "e", "response_body": "{}", "asset_delivery": None}
+    assert _canonical(old) == _canonical(new)
+    changed = {"name": "e", "response_body": "{}", "asset_delivery": "attachment"}
+    assert _canonical(old) != _canonical(changed)

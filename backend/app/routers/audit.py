@@ -401,11 +401,13 @@ async def _restore_example(
             refs_for_save_template, refs_to_column,
         )
 
+        _report: list[bool] = []
         _refs = await asyncio.to_thread(
             refs_for_save_template,
             example.response_body, example.response_headers,
+            report=_report,
         )
-        example.upstream_refs = refs_to_column(_refs)
+        example.upstream_refs = None if _report else refs_to_column(_refs)
         example._upstream_refs_precomputed = True
         await session.flush()
         await session.refresh(example)

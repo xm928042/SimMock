@@ -78,6 +78,7 @@ def _serialize_example(ex: ApiExample) -> dict[str, Any]:
         "delay_strategy": ex.delay_strategy,
         "delay_min": ex.delay_min,
         "delay_max": ex.delay_max,
+        "asset_delivery": ex.asset_delivery,
         "sort_order": ex.sort_order,
         "is_default": bool(ex.is_default),
     }
@@ -273,8 +274,10 @@ def _validate_payload(payload: dict[str, Any]) -> None:
         raise AppError(
             ErrorCode.BAD_REQUEST, "导入内容必须是 JSON 对象"
         )
-    # REQ-046：超限秒拒（10MB / 2000 接口），防大包超时 OOM
-    if len(_json.dumps(payload, ensure_ascii=False)) > 10 * 1024 * 1024:
+    # REQ-046：超限秒拒（10MB / 2000 接口），防大包超时 OOM。
+    # 2026-10-22 P3-3：按 UTF-8 字节而不是字符数计 —— 中文包 3 倍字节，
+    # 按字符算会让 30MB 的包过闸；前端 `file.size` 本来就是字节，口径对齐。
+    if len(_json.dumps(payload, ensure_ascii=False).encode("utf-8")) > 10 * 1024 * 1024:
         raise AppError(ErrorCode.BAD_REQUEST, "导入包超过 10MB 上限，请拆分后导入")
     apis = payload.get("apis")
     if apis is not None and not isinstance(apis, list):
@@ -526,8 +529,11 @@ async def _execute_import(
     data: dict[str, Any],
     strategy: str,
 ) -> ImportSummary:
-    """导入执行内核（原生载荷）：OpenAPI 导入转换后复用同一条链路。"""
-    _validate_payload(data)
+    """导入执行内核（原生载荷）：OpenAPI 导入转换后复用同一条链路。
+
+    调用方必须先跑 `_validate_payload(data)`；这里不再重复序列化校验
+    （10MB 包每次 dumps+encode 约 2× 成本，2026-10-22 P3-5）。
+    """
     strategy = strategy or "rename"
 
     directories: list[str] = data.get("directories") or []
@@ -758,6 +764,7 @@ async def _execute_import(
                 delay_strategy=ex_validated.delay_strategy,
                 delay_min=ex_validated.delay_min,
                 delay_max=ex_validated.delay_max,
+                asset_delivery=ex_validated.asset_delivery,
                 sort_order=_safe_int(ex_raw.get("sort_order"), "sort_order"),
                 is_default=bool(ex_raw.get("is_default")),
             )
@@ -765,10 +772,18 @@ async def _execute_import(
                 refs_for_save_template, refs_to_column,
             )
 
-            _refs = await asyncio.to_thread(
-                refs_for_save_template,
-                ex.response_body, ex.response_headers,
-            )
+            # 2026-10-22 P3-1：导入与保存同口径 —— 扫描被预算截断时拒绝，
+            # 不能把残缺引用写进列（列非 NULL 后运行时不再回退，引用永久丢）。
+            try:
+                _refs = await asyncio.to_thread(
+                    refs_for_save_template,
+                    ex.response_body, ex.response_headers, strict=True,
+                )
+            except ValueError as e:
+                raise AppError(
+                    ErrorCode.BAD_REQUEST,
+                    f"接口 {method} {path} 的模板「{ex.name}」：{e}",
+                ) from e
             ex.upstream_refs = refs_to_column(_refs)
             ex._upstream_refs_precomputed = True
             session.add(ex)
