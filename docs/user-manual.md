@@ -2946,7 +2946,7 @@ curl -H "Authorization: Bearer $MOCKAPI_METRICS_TOKEN" http://localhost:8000/met
 
 入口：工作台「更多 → 导出 / 导入」，仅负责人与成员可见（访客无此入口）。手册在全局左侧菜单。
 
-支持平台原生 JSON 与 OpenAPI 3 导入。原生 JSON 导入 path 冲突有改名、跳过、覆盖三策略
+支持平台原生 JSON 与 OpenAPI 3 导入/导出。原生 JSON 导入 path 冲突有改名、跳过、覆盖三策略
 （导入预览框内切换，默认改名导入）；OpenAPI 导入冲突按改名处理。
 暂只支持原生 JSON 与 OpenAPI 3；Postman 请先转 OpenAPI 再导入。
 
@@ -2957,6 +2957,9 @@ curl -H "Authorization: Bearer $MOCKAPI_METRICS_TOKEN" http://localhost:8000/met
 包内容为白名单，不含内网 id。含项目编码、名称、描述、Base Path、全局头，加目录数组和接口数组。
 接口数组含目录路径、方法、路径、匹配方式、优先级、名称、描述、排序、全部 Stub。
 包带版本标记，旧版导出的包也能导入。导出仅需成员权限，公开项目访客可导出。
+
+需要标准 OpenAPI 时用 `GET /api/v1/projects/{id}/openapi.json`（或 CLI `openapi export`，
+见 §22）；导出把匹配条件/延迟/模板正文放在 `x-mock-*` 扩展，标准工具可直接打开。
 
 ### 17.2 导入
 
@@ -3179,3 +3182,64 @@ AI 系统配置有托管 Key 时，仅“项目被授权”还不够：**谁能�
   第一个请求同步、其余进队列，后台每 500ms 或每 100 条批量落库。`/health/ready` 的
   `log_queue` 会显示 `size / dropped / flushed / failed`；进程退出前会 flush 剩余队列。
   队列满时丢弃并计数（best-effort），这是为了不让日志反压 mock 响应。
+
+## 22. 命令行（OpenAPI / CI）
+
+`python -m app.cli` 除初始化管理员外，提供 OpenAPI 的导出、导入、静态检查与 diff，
+用于把 Mock 契约接进 CI。命令通过项目 token 调平台 API（token 在「项目设置 → 访问令牌」
+创建，读 scope 即可导出/lint，导入需要写 scope）。
+
+### 22.1 导出
+
+```bash
+export MOCKAPI_BASE_URL=http://localhost:8000
+export MOCKAPI_TOKEN=<项目 token>
+python -m app.cli openapi export --project-id 1 --output openapi.json
+```
+
+`--output -`（默认）输出到 stdout；加 `?download=1` 调 HTTP 端点会带
+`Content-Disposition`，浏览器直接下载 `{code}-openapi.json`。
+
+导出是标准 OpenAPI 3.1：`servers` 指向 `/mock/{项目编码}`，每个 method 一个
+operation，响应按状态码/Content-Type 分组，多 Stub 用 `examples`。平台私有信息
+放在 `x-mock-*` 扩展里，不丢信息：
+
+- `x-mock-api-id` / `x-mock-match-type` / `x-mock-priority` / `x-mock-variants`
+- 每个 example：`x-mock-example-id`、`x-mock-is-default`、`x-mock-match`、
+  `x-mock-delay`、`x-mock-headers`、`x-mock-response-format`；仍是模板的正文
+  额外标 `x-mock-template: true`（`value` 是原文，不是伪造的 JSON）。
+- 同一 method+path 有多个 API 时，保留优先级最高的一个，其余列进 `x-mock-variants`。
+
+### 22.2 导入
+
+```bash
+python -m app.cli openapi import --project-id 1 --file openapi.json --strategy rename
+```
+
+`--strategy` 为 `rename`（默认）/`skip`/`overwrite`；等价于页面上的「导入 OpenAPI」。
+
+### 22.3 静态检查（lint）
+
+```bash
+python -m app.cli openapi lint --file openapi.json
+```
+
+检查：`openapi` 是否 3.x、`info.title`、`paths` 非空、operationId 重复、空
+`responses`、非法状态码键、路径参数 `{id}` 是否在 `parameters` 声明。
+有问题打印 `LINT ...` 并返回 1；通过返回 0。
+
+### 22.4 契约 diff（CI 门禁）
+
+```bash
+python -m app.cli openapi diff --old openapi-main.json --new openapi-pr.json
+```
+
+输出 JSON Pointer 形式的增删改（`+ /paths/~1pets`、`- ...`、`~ ...`），
+忽略 `info.version`（避免每次发布都误报）。有变更返回 1，可直接作为 CI 步骤：
+
+```yaml
+- run: python -m app.cli openapi diff --old openapi-main.json --new openapi-pr.json
+```
+
+需要「只允许非破坏性变更」时，在脚本里对 diff 结果做白名单过滤（例如只允许 `+`），
+再决定是否放行。

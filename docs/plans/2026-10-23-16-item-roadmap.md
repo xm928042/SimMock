@@ -512,8 +512,8 @@
 | 1 | 健康检查 | DONE（2026-10-23） | `/health` liveness + `/health/ready` DB 503；`tests/test_health.py` 6 passed；Dockerfile 仍打 `/health` |
 | 2 | 日志保留 | DONE（2026-10-23） | 启动+每日清理、分批 DELETE、GET_LOCK；`tests/test_log_retention.py` 8 passed；新项目默认 30、老快照仍 90 |
 | 3 | CORS | DONE（2026-10-23） | 最外层 `ProjectCorsMiddleware`、预检 204 不写日志、`*` 拒绝；`tests/test_project_cors.py` 14 passed；迁移 0055 临时库 upgrade/downgrade 通过 |
-| 4 | OpenAPI+CLI | TODO | |
-| 5 | 可观测性 | TODO | |
+| 4 | OpenAPI+CLI | DONE（2026-10-23） | `GET /projects/{id}/openapi.json`（3.1，x-mock-*，`?download=1`）+ `cli openapi export/import/lint/diff`；`tests/test_cli_openapi.py` 7 passed |
+| 5 | 可观测性 | DONE（2026-10-23） | 统计看板 + `/metrics`（fail-closed）；`test_log_stats` 2 + `test_metrics` 4 passed |
 | 6 | 场景/故障/状态 | TODO | |
 | 7 | 代理/录制 | TODO | |
 | 8 | AI 流式/成本 | TODO | |
@@ -640,3 +640,18 @@ challenger 结论：**需修订后执行**。已逐项处理：
 - **测试**：`tests/test_log_stats.py` 2 passed（聚合/空区间/倒序范围 400）；`tests/test_metrics.py` 4 passed（暴露格式、token、无 token 404、mock 4xx 计数）。
 - **验证**：`pytest tests/test_log_stats.py tests/test_metrics.py -q` → 6 passed；`vue-tsc --noEmit` exit 0。
 - **取舍**：**没有**按路线图建 `mockplat_log_daily_stats`（0057）。理由：90 天窗口内 MySQL 按 `created_at` 分区裁剪 + 索引聚合足够；日汇总表会引入第二份数据与回填/校准成本，等保留期确实超过 90 天再上。路线图迁移表已标注暂缓。
+
+
+### M3-4（2026-10-23）：WP4 OpenAPI 导出 + CLI
+
+- **`backend/app/services/openapi_export.py`**：`build_openapi(project, apis, examples_by_api)` 输出 OpenAPI 3.1.0。
+  - `servers=[{url: "/mock/{code}"}]`；path 按 `api.path`，template 的 `{id}` 自动生成 path 参数。
+  - responses 按 status + content-type 分组；每个 example 进 `examples`，键 `example_{id}`（避免同名覆盖，审计 P2）。
+  - 静态 JSON 放 `value`；含 `${...}` 或 `$if/$set/$raw/$switch` 的正文标 `x-mock-template: true`，`value` 保留原文。
+  - `x-mock-api-id`/`match-type`/`priority`/`sort-order`/`pre-steps`/`post-steps`/`variants`；example 级 `x-mock-example-id`/`is-default`/`match`/`delay`/`headers`/`response-format`。
+  - 同 method+path 多 API：保留优先级最高者，其余列 `x-mock-variants`（审计 P0-2：不静默丢）。
+- **端点**：`backend/app/routers/port.py` `GET /api/v1/projects/{project_id}/openapi.json`，`require_token_or_reader`（viewer/read token 可读），写 `export_openapi` 审计；`?download=1` 返回 `Content-Disposition`。
+- **CLI**：`backend/app/cli.py` 新增 `openapi export|import|lint|diff`；httpx 不新增依赖；token/base-url 支持参数或 `MOCKAPI_TOKEN`/`MOCKAPI_BASE_URL`；diff 输出 JSON Pointer、忽略 `info.version`、有变更退出码 1；lint 检查版本/title/paths/operationId 重复/空 responses/非法状态码/路径参数声明。
+- **测试**：`tests/test_cli_openapi.py` 7 passed（lint 合法/重复 operationId/缺 path 参数/坏版本；diff 忽略 version/新增删除；导出 3.1/多状态码/模板标记/默认标记/variants/`?download=1`）；导出文档自身通过 lint。
+- **验证**：`pytest tests/test_cli_openapi.py -q` → 7 passed；`ruff check app/services/openapi_export.py app/routers/port.py app/cli.py` → All checks passed。
+- **未做**：`--project CODE`（当前只接受数字 id，避免 token 无项目列表权限）；CLI 未做 `verify`（WP9 再接）。

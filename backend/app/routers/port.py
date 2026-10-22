@@ -17,13 +17,13 @@ import asyncio
 import json
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, Field, ValidationError as PydanticValidationError
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
-from app.deps import require_member, require_token_or_member, require_token_or_reader
+from app.deps import require_token_or_member, require_token_or_reader
 from app.errors import AppError, ErrorCode
 from app.models.api import Api
 from app.models.directory import Directory
@@ -35,6 +35,7 @@ from app.schemas.example import ExampleImportBase
 from app.services.audit_writer import write_audit
 from app.services.cascade import purge_interface_variables_for_apis
 from app.services.mock_router import validate_match_regexes
+from app.services.openapi_export import build_openapi
 
 
 # 文件 schema 版本号；不兼容变更时递增，导入侧据此拒绝/转换
@@ -134,6 +135,62 @@ async def _load_dir_path_map(
 
     dir_paths = sorted({cache[d.id] for d in dirs})
     return cache, dir_paths
+
+
+@router.get("/projects/{project_id}/openapi.json")
+async def export_openapi(
+    auth: Annotated[tuple, Depends(require_token_or_reader)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    download: bool = False,
+) -> Any:
+    """导出标准 OpenAPI 3.1（WP4），供客户端生成/契约测试/CI diff。
+
+    平台私有信息（匹配条件、延迟、模板原文、示例 id）放在 x-mock-* 扩展里；
+    读权限即可导出（viewer / read token），并写审计。
+    """
+    project, actor, _scopes = auth
+    await write_audit(
+        session,
+        project_id=project.id,
+        user=actor,
+        action="export_openapi",
+        resource_type="project",
+        resource_id=project.id,
+        resource_name=f"{project.code}（OpenAPI 导出）",
+        snapshot_before=None,
+        snapshot_after=None,
+    )
+    await session.commit()
+
+    apis = (
+        await session.execute(
+            select(Api)
+            .where(Api.project_id == project.id)
+            .order_by(Api.directory_id, Api.method, Api.path, Api.id)
+        )
+    ).scalars().all()
+    api_ids = [a.id for a in apis]
+    examples_by_api: dict[int, list[ApiExample]] = {}
+    if api_ids:
+        rows = (
+            await session.execute(
+                select(ApiExample)
+                .where(ApiExample.api_id.in_(api_ids))
+                .order_by(ApiExample.api_id, ApiExample.is_default.desc(), ApiExample.id)
+            )
+        ).scalars().all()
+        for ex in rows:
+            examples_by_api.setdefault(ex.api_id, []).append(ex)
+    doc = build_openapi(project, list(apis), examples_by_api)
+    if download:
+        return Response(
+            content=json.dumps(doc, ensure_ascii=False, indent=2),
+            media_type="application/json",
+            headers={
+                "Content-Disposition": f'attachment; filename="{project.code}-openapi.json"'
+            },
+        )
+    return doc
 
 
 @router.post("/projects/{project_id}/export")
