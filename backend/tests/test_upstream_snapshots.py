@@ -1663,3 +1663,11 @@ async def test_read_models_do_not_reject_legacy_oversize(session):
     await session.commit()
     await session.refresh(op)
     OperationRead.model_validate(op)  # 不抛
+
+
+def test_apis_router_has_upstream_helpers_imported():
+    """clone_api 的 legacy NULL 分支用到的名字必须在 apis 模块可见（第 23 轮 P1）。"""
+    import app.routers.apis as apis_module
+
+    assert callable(getattr(apis_module, "refs_for_save_template", None))
+    assert callable(getattr(apis_module, "refs_to_column", None))

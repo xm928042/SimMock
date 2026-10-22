@@ -35,6 +35,10 @@ from app.models.directory import Directory
 from app.models.example import ApiExample
 from app.models.project import Project
 from app.models.user import User
+from app.services.upstream_snapshots import (
+    refs_for_save_template,
+    refs_to_column,
+)
 from app.schemas.api import (
     ApiBatchMove,
     ApiCreate,
