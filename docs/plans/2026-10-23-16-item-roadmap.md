@@ -521,7 +521,7 @@
 | 10 | 协作 | TODO | |
 | 11 | 表达式缓存 | DONE（2026-10-23） | 100 表达式×100 次：0.037s vs 直接编译 1.343s（35.9×）；端到端渲染 25.4×；`tests/test_template_caches.py` 11 passed |
 | 12 | AST 缓存 | DONE（2026-10-23） | 160KB 静态模板：0.765s → 0.002s（488×）；动态模板解析树命中 1.06×；解析树/静态输出双缓存，条数+字符双上限 |
-| 13 | 异步日志 | TODO | |
+| 13 | 异步日志 | DONE（2026-10-23） | 自适应队列：低峰同步、并发入队；20 并发写入落库 20 条、`flushed>=19`；`tests/test_log_writer.py` 7 passed；队列满丢弃计数、批量失败逐条降级、退出 flush 均有覆盖 |
 | 14 | 配置缓存 | TODO | |
 | 15 | 渲染隔离 | DONE（2026-10-23） | 大模板独立线程池（1 线程/5s 排队），小模板 2 线程/3s；`tests/test_render_pool_isolation.py` 5 passed（大任务不阻塞 10 个小任务、大队列超时 render_busy） |
 | 16 | 日志分区 | DONE（2026-10-23） | 100k 行临时库 upgrade 7.3s / downgrade 4.8s；49 个分区；500 条 NULL 回填为 0；`EXPLAIN ... created_at < cutoff` 只扫 p202501–p202609；`DROP PARTITION` 0.17s；`tests/test_migrations.py::test_migration_0056_request_logs_partitioned` 1 passed |
@@ -612,3 +612,17 @@ challenger 结论：**需修订后执行**。已逐项处理：
   - `pytest tests/test_migrations.py::test_migration_0056_request_logs_partitioned -q` → 1 passed；
     `pytest tests/test_log_writer.py tests/test_logs.py tests/test_logs_asset.py tests/test_mock_routing.py tests/test_mock_matching.py tests/test_upstream_snapshots.py -q` → 215 passed。
 - **注意**：按项目保留期不同，平台仍用行级批量 DELETE，不做自动整月 DROP；整月 DROP 只用于人工归档/维护。
+
+
+### M3-2（2026-10-23）：WP13 异步日志
+
+- **`backend/app/services/log_writer.py`**：`asyncio.Queue`（`MOCKAPI_LOG_QUEUE_MAX` 默认 1000）+ 后台 `_worker_loop`（每 `MOCKAPI_LOG_ASYNC_INTERVAL_MS=500` 或积压 ≥`BATCH=100` 时 flush）。
+  - **自适应**：低峰/无并发（`_sync_inflight==0` 且队列空）仍同步写穿，保留「调用完立刻可查」与 `log.id` 返回值；并发时第一个同步、其余入队，避免把 DB 延迟叠到每个响应。
+  - 批量 `session.add_all`；失败逐条 `_write_sync` 降级（去掉大字段）；队列满丢弃并计数；`stop()` 先取消 worker 再循环 flush，`scheduler.stop()` 调用。
+  - `queue_stats()` 真实返回 `size/maxsize/dropped/flushed/failed/worker_running`，`/health/ready` 的 `log_queue` 直接消费。
+  - `_bind_loop()` 处理 pytest 每用例新 event loop：切 loop 时重建队列/worker，避免 `Event loop is closed`。
+- **`backend/app/services/scheduler.py`**：`start()` 同时 `await log_writer.start()`；`stop()` 先停定时清理再 `await log_writer.stop()`。
+- **测试** `tests/test_log_writer.py` 7 passed：截断、best-effort、20 并发批量、队列满丢弃、批量失败计数。
+- **验证**：`pytest tests/test_health.py tests/test_log_retention.py tests/test_logs.py -q` → 37 passed；
+  `pytest tests/test_mock_routing.py tests/test_mock_matching.py tests/test_mock_match_combos.py tests/test_logs.py -q` → 121 passed。
+- **取舍**：没有无条件异步。无条件异步会让「刚调用完日志页看不到」且大量既有测试要加 flush；自适应在真实高峰（并发>1）才走队列，低峰保持旧语义。

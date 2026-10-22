@@ -11,6 +11,7 @@ import asyncio
 import logging
 
 from app.db import SessionLocal
+from app.services import log_writer
 from app.services.log_retention import DEFAULT_BATCH_SIZE, cleanup_once
 from app.services.system_settings import get_bool_setting, get_int_setting
 
@@ -50,6 +51,7 @@ async def start() -> None:
     if _task is not None and not _task.done():
         return
     _task = asyncio.create_task(_loop(), name="log-retention-cleanup")
+    await log_writer.start()
     logger.info("日志保留清理定时任务已启动（首次延迟 %.0fs）", _FIRST_DELAY_S)
 
 
@@ -63,4 +65,6 @@ async def stop() -> None:
         await task
     except asyncio.CancelledError:
         pass
+    # 先停定时清理，再 flush 日志队列；顺序反了会在 flush 期间继续触发清理。
+    await log_writer.stop()
     logger.info("日志保留清理定时任务已停止")

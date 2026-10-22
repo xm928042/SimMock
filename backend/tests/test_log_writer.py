@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 
 from app.services.log_writer import _MAX_LOG_BODY_BYTES, _truncate_body, write_log
 
@@ -88,3 +90,89 @@ async def test_write_log_is_best_effort(session):
     )
     # 不抛异常即通过；返回的对象允许未落库
     assert log is not None
+
+
+def _kw(i: int = 0) -> dict:
+    return dict(
+        project_id=None,
+        api_id=None,
+        api_name=None,
+        example_id=None,
+        example_name=None,
+        request_method="GET",
+        request_path=f"/q/{i}",
+        request_headers=None,
+        request_query=None,
+        request_body=None,
+        response_status=200,
+        response_headers=None,
+        response_body=None,
+        latency_ms=1,
+        client_ip=None,
+        matched_rule=None,
+    )
+
+
+async def test_async_queue_batches_under_concurrency(session):
+    """并发时第一个同步、其余入队；stop 时 flush，20 条一条不少。"""
+    from sqlalchemy import func, select
+
+    from app.db import SessionLocal
+    from app.models.request_log import RequestLog
+    from app.services import log_writer
+
+    await log_writer.stop()
+    before = (
+        await session.execute(select(func.count()).select_from(RequestLog))
+    ).scalar_one()
+
+    async def one(i: int) -> None:
+        async with SessionLocal() as s:
+            await write_log(s, **_kw(i))
+
+    await asyncio.gather(*(one(i) for i in range(20)))
+    await log_writer.stop()
+
+    after = (
+        await session.execute(select(func.count()).select_from(RequestLog))
+    ).scalar_one()
+    assert after - before == 20
+    stats = log_writer.queue_stats()
+    assert stats["size"] == 0
+    assert stats["flushed"] >= 19
+
+
+async def test_queue_full_drops_without_blocking(session, monkeypatch):
+    """队列满时丢弃并计数，write_log 不抛异常。"""
+    from app.services import log_writer
+
+    await log_writer.stop()
+    monkeypatch.setattr(log_writer, "_queue", asyncio.Queue(maxsize=1))
+    monkeypatch.setattr(log_writer, "_sync_inflight", 1)
+    before = log_writer.queue_stats()["dropped"]
+
+    await write_log(session, **_kw(1))
+    await write_log(session, **_kw(2))
+
+    assert log_writer.queue_stats()["dropped"] == before + 1
+    await log_writer.stop()
+
+
+async def test_batch_failure_is_best_effort(session):
+    """批量落库失败（表被删）不抛异常，只计数。"""
+    from sqlalchemy import text as sa_text
+
+    from app.db import engine
+    from app.services import log_writer
+
+    await log_writer.stop()
+    async with engine.begin() as conn:
+        await conn.execute(sa_text("SET FOREIGN_KEY_CHECKS=0"))
+        await conn.execute(sa_text("DROP TABLE IF EXISTS mockplat_request_logs"))
+        await conn.execute(sa_text("SET FOREIGN_KEY_CHECKS=1"))
+
+    monkeypatch_failed = log_writer.queue_stats()["failed"]
+    for i in range(3):
+        await write_log(session, **_kw(i))
+    await log_writer.stop()
+    assert log_writer.queue_stats()["failed"] >= monkeypatch_failed

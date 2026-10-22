@@ -3136,6 +3136,10 @@ AI 系统配置有托管 Key 时，仅“项目被授权”还不够：**谁能�
 | `MOCKAPI_JSON_AST_CACHE_MAX_ENTRY_CHARS` | `262144` | 单条模板超过该字节数不进解析树缓存，避免大对象常驻。 |
 | `MOCKAPI_RENDER_LARGE_BYTES` | `65536` | 超过该字节数的模板走独立的大模板渲染执行器；`0` 关闭大小分流。 |
 | `MOCKAPI_RENDER_LARGE_WORKERS` | `1` | 大模板执行器线程数；`0` 回退单池。 |
+| `MOCKAPI_LOG_ASYNC` | `1` | 请求日志异步批量开关；`0` 全部同步写（排障用）。 |
+| `MOCKAPI_LOG_ASYNC_BATCH` | `100` | 每批最多落库条数。 |
+| `MOCKAPI_LOG_ASYNC_INTERVAL_MS` | `500` | 后台 flush 间隔（毫秒）。 |
+| `MOCKAPI_LOG_QUEUE_MAX` | `1000` | 进程内日志队列上限；满时丢弃并计数，绝不阻塞 mock 响应。 |
 
 说明：
 
@@ -3143,3 +3147,7 @@ AI 系统配置有托管 Key 时，仅“项目被授权”还不够：**谁能�
 - 静态 JSON 模板（没有任何 `${...}` 与 `$if/$set/$raw/$switch`）会额外缓存**序列化结果**，重复请求直接命中；动态模板仍按解析树缓存。
 - 大模板分流只隔离**线程**：大模板最多占 1 个大模板线程，不会再挤占 2 个小模板线程；但底层仍是 2 个常驻渲染子进程，极端情况下大模板会与小模板共享子进程。若压测发现大模板仍拖慢小请求，优先调大 `MOCKAPI_RENDER_LARGE_BYTES` 让更多模板走大模板线程，而不是盲目增加线程数（渲染受 GIL 限制，加线程只会让每份更慢）。
 - 渲染池状态可在 `GET /api/v1/health/ready` 的 `render_pool` / `process_pool` 字段查看。
+- 日志写入是**自适应**的：低峰/单请求仍同步写穿，调用完立刻能在日志页看到；并发上来后
+  第一个请求同步、其余进队列，后台每 500ms 或每 100 条批量落库。`/health/ready` 的
+  `log_queue` 会显示 `size / dropped / flushed / failed`；进程退出前会 flush 剩余队列。
+  队列满时丢弃并计数（best-effort），这是为了不让日志反压 mock 响应。
