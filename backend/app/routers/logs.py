@@ -29,15 +29,20 @@ from app.deps import (
     load_project_or_404,
     require_admin,
     require_member,
+    require_member_strict,
     require_owner,
 )
 from app.errors import AppError, ErrorCode
 from app.utils.datetimes import to_local_text
+from app.models.api import Api
+from app.models.example import ApiExample
 from app.models.project import Project
 from app.models.request_log import RequestLog
 from app.models.user import User
 from app.schemas.common import PaginatedResponse
+from app.schemas.example import ExampleRead
 from app.schemas.log import LogBrief, LogDeleteResult, LogDetail, LogStatsResponse
+from app.services.audit_writer import write_audit
 from app.utils.pagination import MAX_PAGE, page_offset
 
 router = APIRouter()
@@ -244,6 +249,84 @@ async def get_log_detail(
         # 未命中日志：仅校验当前用户已登录（上方已 Depends(get_current_user)）
         pass
     return log
+
+
+@router.post(
+    "/projects/{project_id}/logs/{log_id}/to-example",
+    response_model=ExampleRead,
+)
+async def log_to_example(
+    log_id: int,
+    project: Annotated[Project, Depends(require_member_strict)],
+    current_user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> ApiExample:
+    """把一条调用日志录成该接口下的默认 Stub（WP7）。
+
+    仅项目可写成员；无 api_id（未命中）或响应体为空时 400，提示先建接口。
+    同 api + 状态码 + 正文已存在则直接返回，避免重复点击产生重复模板。
+    """
+    log = (
+        await session.execute(select(RequestLog).where(RequestLog.id == log_id))
+    ).scalar_one_or_none()
+    if log is None or log.project_id != project.id:
+        raise AppError(ErrorCode.NOT_FOUND, f"日志 {log_id} 不存在")
+    if log.api_id is None:
+        raise AppError(ErrorCode.BAD_REQUEST, "该日志未命中接口，请先创建接口再录制")
+    api = (
+        await session.execute(
+            select(Api).where(Api.id == log.api_id, Api.project_id == project.id)
+        )
+    ).scalar_one_or_none()
+    if api is None:
+        raise AppError(ErrorCode.BAD_REQUEST, "日志关联的接口不存在")
+    body = log.response_body or ""
+    if not body:
+        raise AppError(ErrorCode.BAD_REQUEST, "该日志没有响应体，无法录制")
+    status = int(log.response_status or 200)
+    existing = (
+        await session.execute(
+            select(ApiExample).where(
+                ApiExample.api_id == api.id,
+                ApiExample.status_code == status,
+                ApiExample.response_body == body,
+            ).limit(1)
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        return existing
+    fmt = "json"
+    try:
+        import json as _json
+        _json.loads(body)
+    except (ValueError, TypeError):
+        fmt = "text"
+    ex = ApiExample(
+        api_id=api.id,
+        name=f"录制 {log.request_method or 'GET'} {log.request_path or api.path}"[:100],
+        status_code=status,
+        response_headers=log.response_headers if isinstance(log.response_headers, dict) else None,
+        response_body=body[:1_000_000],
+        response_format=fmt,
+        is_default=True,
+        is_recorded=True,
+    )
+    session.add(ex)
+    await session.flush()
+    await write_audit(
+        session,
+        project_id=project.id,
+        user=current_user,
+        action="create_from_log",
+        resource_type="example",
+        resource_id=ex.id,
+        resource_name=ex.name,
+        snapshot_before={"log_id": log_id},
+        snapshot_after=ExampleRead.model_validate(ex).model_dump(mode="json"),
+    )
+    await session.commit()
+    await session.refresh(ex)
+    return ex
 
 
 @router.post(

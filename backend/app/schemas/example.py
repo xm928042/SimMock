@@ -493,6 +493,7 @@ class ExampleRead(BaseModel):
     state_ops: list[dict[str, Any]] | None = None
     assertions: list[dict[str, Any]] | None = None
     test_request: dict[str, Any] | None = None
+    is_recorded: bool = False
     created_at: datetime
 
 

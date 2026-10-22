@@ -53,6 +53,7 @@ from app.services.asset_store import (
     url_header_problem,
     url_unparseable,
 )
+from app.services.fallback_proxy import ProxyError, config_of, forward, record_example
 from app.services.log_writer import write_log
 from app.services.mock_fault import maybe_fault
 from app.services.mock_state import apply_state_ops, load_state, state_names
@@ -1026,6 +1027,7 @@ async def mock_entry(
     started = time.perf_counter()
 
     # 兜底拿请求体（HEAD/GET 没 body 也安全）
+    body_bytes = b""
     try:
         body_bytes = await request.body()
         body_text = body_bytes.decode("utf-8", errors="replace") if body_bytes else None
@@ -1095,6 +1097,87 @@ async def mock_entry(
             matched_rule="project_disabled",
         )
         return Response(status_code=503, content=err_body, headers=err_headers)
+
+    # ---- 未命中透传（WP7）：404 与「命中接口但无模板」都尝试上游 ----------
+    fallback_project = result.project if result is not None else proj
+    fallback_api = result.api if result is not None else None
+    if (
+        fallback_project is not None
+        and (result is None or result.example is None)
+        and config_of(fallback_project) is not None
+    ):
+        try:
+            fb = await forward(
+                fallback_project,
+                method=request.method,
+                path=full_sub_path,
+                query=query,
+                headers=headers,
+                body=body_bytes,
+            )
+        except ProxyError as exc:
+            logger.warning("未命中透传失败 project=%s: %s", fallback_project.code, exc)
+            err_body = json.dumps(
+                {"error": "upstream_unavailable", "message": "upstream request failed"},
+                ensure_ascii=False,
+            )
+            err_headers = {
+                "Content-Type": "application/json",
+                "Vary": "Origin",
+                "X-Mock-Fallback": "error",
+            }
+            await write_log(
+                session,
+                project_id=fallback_project.id,
+                api_id=fallback_api.id if fallback_api is not None else None,
+                api_name=fallback_api.name if fallback_api is not None else None,
+                example_id=None,
+                example_name=None,
+                request_method=request.method,
+                request_path=str(request.url.path),
+                request_headers=headers,
+                request_query=query,
+                request_body=body_text,
+                response_status=502,
+                response_headers=err_headers,
+                response_body=err_body,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+                client_ip=_client_ip(request),
+                matched_rule="fallback_error",
+            )
+            return Response(status_code=502, content=err_body, headers=err_headers)
+        if fb is not None:
+            recorded = None
+            if getattr(fallback_project, "record_misses", False) and fallback_api is not None:
+                recorded = await record_example(
+                    session,
+                    project=fallback_project,
+                    api=fallback_api,
+                    method=request.method,
+                    path=full_sub_path,
+                    result=fb,
+                )
+            fb_body = fb.body.decode("utf-8", errors="replace")
+            await write_log(
+                session,
+                project_id=fallback_project.id,
+                api_id=fallback_api.id if fallback_api is not None else None,
+                api_name=fallback_api.name if fallback_api is not None else None,
+                example_id=recorded.id if recorded is not None else None,
+                example_name=recorded.name if recorded is not None else None,
+                request_method=request.method,
+                request_path=str(request.url.path),
+                request_headers=headers,
+                request_query=query,
+                request_body=body_text,
+                response_status=fb.status,
+                response_headers=fb.headers,
+                response_body=fb_body,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+                client_ip=_client_ip(request),
+                matched_rule="fallback_upstream",
+            )
+            return Response(status_code=fb.status, content=fb.body, headers=fb.headers)
 
     # 情况一：未命中接口（project 不存在 / 没有匹配的 API / path 不匹配）
     if result is None:

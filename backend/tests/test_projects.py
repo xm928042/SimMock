@@ -459,6 +459,14 @@ async def test_create_and_update_scenario_cors_fields(session):
                 "cors_origins": ["http://app.test"],
                 "active_scenario": "pay_fail",
                 "scenario_header": "X-Scenario",
+                "fallback_upstream": {
+                    "enabled": True,
+                    "base_url": "https://1.1.1.1/v1",
+                    "timeout_s": 8,
+                    "headers": {"X-Up": "1"},
+                    "allow_private": False,
+                },
+                "record_misses": True,
             },
         )
         assert r.status_code == 201, r.text
@@ -466,12 +474,21 @@ async def test_create_and_update_scenario_cors_fields(session):
         assert body["cors_origins"] == ["http://app.test"]
         assert body["active_scenario"] == "pay_fail"
         assert body["scenario_header"] == "X-Scenario"
+        assert body["fallback_upstream"]["base_url"] == "https://1.1.1.1/v1"
+        assert body["record_misses"] is True
 
         r = await c.put(
             f"/api/v1/projects/{body['id']}",
             headers=_bearer("alice"),
-            json={"active_scenario": None, "cors_origins": []},
+            json={
+                "active_scenario": None,
+                "cors_origins": [],
+                "fallback_upstream": None,
+                "record_misses": False,
+            },
         )
         assert r.status_code == 200, r.text
         assert r.json()["active_scenario"] is None
         assert r.json()["cors_origins"] == []
+        assert r.json()["fallback_upstream"] is None
+        assert r.json()["record_misses"] is False

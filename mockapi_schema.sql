@@ -93,6 +93,9 @@ CREATE TABLE mockplat_projects (
   -- 0057：场景（默认场景 + 请求头名）
   active_scenario VARCHAR(50) NULL,
   scenario_header VARCHAR(64) NOT NULL DEFAULT 'X-Mock-Scenario',
+  -- 0059：未命中透传 / 录制
+  fallback_upstream JSON NULL,
+  record_misses TINYINT(1) NOT NULL DEFAULT 0,
   PRIMARY KEY (id),
   UNIQUE KEY uk_mockplat_projects_code (code)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -205,6 +208,7 @@ CREATE TABLE mockplat_api_examples (
   -- 0058：契约校验断言 / 校验请求模板
   assertions JSON NULL,
   test_request JSON NULL,
+  is_recorded TINYINT(1) NOT NULL DEFAULT 0,
   PRIMARY KEY (id),
   KEY ix_mockplat_api_examples_api_id (api_id),
   KEY ix_mockplat_api_examples_sort_order (sort_order)

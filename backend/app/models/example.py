@@ -145,6 +145,8 @@ class ApiExample(Base):
     assertions = Column(JSON, nullable=True)
     # test_request：{method,path,headers,query,body}；为空时 verify 按 match_* 推导。
     test_request = Column(JSON, nullable=True)
+    # 0059：由未命中透传自动录制（前端显示徽标；手工编辑后仍保留标记）
+    is_recorded = Column(Boolean, nullable=False, default=False, server_default="0")
 
     def __repr__(self) -> str:  # pragma: no cover
         return f"<ApiExample({self.id}, api={self.api_id}, name={self.name!r})>"

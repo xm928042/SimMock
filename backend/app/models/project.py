@@ -95,6 +95,12 @@ class Project(Base):
         server_default="X-Mock-Scenario",
     )
 
+    # ---- 未命中透传 / 录制（0059，WP7）-------------------------------------
+    # {enabled, base_url, timeout_s, headers, allow_private}；NULL = 未启用。
+    fallback_upstream = Column(JSON, nullable=True)
+    # 透传成功时是否把响应录成 Stub（默认关；只有 owner 显式打开才写数据）。
+    record_misses = Column(Boolean, nullable=False, default=False, server_default="0")
+
 
 class ProjectMember(Base):
     """项目成员表 - 一个用户在某个项目里的成员关系。

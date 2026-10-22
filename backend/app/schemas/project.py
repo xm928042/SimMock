@@ -52,6 +52,69 @@ def _normalize_cors_origins(value: list[str] | None) -> list[str] | None:
     return out
 
 
+# 未命中透传配置：只允许这几个键，避免把任意 JSON 塞进公开热路径。
+_FALLBACK_KEYS = {"enabled", "base_url", "timeout_s", "headers", "allow_private"}
+_FALLBACK_HEADER_DENY = {
+    "host", "content-length", "transfer-encoding", "connection", "keep-alive",
+    "proxy-authenticate", "proxy-authorization", "te", "trailer", "upgrade",
+}
+
+
+def _normalize_fallback_upstream(value: Any) -> dict[str, Any] | None:
+    """校验项目级未命中透传配置（WP7）。
+
+    形状：``{enabled, base_url, timeout_s, headers, allow_private}``。
+    - base_url 必须是 http(s)，禁止账号信息/query/fragment；路径前缀允许（如 /v1）；
+    - timeout_s 1–30 秒；headers 最多 20 条，禁止 hop-by-hop/Host/Content-Length；
+    - allow_private 只是项目侧开关，运行时仍受全局 http_allow_private 约束。
+    """
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError("未命中透传配置必须是对象")
+    unknown = set(value) - _FALLBACK_KEYS
+    if unknown:
+        raise ValueError(f"未命中透传配置含未知字段：{sorted(unknown)}")
+    enabled = bool(value.get("enabled", False))
+    base_url = str(value.get("base_url") or "").strip().rstrip("/")
+    if base_url:
+        parsed = urlsplit(base_url)
+        if parsed.scheme not in ("http", "https"):
+            raise ValueError("透传地址必须是 http(s):// 开头")
+        if not parsed.hostname:
+            raise ValueError("透传地址缺少主机名")
+        if parsed.username or parsed.password:
+            raise ValueError("透传地址不能包含账号信息")
+        if parsed.query or parsed.fragment:
+            raise ValueError("透传地址不能带 query/fragment")
+    if enabled and not base_url:
+        raise ValueError("启用透传时必须填写 base_url")
+    timeout_s = int(value.get("timeout_s") or 10)
+    if not 1 <= timeout_s <= 30:
+        raise ValueError("透传超时必须在 1–30 秒之间")
+    raw_headers = value.get("headers") or {}
+    if not isinstance(raw_headers, dict):
+        raise ValueError("透传 headers 必须是对象")
+    if len(raw_headers) > 20:
+        raise ValueError("透传 headers 最多 20 条")
+    headers: dict[str, str] = {}
+    for k, v in raw_headers.items():
+        key = str(k).strip()
+        if not key or key.lower() in _FALLBACK_HEADER_DENY:
+            raise ValueError(f"透传 headers 含禁止的键：{key!r}")
+        text = str(v)
+        if len(key) > 100 or len(text) > 1000:
+            raise ValueError("透传 header 名/值过长")
+        headers[key] = text
+    return {
+        "enabled": enabled,
+        "base_url": base_url,
+        "timeout_s": timeout_s,
+        "headers": headers,
+        "allow_private": bool(value.get("allow_private", False)),
+    }
+
+
 class ProjectCreate(BaseModel):
     """POST /api/v1/projects 请求体。"""
 
@@ -77,6 +140,10 @@ class ProjectCreate(BaseModel):
         max_length=64,
         description="场景请求头名（默认 X-Mock-Scenario）",
     )
+    fallback_upstream: dict[str, Any] | None = Field(
+        default=None, description="未命中透传配置；NULL=未启用"
+    )
+    record_misses: bool = Field(default=False, description="透传成功时自动录成 Stub")
     is_public: bool = Field(default=False, description="是否公开给所有登录用户")
 
     @field_validator("scenario_header")
@@ -99,6 +166,11 @@ class ProjectCreate(BaseModel):
     @classmethod
     def _check_cors_origins(cls, v: list[str] | None) -> list[str] | None:
         return _normalize_cors_origins(v)
+
+    @field_validator("fallback_upstream")
+    @classmethod
+    def _check_fallback_upstream(cls, v: dict[str, Any] | None) -> dict[str, Any] | None:
+        return _normalize_fallback_upstream(v)
     # 调用日志保留天数。**新建项目默认 30 天**；显式传 null 才是「永久保留」。
     # 存量项目不受影响（NULL 仍是 NULL，仍表示永久保留，需手动改）。
     log_retention_days: int | None = Field(
@@ -120,6 +192,8 @@ class ProjectRead(BaseModel):
     cors_origins: list[str] | None = None
     active_scenario: str | None = None
     scenario_header: str = SCENARIO_HEADER_DEFAULT
+    fallback_upstream: dict[str, Any] | None = None
+    record_misses: bool = False
     owner_id: int
     is_public: bool
     is_disabled: bool = False
@@ -147,6 +221,8 @@ class ProjectUpdate(BaseModel):
     )
     active_scenario: str | None = Field(default=None, max_length=50)
     scenario_header: str | None = Field(default=None, max_length=64)
+    fallback_upstream: dict[str, Any] | None = Field(default=None, description="未命中透传配置")
+    record_misses: bool | None = None
     is_public: bool | None = None
 
     @field_validator("scenario_header")
@@ -171,6 +247,11 @@ class ProjectUpdate(BaseModel):
     @classmethod
     def _check_cors_origins(cls, v: list[str] | None) -> list[str] | None:
         return _normalize_cors_origins(v)
+
+    @field_validator("fallback_upstream")
+    @classmethod
+    def _check_fallback_upstream(cls, v: dict[str, Any] | None) -> dict[str, Any] | None:
+        return _normalize_fallback_upstream(v)
     is_disabled: bool | None = None
     log_retention_days: int | None = Field(default=None, ge=1, le=3650)
     # 假数据语言（0045）。合法值由 `faker_locales.is_supported` 在路由层校验，

@@ -237,6 +237,23 @@ curl -X POST http://localhost:8000/api/v1/projects/1/verify \
 
 > 断言是**契约校验**，不是 Mock 运行时行为：它不会改变 Mock 响应，只在你主动调用 `/verify` 或 CLI 时执行。校验请求会带 `X-Mock-Verify: 1`，Mock 端点看到后跳过 `state_ops`，避免 CI 校验改变计数器。
 
+### 4.7 未命中透传与录制（fallback-upstream）
+
+项目设置「未命中透传」可把没有命中 Mock 的请求转发到真实服务，适合“先 Mock 一部分、其余透传”的灰度迁移。
+
+- 默认关闭；开启后填 `base_url`（可带路径前缀，如 `https://api.example.com/v1`），超时 1–30 秒。
+- 只处理 `/mock/{项目编码}/...`；未命中接口（404）和命中接口但没有可用模板（406）都会尝试上游。
+- 安全边界：只允许 http(s)、禁止地址里的账号信息；不跟随重定向；剥离 `Authorization`/`Cookie`/`Host`/`Content-Length` 等头（除非在透传 headers 里显式配置）；私网地址默认拒绝，需全局 `MOCKAPI_HTTP_ALLOW_PRIVATE` 与项目「允许私网」同时开启。
+- 上游响应最多 2MB，超出截断并带 `X-Mock-Truncated: 1`；成功响应带 `X-Mock-Fallback: upstream`，失败统一 502 `upstream_unavailable`（不倾倒上游错误页）。
+- 打开「录制未命中」后，若请求命中了已有接口但无模板，会把上游响应录成该接口的**默认 Stub**（标记「录制」），同接口+状态码+正文幂等；未命中接口则跳过（先建接口再录）。
+- 日志详情「录成 Stub」可把任意一条有 `api_id` 的日志响应手工录成默认 Stub，重复点击不会重复创建。
+
+```bash
+# 项目配置示例（PUT /api/v1/projects/1）
+{"fallback_upstream":{"enabled":true,"base_url":"https://api.example.com","timeout_s":10,
+ "headers":{},"allow_private":false},"record_misses":true}
+```
+
 ---
 
 ## 5. 匹配条件（match-conditions）

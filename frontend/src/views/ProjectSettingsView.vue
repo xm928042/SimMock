@@ -191,6 +191,41 @@
               </div>
             </div>
           </el-form-item>
+          <el-form-item label="未命中透传">
+            <div style="width: 100%">
+              <el-switch
+                v-model="fallbackEnabled"
+                :disabled="!canManage"
+                active-text="启用"
+                inactive-text="关闭"
+              />
+              <div class="form-tip">
+                未命中 Mock 时转发到真实服务；只在项目显式开启后生效，复用出站 SSRF 白名单，不跟随重定向。
+              </div>
+              <template v-if="fallbackEnabled">
+                <el-input
+                  v-model="fallbackBaseUrl"
+                  :disabled="!canManage"
+                  placeholder="https://api.example.com/v1"
+                  style="max-width: 420px; margin-top: 8px"
+                />
+                <div style="display: flex; gap: 16px; align-items: center; margin-top: 8px; flex-wrap: wrap">
+                  <span>超时</span>
+                  <el-input-number v-model="fallbackTimeout" :min="1" :max="30" :disabled="!canManage" size="small" />
+                  <span>秒</span>
+                  <el-checkbox v-model="fallbackAllowPrivate" :disabled="!canManage">允许私网（仍受全局开关约束）</el-checkbox>
+                </div>
+              </template>
+            </div>
+          </el-form-item>
+          <el-form-item label="录制未命中">
+            <div style="width: 100%">
+              <el-switch v-model="form.record_misses" :disabled="!canManage" />
+              <div class="form-tip">
+                透传成功且命中已有接口时，把上游响应录成该接口的默认 Stub；未命中接口则跳过。
+              </div>
+            </div>
+          </el-form-item>
           <el-form-item label="跨域来源">
             <div style="width: 100%">
               <el-input
@@ -749,6 +784,8 @@ const form = reactive<Partial<Project>>({
   cors_origins: [],
   active_scenario: '',
   scenario_header: 'X-Mock-Scenario',
+  fallback_upstream: null,
+  record_misses: false,
   // 30 天：与后端 ProjectCreate.log_retention_days 的默认值一致
   // （新建项目 → 后端落库 30；此处只是让「加载前」也不闪空）
   log_retention_days: DEFAULT_RETENTION_DAYS,
@@ -767,6 +804,55 @@ const retentionForever = computed({
 const retentionDays = computed({
   get: () => form.log_retention_days ?? undefined,
   set: (v: number | undefined) => { form.log_retention_days = v ?? null },
+})
+// 未命中透传：用独立开关 + 字段，保存时组装成 fallback_upstream 对象。
+const fallbackEnabled = computed({
+  get: () => !!form.fallback_upstream?.enabled,
+  set: (v: boolean) => {
+    form.fallback_upstream = {
+      enabled: v,
+      base_url: form.fallback_upstream?.base_url || '',
+      timeout_s: form.fallback_upstream?.timeout_s || 10,
+      headers: form.fallback_upstream?.headers || {},
+      allow_private: form.fallback_upstream?.allow_private || false,
+    }
+  },
+})
+const fallbackBaseUrl = computed({
+  get: () => form.fallback_upstream?.base_url || '',
+  set: (v: string) => {
+    form.fallback_upstream = {
+      enabled: form.fallback_upstream?.enabled || false,
+      base_url: v,
+      timeout_s: form.fallback_upstream?.timeout_s || 10,
+      headers: form.fallback_upstream?.headers || {},
+      allow_private: form.fallback_upstream?.allow_private || false,
+    }
+  },
+})
+const fallbackTimeout = computed({
+  get: () => form.fallback_upstream?.timeout_s || 10,
+  set: (v: number | undefined) => {
+    form.fallback_upstream = {
+      enabled: form.fallback_upstream?.enabled || false,
+      base_url: form.fallback_upstream?.base_url || '',
+      timeout_s: v ?? 10,
+      headers: form.fallback_upstream?.headers || {},
+      allow_private: form.fallback_upstream?.allow_private || false,
+    }
+  },
+})
+const fallbackAllowPrivate = computed({
+  get: () => !!form.fallback_upstream?.allow_private,
+  set: (v: boolean) => {
+    form.fallback_upstream = {
+      enabled: form.fallback_upstream?.enabled || false,
+      base_url: form.fallback_upstream?.base_url || '',
+      timeout_s: form.fallback_upstream?.timeout_s || 10,
+      headers: form.fallback_upstream?.headers || {},
+      allow_private: v,
+    }
+  },
 })
 /** 加载时的原始值：保存前对比 base_path / 可见性是否变更（REQ-029 高危预警） */
 const orig = reactive({ base_path: '/', is_public: false })
@@ -793,6 +879,11 @@ type BasicSnap = {
   cors_origins: string[]
   active_scenario: string
   scenario_header: string
+  fallback_enabled: boolean
+  fallback_base_url: string
+  fallback_timeout_s: number
+  fallback_allow_private: boolean
+  record_misses: boolean
 }
 /** global_headers 归一：null→{}、丢空 key 行，保证「空表」与 null 判为相等 */
 function normHeaders(h: Record<string, string> | null | undefined): Record<string, string> {
@@ -824,6 +915,11 @@ function snapBasic(): BasicSnap {
     cors_origins: [...(form.cors_origins || [])],
     active_scenario: form.active_scenario || '',
     scenario_header: form.scenario_header || 'X-Mock-Scenario',
+    fallback_enabled: !!form.fallback_upstream?.enabled,
+    fallback_base_url: form.fallback_upstream?.base_url || '',
+    fallback_timeout_s: form.fallback_upstream?.timeout_s || 10,
+    fallback_allow_private: !!form.fallback_upstream?.allow_private,
+    record_misses: !!form.record_misses,
   }
 }
 /** 基本信息 7 字段的服务端原始态；loadProject / onSave 成功后刷新为基准 */
@@ -848,6 +944,11 @@ const basicDirtyAdvanced = computed<string[]>(() => {
   if ((form.cors_origins || []).join('\n') !== s.cors_origins.join('\n')) out.push('跨域来源')
   if ((form.active_scenario || '') !== s.active_scenario) out.push('默认场景')
   if ((form.scenario_header || 'X-Mock-Scenario') !== s.scenario_header) out.push('场景请求头')
+  if (!!form.fallback_upstream?.enabled !== s.fallback_enabled) out.push('未命中透传')
+  if ((form.fallback_upstream?.base_url || '') !== s.fallback_base_url) out.push('透传地址')
+  if ((form.fallback_upstream?.timeout_s || 10) !== s.fallback_timeout_s) out.push('透传超时')
+  if (!!form.fallback_upstream?.allow_private !== s.fallback_allow_private) out.push('透传私网')
+  if (!!form.record_misses !== s.record_misses) out.push('录制未命中')
   return out
 })
 /** 基本信息 Tab：丢弃改动，还原 4 个身份字段为服务端原始态 */
@@ -868,6 +969,16 @@ function onResetAdvanced() {
   form.cors_origins = [...s.cors_origins]
   form.active_scenario = s.active_scenario
   form.scenario_header = s.scenario_header
+  form.fallback_upstream = s.fallback_enabled
+    ? {
+        enabled: true,
+        base_url: s.fallback_base_url,
+        timeout_s: s.fallback_timeout_s,
+        headers: form.fallback_upstream?.headers || {},
+        allow_private: s.fallback_allow_private,
+      }
+    : null
+  form.record_misses = s.record_misses
 }
 
 /* ---------- 假数据语言（faker_locale） ----------
@@ -1144,6 +1255,16 @@ async function onSaveAdvanced() {
       cors_origins: form.cors_origins || [],
       active_scenario: (form.active_scenario || '').trim() || null,
       scenario_header: form.scenario_header || 'X-Mock-Scenario',
+      fallback_upstream: form.fallback_upstream?.enabled
+        ? {
+            enabled: true,
+            base_url: (form.fallback_upstream.base_url || '').trim(),
+            timeout_s: form.fallback_upstream.timeout_s || 10,
+            headers: form.fallback_upstream.headers || {},
+            allow_private: !!form.fallback_upstream.allow_private,
+          }
+        : null,
+      record_misses: !!form.record_misses,
     })
     savedBasic.value = snapBasic()
     ElMessage.success('保存成功')

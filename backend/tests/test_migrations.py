@@ -2830,3 +2830,60 @@ def test_migration_0058_example_assertions():
         engine.dispose()
     finally:
         _set_async_db_url(old_url)
+
+
+def test_migration_0059_fallback_upstream():
+    """0059：透传配置/录制标记，可逆。"""
+    db = "mockapi_0059tmp"
+    _run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    _precreate_system_settings_mysql(sync_url)
+    old_url = _set_async_db_url(async_url)
+    cfg = _make_alembic_cfg(async_url)
+    try:
+        command.upgrade(cfg, "0058")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO mockplat_users (username, password_hash) VALUES ('u', 'x')"
+            ))
+            conn.execute(text(
+                "INSERT INTO mockplat_projects (code, name, owner_id) VALUES ('p', 'p', 1)"
+            ))
+            conn.execute(text(
+                "INSERT INTO mockplat_apis (project_id, method, path) VALUES (1, 'GET', '/x')"
+            ))
+            conn.execute(text(
+                "INSERT INTO mockplat_api_examples (api_id, name, status_code) "
+                "VALUES (1, 'old', 200)"
+            ))
+        command.upgrade(cfg, "head")
+        with engine.begin() as conn:
+            pcols = conn.execute(text(
+                "SELECT COLUMN_NAME FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mockplat_projects' "
+                "AND COLUMN_NAME IN ('fallback_upstream','record_misses')"
+            )).scalars().all()
+            assert set(pcols) == {"fallback_upstream", "record_misses"}, pcols
+            rec = conn.execute(text(
+                "SELECT is_recorded FROM mockplat_api_examples WHERE id=1"
+            )).scalar_one()
+            assert rec == 0
+        command.downgrade(cfg, "0058")
+        with engine.begin() as conn:
+            count = conn.execute(text(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mockplat_projects' "
+                "AND COLUMN_NAME IN ('fallback_upstream','record_misses')"
+            )).scalar_one()
+            assert count == 0
+            count = conn.execute(text(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mockplat_api_examples' "
+                "AND COLUMN_NAME='is_recorded'"
+            )).scalar_one()
+            assert count == 0
+        command.upgrade(cfg, "head")
+        engine.dispose()
+    finally:
+        _set_async_db_url(old_url)

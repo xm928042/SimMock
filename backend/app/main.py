@@ -180,6 +180,8 @@ def _setup_cors(app: FastAPI) -> None:
         "X-Mock-Upstream",
         # 0057：场景/故障头，跨域时前端要能读到
         "X-Mock-Scenario", "X-Mock-Fault", "X-Mock-Fault-Type",
+        # 0059：透传/截断诊断头
+        "X-Mock-Fallback", "X-Mock-Truncated",
     ],
     )
 

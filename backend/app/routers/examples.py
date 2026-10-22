@@ -628,6 +628,7 @@ async def clone_example(
         state_ops=source.state_ops,
         assertions=source.assertions,
         test_request=source.test_request,
+        is_recorded=source.is_recorded,
     )
     # 复制源行引用列：克隆不得在事件循环里同步重扫（第 21/22 轮 P2）
     if source.upstream_refs is not None:

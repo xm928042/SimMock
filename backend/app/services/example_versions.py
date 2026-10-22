@@ -55,6 +55,7 @@ SNAPSHOT_FIELDS: tuple[str, ...] = (
     # 0058：断言 / 校验请求也必须可回滚
     "assertions",
     "test_request",
+    "is_recorded",
 )
 
 

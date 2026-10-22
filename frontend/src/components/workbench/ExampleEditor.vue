@@ -1024,7 +1024,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch, inje
 // ElementPlus 本体），模板里写一个没 import 的标签（如曾经的 `<close />`）Vue 只会
 // 打一条 resolveComponent 警告并**渲染成空**——按钮还在 DOM 里但 0 宽 0 高，
 // 用户看到的就是"浮层没有关闭按钮"（2026-10-22 用户反馈的实拍故障）。
-import { Brush, ChatDotRound, Clock, Close, Cpu, Delete, DocumentCopy, FullScreen, MagicStick, Picture, Plus, Promotion, QuestionFilled, Timer, Warning} from '@element-plus/icons-vue'
+import { Brush, ChatDotRound, CircleCheck, Clock, Close, Cpu, Delete, DocumentCopy, FullScreen, MagicStick, Picture, Plus, Promotion, QuestionFilled, Timer, Warning} from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 
 import { verifyExamples } from '@/api/verify'

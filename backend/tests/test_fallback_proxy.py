@@ -1,0 +1,140 @@
+"""WP7：未命中透传与录制。"""
+
+from __future__ import annotations
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
+
+from app.main import app
+from app.models.api import Api
+from app.models.example import ApiExample
+from app.models.project import Project
+from app.models.request_log import RequestLog
+from app.models.user import User
+from app.security import hash_password
+from app.services import fallback_proxy
+from app.services.fallback_proxy import ProxyError, ProxyResult
+
+
+async def _seed(session, code: str, **kwargs):
+    u = User(username=f"u-{code}", password_hash=hash_password("p"))
+    session.add(u)
+    await session.commit()
+    await session.refresh(u)
+    p = Project(code=code, name=code, owner_id=u.id, **kwargs)
+    session.add(p)
+    await session.commit()
+    await session.refresh(p)
+    return p
+
+
+def _cfg(**over):
+    cfg = {
+        "enabled": True,
+        "base_url": "https://1.1.1.1",
+        "timeout_s": 5,
+        "headers": {},
+        "allow_private": False,
+    }
+    cfg.update(over)
+    return cfg
+
+
+def _client():
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://t")
+
+
+def test_forward_headers_strips_sensitive_and_honors_config():
+    cfg = {"headers": {"X-Api-Key": "k"}}
+    out = fallback_proxy._forward_headers(
+        {"Authorization": "Bearer leak", "Cookie": "sid=1", "Host": "x", "X-Trace": "t"},
+        cfg,
+    )
+    assert "Authorization" not in out and "Cookie" not in out and "Host" not in out
+    assert out["X-Trace"] == "t" and out["X-Api-Key"] == "k"
+
+
+def test_check_url_blocks_private_by_default():
+    with pytest.raises(ProxyError):
+        fallback_proxy._check_url(_cfg(base_url="http://127.0.0.1:9"))
+    # allow_private 只是项目侧开关，仍受全局 http_allow_private 约束；
+    # 默认全局关闭，因此这里依旧拦截（不因项目开关放开）。
+    with pytest.raises(ProxyError):
+        fallback_proxy._check_url(_cfg(base_url="http://127.0.0.1:9", allow_private=True))
+
+
+@pytest.mark.asyncio
+async def test_missing_path_falls_back_and_logs(session, monkeypatch):
+    p = await _seed(session, "fb-ok", fallback_upstream=_cfg())
+
+    async def fake_forward(*args, **kwargs):
+        assert kwargs["path"] == "/nope"
+        return ProxyResult(201, {"Content-Type": "text/plain", "X-Up": "1", "X-Mock-Fallback": "upstream"}, b"from-up")
+
+    monkeypatch.setattr("app.routers.mock.forward", fake_forward)
+    async with _client() as c:
+        r = await c.get("/mock/fb-ok/nope")
+    assert r.status_code == 201 and r.text == "from-up"
+    assert r.headers["x-mock-fallback"] == "upstream"
+    log = (await session.execute(select(RequestLog).where(RequestLog.project_id == p.id))).scalars().first()
+    assert log is not None and log.matched_rule == "fallback_upstream" and log.response_status == 201
+
+
+@pytest.mark.asyncio
+async def test_upstream_error_returns_502_without_detail(session, monkeypatch):
+    await _seed(session, "fb-err", fallback_upstream=_cfg())
+
+    async def boom(*args, **kwargs):
+        raise ProxyError("secret upstream detail")
+
+    monkeypatch.setattr("app.routers.mock.forward", boom)
+    async with _client() as c:
+        r = await c.get("/mock/fb-err/nope")
+    assert r.status_code == 502
+    assert "secret" not in r.text
+    assert r.json()["error"] == "upstream_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_record_miss_creates_default_stub_and_is_idempotent(session, monkeypatch):
+    p = await _seed(session, "fb-rec", fallback_upstream=_cfg(), record_misses=True)
+    api = Api(project_id=p.id, method="GET", path="/orders", match_type="exact")
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+
+    calls = {"n": 0}
+
+    async def fake_forward(*args, **kwargs):
+        calls["n"] += 1
+        return ProxyResult(200, {"Content-Type": "application/json"}, b'{"id":1}')
+
+    monkeypatch.setattr("app.routers.mock.forward", fake_forward)
+    async with _client() as c:
+        r1 = await c.get("/mock/fb-rec/orders")
+        r2 = await c.get("/mock/fb-rec/orders")
+    assert r1.status_code == 200 and r2.status_code == 200
+    # 第二次已经命中录制的默认 Stub，不再打上游
+    assert calls["n"] == 1
+    ex = (await session.execute(
+        select(ApiExample).where(ApiExample.api_id == api.id, ApiExample.is_recorded.is_(True))
+    )).scalars().all()
+    assert len(ex) == 1 and ex[0].is_default and ex[0].response_body == '{"id":1}'
+
+
+@pytest.mark.asyncio
+async def test_record_misses_off_does_not_write(session, monkeypatch):
+    p = await _seed(session, "fb-norec", fallback_upstream=_cfg(), record_misses=False)
+    api = Api(project_id=p.id, method="GET", path="/x", match_type="exact")
+    session.add(api)
+    await session.commit()
+
+    async def fake_forward(*args, **kwargs):
+        return ProxyResult(200, {"Content-Type": "text/plain"}, b"ok")
+
+    monkeypatch.setattr("app.routers.mock.forward", fake_forward)
+    async with _client() as c:
+        await c.get("/mock/fb-norec/x")
+    count = len((await session.execute(select(ApiExample).where(ApiExample.api_id == api.id))).scalars().all())
+    assert count == 0

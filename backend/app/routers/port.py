@@ -86,6 +86,7 @@ def _serialize_example(ex: ApiExample) -> dict[str, Any]:
         "state_ops": ex.state_ops,
         "assertions": ex.assertions,
         "test_request": ex.test_request,
+        "is_recorded": bool(ex.is_recorded),
         "sort_order": ex.sort_order,
         "is_default": bool(ex.is_default),
     }
@@ -834,6 +835,7 @@ async def _execute_import(
                 state_ops=ex_validated.state_ops,
                 assertions=ex_validated.assertions,
                 test_request=ex_validated.test_request,
+                is_recorded=bool(ex_raw.get("is_recorded", False)),
                 sort_order=_safe_int(ex_raw.get("sort_order"), "sort_order"),
                 is_default=bool(ex_raw.get("is_default")),
             )

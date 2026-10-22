@@ -51,6 +51,8 @@ async def create_project(
         cors_origins=body.cors_origins,
         active_scenario=body.active_scenario,
         scenario_header=body.scenario_header,
+        fallback_upstream=body.fallback_upstream,
+        record_misses=body.record_misses,
         is_public=body.is_public,
         # schema 里已 default=30；这里仍显式传，避免「漏传字段 → NULL=永久保留」
         # 与「新建默认 30」两条语义在 create 上打架（用户新建即永久保留，违背预期）

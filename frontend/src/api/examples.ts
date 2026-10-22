@@ -76,6 +76,7 @@ export interface ApiExample {
     op: 'eq' | 'contains' | 'regex' | 'exists'
     expected?: unknown
   }[] | null
+  is_recorded?: boolean
   test_request?: {
     method?: string
     path?: string

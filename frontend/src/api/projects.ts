@@ -19,6 +19,14 @@ export interface Project {
   active_scenario?: string | null
   /** 场景请求头名（默认 X-Mock-Scenario） */
   scenario_header?: string
+  fallback_upstream?: {
+    enabled: boolean
+    base_url: string
+    timeout_s: number
+    headers: Record<string, string>
+    allow_private: boolean
+  } | null
+  record_misses?: boolean
   log_retention_days?: number | null
   /**
    * 假数据语言（Faker locale，如 `zh_CN`）。决定模板里 faker 生成的

@@ -245,3 +245,8 @@ export function getLogStats(
     { params },
   )
 }
+
+/** WP7：把一条日志录成该接口的默认 Stub。 */
+export function logToExample(projectId: number, logId: number) {
+  return api.post(`/api/v1/projects/${projectId}/logs/${logId}/to-example`)
+}

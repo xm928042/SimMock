@@ -45,6 +45,20 @@
             </span>
           </el-tooltip>
           <el-tooltip
+            :content="detail.api_id ? '把这次响应录成该接口的默认 Stub' : '未命中接口，无法录制'"
+            placement="top"
+          >
+            <span>
+              <el-button
+                size="small"
+                plain
+                :disabled="!detail.api_id || !detail.response_body"
+                :loading="recording"
+                @click="onRecord"
+              >录成 Stub</el-button>
+            </span>
+          </el-tooltip>
+          <el-tooltip
             :content="detail.example_id && detail.api_id ? '跳转到命中的响应模板' : '该日志未命中任何响应模板'"
             placement="top"
           >
@@ -226,6 +240,7 @@ import { computed, defineComponent, h, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { DocumentCopy } from '@element-plus/icons-vue'
 import { ElIcon, ElMessage } from 'element-plus'
+import { logToExample } from '@/api/logs'
 
 import type { LogDetail, LogStepDetail, LogStepsDetail } from '@/api/logs'
 import { formatTime } from '@/utils/datetime'
@@ -311,6 +326,21 @@ function onReplay() {
     name: 'workbench-api',
     params: { id: props.projectId, apiId: d.api_id },
   })
+}
+
+const recording = ref(false)
+async function onRecord() {
+  const d = props.detail
+  if (!d?.api_id || !props.projectId) return
+  recording.value = true
+  try {
+    await logToExample(props.projectId, d.id)
+    ElMessage.success('已录成默认 Stub')
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '录制失败')
+  } finally {
+    recording.value = false
+  }
 }
 
 /** REQ-054：带上下文问 AI——诊断提问与请求/响应快照存槽，跳模板页后点 AI 助手即带入 */

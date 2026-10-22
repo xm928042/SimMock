@@ -54,6 +54,7 @@ def example_kwargs(snapshot: dict[str, Any], *, api_id: int, force_non_default: 
         "state_ops": snapshot.get("state_ops"),
         "assertions": snapshot.get("assertions"),
         "test_request": snapshot.get("test_request"),
+        "is_recorded": bool(snapshot.get("is_recorded", False)),
         "sort_order": snapshot.get("sort_order", 0) or 0,
         "is_default": False if force_non_default else bool(snapshot.get("is_default")),
     }
@@ -309,6 +310,8 @@ async def restore_project_from_snapshot(
         cors_origins=snapshot.get("cors_origins"),
         active_scenario=snapshot.get("active_scenario"),
         scenario_header=snapshot.get("scenario_header") or "X-Mock-Scenario",
+        fallback_upstream=snapshot.get("fallback_upstream"),
+        record_misses=bool(snapshot.get("record_misses", False)),
         owner_id=owner_id,
         is_public=bool(snapshot.get("is_public")),
         is_disabled=bool(snapshot.get("is_disabled", False)),

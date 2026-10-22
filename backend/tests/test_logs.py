@@ -427,3 +427,51 @@ def test_normalize_steps_detail_keeps_only_known_phases():
         {"pre": [{"op_name": "a"}], "post": [{"op_name": "b"}], "middle": [{"x": 1}]}
     )
     assert out == {"pre": [{"op_name": "a"}], "post": [{"op_name": "b"}]}
+
+
+@pytest.mark.asyncio
+async def test_log_to_example_and_idempotent(session):
+    """WP7：日志录成默认 Stub，同内容重复调用不新增。"""
+    from app.models.api import Api
+    from app.models.example import ApiExample
+
+    _, p = await _seed(session)
+    api = Api(project_id=p.id, method="GET", path="/x", match_type="exact")
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    log = RequestLog(
+        project_id=p.id, api_id=api.id, request_method="GET", request_path="/mock/demo/x",
+        response_status=201, matched_rule="exact", response_body='{"ok":true}',
+        response_headers={"Content-Type": "application/json"},
+    )
+    session.add(log)
+    await session.commit()
+    await session.refresh(log)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/logs/{log.id}/to-example",
+            headers=_bearer("alice"),
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["is_recorded"] is True and r.json()["status_code"] == 201
+        r2 = await c.post(
+            f"/api/v1/projects/{p.id}/logs/{log.id}/to-example",
+            headers=_bearer("alice"),
+        )
+        assert r2.status_code == 200
+    rows = (await session.execute(select(ApiExample).where(ApiExample.api_id == api.id))).scalars().all()
+    assert len(rows) == 1
+
+
+@pytest.mark.asyncio
+async def test_log_to_example_rejects_unmatched(session):
+    _, p = await _seed(session)
+    log = await _add_log(session, p)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/logs/{log.id}/to-example",
+            headers=_bearer("alice"),
+        )
+    assert r.status_code == 400

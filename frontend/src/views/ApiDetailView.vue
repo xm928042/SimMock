@@ -213,6 +213,7 @@
               </div>
               <div class="sl-item-meta">
                 <el-tag v-if="ex.is_default" size="small" type="success" effect="plain">默认</el-tag>
+                <el-tag v-if="ex.is_recorded" size="small" type="warning" effect="plain">录制</el-tag>
                 <span class="sl-item-body-preview">{{ ex.response_body?.slice(0, 40) || '' }}</span>
               </div>
               <div class="sl-item-footer">
