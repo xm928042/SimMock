@@ -52,6 +52,9 @@ SNAPSHOT_FIELDS: tuple[str, ...] = (
     "fault_type",
     "fault_config",
     "state_ops",
+    # 0058：断言 / 校验请求也必须可回滚
+    "assertions",
+    "test_request",
 )
 
 
@@ -72,7 +75,7 @@ def _canonical(snap: dict[str, Any]) -> str:
         normalized.pop("asset_delivery", None)
     # 0057 新增字段：旧快照没有这些键，新快照是默认值；语义相同，去掉避免
     # 上线后每个模板第一次保存都多记一版。
-    for _key in ("scenario", "fault_config", "state_ops"):
+    for _key in ("scenario", "fault_config", "state_ops", "assertions", "test_request"):
         if normalized.get(_key) is None:
             normalized.pop(_key, None)
     if normalized.get("fault_type") in (None, "none"):

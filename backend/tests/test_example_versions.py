@@ -334,6 +334,8 @@ async def test_rollback_restores_scenario_fault_state(session):
                 "scenario": "pay_fail", "fault_type": "error",
                 "fault_config": {"error_rate": 100, "status_code": 503},
                 "state_ops": [{"name": "n", "op": "inc", "value": 1}],
+                "assertions": [{"source": "status", "op": "eq", "expected": 200}],
+                "test_request": {"method": "GET", "path": "/x"},
             },
         )
         assert r.status_code == 201, r.text
@@ -344,6 +346,7 @@ async def test_rollback_restores_scenario_fault_state(session):
             json={
                 "scenario": None, "fault_type": "none",
                 "fault_config": None, "state_ops": None,
+                "assertions": None, "test_request": None,
             },
         )
         assert r.status_code == 200, r.text
@@ -357,3 +360,5 @@ async def test_rollback_restores_scenario_fault_state(session):
         assert rolled["fault_type"] == "error"
         assert rolled["fault_config"] == {"error_rate": 100, "status_code": 503}
         assert rolled["state_ops"] == [{"name": "n", "op": "inc", "value": 1}]
+        assert rolled["assertions"] == [{"source": "status", "op": "eq", "expected": 200}]
+        assert rolled["test_request"] == {"method": "GET", "path": "/x"}

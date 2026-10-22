@@ -86,6 +86,11 @@
       </el-form>
       <!-- 第 58 轮：「试一试」放在**顶部字段行右侧** —— 四个页签下都点得到，
            且不会像放在页签行那样挤掉页签/卡片的宽度（实测会挡住「后置步骤」）。 -->
+      <el-tooltip content="按当前模板断言跑一次契约校验（不改变 Mock 响应）" placement="top">
+        <el-button size="small" class="ee-meta-try" :loading="verifying" @click="onVerify">
+          <el-icon><circle-check /></el-icon><span class="btn-text">校验</span>
+        </el-button>
+      </el-tooltip>
       <el-tooltip content="试一试：自动预填匹配条件与模板所需参数，再发送真实请求" placement="top">
         <el-button size="small" class="ee-meta-try" @click="onOpenTry">
           <el-icon><cpu /></el-icon><span class="btn-text">试一试</span>
@@ -796,6 +801,69 @@
               </div>
             </section>
           </el-tab-pane>
+          <el-tab-pane name="assert" :lazy="true">
+            <template #label>
+              <span>断言({{ assertions.length }})</span>
+            </template>
+            <section class="ee-card ee-card-dark">
+              <div class="ee-card-head">
+                <div class="ee-card-title-row">
+                  <span class="ee-card-title-text">契约校验断言</span>
+                </div>
+              </div>
+              <div class="scenario-pane">
+                <div class="scenario-row">
+                  <span class="scenario-hint">
+                    status/header/body 三类，最多 20 条；body.path 支持 $.a.b[0]。用 CLI verify 或 POST /verify 批量跑。
+                  </span>
+                </div>
+                <div v-for="(a, idx) in assertions" :key="idx" class="scenario-row assert-row">
+                  <el-select v-model="a.source" :disabled="readonly" style="width: 100px">
+                    <el-option label="状态码" value="status" />
+                    <el-option label="响应头" value="header" />
+                    <el-option label="响应体" value="body" />
+                  </el-select>
+                  <el-input
+                    v-if="a.source !== 'status'"
+                    v-model="a.path"
+                    :disabled="readonly"
+                    maxlength="200"
+                    placeholder="$.data.id 或响应头名"
+                    style="width: 200px"
+                  />
+                  <el-select v-model="a.op" :disabled="readonly" style="width: 110px">
+                    <el-option label="等于" value="eq" />
+                    <el-option label="包含" value="contains" />
+                    <el-option label="正则" value="regex" />
+                    <el-option label="存在" value="exists" />
+                  </el-select>
+                  <el-input
+                    v-if="a.op !== 'exists'"
+                    v-model="a.expected"
+                    :disabled="readonly"
+                    maxlength="500"
+                    placeholder="期望值"
+                    style="width: 180px"
+                  />
+                  <el-button
+                    v-if="!readonly"
+                    :icon="Delete"
+                    link
+                    type="danger"
+                    @click="removeAssertion(idx)"
+                  />
+                </div>
+                <el-button
+                  v-if="!readonly && assertions.length < 20"
+                  :icon="Plus"
+                  size="small"
+                  @click="addAssertion"
+                >
+                  添加断言
+                </el-button>
+              </div>
+            </section>
+          </el-tab-pane>
         </el-tabs>
       </section>
     </div>
@@ -959,6 +1027,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch, inje
 import { Brush, ChatDotRound, Clock, Close, Cpu, Delete, DocumentCopy, FullScreen, MagicStick, Picture, Plus, Promotion, QuestionFilled, Timer, Warning} from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 
+import { verifyExamples } from '@/api/verify'
 import {
   updateExample,
   listExampleVersions,
@@ -1084,12 +1153,52 @@ if ((_initial.delay_strategy as string) === 'weak_network') {
 if (!_initial.fault_type) _initial.fault_type = 'none'
 if (!_initial.fault_config || typeof _initial.fault_config !== 'object') _initial.fault_config = {}
 if (!Array.isArray(_initial.state_ops)) _initial.state_ops = []
+if (!Array.isArray(_initial.assertions)) _initial.assertions = []
 const form = reactive<ApiExample>(_initial)
 const faultConfig = computed(() => {
   if (!form.fault_config || typeof form.fault_config !== 'object') form.fault_config = {}
   return form.fault_config
 })
 const stateOps = computed(() => form.state_ops || [])
+const assertions = computed(() => form.assertions || [])
+const verifying = ref(false)
+async function onVerify() {
+  if (!props.projectId) {
+    ElMessage.info('缺少项目上下文')
+    return
+  }
+  if (!form.id) {
+    ElMessage.info('先保存模板再校验')
+    return
+  }
+  if (!assertions.value.length) {
+    ElMessage.info('这个模板还没有断言')
+    return
+  }
+  verifying.value = true
+  try {
+    const res = await verifyExamples(props.projectId, [form.id])
+    const item = res.results[0]
+    if (res.failed === 0 && item?.passed) {
+      ElMessage.success(`校验通过（${item.assertions.length} 条断言）`)
+    } else {
+      const first = item?.assertions.find(a => !a.passed)
+      ElMessage.error(first?.message || item?.error || '校验失败')
+    }
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '校验请求失败')
+  } finally {
+    verifying.value = false
+  }
+}
+function addAssertion() {
+  if (!form.assertions) form.assertions = []
+  if (form.assertions.length >= 20) return
+  form.assertions.push({ source: 'status', path: '', op: 'eq', expected: 200 })
+}
+function removeAssertion(idx: number) {
+  form.assertions?.splice(idx, 1)
+}
 function addStateOp() {
   if (!form.state_ops) form.state_ops = []
   if (form.state_ops.length >= 10) return

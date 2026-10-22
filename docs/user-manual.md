@@ -210,6 +210,33 @@ curl 'http://localhost:8000/mock/demo/pay?__scenario=pay_fail'
 
 > 注意：计数器是**项目级持久状态**，删除项目会级联删除；它不参与 Stub 版本回滚（回滚只改模板配置，不回滚运行期计数）。并发自增由数据库保证原子性，实测 100 并发结果为 100。
 
+### 4.6 断言与契约校验（verify）
+
+Stub 编辑器的「断言」页签用于把「响应应该长什么样」写成可执行断言，最多 20 条：
+
+| 字段 | 说明 |
+|---|---|
+| `source` | `status`（状态码）/ `header`（响应头）/ `body`（响应体） |
+| `path` | header 名；body 的 JSONPath 子集（`$`、`$.a.b`、`$.a[0].b`、`$['a-b']`）；status 忽略 |
+| `op` | `eq` / `contains` / `regex` / `exists` |
+| `expected` | 期望值；`exists` 不需要 |
+
+`POST /api/v1/projects/{id}/verify`（项目 token 或成员）批量执行：
+
+```bash
+curl -X POST http://localhost:8000/api/v1/projects/1/verify \
+  -H "Authorization: Bearer $MOCKAPI_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"example_ids": [12, 13], "timeout_s": 10}'
+```
+
+- 不传 `example_ids` 时跑项目内所有带断言的模板；显式传了但模板没有断言，计入 `skipped`。
+- 默认请求地址是同源 `/mock/{项目编码}{api.path}`；可用 `base_url` 指向已部署环境（外部地址走 SSRF 白名单校验）。
+- 请求优先用模板的 `test_request`（`method/path/headers/query/body`），没有则用匹配条件里的字面值推导；路径参数 `{id}` 用 `match_path_params` 的值替换。
+- 并发上限 2，单请求默认 10s，总超时 60s；返回 `{passed, failed, skipped, total, results[]}`，每条结果含逐条断言的实际值与失败文案。
+- CLI：`python -m app.cli verify --project-id 1`，有失败返回 1，可直接作为 CI 契约门禁。
+
+> 断言是**契约校验**，不是 Mock 运行时行为：它不会改变 Mock 响应，只在你主动调用 `/verify` 或 CLI 时执行。校验请求会带 `X-Mock-Verify: 1`，Mock 端点看到后跳过 `state_ops`，避免 CI 校验改变计数器。
+
 ---
 
 ## 5. 匹配条件（match-conditions）
@@ -3293,3 +3320,14 @@ python -m app.cli openapi diff --old openapi-main.json --new openapi-pr.json
 
 需要「只允许非破坏性变更」时，在脚本里对 diff 结果做白名单过滤（例如只允许 `+`），
 再决定是否放行。
+
+### 22.5 契约校验（verify）
+
+```bash
+python -m app.cli verify --project-id 1 --base-url http://localhost:8000
+# 只跑指定模板；有失败返回 1
+python -m app.cli verify --project-id 1 --example-id 12 --example-id 13
+```
+
+`--base-url` / `--token` 默认读 `MOCKAPI_BASE_URL` / `MOCKAPI_TOKEN`；`--timeout` 是单请求秒数。
+输出 `passed/failed/skipped/total`，失败时逐条打印断言的实际值与期望值。

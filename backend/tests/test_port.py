@@ -182,6 +182,8 @@ async def test_roundtrip_preserves_scenario_fault_state(session):
         fault_type="error",
         fault_config={"error_rate": 30, "status_code": 503, "body": "down"},
         state_ops=[{"name": "n", "op": "inc", "value": 1}],
+        assertions=[{"source": "status", "op": "eq", "expected": 200}],
+        test_request={"method": "GET", "path": "/s", "headers": {"X-A": "b"}},
     ))
     await session.commit()
     dst = Project(code="dst0057", name="dst", owner_id=src.owner_id)
@@ -204,6 +206,8 @@ async def test_roundtrip_preserves_scenario_fault_state(session):
     assert imported.fault_type == "error"
     assert imported.fault_config == {"error_rate": 30, "status_code": 503, "body": "down"}
     assert imported.state_ops == [{"name": "n", "op": "inc", "value": 1}]
+    assert imported.assertions == [{"source": "status", "op": "eq", "expected": 200}]
+    assert imported.test_request == {"method": "GET", "path": "/s", "headers": {"X-A": "b"}}
 
 
 @pytest.mark.asyncio

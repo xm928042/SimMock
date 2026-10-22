@@ -51,6 +51,7 @@ from app.routers import (
     template_tools,
     tree,
     users,
+    verify,
 )
 
 logger = logging.getLogger(__name__)
@@ -474,6 +475,7 @@ def create_app() -> FastAPI:
     app.include_router(directories.router, prefix="/api/v1")
     app.include_router(apis.router, prefix="/api/v1")
     app.include_router(examples.router, prefix="/api/v1")
+    app.include_router(verify.router, prefix="/api/v1")
     app.include_router(tree.router, prefix="/api/v1")
     app.include_router(logs.router, prefix="/api/v1")
     app.include_router(template_tools.router, prefix="/api/v1")

@@ -106,6 +106,10 @@ def _example_object(ex: ApiExample) -> dict[str, Any]:
         }
     if getattr(ex, "state_ops", None):
         obj["x-mock-state-ops"] = ex.state_ops
+    if getattr(ex, "assertions", None):
+        obj["x-mock-assertions"] = ex.assertions
+    if getattr(ex, "test_request", None):
+        obj["x-mock-test-request"] = ex.test_request
     return obj
 
 

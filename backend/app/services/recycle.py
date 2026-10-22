@@ -52,6 +52,8 @@ def example_kwargs(snapshot: dict[str, Any], *, api_id: int, force_non_default: 
         "fault_type": snapshot.get("fault_type") or "none",
         "fault_config": snapshot.get("fault_config"),
         "state_ops": snapshot.get("state_ops"),
+        "assertions": snapshot.get("assertions"),
+        "test_request": snapshot.get("test_request"),
         "sort_order": snapshot.get("sort_order", 0) or 0,
         "is_default": False if force_non_default else bool(snapshot.get("is_default")),
     }

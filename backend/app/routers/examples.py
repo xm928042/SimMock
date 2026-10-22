@@ -221,6 +221,8 @@ async def create_example(
         fault_type=body.fault_type,
         fault_config=body.fault_config,
         state_ops=body.state_ops,
+        assertions=body.assertions,
+        test_request=body.test_request,
     )
     # 新 example 排到最后：取当前最大 sort_order + 1
     max_order = (
@@ -624,6 +626,8 @@ async def clone_example(
         fault_type=source.fault_type,
         fault_config=source.fault_config,
         state_ops=source.state_ops,
+        assertions=source.assertions,
+        test_request=source.test_request,
     )
     # 复制源行引用列：克隆不得在事件循环里同步重扫（第 21/22 轮 P2）
     if source.upstream_refs is not None:

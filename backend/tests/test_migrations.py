@@ -2778,3 +2778,55 @@ def test_migration_0057_scenario_fault_state():
         engine.dispose()
     finally:
         _set_async_db_url(old_url)
+
+
+def test_migration_0058_example_assertions():
+    """0058：断言 / 校验请求 JSON 列，可逆。"""
+    db = "mockapi_0058tmp"
+    _run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    _precreate_system_settings_mysql(sync_url)
+    old_url = _set_async_db_url(async_url)
+    cfg = _make_alembic_cfg(async_url)
+    try:
+        command.upgrade(cfg, "0057")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO mockplat_users (username, password_hash) VALUES ('u', 'x')"
+            ))
+            conn.execute(text(
+                "INSERT INTO mockplat_projects (code, name, owner_id) VALUES ('p', 'p', 1)"
+            ))
+            conn.execute(text(
+                "INSERT INTO mockplat_apis (project_id, method, path) VALUES (1, 'GET', '/x')"
+            ))
+            conn.execute(text(
+                "INSERT INTO mockplat_api_examples (api_id, name, status_code) "
+                "VALUES (1, 'old', 200)"
+            ))
+        command.upgrade(cfg, "head")
+        with engine.begin() as conn:
+            cols = conn.execute(text(
+                "SELECT COLUMN_NAME, IS_NULLABLE FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mockplat_api_examples' "
+                "AND COLUMN_NAME IN ('assertions','test_request') ORDER BY COLUMN_NAME"
+            )).mappings().all()
+            assert [c["COLUMN_NAME"] for c in cols] == ["assertions", "test_request"], cols
+            assert all(c["IS_NULLABLE"] == "YES" for c in cols), cols
+            old = conn.execute(text(
+                "SELECT assertions, test_request FROM mockplat_api_examples WHERE id=1"
+            )).mappings().one()
+            assert old["assertions"] is None and old["test_request"] is None
+        command.downgrade(cfg, "0057")
+        with engine.begin() as conn:
+            cols = conn.execute(text(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mockplat_api_examples' "
+                "AND COLUMN_NAME IN ('assertions','test_request')"
+            )).scalar_one()
+            assert cols == 0
+        command.upgrade(cfg, "head")
+        engine.dispose()
+    finally:
+        _set_async_db_url(old_url)

@@ -69,6 +69,21 @@ export interface ApiExample {
   } | null
   state_ops?: { name: string; op: 'inc' | 'set'; value: number }[] | null
 
+  // 0058：契约校验断言与校验请求
+  assertions?: {
+    source: 'status' | 'header' | 'body'
+    path?: string
+    op: 'eq' | 'contains' | 'regex' | 'exists'
+    expected?: unknown
+  }[] | null
+  test_request?: {
+    method?: string
+    path?: string
+    headers?: Record<string, string>
+    query?: Record<string, string>
+    body?: unknown
+  } | null
+
   response_delay: number
   // M17 延迟策略；后端会根据 strategy + delay_min/max 计算实际延迟
   delay_strategy?: 'none' | 'fixed' | 'random_max' | 'random_range' | 'weak_network'

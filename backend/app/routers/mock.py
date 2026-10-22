@@ -1414,7 +1414,7 @@ async def mock_entry(
     # best-effort：计数器写失败只记 warning，不能让公开端点变 500；
     # 本次 state 为空映射，模板里的 ${state.x} 仍可解析（Undefined 可兜底）。
     state_ctx: dict[str, int] = {}
-    if example.state_ops:
+    if example.state_ops and (headers.get("X-Mock-Verify") or headers.get("x-mock-verify")) != "1":
         try:
             await apply_state_ops(
                 session,

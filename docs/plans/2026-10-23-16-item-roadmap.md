@@ -517,7 +517,7 @@
 | 6 | 场景/故障/状态 | DONE（2026-10-23） | 场景 header/query/项目默认/回退、4 类故障、计数器 100 并发=100、reset API；`test_mock_scenario_fault_state.py` 12 passed；迁移 0057 临时库 upgrade/downgrade 通过 |
 | 7 | 代理/录制 | TODO | |
 | 8 | AI 流式/成本 | TODO | |
-| 9 | 断言/校验 | TODO | |
+| 9 | 断言/校验 | DONE（2026-10-23） | `assertions/test_request`（0058）+ `POST /verify` + CLI `verify`；`tests/test_verify.py` 6 passed、迁移 0058 1 passed、port/版本回滚各 1 passed；前端断言页签 |
 | 10 | 协作 | TODO | |
 | 11 | 表达式缓存 | DONE（2026-10-23） | 100 表达式×100 次：0.037s vs 直接编译 1.343s（35.9×）；端到端渲染 25.4×；`tests/test_template_caches.py` 11 passed |
 | 12 | AST 缓存 | DONE（2026-10-23） | 160KB 静态模板：0.765s → 0.002s（488×）；动态模板解析树命中 1.06×；解析树/静态输出双缓存，条数+字符双上限 |

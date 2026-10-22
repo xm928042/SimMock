@@ -140,6 +140,12 @@ class ApiExample(Base):
     # 命中模板后按序原子写 mockplat_counters，再把 state 注入模板上下文。
     state_ops = Column(JSON, nullable=True)
 
+    # ---- 断言 / 校验请求（0058，WP9）---------------------------------------
+    # assertions：[{source:"status"|"header"|"body", path, op, expected}]，≤20 条。
+    assertions = Column(JSON, nullable=True)
+    # test_request：{method,path,headers,query,body}；为空时 verify 按 match_* 推导。
+    test_request = Column(JSON, nullable=True)
+
     def __repr__(self) -> str:  # pragma: no cover
         return f"<ApiExample({self.id}, api={self.api_id}, name={self.name!r})>"
 

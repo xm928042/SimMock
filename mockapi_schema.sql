@@ -202,6 +202,9 @@ CREATE TABLE mockplat_api_examples (
   fault_type VARCHAR(20) NOT NULL DEFAULT 'none',
   fault_config JSON NULL,
   state_ops JSON NULL,
+  -- 0058：契约校验断言 / 校验请求模板
+  assertions JSON NULL,
+  test_request JSON NULL,
   PRIMARY KEY (id),
   KEY ix_mockplat_api_examples_api_id (api_id),
   KEY ix_mockplat_api_examples_sort_order (sort_order)

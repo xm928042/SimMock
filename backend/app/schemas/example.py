@@ -38,6 +38,84 @@ SCENARIO_MAX_CHARS = 50
 FAULT_TYPES = ("none", "error", "timeout", "abort", "malformed")
 MAX_STATE_OPS = 10
 _STATE_NAME_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,63}$")
+
+# ---- 断言 / 校验请求（WP9）------------------------------------------------
+MAX_ASSERTIONS = 20
+_ASSERTION_SOURCES = ("status", "header", "body")
+_ASSERTION_OPS = ("eq", "contains", "regex", "exists")
+MAX_ASSERTION_PATH = 200
+MAX_TEST_REQUEST_BODY_CHARS = 1_000_000
+
+
+def _check_assertions(items: list[dict[str, Any]] | None) -> None:
+    """断言结构校验：≤20 条，source/op 白名单，path/expected 类型明确。"""
+    if not items:
+        return
+    if not isinstance(items, list):
+        raise ValueError("assertions 必须是数组")
+    if len(items) > MAX_ASSERTIONS:
+        raise ValueError(f"断言最多 {MAX_ASSERTIONS} 条")
+    for idx, item in enumerate(items, 1):
+        if not isinstance(item, dict):
+            raise ValueError(f"第 {idx} 条断言必须是对象")
+        source = item.get("source")
+        if source not in _ASSERTION_SOURCES:
+            raise ValueError(f"第 {idx} 条断言 source 只能是 status/header/body")
+        op = item.get("op")
+        if op not in _ASSERTION_OPS:
+            raise ValueError(f"第 {idx} 条断言 op 只能是 eq/contains/regex/exists")
+        path = item.get("path", "")
+        if path is None:
+            path = ""
+        if not isinstance(path, str) or len(path) > MAX_ASSERTION_PATH:
+            raise ValueError(f"第 {idx} 条断言 path 必须是 ≤{MAX_ASSERTION_PATH} 字符的字符串")
+        if source in ("header", "body") and op != "exists" and not path:
+            raise ValueError(f"第 {idx} 条断言 {source}/{op} 必须给 path")
+        expected = item.get("expected")
+        if op in ("contains", "regex") and not isinstance(expected, str):
+            raise ValueError(f"第 {idx} 条断言 {op} 的 expected 必须是字符串")
+        if op == "regex" and isinstance(expected, str):
+            try:
+                re.compile(expected)
+            except re.error as exc:
+                raise ValueError(f"第 {idx} 条断言正则非法：{exc}") from exc
+
+
+def _check_test_request(req: dict[str, Any] | None) -> None:
+    """校验请求模板：只允许 method/path/headers/query/body，且体积受限。"""
+    if req is None:
+        return
+    if not isinstance(req, dict):
+        raise ValueError("test_request 必须是对象")
+    unknown = set(req) - {"method", "path", "headers", "query", "body"}
+    if unknown:
+        raise ValueError(f"test_request 包含未知键：{', '.join(sorted(unknown))}")
+    method = req.get("method")
+    if method is not None:
+        if not isinstance(method, str) or method.upper() not in {
+            "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS",
+        }:
+            raise ValueError("test_request.method 不是合法 HTTP 方法")
+    path = req.get("path")
+    if path is not None:
+        if not isinstance(path, str) or not path.startswith("/") or len(path) > 500:
+            raise ValueError("test_request.path 必须是以 / 开头且 ≤500 字符")
+    for key in ("headers", "query"):
+        val = req.get(key)
+        if val is not None:
+            if not isinstance(val, dict) or len(val) > 50:
+                raise ValueError(f"test_request.{key} 必须是 ≤50 项的键值对象")
+            for k, v in val.items():
+                if not isinstance(k, str) or not isinstance(v, (str, int, float, bool)):
+                    raise ValueError(f"test_request.{key} 的键值必须是字符串/标量")
+    body = req.get("body")
+    if body is not None:
+        try:
+            size = len(body) if isinstance(body, str) else len(json.dumps(body, ensure_ascii=False))
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError("test_request.body 不可序列化") from exc
+        if size > MAX_TEST_REQUEST_BODY_CHARS:
+            raise ValueError(f"test_request.body 最多 {MAX_TEST_REQUEST_BODY_CHARS} 字符")
 _FAULT_CONFIG_KEYS = {"error_rate", "status_code", "body"}
 MAX_FAULT_BODY_CHARS = 10_000
 
@@ -207,12 +285,17 @@ class ExampleBase(BaseModel):
     fault_config: dict[str, Any] | None = None
     # 有状态：命中后原子更新计数器，并把 state 注入模板上下文
     state_ops: list[dict[str, Any]] | None = Field(None, max_length=MAX_STATE_OPS)
+    # 契约校验断言 / 校验请求（WP9）
+    assertions: list[dict[str, Any]] | None = Field(None, max_length=MAX_ASSERTIONS)
+    test_request: dict[str, Any] | None = None
 
     @model_validator(mode="after")
     def _check_scenario_fault_state(self) -> "ExampleBase":
         self.scenario = _normalize_scenario(self.scenario)
         _check_fault_config(self.fault_type, self.fault_config)
         _check_state_ops(self.state_ops)
+        _check_assertions(self.assertions)
+        _check_test_request(self.test_request)
         return self
 
     @model_validator(mode="after")
@@ -315,6 +398,8 @@ class ExampleUpdate(BaseModel):
     fault_type: Literal[*FAULT_TYPES] | None = None
     fault_config: dict[str, Any] | None = None
     state_ops: list[dict[str, Any]] | None = Field(None, max_length=MAX_STATE_OPS)
+    assertions: list[dict[str, Any]] | None = Field(None, max_length=MAX_ASSERTIONS)
+    test_request: dict[str, Any] | None = None
 
     @model_validator(mode="after")
     def _check_scenario_fault_state(self) -> "ExampleUpdate":
@@ -326,6 +411,8 @@ class ExampleUpdate(BaseModel):
         if self.fault_type is not None:
             _check_fault_config(self.fault_type, self.fault_config)
         _check_state_ops(self.state_ops)
+        _check_assertions(self.assertions)
+        _check_test_request(self.test_request)
         return self
 
     @model_validator(mode="after")
@@ -404,6 +491,8 @@ class ExampleRead(BaseModel):
     fault_type: str = "none"
     fault_config: dict[str, Any] | None = None
     state_ops: list[dict[str, Any]] | None = None
+    assertions: list[dict[str, Any]] | None = None
+    test_request: dict[str, Any] | None = None
     created_at: datetime
 
 
