@@ -15,6 +15,9 @@
           </el-button>
           <span class="form-tip">本项目配置自行维护 Key；系统授权为管理员授权的系统配置，只读使用。解析顺序：手动指定 &gt; 默认 &gt; 本项目启用行（优先级排序，坏行顺延）&gt; 被授系统行 &gt; 环境变量。</span>
         </div>
+        <div v-if="aiUsage && aiUsage.calls > 0" class="form-tip" style="margin-bottom: 10px">
+          近 {{ aiUsage.days }} 天 AI 调用 {{ aiUsage.calls }} 次，消耗 {{ aiUsage.total_tokens.toLocaleString() }} tokens，成本 ${{ aiUsage.cost_usd.toFixed(4) }}。
+        </div>
         <div class="ai-section-title">本项目配置</div>
         <div class="cfg-list">
           <div v-for="row in projectAiConfigs" :key="row.id" class="cfg-card">
@@ -245,6 +248,15 @@
             生成回复的 token 上限；留空=不限制（模型用自己的上限）
           </span>
         </el-form-item>
+        <el-form-item label="输入单价">
+          <el-input-number v-model="aiForm.input_price_per_1m" :min="0" :max="1000000" :precision="4" :step="0.1"
+            controls-position="right" placeholder="美元/百万 token" />
+          <span class="db-hint" style="margin-left:8px">留空=不计成本；用于用量看板</span>
+        </el-form-item>
+        <el-form-item label="输出单价">
+          <el-input-number v-model="aiForm.output_price_per_1m" :min="0" :max="1000000" :precision="4" :step="0.1"
+            controls-position="right" placeholder="美元/百万 token" />
+        </el-form-item>
         <el-form-item label="优先级">
           <el-input-number v-model="aiForm.priority" :min="0" :max="999" />
           <span class="db-hint" style="margin-left:8px">越小越优先，故障自动顺延</span>
@@ -335,6 +347,7 @@ import {
 import {
   createAIBinding,
   deleteAIBinding,
+  getAIUsage,
   listAIBindings,
   listGrantedDSPresets,
   testAIBinding,
@@ -385,6 +398,9 @@ async function reload() {
     listGrantedDSPresets(props.projectId).catch(() => ({ data: [] as DSPreset[] })),
     getProject(props.projectId).catch(() => null),
   ])
+  getAIUsage(props.projectId)
+    .then((r) => { aiUsage.value = r.data })
+    .catch(() => { aiUsage.value = null })
   aiConfigs.value = ais.data
   datasources.value = ds.data
   dsPresets.value = (dsps as { data: DSPreset[] }).data ?? []
@@ -404,9 +420,11 @@ const projectAiConfigs = computed(() => aiConfigs.value.filter((r) => !isSystemR
 const systemAiConfigs = computed(() => aiConfigs.value.filter(isSystemRow))
 
 // ---- AI 队列（拍平：本项目配置全功能，系统授权行只读） ----
+const aiUsage = ref<import('@/api/aiProviders').AIUsageSummary | null>(null)
 const aiDialogVisible = ref(false)
 const aiForm = ref<Partial<AIBindingPayload> & {
   id?: number; isClone?: boolean; api_format?: AIProtocol; probe_mode?: AIProbeMode; timeout_s?: number; max_tokens?: number | null; remark?: string | null
+  input_price_per_1m?: number | null; output_price_per_1m?: number | null
 }>({})
 
 function openAiDialog(row?: AIConfigItem) {
@@ -431,6 +449,8 @@ function openAiDialog(row?: AIConfigItem) {
       priority: (row as unknown as { priority: number }).priority ?? 0,
       is_enabled: (row as unknown as { is_enabled: boolean }).is_enabled ?? true,
       remark: row.remark,
+      input_price_per_1m: row.input_price_per_1m ?? undefined,
+      output_price_per_1m: row.output_price_per_1m ?? undefined,
     }
   } else {
     aiForm.value = { timeout_s: 180, api_format: 'openai_chat', probe_mode: 'auto', proxy_url: '', api_key: '', priority: 0, is_enabled: true, max_tokens: undefined }
@@ -528,6 +548,8 @@ async function onSaveAi() {
       is_enabled: f.is_enabled ?? true,
       api_format: f.api_format || 'openai_chat',
       probe_mode: f.probe_mode || 'auto',
+      input_price_per_1m: f.input_price_per_1m ?? null,
+      output_price_per_1m: f.output_price_per_1m ?? null,
     }
     await withFreshPubkey(async () => {
       if (!f.id || f.isClone) {

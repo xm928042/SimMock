@@ -2887,3 +2887,44 @@ def test_migration_0059_fallback_upstream():
         engine.dispose()
     finally:
         _set_async_db_url(old_url)
+
+
+def test_migration_0060_ai_usage():
+    """0060：AI 用量表与单价列，可逆。"""
+    db = "mockapi_0060tmp"
+    _run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    _precreate_system_settings_mysql(sync_url)
+    old_url = _set_async_db_url(async_url)
+    cfg = _make_alembic_cfg(async_url)
+    try:
+        command.upgrade(cfg, "0059")
+        command.upgrade(cfg, "head")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            cols = conn.execute(text(
+                "SELECT COLUMN_NAME FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mockplat_ai_configs' "
+                "AND COLUMN_NAME IN ('input_price_per_1m','output_price_per_1m')"
+            )).scalars().all()
+            assert set(cols) == {"input_price_per_1m", "output_price_per_1m"}, cols
+            assert conn.execute(text(
+                "SELECT COUNT(*) FROM information_schema.TABLES "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mockplat_ai_usage'"
+            )).scalar_one() == 1
+        command.downgrade(cfg, "0059")
+        with engine.begin() as conn:
+            assert conn.execute(text(
+                "SELECT COUNT(*) FROM information_schema.TABLES "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mockplat_ai_usage'"
+            )).scalar_one() == 0
+            cols = conn.execute(text(
+                "SELECT COLUMN_NAME FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mockplat_ai_configs' "
+                "AND COLUMN_NAME IN ('input_price_per_1m','output_price_per_1m')"
+            )).scalars().all()
+            assert cols == []
+        command.upgrade(cfg, "head")
+        engine.dispose()
+    finally:
+        _set_async_db_url(old_url)

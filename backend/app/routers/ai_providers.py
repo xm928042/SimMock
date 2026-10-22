@@ -62,6 +62,8 @@ class AIProviderPayload(BaseModel):
     is_enabled: bool = True
     sort_order: int = 0
     remark: str | None = Field(None, max_length=500)
+    input_price_per_1m: float | None = Field(None, ge=0, le=1_000_000)
+    output_price_per_1m: float | None = Field(None, ge=0, le=1_000_000)
 
 
 class AIProviderUpdate(BaseModel):
@@ -79,6 +81,8 @@ class AIProviderUpdate(BaseModel):
     is_enabled: bool | None = None
     sort_order: int | None = None
     remark: str | None = Field(None, max_length=500)
+    input_price_per_1m: float | None = Field(None, ge=0, le=1_000_000)
+    output_price_per_1m: float | None = Field(None, ge=0, le=1_000_000)
 
 
 class AIProviderRead(BaseModel):
@@ -96,6 +100,8 @@ class AIProviderRead(BaseModel):
     is_enabled: bool
     sort_order: int
     remark: str | None = None
+    input_price_per_1m: float | None = None
+    output_price_per_1m: float | None = None
 
 
 class ProviderTestRequest(BaseModel):
@@ -115,6 +121,8 @@ def _read(p: AIConfig) -> AIProviderRead:
         has_hosted_key=_row_hosted(p),
         is_enabled=p.is_enabled,
         sort_order=p.priority or 0, remark=p.remark,
+        input_price_per_1m=float(p.input_price_per_1m) if p.input_price_per_1m is not None else None,
+        output_price_per_1m=float(p.output_price_per_1m) if p.output_price_per_1m is not None else None,
     )
 
 
@@ -171,6 +179,8 @@ async def create_provider(session: SessionDep, _: AdminDep, payload: AIProviderP
         api_key_enc=encrypt_secret(api_key) if api_key else None,
         is_enabled=payload.is_enabled, priority=payload.sort_order,
         remark=payload.remark,
+        input_price_per_1m=payload.input_price_per_1m,
+        output_price_per_1m=payload.output_price_per_1m,
     )
     session.add(p)
     await session.commit()

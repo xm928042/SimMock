@@ -18,6 +18,7 @@ from app.models.datasource_preset import DataSourcePreset
 from app.models.bank_operation import BankOperation
 from app.models.bank_variable import BankVariable
 from app.models.ai_config import AIConfig
+from app.models.ai_usage import AIUsage
 from app.models.preset_grant import AIConfigGrant, DataSourcePresetGrant
 from app.models.ai_config_user_grant import AIConfigUserGrant
 from app.models.datasource_user_grant import DataSourceUserGrant
@@ -44,6 +45,7 @@ __all__ = [
     "BankOperation",
     "BankVariable",
     "AIConfig",
+    "AIUsage",
     "AIConfigGrant",
     "DataSourcePresetGrant",
     "AIConfigUserGrant",

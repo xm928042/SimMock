@@ -632,6 +632,8 @@ export interface AIConfig {
   priority?: number | null
   is_enabled?: boolean
   thinking_meta?: AIThinkingMeta | null
+  input_price_per_1m?: number | null
+  output_price_per_1m?: number | null
 }
 
 export interface AIConfigPayload {

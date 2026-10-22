@@ -28,6 +28,7 @@ DROP TABLE IF EXISTS mockplat_ai_config_user_grants;
 DROP TABLE IF EXISTS mockplat_datasource_preset_grants;
 DROP TABLE IF EXISTS mockplat_datasource_user_grants;
 DROP TABLE IF EXISTS mockplat_datasource_presets;
+DROP TABLE IF EXISTS mockplat_ai_usage;
 DROP TABLE IF EXISTS mockplat_ai_configs;
 DROP TABLE IF EXISTS mockplat_example_versions;
 DROP TABLE IF EXISTS mockplat_assets;
@@ -520,12 +521,36 @@ CREATE TABLE mockplat_ai_configs (
   priority INT NULL,
   is_enabled TINYINT(1) NOT NULL DEFAULT 1,
   thinking_meta JSON NULL,
+  input_price_per_1m DECIMAL(12,6) NULL,
+  output_price_per_1m DECIMAL(12,6) NULL,
   remark VARCHAR(500) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY ix_mockplat_ai_configs_scope (scope),
   KEY ix_mockplat_ai_configs_project_id (project_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ============================================================
+-- AI 用量记账（0060）：按项目/用户/模型聚合 token 与成本。
+-- ============================================================
+CREATE TABLE mockplat_ai_usage (
+  id BIGINT NOT NULL AUTO_INCREMENT,
+  project_id INT NOT NULL,
+  user_id INT NULL,
+  ai_config_id INT NULL,
+  model VARCHAR(100) NOT NULL DEFAULT '',
+  prompt_tokens INT NOT NULL DEFAULT 0,
+  completion_tokens INT NOT NULL DEFAULT 0,
+  total_tokens INT NOT NULL DEFAULT 0,
+  cost_usd DECIMAL(12,6) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY ix_mockplat_ai_usage_project_id (project_id),
+  KEY ix_mockplat_ai_usage_created_at (created_at),
+  CONSTRAINT mockplat_ai_usage_project_fk FOREIGN KEY (project_id) REFERENCES mockplat_projects (id) ON DELETE CASCADE,
+  CONSTRAINT mockplat_ai_usage_user_fk FOREIGN KEY (user_id) REFERENCES mockplat_users (id) ON DELETE SET NULL,
+  CONSTRAINT mockplat_ai_usage_config_fk FOREIGN KEY (ai_config_id) REFERENCES mockplat_ai_configs (id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ============================================================

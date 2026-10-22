@@ -254,6 +254,13 @@ curl -X POST http://localhost:8000/api/v1/projects/1/verify \
  "headers":{},"allow_private":false},"record_misses":true}
 ```
 
+### 4.8 AI 用量与成本（ai-usage）
+
+- 每次模板助手/SQL 助手成功调用后，平台把上游 `usage` 归一为 prompt/completion/total tokens 记入 `mockplat_ai_usage`，旁路失败不影响生成。
+- AI 配置可填「输入单价 / 输出单价」（美元 / 百万 token，最多 6 位小数）；不填则该次成本为空，用量看板按 0 汇总并提示未配置单价。
+- `GET /api/v1/projects/{id}/ai/usage?days=30` 返回调用次数、tokens、成本与按模型分组；项目设置 AI 队列顶部显示近 30 天摘要。
+- `POST /api/v1/projects/{id}/ai/template-assist/stream` 是 SSE 版本：先建立连接，生成完成后按 80 字符分块下发 `delta`，最后发 `done`（含完整结果）。**注意**：上游协议仍为整段返回，不是 token 级流式；它解决的是长生成期间前端白屏，而非首 token 延迟。
+
 ---
 
 ## 5. 匹配条件（match-conditions）

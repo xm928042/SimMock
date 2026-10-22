@@ -10,10 +10,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 from typing import Annotated, Any, Literal, TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,8 +36,11 @@ from app.services.ai_assist import (
     assist,
     clear_progress,
     get_generation_status,
+    get_last_model,
+    get_last_usage,
     resolve_ai_settings,
 )
+from app.services.ai_usage import record_usage, resolve_config_for_model, usage_summary
 from app.services.secret_box import encrypt_secret
 
 router = APIRouter()
@@ -74,6 +80,8 @@ class AIConfigRead(BaseModel):
     is_enabled: bool = True
 
     thinking_meta: dict[str, Any] | None = Field(None, description="思考模式探测结果")
+    input_price_per_1m: float | None = None
+    output_price_per_1m: float | None = None
 
 class CurrentAIConfig(BaseModel):
     enabled: bool
@@ -235,6 +243,8 @@ def _read(cfg: AIConfig, has_key: bool = True,
         has_hosted_key=has_key,
         has_key=has_key,
         thinking_meta=cfg.thinking_meta,
+        input_price_per_1m=float(cfg.input_price_per_1m) if cfg.input_price_per_1m is not None else None,
+        output_price_per_1m=float(cfg.output_price_per_1m) if cfg.output_price_per_1m is not None else None,
         priority=getattr(cfg, "priority", None),
         is_enabled=getattr(cfg, "is_enabled", True),
     )
@@ -288,6 +298,8 @@ class AIBindingPayload(ApiKeyCipherFields, BaseModel):
     api_format: Literal["openai_chat", "anthropic", "openai_responses"] = "openai_chat"
     probe_mode: Literal["auto", "models", "chat"] = "auto"
     thinking_meta: dict[str, Any] | None = Field(None, description="思考模式探测/开关状态")
+    input_price_per_1m: float | None = Field(None, ge=0, le=1_000_000)
+    output_price_per_1m: float | None = Field(None, ge=0, le=1_000_000)
 
 
 class AIBindingUpdate(ApiKeyCipherFields, BaseModel):
@@ -310,6 +322,8 @@ class AIBindingUpdate(ApiKeyCipherFields, BaseModel):
     proxy_url: str | None = Field(None, max_length=500)
     priority: int | None = None
     is_enabled: bool | None = None
+    input_price_per_1m: float | None = Field(None, ge=0, le=1_000_000)
+    output_price_per_1m: float | None = Field(None, ge=0, le=1_000_000)
     remark: str | None = Field(None, max_length=500)
     thinking_meta: dict[str, Any] | None = Field(None, description="思考模式探测/开关状态")
     api_key: str | None = Field(None, max_length=2000,
@@ -421,6 +435,8 @@ async def create_ai_binding(session: SessionDep, project: ProjectDep,
         priority=payload.priority, is_enabled=payload.is_enabled,
         remark=payload.remark,
         thinking_meta=payload.thinking_meta,
+        input_price_per_1m=payload.input_price_per_1m,
+        output_price_per_1m=payload.output_price_per_1m,
     )
     session.add(cfg)
     await session.commit()
@@ -968,6 +984,15 @@ async def ai_status(session: SessionDep, project: ProjectDep, user: UserDep) -> 
     )
 
 
+@router.get("/projects/{project_id}/ai/usage")
+async def ai_usage(
+    session: SessionDep, project: ProjectDep, days: int = 30
+) -> dict[str, Any]:
+    """项目 AI 用量（WP8）：按模型聚合 token 与成本，默认最近 30 天。"""
+    days = max(1, min(int(days), 365))
+    return await usage_summary(session, project.id, days=days)
+
+
 @router.get("/projects/{project_id}/ai/sources")
 async def ai_sources(session: SessionDep, project: ProjectDep, user: UserDep) -> dict[str, Any]:
     """助手源切换器数据：默认位 + 队列行 + env（各带可用性）。"""
@@ -1059,6 +1084,20 @@ async def template_assist(
                 (result.get("warning") + "；" if result.get("warning") else "")
                 + src_warning
             )
+        # WP8：用量记账是旁路，失败不影响生成结果。
+        try:
+            model_used = get_last_model() or (override or {}).get("model") or ""
+            cfg_used = await resolve_config_for_model(session, project.id, model_used)
+            await record_usage(
+                session,
+                project_id=project.id,
+                user_id=user.id,
+                model=model_used,
+                usage=get_last_usage(),
+                cfg=cfg_used,
+            )
+        except Exception:
+            logger.warning("AI 用量记账异常 project=%s", project.id, exc_info=True)
     except GenerationCancelled:
         # 用户点了停止：会话落"已停止"标记，不悬挂生成中状态；
         # 已产生的轮次节点随结果返回（思考过程折叠栏可见）
@@ -1143,6 +1182,42 @@ class SqlAssistResult(BaseModel):
     row_count: int = 0
     error: str | None = None
     attempts: int
+
+
+@router.post("/projects/{project_id}/ai/template-assist/stream")
+async def template_assist_stream(
+    request: Request,
+    session: SessionDep,
+    project: ProjectDep,
+    user: UserDep,
+    payload: TemplateAssistRequest,
+) -> StreamingResponse:
+    """SSE 版模板助手（WP8）。
+
+    说明：上游协议仍是整段返回（不伪造 token 级流式）；本端点先建立 SSE 连接，
+    生成完成后把模板/解释按 80 字符分块下发，最后发 usage/done 事件。
+    前端可用 fetch + ReadableStream 渐进渲染，避免长时间白屏。
+    """
+    result = await template_assist(request, session, project, user, payload)
+
+    async def gen():
+        yield "event: open\ndata: {}\n\n"
+        text = result.template or result.explain or ""
+        for i in range(0, len(text), 80):
+            chunk = text[i:i + 80]
+            yield f"event: delta\ndata: {json.dumps({'delta': chunk}, ensure_ascii=False)}\n\n"
+            await asyncio.sleep(0)
+        yield (
+            "event: done\ndata: "
+            + json.dumps(result.model_dump(), ensure_ascii=False)
+            + "\n\n"
+        )
+
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.post(

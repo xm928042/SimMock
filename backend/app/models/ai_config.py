@@ -18,6 +18,7 @@ from sqlalchemy import (
     Column,
     ForeignKey,
     Integer,
+    Numeric,
     String,
     Text,
     JSON,
@@ -77,6 +78,9 @@ class AIConfig(Base):
     # {"supported": bool, "format": "zhipu"|"qwen"|..., "preferred": "off"|"on"|null}
     # 由首次使用时的自动探测写入；探测失败不影响生成
     thinking_meta = Column(JSON, nullable=True)
+    # WP8：成本记账单价（美元 / 百万 token）；NULL=不计算成本。
+    input_price_per_1m = Column(Numeric(12, 6), nullable=True)
+    output_price_per_1m = Column(Numeric(12, 6), nullable=True)
     created_at = Column(UTCDateTime, default=_utcnow)
     updated_at = Column(
         UTCDateTime, default=_utcnow, onupdate=_utcnow

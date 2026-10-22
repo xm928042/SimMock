@@ -79,6 +79,16 @@ class ReplyParseError(AppError):
 
 # 最近一次上游调用的 usage（评测执行器采集用；生产路径仅赋值无消费）
 _last_usage: dict = {}
+_last_model: str = ""
+
+
+def get_last_usage() -> dict:
+    """返回最近一次上游调用的 usage 副本（WP8 记账用）。"""
+    return dict(_last_usage)
+
+
+def get_last_model() -> str:
+    return _last_model
 # 最近一次上游调用的完整原始输出（content 全文 + 思考 reasoning）——
 # 进度节点"思考过程"展示用
 _last_raw_output: dict = {}
@@ -2822,8 +2832,9 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
                         f"无法构成完整 JSON——当前预算：{_cur}。"
                         "可在 AI 配置里调大该配置的 token 预算，或简化需求/分步生成",
                     )
-                global _last_usage, _last_raw_output
+                global _last_usage, _last_raw_output, _last_model
                 _last_usage = data.get("usage") or {}
+                _last_model = str(data.get("model") or settings.model or "")
                 try:
                     content = _extract_content_for(api_format, data)
                 except AppError:

@@ -516,7 +516,7 @@
 | 5 | 可观测性 | DONE（2026-10-23） | 统计看板 + `/metrics`（fail-closed）；`test_log_stats` 2 + `test_metrics` 4 passed |
 | 6 | 场景/故障/状态 | DONE（2026-10-23） | 场景 header/query/项目默认/回退、4 类故障、计数器 100 并发=100、reset API；`test_mock_scenario_fault_state.py` 12 passed；迁移 0057 临时库 upgrade/downgrade 通过 |
 | 7 | 代理/录制 | DONE（2026-10-23） | 项目级 `fallback_upstream`/`record_misses`（0059）、SSRF/重定向/头剥离/2MB 截断、日志录 Stub；`tests/test_fallback_proxy.py` 6 passed、日志录制 2 passed、迁移 0059 1 passed |
-| 8 | AI 流式/成本 | TODO | |
+| 8 | AI 流式/成本 | DONE（2026-10-23，SSE 为整段分块，非上游 token 级） | `mockplat_ai_usage`+单价列（0060）、`record_usage`/`usage_summary`、`/ai/usage`、`/template-assist/stream` SSE；`tests/test_ai_usage.py` 3 passed、迁移 0060 1 passed |
 | 9 | 断言/校验 | DONE（2026-10-23） | `assertions/test_request`（0058）+ `POST /verify` + CLI `verify`；`tests/test_verify.py` 6 passed、迁移 0058 1 passed、port/版本回滚各 1 passed；前端断言页签 |
 | 10 | 协作 | TODO | |
 | 11 | 表达式缓存 | DONE（2026-10-23） | 100 表达式×100 次：0.037s vs 直接编译 1.343s（35.9×）；端到端渲染 25.4×；`tests/test_template_caches.py` 11 passed |

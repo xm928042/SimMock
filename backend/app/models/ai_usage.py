@@ -1,0 +1,41 @@
+"""AI 调用用量（WP8）：按项目/用户/模型记账，供成本看板聚合。"""
+
+from __future__ import annotations
+
+from sqlalchemy import BigInteger, Column, ForeignKey, Integer, Numeric, String
+
+from datetime import datetime, timezone
+
+from app.db import Base
+from app.models.types import UTCDateTime
+
+
+def _utcnow():
+    return datetime.now(timezone.utc)
+
+
+class AIUsage(Base):
+    __tablename__ = "mockplat_ai_usage"
+
+    id = Column(BigInteger(), primary_key=True, autoincrement=True)
+    project_id = Column(
+        Integer,
+        ForeignKey("mockplat_projects.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id = Column(
+        Integer, ForeignKey("mockplat_users.id", ondelete="SET NULL"), nullable=True
+    )
+    ai_config_id = Column(
+        Integer,
+        ForeignKey("mockplat_ai_configs.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    model = Column(String(100), nullable=False, default="")
+    prompt_tokens = Column(Integer, nullable=False, default=0)
+    completion_tokens = Column(Integer, nullable=False, default=0)
+    total_tokens = Column(Integer, nullable=False, default=0)
+    # 单价按「每百万 token」配置，成本保留 6 位小数；未配置单价时为空。
+    cost_usd = Column(Numeric(12, 6), nullable=True)
+    created_at = Column(UTCDateTime, default=_utcnow, nullable=False, index=True)

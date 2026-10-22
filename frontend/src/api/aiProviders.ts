@@ -77,6 +77,9 @@ export interface AIBindingPayload {
   is_enabled?: boolean
   remark?: string | null
   thinking_meta?: Record<string, unknown> | null
+  /** WP8：成本单价（美元 / 百万 token），不填=不计成本 */
+  input_price_per_1m?: number | null
+  output_price_per_1m?: number | null
 }
 
 export function listAIBindings(projectId: number) {
@@ -206,4 +209,23 @@ export function revokeAIUserGrant(providerId: number, grantId: number) {
   return api.delete<{ revoked: boolean }>(
     `/api/v1/ai-providers/${providerId}/user-grants/${grantId}`,
   )
+}
+
+export interface AIUsageSummary {
+  days: number
+  calls: number
+  total_tokens: number
+  cost_usd: number
+  by_model: Array<{
+    model: string
+    calls: number
+    prompt_tokens: number
+    completion_tokens: number
+    total_tokens: number
+    cost_usd: number
+  }>
+}
+
+export function getAIUsage(projectId: number, days = 30) {
+  return api.get<AIUsageSummary>(`/api/v1/projects/${projectId}/ai/usage`, { params: { days } })
 }
