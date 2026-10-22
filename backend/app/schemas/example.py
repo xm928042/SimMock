@@ -169,6 +169,11 @@ class ExampleImportBase(ExampleBase):
 
     response_body: str | None = None
 
+    @model_validator(mode="after")
+    def _check_asset_delivery_value(self) -> "ExampleImportBase":
+        # 覆盖基类同名 validator：导入不跑保存体积闸（含 256KB 响应头闸）。
+        return self
+
 
 class ExampleUpdate(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=100)

@@ -1679,6 +1679,10 @@ def test_import_model_has_no_body_size_cap():
 
     big = "x" * 1_200_000
     ExampleImportBase(response_body=big)  # 不抛
+    ExampleImportBase(
+        response_body=big,
+        response_headers={"X": "y" * 300_000},
+    )  # 头也不受 256KB 闸
     try:
         ExampleCreate(response_body=big)
     except Exception:
