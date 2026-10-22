@@ -441,7 +441,7 @@
 |---|---|---|---|
 | 0055 | `projects.cors_origins` JSON NULL | WP3 | M1-1 |
 | 0056 | `request_logs.created_at` 回填+NOT NULL；PK `(id,created_at)`；月分区；`example_id` 索引；schema.sql 补 `idx_project_created`/`idx_api_created` | WP16 | M3-1 |
-| 0057 | `mockplat_log_daily_stats` | WP5 | M3-3 |
+| 0057 | `mockplat_log_daily_stats` | WP5 | 暂缓：当前 90 天内按分区直接聚合，量级需要更长保留时再上日汇总 |
 | 0058 | `api_examples.assertions/test_request` | WP9 | M4-2 |
 | 0059 | `api_examples.scenario/fault_type/fault_config/state_ops`；`projects.active_scenario/scenario_header`；`mockplat_counters` | WP6 | M5-1 |
 | 0060 | `projects.fallback_upstream/record_misses`；`api_examples.is_recorded` | WP7 | M5-2 |
@@ -626,3 +626,17 @@ challenger 结论：**需修订后执行**。已逐项处理：
 - **验证**：`pytest tests/test_health.py tests/test_log_retention.py tests/test_logs.py -q` → 37 passed；
   `pytest tests/test_mock_routing.py tests/test_mock_matching.py tests/test_mock_match_combos.py tests/test_logs.py -q` → 121 passed。
 - **取舍**：没有无条件异步。无条件异步会让「刚调用完日志页看不到」且大量既有测试要加 flush；自适应在真实高峰（并发>1）才走队列，低峰保持旧语义。
+
+
+### M3-3（2026-10-23）：WP5 观测面板 + /metrics
+
+- **`backend/app/services/log_stats.py`**：项目级聚合。范围默认 24h、最长 90 天；`bucket=hour|day`，>48h 自动按天、>7 天强制按天。
+  - `summary`：total/matched/unmatched/5xx/error_rate/qps/avg/p50/p95/p99；
+  - `timeline` 补零；`status_codes`；`top_unmatched`（path Top10）；`top_slow`（api+path Top10，按平均耗时）；`never_hit_stubs`（所选范围内 example_id 未出现，Top50）。
+  - P95 用 `ROW_NUMBER() OVER (ORDER BY latency_ms)` + `CEIL(n*p)` 取**等值秩**，不把全量延迟拉进 Python。
+- **`backend/app/routers/logs.py`**：`GET /api/v1/projects/{project_id}/logs/stats`，`require_member` 可读。
+- **`backend/app/services/metrics.py` + `app/middleware/metrics.py` + `app/routers/metrics.py`**：手写 Prometheus 文本，不引依赖；低基数标签；`/metrics` 在 `MOCKAPI_METRICS_TOKEN` 为空时 **404 fail-closed**，错误 token 401；中间件放最外层统计所有状态（含异常处理器 500）。
+- **前端**：`frontend/src/views/LogStatsView.vue`（侧栏「调用统计」，路由 `workbench-stats`），CSS 柱状图不引图表库；1h/24h/7d/30d；API 类型在 `frontend/src/api/logs.ts`。
+- **测试**：`tests/test_log_stats.py` 2 passed（聚合/空区间/倒序范围 400）；`tests/test_metrics.py` 4 passed（暴露格式、token、无 token 404、mock 4xx 计数）。
+- **验证**：`pytest tests/test_log_stats.py tests/test_metrics.py -q` → 6 passed；`vue-tsc --noEmit` exit 0。
+- **取舍**：**没有**按路线图建 `mockplat_log_daily_stats`（0057）。理由：90 天窗口内 MySQL 按 `created_at` 分区裁剪 + 索引聚合足够；日汇总表会引入第二份数据与回填/校准成本，等保留期确实超过 90 天再上。路线图迁移表已标注暂缓。

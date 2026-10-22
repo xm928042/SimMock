@@ -37,7 +37,7 @@ from app.models.project import Project
 from app.models.request_log import RequestLog
 from app.models.user import User
 from app.schemas.common import PaginatedResponse
-from app.schemas.log import LogBrief, LogDeleteResult, LogDetail
+from app.schemas.log import LogBrief, LogDeleteResult, LogDetail, LogStatsResponse
 from app.utils.pagination import MAX_PAGE, page_offset
 
 router = APIRouter()
@@ -84,6 +84,23 @@ def _build_filters(
     if api_name_like:
         conds.append(RequestLog.api_name.like(f"%{api_name_like}%"))
     return conds
+
+
+@router.get(
+    "/projects/{project_id}/logs/stats",
+    response_model=LogStatsResponse,
+)
+async def log_stats(
+    project: Annotated[Project, Depends(require_member)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    since: datetime | None = Query(None, description="起始时间（含）"),
+    until: datetime | None = Query(None, description="截止时间（含）"),
+    bucket: str | None = Query(None, description="hour/day；不传按范围自动"),
+) -> LogStatsResponse:
+    """项目级调用统计：QPS、错误率、P50/P95/P99、404 Top、慢接口、僵尸 Stub。"""
+    from app.services.log_stats import compute_stats
+
+    return await compute_stats(session, project.id, since, until, bucket)
 
 
 @router.get(

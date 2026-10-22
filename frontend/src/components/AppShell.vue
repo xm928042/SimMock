@@ -109,6 +109,15 @@
               <el-icon><Document /></el-icon><span>调用日志</span>
             </router-link>
           </el-tooltip>
+          <el-tooltip content="调用统计" placement="right" :show-after="150" :disabled="!railNarrow">
+            <router-link
+              :to="{ name: 'workbench-stats', params: { id: currentProjectId } }"
+              class="nav-item"
+              :class="{ active: route.name === 'workbench-stats' && !manualVisible }"
+            >
+              <el-icon><TrendCharts /></el-icon><span>调用统计</span>
+            </router-link>
+          </el-tooltip>
           <el-tooltip content="项目设置" placement="right" :show-after="150" :disabled="!railNarrow">
             <router-link
               :to="{ name: 'project-settings', params: { id: currentProjectId } }"
@@ -273,7 +282,7 @@
 import { computed, onMounted, onUnmounted, provide, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import { ArrowDown, Coin, Cpu, Document, Expand, Fold, Grid, Lock, Operation, Picture, Reading, Setting, SwitchButton, User } from '@element-plus/icons-vue'
+import { ArrowDown, Coin, Cpu, Document, Expand, Fold, Grid, Lock, Operation, Picture, Reading, Setting, SwitchButton, TrendCharts, User } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { changePassword } from '@/api/auth'
 import { getProject, type Project } from '@/api/projects'

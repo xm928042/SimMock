@@ -87,6 +87,11 @@ const router = createRouter({
           name: 'workbench-logs',
           component: () => import('@/views/LogListView.vue'),
         },
+        {
+          path: 'stats',
+          name: 'workbench-stats',
+          component: () => import('@/views/LogStatsView.vue'),
+        },
       ],
     },
     {

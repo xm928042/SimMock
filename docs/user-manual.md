@@ -2713,7 +2713,34 @@ Body 完全相同：
 > `pre_steps_failed` 显示「前置步骤失败」，`post_steps_failed` 显示「后置步骤失败」，
 > `render_failed` 显示「模板渲染失败」。
 
-### 10.2 清理
+### 10.2 调用统计与 /metrics
+
+侧栏「调用统计」把调用日志聚合成可行动的指标，支持最近 1 小时 / 24 小时 / 7 天 / 30 天：
+
+- **总请求 / 平均 QPS / 5xx 错误率 / P50·P95·P99 耗时 / 未命中数**
+- **请求趋势**：按小时或按天（范围 >48 小时自动按天）的柱状条，悬停看总数、5xx、未命中
+- **状态码分布**、**未命中路径 Top 10**（直接对应「还缺哪些 Mock」）
+- **最慢接口 Top 10**（平均耗时，含模板渲染与延迟策略）
+- **僵尸 Stub**：所选范围内一次都没命中的响应模板，考虑删除或补测试
+
+统计只读、按项目隔离；范围最长 90 天。数据直接从 `request_logs` 按 `created_at` 聚合，
+不额外落汇总表，避免多一份需要校准的副本。
+
+**Prometheus 抓取**：`GET /metrics`（不在 `/api/v1` 下）。出于安全默认 **fail-closed**：
+未设置 `MOCKAPI_METRICS_TOKEN` 时返回 404；设置后要求
+`Authorization: Bearer <token>`。指标只保留低基数标签（状态类、池名），
+不按项目/路径打标签，避免时间序列爆炸；项目维度看上面的统计页。
+
+```bash
+curl -H "Authorization: Bearer $MOCKAPI_METRICS_TOKEN" http://localhost:8000/metrics
+```
+
+包含 `simmock_up`、`simmock_db_up`、`simmock_http_requests_total{status="2xx"}`、
+`simmock_mock_requests_total`、`simmock_log_queue_size/dropped_total/flushed_total`、
+`simmock_render_pending{pool}`、`simmock_render_workers{pool}`、
+`simmock_render_processes` 等。
+
+### 10.3 清理
 
 调用日志的查看仅需项目成员，清理需要项目负责人（管理员可直接清理）。
 
@@ -3140,6 +3167,7 @@ AI 系统配置有托管 Key 时，仅“项目被授权”还不够：**谁能�
 | `MOCKAPI_LOG_ASYNC_BATCH` | `100` | 每批最多落库条数。 |
 | `MOCKAPI_LOG_ASYNC_INTERVAL_MS` | `500` | 后台 flush 间隔（毫秒）。 |
 | `MOCKAPI_LOG_QUEUE_MAX` | `1000` | 进程内日志队列上限；满时丢弃并计数，绝不阻塞 mock 响应。 |
+| `MOCKAPI_METRICS_TOKEN` | 空 | Prometheus `/metrics` 的 Bearer token；为空时端点返回 404（fail-closed）。 |
 
 说明：
 

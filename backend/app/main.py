@@ -454,6 +454,11 @@ def create_app() -> FastAPI:
 
     app.add_middleware(ProjectCorsMiddleware)
 
+    # WP5：Prometheus 指标（/metrics，无 /api 前缀）
+    from app.routers import metrics as metrics_router
+
+    app.include_router(metrics_router.router)
+
     # 管理后台 API：/api/v1/*
     app.include_router(health.router, prefix="/api/v1")
     app.include_router(auth.router, prefix="/api/v1")
@@ -491,6 +496,11 @@ def create_app() -> FastAPI:
     # register_handlers 必须在所有 router / 静态资源 / SPA fallback 注册之后调用：
     # 其内部注册的兜底 HTTP 中间件需处于中间件栈最外层，才能捕获所有未处理异常。
     register_handlers(app)
+
+    # WP5：指标中间件放最外层，确保异常处理器返回的 500 也被计入
+    from app.middleware.metrics import MetricsMiddleware
+
+    app.add_middleware(MetricsMiddleware)
 
     return app
 

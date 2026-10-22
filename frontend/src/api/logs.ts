@@ -173,3 +173,75 @@ export function clearLogs(
     { params: query },
   )
 }
+
+export interface LogStatsSummary {
+  total: number
+  matched: number
+  unmatched: number
+  errors: number
+  error_rate: number
+  qps: number
+  avg_ms?: number | null
+  p50_ms?: number | null
+  p95_ms?: number | null
+  p99_ms?: number | null
+}
+
+export interface LogStatsPoint {
+  bucket: string
+  total: number
+  errors: number
+  unmatched: number
+  avg_ms?: number | null
+}
+
+export interface LogStatusCount {
+  status: number
+  count: number
+}
+
+export interface LogUnmatchedPath {
+  path: string
+  count: number
+}
+
+export interface LogSlowApi {
+  api_id: number
+  api_name?: string | null
+  method?: string | null
+  path?: string | null
+  count: number
+  avg_ms?: number | null
+  max_ms?: number | null
+}
+
+export interface LogNeverHitStub {
+  id: number
+  name: string
+  api_id: number
+  api_name?: string | null
+  method?: string | null
+  path?: string | null
+}
+
+export interface LogStatsResponse {
+  since: string
+  until: string
+  bucket: 'hour' | 'day'
+  summary: LogStatsSummary
+  timeline: LogStatsPoint[]
+  status_codes: LogStatusCount[]
+  top_unmatched: LogUnmatchedPath[]
+  top_slow: LogSlowApi[]
+  never_hit_stubs: LogNeverHitStub[]
+}
+
+export function getLogStats(
+  projectId: number,
+  params: { since?: string; until?: string; bucket?: 'hour' | 'day' },
+) {
+  return api.get<LogStatsResponse>(
+    `/api/v1/projects/${projectId}/logs/stats`,
+    { params },
+  )
+}

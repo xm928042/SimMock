@@ -177,3 +177,65 @@ class LogDeleteResult(BaseModel):
     """日志清理结果。"""
 
     deleted: int
+
+
+class LogStatsSummary(BaseModel):
+    total: int
+    matched: int
+    unmatched: int
+    errors: int
+    error_rate: float
+    qps: float
+    avg_ms: float | None = None
+    p50_ms: int | None = None
+    p95_ms: int | None = None
+    p99_ms: int | None = None
+
+
+class LogStatsPoint(BaseModel):
+    bucket: str
+    total: int
+    errors: int
+    unmatched: int
+    avg_ms: float | None = None
+
+
+class LogStatusCount(BaseModel):
+    status: int
+    count: int
+
+
+class LogUnmatchedPath(BaseModel):
+    path: str
+    count: int
+
+
+class LogSlowApi(BaseModel):
+    api_id: int
+    api_name: str | None = None
+    method: str | None = None
+    path: str | None = None
+    count: int
+    avg_ms: float | None = None
+    max_ms: int | None = None
+
+
+class LogNeverHitStub(BaseModel):
+    id: int
+    name: str
+    api_id: int
+    api_name: str | None = None
+    method: str | None = None
+    path: str | None = None
+
+
+class LogStatsResponse(BaseModel):
+    since: datetime
+    until: datetime
+    bucket: str
+    summary: LogStatsSummary
+    timeline: list[LogStatsPoint]
+    status_codes: list[LogStatusCount]
+    top_unmatched: list[LogUnmatchedPath]
+    top_slow: list[LogSlowApi]
+    never_hit_stubs: list[LogNeverHitStub]

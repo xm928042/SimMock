@@ -507,10 +507,10 @@ console.log('\n== 5) 全仓无本地副本 ==')
   //    反证从「必须还有人用」翻转成「必须已无人在用」—— 旧类若还有消费者，
   //    说明有页面没迁完，而那正是「五页不统一」的漏网页面。
   const users = vues.filter((rel) => HEADER_CLASSES.some((c) => read(`src/${rel}`).includes(`class="${c}"`)))
-  eq(users, [], '★旧骨架 .page-header 已无任何消费者（六页全迁 .mp-*，漏一页就不统一）')
+  eq(users, [], '★旧骨架 .page-header 已无任何消费者（七页全迁 .mp-*，漏一页就不统一）')
   const mpUsers = vues.filter((rel) => read(`src/${rel}`).includes('class="mp-page"'))
-  eq(mpUsers.length, 6,
-     '★恰有 6 个页面接入 .mp-page（资源库/全局变量/调用日志/审计日志/用户管理/项目列表）')
+  eq(mpUsers.length, 7,
+     '★恰有 7 个页面接入 .mp-page（资源库/全局变量/调用日志/调用统计/审计日志/用户管理/项目列表）')
   // 新骨架同样不许有人本地自带定义
   const mpOffenders: string[] = []
   for (const rel of vues) {
