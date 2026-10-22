@@ -38,6 +38,10 @@ from app.schemas.example import (
 from app.services import off_loop
 from app.services.audit_writer import write_audit
 from app.services.cascade import purge_upstream_snapshots_for_examples
+from app.services.upstream_snapshots import (
+    refs_for_save_template,
+    refs_to_column,
+)
 from app.services.example_versions import (
     ensure_initial_version,
     record_version,
@@ -220,6 +224,12 @@ async def create_example(
         )
     ).scalar() or 0
     example.sort_order = max_order + 1
+    # 保存扫描放线程：全量扫描是同步 CPU，不能占住事件循环（第 20 轮 P2）。
+    _refs = await asyncio.to_thread(
+        refs_for_save_template, body.response_body, body.response_headers,
+    )
+    example.upstream_refs = refs_to_column(_refs)
+    example._upstream_refs_precomputed = True
     session.add(example)
     # 先 flush 拿到 id，再清理旧 default
     await session.flush()
@@ -279,6 +289,18 @@ async def update_example(
 
     if body.is_default is True:
         await _clear_other_defaults(session, api.id, keep_id=example.id)
+
+    # 只有正文/响应头真变化才重算引用列；改名等无关更新不扫描、不回填
+    # （存量 NULL 行保持 NULL，避免"改个名字"触发一次全量扫描）。
+    if {"response_body", "response_headers"} & set(
+        body.model_dump(exclude_unset=True)
+    ):
+        _refs = await asyncio.to_thread(
+            refs_for_save_template, example.response_body,
+            example.response_headers,
+        )
+        example.upstream_refs = refs_to_column(_refs)
+        example._upstream_refs_precomputed = True
 
     await session.flush()
     await session.refresh(example)

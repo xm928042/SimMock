@@ -56,6 +56,10 @@ from app.schemas.bank import (
     VariableUpdate,
 )
 from app.services.mock_router import validate_capture_regexes, validate_capture_rules
+from app.services.upstream_snapshots import (
+    refs_for_save_sql,
+    refs_to_column,
+)
 from app.services.project_var_writeback import (
     serialize_write_value,
     upsert_project_writes,
@@ -632,6 +636,9 @@ async def create_operation(
         project_id=project.id,
         **payload.model_dump(),
     )
+    _refs = await asyncio.to_thread(refs_for_save_sql, op.sql_text)
+    op.upstream_refs = refs_to_column(_refs)
+    op._upstream_refs_precomputed = True
     session.add(op)
     await session.commit()
     await session.refresh(op)
@@ -689,6 +696,9 @@ async def update_operation(
         bool(merged_write) and merged_type == "db_query")
     for key, value in data.items():
         setattr(op, key, value)
+    _refs = await asyncio.to_thread(refs_for_save_sql, op.sql_text)
+    op.upstream_refs = refs_to_column(_refs)
+    op._upstream_refs_precomputed = True
     await session.commit()
     await session.refresh(op)
     return OperationRead.model_validate(op)

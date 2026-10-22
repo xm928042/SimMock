@@ -76,6 +76,9 @@ MAX_TEMPLATE_SCAN_TIME_S = 0.2
 #: 单次占位符扫描的工作量上限（≈40ms）：`scan_placeholders_ex_work` 一次调用
 #: 无法被 deadline 抢占，1M work 实测 ~200ms（第 13 轮审计 P2）。
 MAX_TEMPLATE_SCAN_PER_CALL_WORK = 200_000
+#: 保存时扫描预算（full）：允许的输入上限 1MB，给足工作量避免截断丢引用；
+#: 主保存路径已放到线程（asyncio.to_thread），不会占事件循环。
+MAX_SAVE_SCAN_WORK = 2_000_000_000
 #: 步骤 SQL 扫描长度上限（1MB SQL 词法实测 88ms；正常步骤 SQL 远小于 256KB）。
 MAX_SQL_SCAN_CHARS = 64 * 1024
 #: 单次请求最多加载多少个不同引用。模板由项目成员编写，但 mock 端点**免认证**：
@@ -261,8 +264,8 @@ def refs_from_placeholders(
     spans, truncated, work = scan_placeholders_ex_work(
         text,
         max_work=min(
-            budget[0], MAX_SCAN_WORK,
-            max_work or (50_000_000 if full else MAX_TEMPLATE_SCAN_PER_CALL_WORK),
+            budget[0], (MAX_SAVE_SCAN_WORK if full else MAX_SCAN_WORK),
+            max_work or (MAX_SAVE_SCAN_WORK if full else MAX_TEMPLATE_SCAN_PER_CALL_WORK),
         ),
     )
     budget[0] -= max(int(work), 1)
@@ -418,7 +421,7 @@ def refs_from_template(text: Any, *, full: bool = False) -> set[tuple[str, int]]
         cached = _cache_get(cache_key)
         if cached is not None:
             return set(cached)
-    budget = [50_000_000 if full else MAX_SCAN_WORK]
+    budget = [MAX_SAVE_SCAN_WORK if full else MAX_SCAN_WORK]
     deadline = None if full else (time.monotonic() + MAX_TEMPLATE_SCAN_TIME_S)
     if not full and len(text) > MAX_SCAN_CHARS:
         # 大模板**不解析**：3M 节点的 15MB 合法 JSON 实测 json.loads+遍历
@@ -427,7 +430,7 @@ def refs_from_template(text: Any, *, full: bool = False) -> set[tuple[str, int]]
         refs = refs_from_placeholders(
             _bounded_scan_text(text) if not full else text,
             budget=budget, deadline=deadline,
-            max_work=50_000_000 if full else MAX_TEMPLATE_SCAN_PER_CALL_WORK,
+            max_work=MAX_SAVE_SCAN_WORK if full else MAX_TEMPLATE_SCAN_PER_CALL_WORK,
             full=full,
         )
         if not full and budget[0] > 0 and time.monotonic() < deadline:
@@ -511,7 +514,7 @@ def refs_from_any(
     1000 个病态头，让每个**免认证** mock 请求在事件循环里烧十几秒。
     """
     if _budget is None:
-        _budget = [50_000_000 if full else MAX_HEADER_SCAN_WORK]
+        _budget = [MAX_SAVE_SCAN_WORK if full else MAX_HEADER_SCAN_WORK]
     # deadline 只算一次并下传：原来每次递归重算，list/tuple 分支又完全不查，
     # 一个 list 值可绕过 30ms 预算扫到 4M 耗尽（第 13 轮审计 P2）。
     if _deadline is None and not full:
@@ -524,7 +527,7 @@ def refs_from_any(
             return set()
         return refs_from_placeholders(
             value, budget=_budget,
-            max_work=50_000_000 if full else MAX_HEADER_SCAN_PER_VALUE_WORK,
+            max_work=MAX_SAVE_SCAN_WORK if full else MAX_HEADER_SCAN_PER_VALUE_WORK,
             full=full,
         )
     if isinstance(value, dict):
@@ -561,7 +564,7 @@ def refs_from_any(
             text = text[:MAX_HEADER_SCAN_VALUE_CHARS]
         return refs_from_placeholders(
             text, budget=_budget,
-            max_work=50_000_000 if full else MAX_HEADER_SCAN_PER_VALUE_WORK,
+            max_work=MAX_SAVE_SCAN_WORK if full else MAX_HEADER_SCAN_PER_VALUE_WORK,
             full=full,
         )
     return set()
