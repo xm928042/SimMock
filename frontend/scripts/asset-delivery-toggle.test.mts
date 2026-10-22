@@ -5,7 +5,7 @@
  *   cd frontend && node --experimental-strip-types scripts/asset-delivery-toggle.test.mts
  * 预期末行「N 条断言全部通过」，退出码 0。
  *
- * ============================ 断言清单（9 组 / 59 条）===========================
+ * ============================ 断言清单（9 组 / 60 条）===========================
  *   ⚠️ 文件头声明的条数/组数由第 9 组**自己校验自己**（照 asset-library.test.mts
  *      的做法：那份清单漂过四次）。改断言忘了改这里会直接红。
  *
@@ -17,7 +17,7 @@
  *   6) 「重置为跟随」**显式发 null**（4）
  *   7) 切离 asset 格式清空（4）
  *   8) 非位图 / url 型的禁用与文案（16）
- *   9) 非 asset 格式不发字段 + 切换 example 不带旧值 + 自校验（5）
+ *   9) 非 asset 格式不发字段 + 切换 example 不带旧值 + 自校验（6）
  *
  * ========================== ⚠️ 本文件的判据宽度（必读）=========================
  *
@@ -381,7 +381,17 @@ console.log('\n== 9) 非 asset 格式不发字段 + 切模板不带旧值 + 自�
   const onFmt = sliceFrom(ed, 'function onFormatChange', '\nfunction ')
   const deliveryLines = onFmt.split('\n').filter((l) => /asset_delivery\s*=/.test(l))
   eq(deliveryLines.length, 1, 'onFormatChange 里只有一处写 asset_delivery（就是清空那处）')
-  yes(/onSave[\s\S]{0,600}?updateExample/.test(ed), 'onSave 走 updateExample（payload = toRaw(form)）')
+  // 2026-10-22：原来写 `/onSave[\s\S]{0,600}?updateExample/`，靠"600 字符窗口"蹭距离。
+  // 277b5df 在 onSave 里插了几段注释，把 onSave → updateExample 撑到 808 字符，
+  // 这条断言就**假红**了（HEAD 上实测 58/59）——守卫假红同样有害：它让 `npm test`
+  // 整条 && 链断在这里，后面所有脚本（含 icon-imports）在 CI 里根本不跑。
+  // 改成先切出 onSave 的函数体再断言，与注释长度解耦。
+  const onSaveBody = sliceFrom(ed, 'async function onSave(', '\n}\n')
+  yes(
+    onSaveBody.length > 200 && onSaveBody.length < 20000,
+    `前置：切到了 onSave 的函数体（实得 ${onSaveBody.length} 字符，切空则下一条永真）`,
+  )
+  yes(/updateExample\(/.test(onSaveBody), 'onSave 走 updateExample（payload = toRaw(form)）')
 
   // ★ 另一条独立的泄漏路径（变异 M21 曾逃逸）：`Object.assign(form, next)`
   // **不会删除**目标上多出来的键。从一条 asset 模板（asset_delivery='inline'）

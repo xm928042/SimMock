@@ -569,6 +569,7 @@
               <!-- 用 el-button link + .ee-code-action，与卡片头部那排图标完全同款；
                    裸 <button> 会带上浏览器默认的 2px 边框和灰底（实测 rgb(239,239,239)）。 -->
               <el-button
+                ref="previewZoomBtnRef"
                 size="small" link class="ee-code-action"
                 :aria-label="previewZoomed ? '收起放大预览' : '放大预览'"
                 @click="previewZoomed = !previewZoomed"
@@ -582,10 +583,14 @@
         <!-- 放大后的预览：独立浮层（标题栏 + 内容），与编辑器的「放大编辑」同形 -->
         <!-- 遮罩：点空白处关闭（用户反馈"不能点击旁边关闭"） -->
         <div v-if="previewZoomed" class="preview-modal-mask" @click.self="previewZoomed = false">
-        <div class="preview-modal" role="dialog" aria-label="实时预览（放大）" @click.stop>
+        <div class="preview-modal" role="dialog" aria-modal="true" aria-label="实时预览（放大）" tabindex="-1" ref="previewModalRef" @click.stop>
           <div class="preview-modal__head">
             <span>实时预览</span>
-            <button type="button" class="preview-modal__close" aria-label="关闭" @click="previewZoomed = false">
+            <button
+              type="button" class="preview-modal__close"
+              title="关闭（Esc）" aria-label="关闭预览（Esc）"
+              data-testid="preview-modal-close" @click="previewZoomed = false"
+            >
               <el-icon><close /></el-icon>
             </button>
           </div>
@@ -821,7 +826,11 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch, inject, nextTick } from 'vue'
-import { ChatDotRound, Clock, Cpu, Delete, DocumentCopy, FullScreen, MagicStick, Promotion, QuestionFilled, Timer, Brush, Picture, Warning} from '@element-plus/icons-vue'
+// ⚠️ 图标必须逐个 import：本仓没有 `app.component()` 全局注册图标（main.ts 只装
+// ElementPlus 本体），模板里写一个没 import 的标签（如曾经的 `<close />`）Vue 只会
+// 打一条 resolveComponent 警告并**渲染成空**——按钮还在 DOM 里但 0 宽 0 高，
+// 用户看到的就是"浮层没有关闭按钮"（2026-10-22 用户反馈的实拍故障）。
+import { Brush, ChatDotRound, Clock, Close, Cpu, Delete, DocumentCopy, FullScreen, MagicStick, Picture, Promotion, QuestionFilled, Timer, Warning} from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 
 import {
@@ -966,6 +975,61 @@ const previewCollapsedKey = `simmock:tpl-preview-collapsed:${props.projectId || 
 const previewCollapsed = ref(false)
 /** 实时预览是否放大（浮层） */
 const previewZoomed = ref(false)
+/** 浮层本体（tabindex=-1，打开后把焦点收进来）与「放大预览」按钮（关闭后把焦点还回去） */
+const previewModalRef = ref<HTMLElement | null>(null)
+const previewZoomBtnRef = ref<{ $el?: HTMLElement } | null>(null)
+
+/**
+ * 纯函数：给定"可见弹层的 z-index 列表"与浮层基准 z，判断是否有弹层压在浮层**之上**。
+ * 抽成纯函数只为可测（真值表见 frontend/scripts/icon-imports.test.mts 的 ①-c 组）。
+ */
+function anyOverlayAbove(visibleZs: number[], baseZ: number): boolean {
+  return visibleZs.some((z) => Number.isFinite(z) && z > baseZ)
+}
+
+/**
+ * 是否存在"压在实时预览浮层上面"的 Element Plus 弹层（el-dialog / el-drawer /
+ * el-message-box）。用于 onKeyDown 决定这次 Esc 要不要礼让。
+ *
+ * ⚠️ 当前层级下这个判据**恒为 false**，是有意的（别当成"已经修好了"）：
+ *   EP 弹层的 z-index 基数是 2000、每次开弹层 +1（node_modules/element-plus/es/
+ *   hooks/use-z-index/index.mjs `defaultInitialZIndex = 2e3`），本仓 main.ts 没有
+ *   覆盖；而浮层是 3000/3001。所以「放大编辑」dialog 与浮层同开时 dialog 是 2025，
+ *   永远在浮层**下面** —— 此时浮层才是最上层，Esc 就该由浮层消费（否则用户按 Esc
+ *   会觉得"什么都没发生"，因为 dialog 在遮罩底下关掉了）。
+ *   换言之：**「一次 Esc 关两层」在本层级下依然会发生**（EP 自己的 document 级
+ *   handler 照样关它那个 dialog），只是被关掉的第二层本来就看不见，净效果可接受；
+ *   本判据是为将来把浮层改成走 EP 的 nextZIndex()、或引入更高层弹层时预留的，
+ *   那时它才会真正生效。要现在就彻底避免两层同关，只能在 window **capture** 阶段
+ *   截住 Esc 并 stopPropagation —— 代价是连 Monaco 等其它 Esc 消费者一起吞掉，
+ *   收益不抵成本，故不做。
+ *
+ * 判据两条缺一不可：
+ * ① 该 `.el-overlay` 真的可见 —— EP 关闭态的 overlay 仍留在 DOM 里但 display:none，
+ *    零盒子，不能用"存在即开着"；
+ * ② 它的 z-index 严格大于浮层遮罩自身的 computed z-index（阈值现取 DOM，CSS 改了
+ *    也不会失配；浮层关闭时 ref 为 null → 落到 body → 'auto' → 回退 3000）。
+ */
+function elDialogLayerAbovePreview(): boolean {
+  const maskZ = Number(getComputedStyle(previewModalRef.value?.parentElement ?? document.body).zIndex)
+  const base = Number.isFinite(maskZ) ? maskZ : 3000
+  const visibleZs = Array.from(document.querySelectorAll<HTMLElement>('.el-overlay'))
+    .filter((el) => el.getClientRects().length > 0)
+    .map((el) => Number(getComputedStyle(el).zIndex))
+  return anyOverlayAbove(visibleZs, base)
+}
+
+// 焦点管理：打开时焦点进浮层（读屏与键盘用户才知道上下文变了），关闭时还给放大按钮。
+// ⚠️ 已知差距（有意 defer，别当成做完了）：没有 Tab 陷阱 / inert，Tab 仍能走出浮层。
+// 严格说"声明 aria-modal 却不 inert"比不声明更容易误导读屏；补 Tab 循环约 15 行，
+// 与全站其它弹层（el-dialog 同样无陷阱）一并做更合适，单独给这一个浮层加反而割裂。
+// 残留边角：浮层开着时切到「响应头」页签会让放大按钮卸载 → 关闭时 ref 为 null，
+// 焦点落回 body（用户点不到那个按钮，概率极低，暂不处理）。
+watch(previewZoomed, async (open) => {
+  await nextTick()
+  if (open) previewModalRef.value?.focus()
+  else previewZoomBtnRef.value?.$el?.focus?.()
+})
 try {
   previewCollapsed.value = localStorage.getItem(previewCollapsedKey) === '1'
 } catch { /* 非浏览器环境忽略 */ }
@@ -2770,6 +2834,14 @@ watch(
  *   没有意义，拦掉更好
  */
 function onKeyDown(e: KeyboardEvent) {
+  // Esc 关掉「实时预览（放大）」浮层：与「放大编辑」el-dialog 的 Esc 语义对齐。
+  // ① 只在浮层开着时吃这次按键；② 有 Element Plus 弹层**压在浮层上面**时礼让给它
+  //    （否则一次 Esc 关两层，审计实测过；层级比较见 elDialogLayerAbovePreview）；
+  // ③ 不 preventDefault，别处想收 Esc 照收。
+  if (e.key === 'Escape' && previewZoomed.value && !elDialogLayerAbovePreview()) {
+    previewZoomed.value = false
+    return
+  }
   const isSave = (e.metaKey || e.ctrlKey) && (e.key === 's' || e.key === 'S')
   if (!isSave) return
   e.preventDefault()
@@ -3032,9 +3104,20 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   color: #9ca3af;
   cursor: pointer;
   display: inline-flex;
-  padding: 2px;
+  /* 图标本身就是按钮的全部内容，所以必须给它一个**有形的**点击区：
+     原来只写 padding:2px，图标一旦没解析出来（未 import）按钮就是 0 尺寸，
+     连"这里有个看不见的按钮"都点不到。26px 与 el-dialog 的 ✕ 同量级。 */
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 6px;
+  font-size: 16px;
+  transition: background-color 0.15s, color 0.15s;
 }
-.preview-modal__close:hover { color: #ffffff; }
+.preview-modal__close:hover { color: #ffffff; background: rgba(255, 255, 255, 0.1); }
+.preview-modal__close:focus-visible { outline: 2px solid #409eff; outline-offset: 1px; }
 .preview-modal__body {
   flex: 1;
   min-height: 0;
