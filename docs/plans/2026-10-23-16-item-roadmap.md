@@ -518,7 +518,7 @@
 | 7 | 代理/录制 | DONE（2026-10-23） | 项目级 `fallback_upstream`/`record_misses`（0059）、SSRF/重定向/头剥离/2MB 截断、日志录 Stub；`tests/test_fallback_proxy.py` 6 passed、日志录制 2 passed、迁移 0059 1 passed |
 | 8 | AI 流式/成本 | DONE（2026-10-23，SSE 为整段分块，非上游 token 级） | `mockplat_ai_usage`+单价列（0060）、`record_usage`/`usage_summary`、`/ai/usage`、`/template-assist/stream` SSE；`tests/test_ai_usage.py` 3 passed、迁移 0060 1 passed |
 | 9 | 断言/校验 | DONE（2026-10-23） | `assertions/test_request`（0058）+ `POST /verify` + CLI `verify`；`tests/test_verify.py` 6 passed、迁移 0058 1 passed、port/版本回滚各 1 passed；前端断言页签 |
-| 10 | 协作 | TODO | |
+| 10 | 协作 | DONE（2026-10-23；Webhook 后端+评论 API，前端评论/Webhook 面板未做） | 版本 diff + If-Match/ETag + 评论表/API（0061）+ Webhook 表/API/异步签名发送（0062）；`test_examples`/`test_comments`/`test_webhooks` 22 passed，迁移 0061/0062 各 1 passed |
 | 11 | 表达式缓存 | DONE（2026-10-23） | 100 表达式×100 次：0.037s vs 直接编译 1.343s（35.9×）；端到端渲染 25.4×；`tests/test_template_caches.py` 11 passed |
 | 12 | AST 缓存 | DONE（2026-10-23） | 160KB 静态模板：0.765s → 0.002s（488×）；动态模板解析树命中 1.06×；解析树/静态输出双缓存，条数+字符双上限 |
 | 13 | 异步日志 | DONE（2026-10-23） | 自适应队列：低峰同步、并发入队；20 并发写入落库 20 条、`flushed>=19`；`tests/test_log_writer.py` 7 passed；队列满丢弃计数、批量失败逐条降级、退出 flush 均有覆盖 |

@@ -261,6 +261,13 @@ curl -X POST http://localhost:8000/api/v1/projects/1/verify \
 - `GET /api/v1/projects/{id}/ai/usage?days=30` 返回调用次数、tokens、成本与按模型分组；项目设置 AI 队列顶部显示近 30 天摘要。
 - `POST /api/v1/projects/{id}/ai/template-assist/stream` 是 SSE 版本：先建立连接，生成完成后按 80 字符分块下发 `delta`，最后发 `done`（含完整结果）。**注意**：上游协议仍为整段返回，不是 token 级流式；它解决的是长生成期间前端白屏，而非首 token 延迟。
 
+### 4.9 协作：评论、版本 diff、乐观锁与 Webhook（collaboration）
+
+- **评论**：`GET/POST /api/v1/projects/{id}/comments?api_id=&example_id=`，评论可挂在接口或模板上；`DELETE /api/v1/comments/{id}` 仅作者、项目 owner 或平台管理员可删。正文 1–4000 字符，列表最多返回最近 200 条。
+- **版本 diff**：`GET /api/v1/examples/{id}/versions/{base}/diff/{target}` 返回 `changes[]`（field/base/target），只列有差异字段；前端历史版本弹窗可基于此做左右对比。
+- **乐观锁**：`PUT /api/v1/examples/{id}` 支持 `If-Match: "<版本号>"`（也接受 `W/"..."`）。版本号取最新 `ExampleVersion.version_no`；不匹配返回 409 并提示当前版本。成功响应带 `ETag: "<新版本号>"`。不传 `If-Match` 时保持旧行为（last-write-wins），兼容存量调用。
+- **Webhook**：`GET/POST /api/v1/projects/{id}/webhooks`、`PUT/DELETE .../{webhook_id}`。仅项目 owner/管理员可写；`secret` 写-only（落库 Fernet 加密，不回显，只返回 `has_secret`）。订阅事件：`example.created/updated/deleted/rollback`。发送为异步任务，5s 超时、不跟随重定向、URL 必须是公网 http(s)；带 `X-Mock-Event`，配置 secret 时带 `X-Mock-Signature: sha256=<HMAC-SHA256(body)>`。发送失败只记日志，不影响保存。
+
 ---
 
 ## 5. 匹配条件（match-conditions）

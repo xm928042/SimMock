@@ -28,6 +28,8 @@ DROP TABLE IF EXISTS mockplat_ai_config_user_grants;
 DROP TABLE IF EXISTS mockplat_datasource_preset_grants;
 DROP TABLE IF EXISTS mockplat_datasource_user_grants;
 DROP TABLE IF EXISTS mockplat_datasource_presets;
+DROP TABLE IF EXISTS mockplat_webhooks;
+DROP TABLE IF EXISTS mockplat_comments;
 DROP TABLE IF EXISTS mockplat_ai_usage;
 DROP TABLE IF EXISTS mockplat_ai_configs;
 DROP TABLE IF EXISTS mockplat_example_versions;
@@ -534,6 +536,35 @@ CREATE TABLE mockplat_ai_configs (
 -- ============================================================
 -- AI 用量记账（0060）：按项目/用户/模型聚合 token 与成本。
 -- ============================================================
+CREATE TABLE mockplat_webhooks (
+  id INT NOT NULL AUTO_INCREMENT,
+  project_id INT NOT NULL,
+  url VARCHAR(1000) NOT NULL,
+  secret_enc TEXT NULL,
+  events JSON NOT NULL,
+  is_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY ix_mockplat_webhooks_project_id (project_id),
+  CONSTRAINT mockplat_webhooks_project_fk FOREIGN KEY (project_id) REFERENCES mockplat_projects (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE mockplat_comments (
+  id INT NOT NULL AUTO_INCREMENT,
+  project_id INT NOT NULL,
+  api_id INT NULL,
+  example_id INT NULL,
+  user_id INT NULL,
+  body TEXT NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY ix_mockplat_comments_project_id (project_id),
+  CONSTRAINT mockplat_comments_project_fk FOREIGN KEY (project_id) REFERENCES mockplat_projects (id) ON DELETE CASCADE,
+  CONSTRAINT mockplat_comments_api_fk FOREIGN KEY (api_id) REFERENCES mockplat_apis (id) ON DELETE CASCADE,
+  CONSTRAINT mockplat_comments_example_fk FOREIGN KEY (example_id) REFERENCES mockplat_api_examples (id) ON DELETE CASCADE,
+  CONSTRAINT mockplat_comments_user_fk FOREIGN KEY (user_id) REFERENCES mockplat_users (id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE mockplat_ai_usage (
   id BIGINT NOT NULL AUTO_INCREMENT,
   project_id INT NOT NULL,

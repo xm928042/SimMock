@@ -4,6 +4,7 @@
 也方便业务代码 from app.models import User 一处导入。
 """
 from app.models.user import User
+from app.models.webhook import Webhook
 from app.models.project import Project, ProjectMember
 from app.models.project_token import ProjectApiToken
 from app.models.directory import Directory
@@ -26,10 +27,12 @@ from app.models.ai_conversation import AIConversation, AIMessage
 from app.models.system_setting import SystemSetting
 from app.models.confirm_token_use import ConfirmTokenUse
 from app.models.asset import Asset  # noqa: F401
+from app.models.comment import Comment
 from app.models.counter import MockCounter
 
 __all__ = [
     "User",
+    "Webhook",
     "Project",
     "ProjectMember",
     "ProjectApiToken",
@@ -56,4 +59,5 @@ __all__ = [
     "ConfirmTokenUse",
     "Asset",
     "MockCounter",
+    "Comment",
 ]

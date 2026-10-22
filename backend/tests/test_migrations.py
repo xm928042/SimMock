@@ -2928,3 +2928,59 @@ def test_migration_0060_ai_usage():
         engine.dispose()
     finally:
         _set_async_db_url(old_url)
+
+
+def test_migration_0061_comments():
+    db = "mockapi_0061tmp"
+    _run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    _precreate_system_settings_mysql(sync_url)
+    old_url = _set_async_db_url(async_url)
+    cfg = _make_alembic_cfg(async_url)
+    try:
+        command.upgrade(cfg, "0060")
+        command.upgrade(cfg, "head")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            assert conn.execute(text(
+                "SELECT COUNT(*) FROM information_schema.TABLES "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mockplat_comments'"
+            )).scalar_one() == 1
+        command.downgrade(cfg, "0060")
+        with engine.begin() as conn:
+            assert conn.execute(text(
+                "SELECT COUNT(*) FROM information_schema.TABLES "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mockplat_comments'"
+            )).scalar_one() == 0
+        command.upgrade(cfg, "head")
+        engine.dispose()
+    finally:
+        _set_async_db_url(old_url)
+
+
+def test_migration_0062_webhooks():
+    db = "mockapi_0062tmp"
+    _run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    _precreate_system_settings_mysql(sync_url)
+    old_url = _set_async_db_url(async_url)
+    cfg = _make_alembic_cfg(async_url)
+    try:
+        command.upgrade(cfg, "0061")
+        command.upgrade(cfg, "head")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            assert conn.execute(text(
+                "SELECT COUNT(*) FROM information_schema.TABLES "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mockplat_webhooks'"
+            )).scalar_one() == 1
+        command.downgrade(cfg, "0061")
+        with engine.begin() as conn:
+            assert conn.execute(text(
+                "SELECT COUNT(*) FROM information_schema.TABLES "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mockplat_webhooks'"
+            )).scalar_one() == 0
+        command.upgrade(cfg, "head")
+        engine.dispose()
+    finally:
+        _set_async_db_url(old_url)

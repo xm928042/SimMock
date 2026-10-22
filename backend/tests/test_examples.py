@@ -632,3 +632,41 @@ async def test_full_form_put_allows_legacy_oversize_unchanged(session):
     await session.refresh(ex)
     assert ex.response_body == big_body
     assert ex.response_headers == big_headers
+
+
+@pytest.mark.asyncio
+async def test_optimistic_lock_and_version_diff(session):
+    """WP10：If-Match 旧版本 409；新版本放行并返回 ETag；版本 diff 只列变化字段。"""
+    _, _, api = await _setup(session)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.post(
+            f"/api/v1/apis/{api.id}/examples",
+            headers=_bearer("alice"),
+            json={"name": "v1", "status_code": 200, "response_body": "one"},
+        )
+        assert r.status_code == 201, r.text
+        eid = r.json()["id"]
+        versions = (await c.get(f"/api/v1/examples/{eid}/versions", headers=_bearer("alice"))).json()
+        rev = versions[0]["version_no"]
+
+        stale = await c.put(
+            f"/api/v1/examples/{eid}",
+            headers={**_bearer("alice"), "If-Match": f'"{rev - 1}"'},
+            json={"response_body": "two"},
+        )
+        assert stale.status_code == 409, stale.text
+
+        ok = await c.put(
+            f"/api/v1/examples/{eid}",
+            headers={**_bearer("alice"), "If-Match": f'"{rev}"'},
+            json={"response_body": "two"},
+        )
+        assert ok.status_code == 200, ok.text
+        assert ok.headers["etag"].strip('"').isdigit()
+
+        diff = await c.get(
+            f"/api/v1/examples/{eid}/versions/1/diff/2", headers=_bearer("alice")
+        )
+        assert diff.status_code == 200, diff.text
+        fields = {c["field"] for c in diff.json()["changes"]}
+        assert "response_body" in fields

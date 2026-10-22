@@ -29,6 +29,8 @@ from app.config import get_settings
 from app.errors import register_handlers
 from app.reserved_paths import ALL_RESERVED_SEGMENTS, first_segment
 from app.routers import (
+    comments,
+    webhooks,
     ai_assist,
     ai_providers,
     assets,
@@ -488,6 +490,8 @@ def create_app() -> FastAPI:
     app.include_router(bank.router, prefix="/api/v1")
     app.include_router(ai_assist.router, prefix="/api/v1")
     app.include_router(ai_providers.router, prefix="/api/v1")
+    app.include_router(comments.router, prefix="/api/v1")
+    app.include_router(webhooks.router, prefix="/api/v1")
     app.include_router(datasource_presets.router, prefix="/api/v1")
     app.include_router(audit.router, prefix="/api/v1")
     app.include_router(assets.router, prefix="/api/v1")

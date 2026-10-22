@@ -16,13 +16,14 @@ import asyncio
 from typing import Annotated, Any
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Header, Query, Response
 from sqlalchemy import delete, select, update, func as sa_func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
 from app.deps import assert_member, assert_member_strict, get_current_user, load_project_or_404
 from app.errors import AppError, ErrorCode
+from app.services.webhooks import emit_event
 from app.utils.datetimes import utc_epoch
 from app.models.api import Api
 from app.models.example import ApiExample
@@ -266,6 +267,9 @@ async def create_example(
     )
     await session.commit()
     await session.refresh(example)
+    await emit_event(project.id, "example.created", {
+        "example_id": example.id, "api_id": example.api_id, "name": example.name,
+    })
     return example
 
 
@@ -275,12 +279,30 @@ async def update_example(
     body: ExampleUpdate,
     session: Annotated[AsyncSession, Depends(get_session)],
     current_user: Annotated[User, Depends(get_current_user)],
+    response: Response,
     source: str = Query("manual", description="变更来源：manual=手动保存 ai_apply=AI 应用"),
+    if_match: Annotated[str | None, Header(alias="If-Match")] = None,
 ) -> ApiExample:
     example = await _get_example_or_404(session, example_id)
     api = await _get_api_or_404(session, example.api_id)
     project = await load_project_or_404(session, api.project_id)
     await assert_member_strict(session, project, current_user)
+    # WP10 乐观锁：If-Match 用最新版本号；不传保持旧行为（last-write-wins）。
+    latest_rev = (
+        await session.execute(
+            select(sa_func.max(ExampleVersion.version_no)).where(
+                ExampleVersion.example_id == example.id
+            )
+        )
+    ).scalar_one()
+    if if_match:
+        expected = if_match.strip().strip('"').removeprefix("W/").strip('"')
+        current_rev = int(latest_rev or 0)
+        if expected != str(current_rev):
+            raise AppError(
+                ErrorCode.CONFLICT,
+                f"模板已被他人修改（当前版本 {current_rev}，提交版本 {expected}），请刷新后重试",
+            )
     if source not in ("manual", "ai_apply"):
         raise AppError(ErrorCode.BAD_REQUEST, "source 仅支持 manual / ai_apply")
     _reject_body_conds_on_bodiless_method(api.method, body.match_body)
@@ -378,6 +400,18 @@ async def update_example(
     )
     await session.commit()
     await session.refresh(example)
+    new_rev = (
+        await session.execute(
+            select(sa_func.max(ExampleVersion.version_no)).where(
+                ExampleVersion.example_id == example.id
+            )
+        )
+    ).scalar_one()
+    response.headers["ETag"] = f'"{new_rev or 0}"'
+    await emit_event(project.id, "example.updated", {
+        "example_id": example.id, "api_id": example.api_id, "name": example.name,
+        "version_no": new_rev,
+    })
     return example
 
 
@@ -407,6 +441,9 @@ async def delete_example(
     await purge_upstream_snapshots_for_examples(session, [example.id])
     await session.execute(delete(ApiExample).where(ApiExample.id == example.id))
     await session.commit()
+    await emit_event(project.id, "example.deleted", {
+        "example_id": example_id, "api_id": api.id, "name": example.name,
+    })
 
 
 # ---------------------------------------------------------------------------
@@ -514,6 +551,42 @@ async def get_example_version(
     )
 
 
+@router.get("/examples/{example_id}/versions/{base_no}/diff/{target_no}")
+async def diff_example_versions(
+    example_id: int,
+    base_no: int,
+    target_no: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> dict[str, Any]:
+    """WP10：左右对比两个版本快照，返回字段级变化（仅列有差异的字段）。"""
+    example, _ = await _get_project_example_or_404(session, example_id, current_user)
+    rows = (
+        await session.execute(
+            select(ExampleVersion).where(
+                ExampleVersion.example_id == example.id,
+                ExampleVersion.version_no.in_([base_no, target_no]),
+            )
+        )
+    ).scalars().all()
+    by_no = {v.version_no: v for v in rows}
+    if base_no not in by_no or target_no not in by_no:
+        raise AppError(ErrorCode.NOT_FOUND, "版本不存在")
+    left = by_no[base_no].snapshot or {}
+    right = by_no[target_no].snapshot or {}
+    changes = []
+    for key in sorted(set(left) | set(right)):
+        lv, rv = left.get(key), right.get(key)
+        if lv != rv:
+            changes.append({"field": key, "base": lv, "target": rv})
+    return {
+        "example_id": example.id,
+        "base_no": base_no,
+        "target_no": target_no,
+        "changes": changes,
+    }
+
+
 @router.post(
     "/examples/{example_id}/versions/{version_no}/rollback",
     response_model=ExampleRead,
@@ -546,6 +619,9 @@ async def rollback_example(
     )
     await session.commit()
     await session.refresh(example)
+    await emit_event(api.project_id, "example.rollback", {
+        "example_id": example.id, "api_id": example.api_id, "version_no": version_no,
+    })
     return example
 
 
