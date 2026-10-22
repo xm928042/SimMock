@@ -52,6 +52,10 @@ class Project(Base):
     base_path = Column(String(100), default="/", nullable=False)
     # JSON 列存键值对，比如 {"X-Mock-By": "Mock API Platform"}
     global_headers = Column(JSON, nullable=True)
+    # 项目级跨域来源白名单（0055，WP3）：list[str] | NULL。
+    # 仅对 /mock/* 生效；由 ProjectCorsMiddleware 在全局 CORSMiddleware 之前处理。
+    # 刻意不支持 "*"：公开 mock 端点 + 任意来源会把响应暴露给所有站点。
+    cors_origins = Column(JSON, nullable=True)
     # 项目被删除时级联删除（owner 用户被删则项目消失）
     owner_id = Column(
         Integer, ForeignKey("mockplat_users.id", ondelete="CASCADE"), nullable=False

@@ -73,6 +73,8 @@ CREATE TABLE mockplat_projects (
   description TEXT NULL,
   base_path VARCHAR(100) NOT NULL DEFAULT '/',
   global_headers JSON NULL,
+  -- 0055：项目级 CORS 来源（list[str] | NULL；仅 /mock/*，不支持 *）
+  cors_origins JSON NULL,
   owner_id INT NOT NULL,
   is_public TINYINT(1) NOT NULL DEFAULT 0,
   is_disabled TINYINT(1) NOT NULL DEFAULT 0,

@@ -13,6 +13,8 @@ export interface Project {
   is_disabled?: boolean
   owner_id: number
   global_headers?: Record<string, string> | null
+  /** 项目级 CORS 来源（仅 /mock/*；后端拒绝 *） */
+  cors_origins?: string[] | null
   log_retention_days?: number | null
   /**
    * 假数据语言（Faker locale，如 `zh_CN`）。决定模板里 faker 生成的

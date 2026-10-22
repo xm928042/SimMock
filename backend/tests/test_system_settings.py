@@ -134,6 +134,10 @@ async def test_new_items_groups_and_validation(session):
             "asset_quota_mb",
             "asset_max_file_mb",
             "asset_batch_files",
+            # 日志保留自动清理（2026-10-23，WP2）
+            "log_cleanup_enabled",
+            "log_cleanup_interval_h",
+            "log_cleanup_batch",
         }
         assert items["ai_timeout_s"]["group"] == "出站安全"
         assert items["ai_default_proxy"]["group"] == "出站安全"
@@ -155,6 +159,10 @@ async def test_new_items_groups_and_validation(session):
         assert items["ai_timeout_s"]["effective"] == 180
         assert items["login_rate_limit"]["effective"] == "10/minute"
         assert items["jwt_expires_min"]["effective"] == 720
+        assert items["log_cleanup_enabled"]["group"] == "日志清理"
+        assert items["log_cleanup_enabled"]["effective"] is True
+        assert items["log_cleanup_interval_h"]["effective"] == 24
+        assert items["log_cleanup_batch"]["effective"] == 5000
 
         # 合法值 roundtrip（JSON 数字也能收）
         r = await c.put(
@@ -186,6 +194,11 @@ async def test_new_items_groups_and_validation(session):
             ("login_rate_limit", "0/minute"),  # 次数<1
             ("login_rate_limit", "xx"),  # 非法格式
             ("jwt_expires_min", 1),  # 越界
+            ("log_cleanup_interval_h", 0),  # 越界
+            ("log_cleanup_interval_h", 999),  # 越界
+            ("log_cleanup_batch", 10),  # 越界
+            ("log_cleanup_batch", 999999),  # 越界
+            ("log_cleanup_enabled", "maybe"),  # 非布尔
         ]:
             r = await c.put(
                 f"/api/v1/system-settings/{key}", headers=_bearer("root"), json={"value": bad}

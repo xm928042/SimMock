@@ -52,7 +52,12 @@ cd frontend && npm run dev
 
 ```bash
 curl -s http://localhost:8000/api/v1/health
-# Expected: {"status":"ok","db":"ok","queue_size":0}
+# Expected: {"status":"ok","service":"simmock","version":"0.1.0","uptime_s":...}
+# 只证明进程活着（Docker HEALTHCHECK 用这个，DB 抖动不触发重启风暴）
+
+curl -s http://localhost:8000/api/v1/health/ready
+# Expected: {"status":"ok","db":"ok","render_pool":{...},"log_queue":{...}}
+# DB 不可用时返回 503；K8s readiness / 负载均衡摘流量用这个
 
 curl -s -X POST http://localhost:8000/api/v1/auth/login \
   -H 'Content-Type: application/json' \
@@ -156,6 +161,7 @@ docker run -d \
 
 # Verify
 curl -s http://localhost:8080/api/v1/health
+curl -s http://localhost:8080/api/v1/health/ready
 ```
 
 ## Ports

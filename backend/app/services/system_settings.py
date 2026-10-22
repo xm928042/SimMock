@@ -212,6 +212,37 @@ SETTING_DEFS: dict[str, dict] = {
         ),
         "group": "资源限制",
     },
+    "log_cleanup_enabled": {
+        "type": "bool",
+        "default": "true",
+        "label": "启用日志保留自动清理",
+        "description": (
+            "开启后每天按各项目的日志保留期清理过期日志。"
+            "关闭后只能手动点「清理过期日志」。"
+        ),
+        "group": "日志清理",
+    },
+    "log_cleanup_interval_h": {
+        "type": "int",
+        "default": "24",
+        "min": 1,
+        "max": 168,
+        "label": "清理周期（小时）",
+        "description": "两次自动清理之间的间隔，默认 24 小时。",
+        "group": "日志清理",
+    },
+    "log_cleanup_batch": {
+        "type": "int",
+        "default": "5000",
+        "min": 100,
+        "max": 50000,
+        "label": "每批删除条数",
+        "description": (
+            "分批 DELETE 的单批上限；越大越快但单次持锁越久。"
+            "千万级日志建议保持 5000 左右。"
+        ),
+        "group": "日志清理",
+    },
 }
 
 _TRUE = {"1", "true", "yes", "on"}

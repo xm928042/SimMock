@@ -7,7 +7,7 @@ See [.codex/AGENTS.md](.codex/AGENTS.md) for the full guide.
 1. Start MySQL: `docker start mockapi-mysql` (needs escalated perms)
 2. Start backend: `cd backend && .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload`
 3. Start frontend: `cd frontend && npm run dev`
-4. Verify (needs escalated perms for curl): `curl -s http://localhost:8000/api/v1/health`
+4. Verify (needs escalated perms for curl): `curl -s http://localhost:8000/api/v1/health/ready`（DB/渲染池/日志队列；`/health` 只是 liveness）
 5. Open http://localhost:5173, login with admin / admin123
 
 ## Sandbox Escalation

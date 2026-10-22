@@ -399,7 +399,15 @@ async def lifespan(app: FastAPI):
             "请设置 MOCKAPI_CONFIRM_SECRET，或让所有副本共享同一个 /app/data "
             "（docker-entrypoint.sh 会自动生成 /app/data/confirm_secret）。"
         )
-    yield
+
+    # WP2：日志保留自动清理。启动 task 本身不阻塞；多 worker 由 GET_LOCK 互斥。
+    from app.services import scheduler as _scheduler
+
+    await _scheduler.start()
+    try:
+        yield
+    finally:
+        await _scheduler.stop()
 
 
 class RequestBudgetMiddleware:
@@ -440,6 +448,11 @@ def create_app() -> FastAPI:
     _setup_body_limit(app)
     _setup_security_headers(app)
     _setup_cors(app)
+    # WP3：项目级 CORS 必须在全局 CORSMiddleware 之外，否则项目 Origin 的
+    # 预检会先被全局静态白名单 400 掉，永远到不了这里。
+    from app.middleware.project_cors import ProjectCorsMiddleware
+
+    app.add_middleware(ProjectCorsMiddleware)
 
     # 管理后台 API：/api/v1/*
     app.include_router(health.router, prefix="/api/v1")

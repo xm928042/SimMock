@@ -45,7 +45,6 @@ import logging
 import multiprocessing as mp
 import queue
 import threading
-import time
 from typing import Any
 
 from app.template.budget import _RENDER_BUDGET_MS
@@ -306,6 +305,20 @@ _READY_TIMEOUT_S = 15.0
 #: 原来等于 15s，内层等 worker 就能吃光外层全部预算，内层 10s 硬 kill 反而轮不到，
 #: 客户端先返回而线程还在跑。4s 留出"内层 10s kill + 余量"的空间。
 _POOL_GET_TIMEOUT_S = 4.0
+
+
+def pool_stats() -> dict[str, Any]:
+    """只读状态：常驻渲染子进程数/空闲数。不建池，未初始化时 workers=0。"""
+    with _lock:
+        workers = len(_all_workers)
+        idle = _free.qsize() if _free is not None else 0
+        return {
+            "ok": True,
+            "workers": workers,
+            "idle": idle,
+            "busy": max(0, workers - idle),
+            "shutting_down": _shutting_down,
+        }
 
 
 def _ensure_pool() -> queue.Queue:

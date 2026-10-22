@@ -280,7 +280,7 @@ async def restore_project_from_snapshot(
     原负责人不存在则由操作人接管；成员仅恢复仍存在的用户。"""
     from app.models.project import Project, ProjectMember
     from app.models.user import User
-    from app.schemas.project import DEFAULT_LOG_RETENTION_DAYS
+    from app.schemas.project import LEGACY_DEFAULT_LOG_RETENTION_DAYS
 
     code = snapshot.get("code") or "restored"
     base, i = code, 2
@@ -300,13 +300,16 @@ async def restore_project_from_snapshot(
         description=snapshot.get("description"),
         base_path=snapshot.get("base_path") or "/",
         global_headers=snapshot.get("global_headers"),
+        cors_origins=snapshot.get("cors_origins"),
         owner_id=owner_id,
         is_public=bool(snapshot.get("is_public")),
         is_disabled=bool(snapshot.get("is_disabled", False)),
         # 还原要**带回**保留期，不带就是「删项目顺手把保留策略清了」。
-        # 老快照（没有这个键）退回新建默认 90，与 ProjectCreate 保持一致；
+        # 老快照（没有这个键）退回当年默认 90，不能退回今天的新建默认 30；
         # 键存在但为 null 则是当年就是「永久保留」，照原样保留。
-        log_retention_days=snapshot.get("log_retention_days", DEFAULT_LOG_RETENTION_DAYS),
+        log_retention_days=snapshot.get(
+            "log_retention_days", LEGACY_DEFAULT_LOG_RETENTION_DAYS
+        ),
     )
     session.add(project)
     await session.flush()

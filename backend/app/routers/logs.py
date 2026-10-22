@@ -27,6 +27,7 @@ from app.deps import (
     assert_member,
     get_current_user,
     load_project_or_404,
+    require_admin,
     require_member,
     require_owner,
 )
@@ -234,22 +235,38 @@ async def get_log_detail(
 )
 async def clean_expired_logs(
     project: Annotated[Project, Depends(require_owner)],
-    session: Annotated[AsyncSession, Depends(get_session)],
 ) -> LogDeleteResult:
-    """REQ-023：按项目保留期清理过期日志。未设置保留期（NULL）则 400。"""
-    from datetime import timedelta, timezone
+    """REQ-023：按项目保留期清理过期日志。未设置保留期（NULL）则 400。
 
-    days = project.log_retention_days
-    if not days:
+    WP2 起改为分批 DELETE（每批 5000），避免千万级单条 DELETE 长时间锁表。
+    """
+    if not project.log_retention_days:
         raise AppError(ErrorCode.BAD_REQUEST, "未设置日志保留期，请先在项目设置中配置")
-    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)
-    result = await session.execute(
-        delete(RequestLog).where(
-            RequestLog.project_id == project.id, RequestLog.created_at < cutoff
-        )
-    )
-    await session.commit()
-    return LogDeleteResult(deleted=result.rowcount or 0)
+    from app.services.log_retention import cleanup_once
+
+    result = await cleanup_once(project_id=project.id)
+    if result.get("locked"):
+        raise AppError(ErrorCode.CONFLICT, "已有日志清理任务在运行，请稍后重试")
+    return LogDeleteResult(deleted=int(result.get("deleted", 0)))
+
+
+@router.post("/system/logs/cleanup")
+async def cleanup_all_expired_logs(
+    admin: Annotated[User, Depends(require_admin)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict:
+    """管理员手动触发全量清理（所有设置了保留期的项目）。"""
+    from app.services.log_retention import DEFAULT_BATCH_SIZE, cleanup_once
+    from app.services.system_settings import get_int_setting
+
+    batch = await get_int_setting(session, "log_cleanup_batch", DEFAULT_BATCH_SIZE)
+    result = await cleanup_once(batch_size=max(100, min(50000, batch)))
+    return {
+        "deleted": int(result.get("deleted", 0)),
+        "projects": int(result.get("projects", 0)),
+        "batches": int(result.get("batches", 0)),
+        "locked": bool(result.get("locked", False)),
+    }
 
 
 @router.delete(

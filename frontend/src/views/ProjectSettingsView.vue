@@ -149,7 +149,7 @@
               >永久保留</el-checkbox>
             </div>
             <div class="form-tip">
-              超过保留期的调用日志可随时在日志页手动清理。新建项目默认 90 天；勾选「永久保留」可不清除过期日志。
+              超过保留期的调用日志可随时在日志页手动清理。新建项目默认 30 天；勾选「永久保留」可不清除过期日志。
             </div>
           </el-form-item>
           <el-form-item label="全局响应头">
@@ -160,6 +160,21 @@
                 @update:model-value="(v) => { form.global_headers = v }"
               />
               <div class="form-tip">附加到本项目所有 mock 响应；模板里同名响应头会覆盖它。</div>
+            </div>
+          </el-form-item>
+          <el-form-item label="跨域来源">
+            <div style="width: 100%">
+              <el-input
+                v-model="corsText"
+                type="textarea"
+                :rows="3"
+                :disabled="!canManage"
+                placeholder="https://app.example.com&#10;http://localhost:3000"
+              />
+              <div class="form-tip">
+                每行一个完整 origin（scheme://host[:port]），仅对 /mock/* 生效；留空关闭。
+                浏览器预检由后端直接返回 204，不写调用日志。不支持 *。
+              </div>
             </div>
           </el-form-item>
         </el-form>
@@ -680,7 +695,7 @@ const saving = ref(false)
  * null。拆成 number 输入 + boolean 勾选两个视图，中间做一次映射，
  * form 里始终只存后端认识的形态。
  */
-const DEFAULT_RETENTION_DAYS = 90
+const DEFAULT_RETENTION_DAYS = 30
 
 const form = reactive<Partial<Project>>({
   code: '',
@@ -690,8 +705,9 @@ const form = reactive<Partial<Project>>({
   is_public: false,
   is_disabled: false,
   global_headers: {},
-  // 90 天：与后端 ProjectCreate.log_retention_days 的默认值一致
-  // （新建项目 → 后端落库 90；此处只是让「加载前」也不闪空）
+  cors_origins: [],
+  // 30 天：与后端 ProjectCreate.log_retention_days 的默认值一致
+  // （新建项目 → 后端落库 30；此处只是让「加载前」也不闪空）
   log_retention_days: DEFAULT_RETENTION_DAYS,
   faker_locale: '',
 })
@@ -700,7 +716,7 @@ const retentionForever = computed({
   get: () => form.log_retention_days == null,
   set: (v: boolean) => {
     if (v) form.log_retention_days = null
-    // 从「永久保留」切回来时给个可用值；用 90 而不是最小值 1：
+    // 从「永久保留」切回来时给个可用值；用 30 而不是最小值 1：
     // 1 天等于「日志一进来就被判过期」，几乎必然是误操作。
     else if (form.log_retention_days == null) form.log_retention_days = DEFAULT_RETENTION_DAYS
   },
@@ -731,6 +747,7 @@ type BasicSnap = {
   faker_locale: string
   log_retention_days: number | null
   global_headers: Record<string, string>
+  cors_origins: string[]
 }
 /** global_headers 归一：null→{}、丢空 key 行，保证「空表」与 null 判为相等 */
 function normHeaders(h: Record<string, string> | null | undefined): Record<string, string> {
@@ -759,6 +776,7 @@ function snapBasic(): BasicSnap {
     faker_locale: form.faker_locale || '',
     log_retention_days: form.log_retention_days ?? null,
     global_headers: normHeaders(form.global_headers),
+    cors_origins: [...(form.cors_origins || [])],
   }
 }
 /** 基本信息 7 字段的服务端原始态；loadProject / onSave 成功后刷新为基准 */
@@ -780,6 +798,7 @@ const basicDirtyAdvanced = computed<string[]>(() => {
   if ((form.faker_locale || '') !== s.faker_locale) out.push('假数据语言')
   if ((form.log_retention_days ?? null) !== s.log_retention_days) out.push('日志保留')
   if (!headersEqual(form.global_headers, s.global_headers)) out.push('全局响应头')
+  if ((form.cors_origins || []).join('\n') !== s.cors_origins.join('\n')) out.push('跨域来源')
   return out
 })
 /** 基本信息 Tab：丢弃改动，还原 4 个身份字段为服务端原始态 */
@@ -797,6 +816,7 @@ function onResetAdvanced() {
   form.log_retention_days = s.log_retention_days
   // 拷贝而非直接引用：避免 form 与快照共享同一对象，后续编辑相互污染
   form.global_headers = { ...s.global_headers }
+  form.cors_origins = [...s.cors_origins]
 }
 
 /* ---------- 假数据语言（faker_locale） ----------
@@ -951,6 +971,14 @@ const canEditContent = computed(() => {
   return members.value.some(m => m.user_id === u.id)
 })
 
+/** 跨域来源 textarea <-> string[]（一行一个；空行忽略） */
+const corsText = computed({
+  get: () => (form.cors_origins || []).join('\n'),
+  set: (v: string) => {
+    form.cors_origins = v.split('\n').map((s) => s.trim()).filter(Boolean)
+  },
+})
+
 const auditLogs = ref<AuditLogEntry[]>([])
 const auditLoading = ref(false)
 const auditTotal = ref(0)
@@ -967,6 +995,7 @@ async function loadProject() {
     const res = await getProject(projectId.value)
     Object.assign(form, res.data)
     if (!form.global_headers) form.global_headers = {}
+    if (!form.cors_origins) form.cors_origins = []
     // 存量项目可能拿到空值（老数据 / 后端回退），兜到默认语言，
     // 免得下拉显示空白、用户以为没设置
     if (!form.faker_locale) form.faker_locale = 'zh_CN'
@@ -1052,6 +1081,7 @@ async function onSaveAdvanced() {
       log_retention_days: form.log_retention_days ?? null,
       // ⚠️ global_headers 传 {} = 清空（用户删空即为意图）；「不传」才保留，这里总传当前值。
       global_headers: form.global_headers || {},
+      cors_origins: form.cors_origins || [],
     })
     savedBasic.value = snapBasic()
     ElMessage.success('保存成功')

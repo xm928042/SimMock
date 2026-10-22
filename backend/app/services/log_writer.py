@@ -31,6 +31,15 @@ logger = logging.getLogger(__name__)
 _MAX_LOG_BODY_BYTES = 256 * 1024
 
 
+def queue_stats() -> dict[str, Any]:
+    """日志队列状态（V1 同步写入，恒为 0）。
+
+    WP13 会替换成真实的 asyncio.Queue 指标；现在先提供稳定形状，
+    让 /health/ready 与前端/运维脚本不必等 WP13。
+    """
+    return {"ok": True, "enabled": False, "size": 0, "maxsize": 0, "dropped": 0}
+
+
 #: 落库前必须脱敏的请求头（小写）：`X-Mock-Session` 是上游快照的关联键，
 #: 不是鉴权 —— 但项目成员能看到调用日志，读到别人的会话值后就能带同一个头
 #: 把伪造快照写进受害者的会话（审计 S-1 实测）。模板侧 `${request.headers.*}`

@@ -41,16 +41,16 @@ async def test_create_project_success(session):
         assert body["is_public"] is False
         assert body["base_path"] == "/"
         assert "id" in body
-        # 新建项目默认保留 90 天（不是永久保留）
-        assert body["log_retention_days"] == 90
+        # 新建项目默认保留 30 天（不是永久保留）
+        assert body["log_retention_days"] == 30
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "payload,expect_status,expect_days",
     [
-        # 不传 → 默认 90
-        ({}, 201, 90),
+        # 不传 → 默认 30
+        ({}, 201, 30),
         # 显式任意天数（非旧下拉档位）→ 原样落库
         ({"log_retention_days": 45}, 201, 45),
         ({"log_retention_days": 1000}, 201, 1000),
@@ -62,7 +62,7 @@ async def test_create_project_success(session):
     ],
 )
 async def test_create_project_log_retention(session, payload, expect_status, expect_days):
-    """日志保留期：新建默认 90 天，且可任意配置（1–3650）/ 显式永久保留。"""
+    """日志保留期：新建默认 30 天，且可任意配置（1–3650）/ 显式永久保留。"""
     await _seed_user(session, "alice")
 
     transport = ASGITransport(app=app)

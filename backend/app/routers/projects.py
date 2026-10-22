@@ -48,8 +48,8 @@ async def create_project(
         base_path=body.base_path,
         global_headers=body.global_headers,
         is_public=body.is_public,
-        # schema 里已 default=90；这里仍显式传，避免「漏传字段 → NULL=永久保留」
-        # 与「新建默认 90」两条语义在 create 上打架（用户新建即永久保留，违背预期）
+        # schema 里已 default=30；这里仍显式传，避免「漏传字段 → NULL=永久保留」
+        # 与「新建默认 30」两条语义在 create 上打架（用户新建即永久保留，违背预期）
         log_retention_days=body.log_retention_days,
         owner_id=current_user.id,
     )
@@ -69,6 +69,9 @@ async def create_project(
     )
     await session.commit()
     await session.refresh(project)
+    from app.middleware.project_cors import invalidate
+
+    invalidate(project.code)
     return project
 
 
@@ -296,6 +299,9 @@ async def update_project(
         )
     await session.commit()
     await session.refresh(project)
+    from app.middleware.project_cors import invalidate
+
+    invalidate(project.code)
     return project
 
 
@@ -325,4 +331,7 @@ async def delete_project(
     )
     await cascade_delete_projects(session, [project.id])
     await session.commit()
+    from app.middleware.project_cors import invalidate
+
+    invalidate(project.code)
     # 204 No Content

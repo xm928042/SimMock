@@ -34,7 +34,6 @@
 from __future__ import annotations
 
 import asyncio
-import functools
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
@@ -68,6 +67,25 @@ RENDER_CALL_TIMEOUT_S = (_RENDER_BUDGET_MS / 1000.0) + 10.0
 #:   - 排不上队 → 3s 内 `render_busy`（快速失败，不假装在渲染）；
 #:   - 排上了 → 拿到完整的 15s，一定覆盖内层 10s 的 kill。
 RENDER_QUEUE_TIMEOUT_S = 3.0
+
+
+def pool_stats() -> dict[str, Any]:
+    """只读状态：给 /health/ready 与运维排障用，不触发建池。
+
+    ``pending`` 取线程池工作队列长度（CPython 的 ``_work_queue`` 是
+    ``SimpleQueue``，有 ``qsize()``）；取不到时返回 -1，不让观测接口 500。
+    """
+    try:
+        pending = int(_RENDER_EXECUTOR._work_queue.qsize())  # noqa: SLF001
+    except Exception:  # noqa: BLE001 —— 实现细节变化时降级
+        pending = -1
+    return {
+        "ok": True,
+        "workers": RENDER_WORKERS,
+        "pending": pending,
+        "queue_timeout_s": RENDER_QUEUE_TIMEOUT_S,
+        "call_timeout_s": RENDER_CALL_TIMEOUT_S,
+    }
 
 
 async def run_render(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:

@@ -2,13 +2,48 @@
 
 from datetime import datetime
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-# 日志保留天数默认值（REQ-023）：新建项目默认 90 天；显式传 null = 永久保留。
-# 抽成模块级常量是给 recycle 还原路径用的 —— 创建与还原两处默认值必须同源，
-# 否则「删了再还原」会把 90 天的项目还原成永久保留（或反过来）。
-DEFAULT_LOG_RETENTION_DAYS = 90
+# 日志保留天数默认值（REQ-023）：新建项目默认 30 天；显式传 null = 永久保留。
+# 还原老快照（没有该键）仍退回 90 —— 那是当年创建时的默认值，不能因为今天
+# 把新建默认改成 30 就让「删除→还原」静默缩短保留期。
+DEFAULT_LOG_RETENTION_DAYS = 30
+LEGACY_DEFAULT_LOG_RETENTION_DAYS = 90
+
+
+def _normalize_cors_origins(value: list[str] | None) -> list[str] | None:
+    """校验并规范化项目级 CORS 来源。
+
+    - 最多 20 条；必须是 ``http(s)://host[:port]``，不允许路径/查询/片段/账号；
+    - **不允许 ``*``**：mock 端点是公开的，通配来源等于把响应暴露给任意站点；
+    - 去重（保留首次出现顺序），scheme/host 小写。
+    """
+    if value is None:
+        return None
+    if len(value) > 20:
+        raise ValueError("跨域来源最多 20 条")
+    out: list[str] = []
+    for raw in value:
+        text = (raw or "").strip()
+        if not text:
+            raise ValueError("跨域来源不能为空")
+        if "*" in text:
+            raise ValueError("跨域来源不支持通配符 *，请填写完整 origin")
+        parsed = urlsplit(text)
+        if parsed.scheme not in ("http", "https"):
+            raise ValueError(f"跨域来源必须是 http(s):// 开头：{text!r}")
+        if not parsed.hostname:
+            raise ValueError(f"跨域来源缺少主机名：{text!r}")
+        if parsed.username or parsed.password:
+            raise ValueError(f"跨域来源不能包含账号信息：{text!r}")
+        if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+            raise ValueError(f"跨域来源只能是 scheme://host[:port]：{text!r}")
+        normalized = f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+        if normalized not in out:
+            out.append(normalized)
+    return out
 
 
 class ProjectCreate(BaseModel):
@@ -25,8 +60,16 @@ class ProjectCreate(BaseModel):
     description: str | None = Field(default=None, max_length=2000, description="可选描述")
     base_path: str = Field(default="/", pattern=r"^/.*$", description="项目统一路径前缀")
     global_headers: dict[str, str] | None = None
+    cors_origins: list[str] | None = Field(
+        default=None, description="项目级跨域来源（仅 /mock/*；不支持 *）"
+    )
     is_public: bool = Field(default=False, description="是否公开给所有登录用户")
-    # 调用日志保留天数。**新建项目默认 90 天**；显式传 null 才是「永久保留」。
+
+    @field_validator("cors_origins")
+    @classmethod
+    def _check_cors_origins(cls, v: list[str] | None) -> list[str] | None:
+        return _normalize_cors_origins(v)
+    # 调用日志保留天数。**新建项目默认 30 天**；显式传 null 才是「永久保留」。
     # 存量项目不受影响（NULL 仍是 NULL，仍表示永久保留，需手动改）。
     log_retention_days: int | None = Field(
         default=DEFAULT_LOG_RETENTION_DAYS, ge=1, le=3650
@@ -44,6 +87,7 @@ class ProjectRead(BaseModel):
     description: str | None
     base_path: str
     global_headers: dict[str, Any] | None
+    cors_origins: list[str] | None = None
     owner_id: int
     is_public: bool
     is_disabled: bool = False
@@ -66,7 +110,15 @@ class ProjectUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=2000)
     base_path: str | None = Field(default=None, pattern=r"^/.*$")
     global_headers: dict[str, str] | None = None
+    cors_origins: list[str] | None = Field(
+        default=None, description="项目级跨域来源（仅 /mock/*；不支持 *）"
+    )
     is_public: bool | None = None
+
+    @field_validator("cors_origins")
+    @classmethod
+    def _check_cors_origins(cls, v: list[str] | None) -> list[str] | None:
+        return _normalize_cors_origins(v)
     is_disabled: bool | None = None
     log_retention_days: int | None = Field(default=None, ge=1, le=3650)
     # 假数据语言（0045）。合法值由 `faker_locales.is_supported` 在路由层校验，
