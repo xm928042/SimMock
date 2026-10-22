@@ -16,7 +16,7 @@ from sqlalchemy import (
     String,
     Text,
 )
-from app.models.types import UTCDateTime
+from app.models.types import UTCDateTime6
 from sqlalchemy.dialects.mysql import MEDIUMTEXT
 
 from app.db import Base
@@ -38,6 +38,8 @@ class RequestLog(Base):
 
     # 日志量可能很大，用 BIGINT AUTO_INCREMENT。应用自身存储只支持 MySQL
     # （2026-10-13），原先给 SQLite 退回 INTEGER（rowid 自增）的类型变体已删。
+    # 复合主键 (id, created_at)：MySQL 的 RANGE 分区要求分区列出现在每个
+    # 唯一键里（迁移 0056）。id 仍是 AUTO_INCREMENT 且在主键首列。
     id = Column(BigInteger(), primary_key=True, autoincrement=True)
 
     project_id = Column(Integer, nullable=True, index=True)
@@ -75,7 +77,12 @@ class RequestLog(Base):
     # 调用日志是项目成员可见的，别的测试者的会话标识没必要外泄。
     upstream_refs = Column(JSON, nullable=True)
 
-    created_at = Column(UTCDateTime, default=_utcnow, index=True)
+    # DATETIME(6)：created_at 现在是复合主键的一部分，必须保留微秒精度。
+    # 若用 DATETIME（秒级），Python 默认值带微秒、INSERT 被截断，ORM 的
+    # identity key 仍是微秒值 → `session.refresh(log)` 找不到行。
+    created_at = Column(
+        UTCDateTime6, default=_utcnow, primary_key=True, nullable=False, index=True
+    )
 
     def __repr__(self) -> str:  # pragma: no cover
         return (

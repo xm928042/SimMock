@@ -2589,3 +2589,114 @@ def test_0054_upstream_refs_columns_reversible_mysql():
     finally:
         _restore_db_url(old_url)
         _run(_drop_mysql_db(db))
+
+
+def test_migration_0056_request_logs_partitioned():
+    """0056：created_at 回填+NOT NULL、复合主键、月分区、example_id 索引，可逆。
+
+    临时库 mockapi_0056tmp。先升到 0055（此时迁移链里 created_at 已是 NOT NULL，
+    但 schema.sql 历史版本可空），手动改回 NULL 并插入 NULL 行，模拟「存量库/
+    历史 DDL」两种来源，再升 0056，确认回填、主键、分区与索引。
+    """
+    db = "mockapi_0056tmp"
+    _run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    _precreate_system_settings_mysql(sync_url)
+    old_url = _set_async_db_url(async_url)
+    cfg = _make_alembic_cfg(async_url)
+    try:
+        command.upgrade(cfg, "0055")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            # 模拟历史可空列 + NULL 存量
+            conn.execute(text(
+                "ALTER TABLE mockplat_request_logs "
+                "MODIFY created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP"
+            ))
+            conn.execute(text(
+                "INSERT INTO mockplat_request_logs "
+                "(project_id, request_path, response_status, created_at) VALUES "
+                "(1, '/old-null', 200, NULL),"
+                "(1, '/old-2026', 200, '2026-10-01 12:00:00')"
+            ))
+
+        command.upgrade(cfg, "head")
+
+        with engine.begin() as conn:
+            col = conn.execute(text(
+                "SELECT IS_NULLABLE, COLUMN_TYPE FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mockplat_request_logs' "
+                "AND COLUMN_NAME='created_at'"
+            )).mappings().one()
+            assert col["IS_NULLABLE"] == "NO", dict(col)
+            assert col["COLUMN_TYPE"] == "datetime(6)", dict(col)
+
+            pk = conn.execute(text(
+                "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mockplat_request_logs' "
+                "AND CONSTRAINT_NAME='PRIMARY' ORDER BY ORDINAL_POSITION"
+            )).scalars().all()
+            assert pk == ["id", "created_at"], pk
+
+            idx = conn.execute(text(
+                "SELECT COUNT(*) FROM information_schema.STATISTICS "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mockplat_request_logs' "
+                "AND INDEX_NAME='ix_mockplat_request_logs_example_id'"
+            )).scalar_one()
+            assert idx >= 1
+
+            parts = conn.execute(text(
+                "SELECT COUNT(*) FROM information_schema.PARTITIONS "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mockplat_request_logs' "
+                "AND PARTITION_NAME IS NOT NULL"
+            )).scalar_one()
+            assert parts == 49, parts
+
+            nulls = conn.execute(text(
+                "SELECT COUNT(*) FROM mockplat_request_logs WHERE created_at IS NULL"
+            )).scalar_one()
+            assert nulls == 0
+
+            total = conn.execute(text(
+                "SELECT COUNT(*) FROM mockplat_request_logs"
+            )).scalar_one()
+            assert total == 2
+
+            # 分区裁剪：< cutoff 只扫 2026-10 之前的分区，不扫未来分区
+            plan = conn.execute(text(
+                "EXPLAIN SELECT * FROM mockplat_request_logs "
+                "WHERE created_at < '2026-10-01'"
+            )).mappings().all()
+            used = plan[0]["partitions"] or ""
+            assert "p202610" not in used, used
+            assert "p202501" in used, used
+
+        command.downgrade(cfg, "0055")
+        with engine.begin() as conn:
+            col = conn.execute(text(
+                "SELECT IS_NULLABLE FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mockplat_request_logs' "
+                "AND COLUMN_NAME='created_at'"
+            )).scalar_one()
+            assert col == "YES"
+            pk = conn.execute(text(
+                "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mockplat_request_logs' "
+                "AND CONSTRAINT_NAME='PRIMARY' ORDER BY ORDINAL_POSITION"
+            )).scalars().all()
+            assert pk == ["id"], pk
+            parts = conn.execute(text(
+                "SELECT COUNT(*) FROM information_schema.PARTITIONS "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mockplat_request_logs' "
+                "AND PARTITION_NAME IS NOT NULL"
+            )).scalar_one()
+            assert parts == 0
+            total = conn.execute(text(
+                "SELECT COUNT(*) FROM mockplat_request_logs"
+            )).scalar_one()
+            assert total == 2, "downgrade 不应丢数据"
+
+        command.upgrade(cfg, "head")
+        engine.dispose()
+    finally:
+        _set_async_db_url(old_url)

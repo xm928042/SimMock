@@ -524,7 +524,7 @@
 | 13 | 异步日志 | TODO | |
 | 14 | 配置缓存 | TODO | |
 | 15 | 渲染隔离 | DONE（2026-10-23） | 大模板独立线程池（1 线程/5s 排队），小模板 2 线程/3s；`tests/test_render_pool_isolation.py` 5 passed（大任务不阻塞 10 个小任务、大队列超时 render_busy） |
-| 16 | 日志分区 | TODO | |
+| 16 | 日志分区 | DONE（2026-10-23） | 100k 行临时库 upgrade 7.3s / downgrade 4.8s；49 个分区；500 条 NULL 回填为 0；`EXPLAIN ... created_at < cutoff` 只扫 p202501–p202609；`DROP PARTITION` 0.17s；`tests/test_migrations.py::test_migration_0056_request_logs_partitioned` 1 passed |
 
 
 ---
@@ -587,3 +587,28 @@ challenger 结论：**需修订后执行**。已逐项处理：
   - 微基准 `/tmp/bench_m2b.py`：158KB 静态模板 ×30 次，关闭 0.765s、开启 0.002s（488×）；动态模板仅解析树缓存约 1.06×，收益主要在表达式与静态输出。
   - `vue-tsc --noEmit` 未受后端改动影响（M1 已 exit 0）；本轮无前端改动。
 - **遗留**：WP15 只隔离线程，底层仍是 2 个常驻渲染子进程；若真实压测出现大模板拖慢小请求，再评估独立子进程池（会增加常驻进程数）。
+
+
+### M3-1（2026-10-23）：WP16 日志分区
+
+- **迁移 0056** `backend/alembic/versions/0056_request_logs_partition.py`：
+  - `created_at` 回填 NULL（`UTC_TIMESTAMP()`，打印条数）→ `DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)`。
+    用 `DATETIME(6)` 而不是 `DATETIME`：`created_at` 进入复合主键后，Python 默认值带微秒、
+    秒级列会把 INSERT 截断，而 ORM identity key 仍带微秒，`session.refresh(log)` 会找不到行。
+  - 主键 `(id)` → `(id, created_at)`；id 仍在首列、AUTO_INCREMENT 语义不变。
+  - 月分区 2025-01 ~ 2028-12 + `pmax`，共 49 个；`TO_DAYS(created_at)` 支持按时间裁剪。
+  - 补 `ix_..._project_id` / `_api_id` / `_created_at` / `_example_id` 四个单列索引，
+    与模型 `index=True`、`schema.sql` 对齐（迁移链此前只有 0005 的两个复合索引）。
+  - downgrade：`REMOVE PARTITIONING` → 删四个索引 → 恢复 PK(id) → `created_at` 可空；数据保留。
+- **模型** `backend/app/models/request_log.py`：`created_at` 改 `UTCDateTime6` + `primary_key=True` + `nullable=False`。
+- **schema.sql**：同步复合主键、`DATETIME(6)`、49 个分区、四个单列索引、两个 0005 复合索引。
+- **证据**：
+  - 临时库 `mockapi_mig_wp16`：100000 行（500 行 NULL）upgrade 7.3s；`SUM(created_at IS NULL)=0`；
+    `information_schema.PARTITIONS` 49 个；downgrade 0055 后数据仍 100000 行、PK 恢复 `id`、`created_at` 可空；
+    再 upgrade head 成功。
+  - `DROP PARTITION p202501` 0.17s（2232 行）。
+  - `EXPLAIN ... created_at < '2026-10-01'` 只列 `p202501..p202609`，不含未来分区；
+    `>= AND <` 组合在 MySQL 优化器下会多带 `p202501`（分区裁剪的已知边界），但清理用的 `< cutoff` 正常。
+  - `pytest tests/test_migrations.py::test_migration_0056_request_logs_partitioned -q` → 1 passed；
+    `pytest tests/test_log_writer.py tests/test_logs.py tests/test_logs_asset.py tests/test_mock_routing.py tests/test_mock_matching.py tests/test_upstream_snapshots.py -q` → 215 passed。
+- **注意**：按项目保留期不同，平台仍用行级批量 DELETE，不做自动整月 DROP；整月 DROP 只用于人工归档/维护。

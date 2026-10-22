@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 
 import pytest
 from sqlalchemy import func, select, text
+from sqlalchemy.exc import IntegrityError
 
 from app.db import engine
 from app.models.project import Project
@@ -106,24 +107,23 @@ async def test_cleanup_cutoff_boundary_keeps_equal(session):
 
 
 @pytest.mark.asyncio
-async def test_cleanup_skips_null_created_at(session):
+async def test_created_at_null_is_rejected_by_db(session):
+    """0056 之后 created_at 是分区键的一部分，DB 层必须拒绝 NULL。
+
+    历史遗留的「NULL 行清理不到」问题由迁移回填 + NOT NULL 消除；
+    cleanup 里的 `created_at IS NOT NULL` 仍保留为防御性条件。
+    """
     p = await _seed_project(session, "ret-nullts", 1)
-    await session.execute(
-        text(
-            "INSERT INTO mockplat_request_logs (project_id, request_path, created_at) "
-            "VALUES (:pid, '/null-ts', NULL)"
-        ),
-        {"pid": p.id},
-    )
-    await session.commit()
-    result = await cleanup_once(project_id=p.id, now=datetime.utcnow())
-    assert result["deleted"] == 0
-    left = (
+    with pytest.raises(IntegrityError):
         await session.execute(
-            select(func.count()).select_from(RequestLog).where(RequestLog.project_id == p.id)
+            text(
+                "INSERT INTO mockplat_request_logs "
+                "(project_id, request_path, created_at) "
+                "VALUES (:pid, '/null-ts', NULL)"
+            ),
+            {"pid": p.id},
         )
-    ).scalar_one()
-    assert left == 1
+    await session.rollback()
 
 
 @pytest.mark.asyncio
