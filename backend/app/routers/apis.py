@@ -526,8 +526,7 @@ async def clone_api(
     for ex in src_examples:
         keep_default = bool(ex.is_default) and not default_kept
         default_kept = default_kept or keep_default
-        session.add(
-            ApiExample(
+        _cloned_example = ApiExample(
                 api_id=cloned.id,
                 name=f"{ex.name}{_CLONE_NAME_SUFFIX}",
                 match_headers=ex.match_headers,
@@ -540,6 +539,7 @@ async def clone_api(
                 response_headers=ex.response_headers,
                 response_body=ex.response_body,
                 response_format=ex.response_format,
+                upstream_refs=ex.upstream_refs,
                 response_delay=ex.response_delay,
                 delay_strategy=ex.delay_strategy,
                 delay_min=ex.delay_min,
@@ -547,7 +547,10 @@ async def clone_api(
                 sort_order=ex.sort_order or 0,
                 is_default=keep_default,
             )
-        )
+        # 源列存在才复制（legacy NULL 让事件扫描一次并回写）
+        if ex.upstream_refs is not None:
+            _cloned_example._upstream_refs_precomputed = True
+        session.add(_cloned_example)
 
     snapshot = ApiRead.model_validate(cloned).model_dump(mode="json")
     resource_name = f"{cloned.method} {cloned.path}"

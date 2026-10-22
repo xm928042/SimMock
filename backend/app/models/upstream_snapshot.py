@@ -166,6 +166,10 @@ def _attr_changed(target, name: str) -> bool:
 def _fill_example_refs(_mapper, _connection, target) -> None:
     from app.services.upstream_snapshots import refs_for_save_template
 
+    # 克隆/恢复：源行引用列原样复制时跳过重扫（零成本，且不会因截断丢引用）
+    if getattr(target, "_upstream_refs_precomputed", False):
+        return
+
     # 只在 body/headers 真变化时重算：无关更新（改名/排序）不能把已算好的列
     # 用一次超时/截断的扫描覆盖掉（第 14 轮审计 P2）。
     if target.__dict__.get("id") is not None and not (

@@ -247,7 +247,7 @@ class ExampleRead(BaseModel):
     pre_steps: list[dict[str, Any]] | None = None
     status_code: int
     response_headers: dict[str, Any] | None
-    response_body: str | None = Field(max_length=1_000_000)
+    response_body: str | None
     response_format: str | None
     response_delay: int
     delay_strategy: str

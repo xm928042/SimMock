@@ -1634,3 +1634,32 @@ def test_save_schema_rejects_oversize_template_and_sql():
         pass
     else:  # pragma: no cover
         raise AssertionError("256KB+ SQL 未被拒绝")
+
+
+
+@pytest.mark.asyncio
+async def test_read_models_do_not_reject_legacy_oversize(session):
+    """读模型不能带保存侧 max_length：存量 >1MB 模板/ >256KB SQL 必须能读。"""
+    from app.schemas.bank import OperationRead
+    from app.schemas.example import ExampleRead
+
+    p = await _seed_project(session, "readbig")
+    a = await _seed_api(session, p, "/a")
+    ex = ApiExample(
+        api_id=a.id, is_default=True,
+        response_body="x" * 1_200_000,
+    )
+    session.add(ex)
+    await session.commit()
+    await session.refresh(ex)
+    ExampleRead.model_validate(ex)  # 不抛
+
+    from app.models.bank_operation import BankOperation
+    op = BankOperation(
+        project_id=p.id, name="q", op_type="db_query",
+        sql_text="SELECT 1 -- " + "x" * 300_000, capture_rules=[],
+    )
+    session.add(op)
+    await session.commit()
+    await session.refresh(op)
+    OperationRead.model_validate(op)  # 不抛

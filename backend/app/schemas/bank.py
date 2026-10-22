@@ -210,7 +210,7 @@ class OperationBase(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     op_type: Literal["db_query", "http_request"]
     datasource_id: int | None = None
-    sql_text: str | None = Field(None, max_length=262_144)
+    sql_text: str | None = None
     http_method: str | None = Field(None, max_length=10)
     http_url: str | None = Field(None, max_length=500)
     http_headers: dict[str, str] | None = None
@@ -235,6 +235,8 @@ class OperationBase(BaseModel):
 
 
 class OperationCreate(OperationBase):
+    #: 保存侧体积闸只加在输入模型（读模型继承基类，不能带上限）。
+    sql_text: str | None = Field(None, max_length=262_144)
     #: 第 42/43 轮：硬上限只加在**输入**模型上（读模型不受限）。
     capture_rules: list[CaptureRule] | None = Field(
         None, max_length=MAX_CAPTURE_RULES,
