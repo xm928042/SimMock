@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
@@ -49,8 +50,32 @@ from app.template.budget import _RENDER_BUDGET_MS
 #: 为什么不是 CPU 数：GIL 下并行没有收益，只会让每份更慢从而集体撞 5 s 预算。
 RENDER_WORKERS = 2
 
+
+def _read_int_env(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        return max(0, int(raw))
+    except (TypeError, ValueError):
+        return default
+
+
+#: 大模板阈值（WP15）：超过这个字节数走独立的大模板执行器，避免把
+#: 2 个 small worker 都占住、让小请求排到 3s 超时。
+RENDER_LARGE_BYTES = _read_int_env("MOCKAPI_RENDER_LARGE_BYTES", 64 * 1024)
+#: 大模板执行器线程数；0 表示关闭隔离（回退单池）。
+RENDER_LARGE_WORKERS = _read_int_env("MOCKAPI_RENDER_LARGE_WORKERS", 1)
+
 _RENDER_EXECUTOR = ThreadPoolExecutor(
     max_workers=RENDER_WORKERS, thread_name_prefix="render"
+)
+_RENDER_LARGE_EXECUTOR: ThreadPoolExecutor | None = (
+    ThreadPoolExecutor(
+        max_workers=max(1, RENDER_LARGE_WORKERS), thread_name_prefix="render-large"
+    )
+    if RENDER_LARGE_WORKERS > 0
+    else None
 )
 
 
@@ -67,6 +92,20 @@ RENDER_CALL_TIMEOUT_S = (_RENDER_BUDGET_MS / 1000.0) + 10.0
 #:   - 排不上队 → 3s 内 `render_busy`（快速失败，不假装在渲染）；
 #:   - 排上了 → 拿到完整的 15s，一定覆盖内层 10s 的 kill。
 RENDER_QUEUE_TIMEOUT_S = 3.0
+#: 大模板排队上限。大模板单跑本来就久，给比 small 更宽的排队窗口；但仍
+#: 远小于调用超时，排不上就快速失败，不让请求无限等。
+RENDER_LARGE_QUEUE_TIMEOUT_S = 5.0
+
+
+def _executor_for(template_size: int) -> tuple[ThreadPoolExecutor, float, str]:
+    """按模板大小选执行器：返回 (executor, 排队超时, 池名)。"""
+    if (
+        _RENDER_LARGE_EXECUTOR is not None
+        and RENDER_LARGE_BYTES > 0
+        and template_size > RENDER_LARGE_BYTES
+    ):
+        return _RENDER_LARGE_EXECUTOR, RENDER_LARGE_QUEUE_TIMEOUT_S, "large"
+    return _RENDER_EXECUTOR, RENDER_QUEUE_TIMEOUT_S, "small"
 
 
 def pool_stats() -> dict[str, Any]:
@@ -79,16 +118,34 @@ def pool_stats() -> dict[str, Any]:
         pending = int(_RENDER_EXECUTOR._work_queue.qsize())  # noqa: SLF001
     except Exception:  # noqa: BLE001 —— 实现细节变化时降级
         pending = -1
+    large_pending = -1
+    if _RENDER_LARGE_EXECUTOR is not None:
+        try:
+            large_pending = int(_RENDER_LARGE_EXECUTOR._work_queue.qsize())  # noqa: SLF001
+        except Exception:  # noqa: BLE001
+            large_pending = -1
     return {
         "ok": True,
         "workers": RENDER_WORKERS,
         "pending": pending,
         "queue_timeout_s": RENDER_QUEUE_TIMEOUT_S,
         "call_timeout_s": RENDER_CALL_TIMEOUT_S,
+        "large": {
+            "enabled": _RENDER_LARGE_EXECUTOR is not None,
+            "workers": RENDER_LARGE_WORKERS,
+            "pending": large_pending,
+            "threshold_bytes": RENDER_LARGE_BYTES,
+            "queue_timeout_s": RENDER_LARGE_QUEUE_TIMEOUT_S,
+        },
     }
 
 
-async def run_render(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+async def run_render(
+    fn: Callable[..., Any],
+    *args: Any,
+    template_size: int = 0,
+    **kwargs: Any,
+) -> Any:
     """把同步渲染函数丢进**有界**渲染池执行（见模块 docstring）。
 
     ⚠️ **带调用侧超时**（2026-10-17 第 12 轮审计 F2）：池只有 2 个 worker，而线程**杀不掉**
@@ -104,6 +161,7 @@ async def run_render(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     loop = asyncio.get_running_loop()
     from app.template.errors import TemplateRenderError
 
+    executor, queue_timeout_s, pool_name = _executor_for(template_size)
     started = asyncio.Event()
 
     def _run() -> Any:
@@ -111,20 +169,20 @@ async def run_render(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         loop.call_soon_threadsafe(started.set)
         return fn(*args, **kwargs)
 
-    fut = loop.run_in_executor(_RENDER_EXECUTOR, _run)
+    fut = loop.run_in_executor(executor, _run)
     try:
         # ---- ① 排队阶段：排不上就快速失败（见 `RENDER_QUEUE_TIMEOUT_S`）----
         try:
-            await asyncio.wait_for(started.wait(), timeout=RENDER_QUEUE_TIMEOUT_S)
+            await asyncio.wait_for(started.wait(), timeout=queue_timeout_s)
         except asyncio.TimeoutError:
             fut.cancel()          # 还没开始 → 能真的取消；开始了就取消不了（见下）
             logging.getLogger(__name__).warning(
-                "渲染池排队超过 %.0fs（池只有 %d 个 worker），已快速失败",
-                RENDER_QUEUE_TIMEOUT_S, RENDER_WORKERS,
+                "渲染池排队超过 %.0fs（pool=%s），已快速失败",
+                queue_timeout_s, pool_name,
             )
             raise TemplateRenderError(
                 "render_busy",
-                f"渲染服务繁忙（排队超过 {RENDER_QUEUE_TIMEOUT_S:.0f}s），请稍后重试。",
+                f"渲染服务繁忙（排队超过 {queue_timeout_s:.0f}s），请稍后重试。",
             ) from None
         # ---- ② 执行阶段：从**真正开始**计时，覆盖隔离层的内层硬超时 ----
         return await asyncio.wait_for(fut, timeout=RENDER_CALL_TIMEOUT_S)
@@ -133,8 +191,8 @@ async def run_render(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         # **仍然被占**，两份就把端点整体降级 —— 而原先这件事**没有任何可观测信号**
         # （没指标、没队列深度、没日志，只有抛错文案里一句"可能仍在跑"）。
         logging.getLogger(__name__).error(
-            "渲染超时 %.0fs，worker 可能仍被占用（池只有 %d 个 worker，占满后端点会排队）",
-            RENDER_CALL_TIMEOUT_S, RENDER_WORKERS,
+            "渲染超时 %.0fs，worker 可能仍被占用（pool=%s，占满后端点会排队）",
+            RENDER_CALL_TIMEOUT_S, pool_name,
         )
         raise TemplateRenderError(
             "render_timeout",

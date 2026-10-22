@@ -1005,6 +1005,7 @@ async def preview(
                 # 普查是**父进程**的归因元数据（不是渲染输入），单独带过去。
                 "census": ctx.get(_VARS_CENSUS_KEY),
             },
+            template_size=len(payload.template or ""),
         )
     except Exception as e:  # noqa: BLE001 - 预览要把所有错误返回给前端
         return PreviewResponse(ok=False, mode=mode, error=_err_dict(e))
@@ -1445,6 +1446,7 @@ async def validate(
         res = await run_render(
             render_isolated,
             {"op": "validate", "template": template, "mode": mode},
+            template_size=len(template or ""),
         )
     except TemplateRenderError as e:
         # 超时 / 繁忙 / 子进程崩溃：以 error 级 issue 返回。
@@ -1551,6 +1553,7 @@ async def try_expression(
                 "ctx": ctx_payload,
                 "census": ctx.get(_VARS_CENSUS_KEY),
             },
+            template_size=len(payload.expression or ""),
         )
     except Exception as e:  # noqa: BLE001 —— 试用要把所有错误返回给前端
         return TryResponse(ok=False, error=_err_dict(e))

@@ -3264,10 +3264,16 @@ async def assist(
         #    Jinja 编译期常量折叠**真的会执行表达式**（`'a' * (10**8)` 457MB）——
         #    退回进程内等于把 DoS 面重新打开。正确做法是 fail-closed + 明确文案。
         try:
-            lint_err = await run_render(lint_isolated, last_template or "", mode)
+            lint_err = await run_render(
+                lint_isolated, last_template or "", mode,
+                template_size=len(last_template or ""),
+            )
             if lint_err and "lint_request_double_dot" in lint_err:
                 last_template = normalize_template(last_template)
-                lint_err = await run_render(lint_isolated, last_template, mode)  # 复检
+                lint_err = await run_render(
+                    lint_isolated, last_template, mode,
+                    template_size=len(last_template or ""),
+                )  # 复检
         except TemplateRenderError as e:
             _origin = getattr(e, "origin", None)
             logger.error(

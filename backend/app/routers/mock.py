@@ -978,6 +978,7 @@ async def _render_header_values_isolated(
         results = await run_render(
             render_isolated,
             {"op": "text_batch", "templates": raws, "ctx": ctx_payload},
+            template_size=sum(len(t) for t in raws if isinstance(t, str)),
         )
     except TemplateRenderError as e:
         logger.warning(
@@ -1587,6 +1588,7 @@ async def mock_entry(
                     "is_json_mode": is_json_mode,
                     "ctx": _ctx_payload,
                 },
+                template_size=len(raw_body or ""),
             )
         except TemplateRenderError as e:
             render_failed = e

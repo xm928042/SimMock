@@ -19,9 +19,12 @@ import copy
 import datetime
 import decimal
 import json
+import os
 import re
+import threading
 import uuid
 import unicodedata
+from collections import OrderedDict
 from typing import Any
 
 from app.template.budget import begin_render, check_budget, end_render
@@ -754,40 +757,188 @@ def _quote_bare_placeholders(template_str: str) -> str:
     return "".join(out)
 
 
+# ---------------------------------------------------------------------------
+# JSON AST 缓存（WP12）
+# ---------------------------------------------------------------------------
+#
+# `json.loads` 对大模板是纯开销：162KB 模板每请求解析约数毫秒，而模板内容
+# 在两次保存之间不变。按**规范化后的模板文本**做 key，模板一改 key 就变，
+# 天然失效；只缓存解析树，不缓存求值结果（ctx 每次不同）。
+#
+# 安全边界：
+# - 单条模板 > `_AST_CACHE_MAX_ENTRY_CHARS` 不缓存（避免大对象常驻）；
+# - 总字符数/条数双上限，超限按 LRU 淘汰；
+# - `_eval_node` 只读树、不修改（`$raw` 自己 deepcopy），所以可跨请求复用。
+
+
+def _read_int_env(name: str, default: int, *, minimum: int = 0) -> int:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        return max(minimum, int(raw))
+    except (TypeError, ValueError):
+        return default
+
+
+_AST_CACHE_MAX_ENTRIES = _read_int_env("MOCKAPI_JSON_AST_CACHE_ENTRIES", 128)
+_AST_CACHE_MAX_CHARS = _read_int_env(
+    "MOCKAPI_JSON_AST_CACHE_CHARS", 4_000_000, minimum=1
+)
+_AST_CACHE_MAX_ENTRY_CHARS = _read_int_env(
+    "MOCKAPI_JSON_AST_CACHE_MAX_ENTRY_CHARS", 256 * 1024, minimum=1
+)
+
+_MISS = object()
+
+
+class _JsonAstCache:
+    """线程安全、按条数与字符数双限的 LRU。"""
+
+    def __init__(self, max_entries: int, max_chars: int, max_entry_chars: int) -> None:
+        self.max_entries = max_entries
+        self.max_chars = max_chars
+        self.max_entry_chars = max_entry_chars
+        self._items: OrderedDict[str, tuple[Any, int]] = OrderedDict()
+        self._chars = 0
+        self._hits = 0
+        self._misses = 0
+        self._evictions = 0
+        self._lock = threading.Lock()
+
+    def get(self, key: str) -> Any:
+        with self._lock:
+            item = self._items.get(key)
+            if item is None:
+                self._misses += 1
+                return _MISS
+            self._items.move_to_end(key)
+            self._hits += 1
+            return item[0]
+
+    def put(self, key: str, tree: Any, *, size: int | None = None) -> None:
+        if size is None:
+            size = len(key)
+        if self.max_entries <= 0 or size > self.max_entry_chars:
+            return
+        with self._lock:
+            old = self._items.pop(key, None)
+            if old is not None:
+                self._chars -= old[1]
+            self._items[key] = (tree, size)
+            self._chars += size
+            while self._items and (
+                len(self._items) > self.max_entries or self._chars > self.max_chars
+            ):
+                _, (_, evicted_size) = self._items.popitem(last=False)
+                self._chars -= evicted_size
+                self._evictions += 1
+
+    def clear(self) -> None:
+        with self._lock:
+            self._items.clear()
+            self._chars = 0
+            self._hits = self._misses = self._evictions = 0
+
+    def info(self) -> dict[str, int]:
+        with self._lock:
+            return {
+                "entries": len(self._items),
+                "chars": self._chars,
+                "hits": self._hits,
+                "misses": self._misses,
+                "evictions": self._evictions,
+                "max_entries": self.max_entries,
+                "max_chars": self.max_chars,
+                "max_entry_chars": self.max_entry_chars,
+            }
+
+
+_AST_CACHE = _JsonAstCache(
+    _AST_CACHE_MAX_ENTRIES, _AST_CACHE_MAX_CHARS, _AST_CACHE_MAX_ENTRY_CHARS
+)
+#: 静态模板（无任何 `${}` / 指令键）的输出只取决于模板本身，可直接缓存
+#: 序列化结果。它把「大模板每请求 parse + eval + dumps」降成一次字典命中；
+#: 动态模板仍走 AST 缓存。两者共用同一套容量上限。
+_STATIC_CACHE = _JsonAstCache(
+    _AST_CACHE_MAX_ENTRIES, _AST_CACHE_MAX_CHARS, _AST_CACHE_MAX_ENTRY_CHARS
+)
+
+
+def clear_ast_cache() -> None:
+    """清空 JSON AST 缓存（测试/热更新用）。"""
+    _AST_CACHE.clear()
+    _STATIC_CACHE.clear()
+
+
+def ast_cache_info() -> dict[str, int]:
+    """缓存命中统计，供测试与后续 /metrics 使用。"""
+    info = _AST_CACHE.info()
+    static = _STATIC_CACHE.info()
+    info["static_entries"] = static["entries"]
+    info["static_hits"] = static["hits"]
+    info["static_misses"] = static["misses"]
+    return info
+
+
+def _is_static_tree(node: Any, depth: int = 0) -> bool:
+    """模板树是否完全静态：无指令键、字符串里无 `${...}`。"""
+    if depth > 100:
+        return False
+    if isinstance(node, dict):
+        if any(k in _RESERVED_KEYS for k in node):
+            return False
+        return all(_is_static_tree(v, depth + 1) for v in node.values())
+    if isinstance(node, list):
+        return all(_is_static_tree(v, depth + 1) for v in node)
+    if isinstance(node, str):
+        return "${" not in node
+    return True
+
+
 def render_json(template_str: str, ctx: dict[str, Any]) -> str:
     """JSON 模式渲染：输入 JSON 字符串，输出 JSON 字符串。"""
     begin_render()
     try:
+        # 静态输出缓存命中会跳过 `_eval_node`，这里必须先过预算闸，
+        # 否则负预算/超时测试与真实超时都会被缓存静默绕过。
+        check_budget()
         template_str = normalize_request_shorthand(template_str or "")
         if not template_str:
             return ""
-        try:
-            tree = json.loads(template_str)
-        except json.JSONDecodeError as e:
-            # 引号外的 `${...}`（如 `{"id": ${faker.address()}}`）会让模板不是合法 JSON。
-            # 先试着给这些占位符补引号再解析；成功就按 JSON 正规渲染
-            # （字符串结果才会被正确转义、加引号），失败仍按原错误抛出。
-            # ⚠️ 含指令键（$if/$set/$raw/$switch…）的模板**不做补引号**：
-            # 那条路径有既有守卫（`test_fallback_must_not_silently_emit_directive_keys`），
-            # 补引号会让它绕过守卫直接按 AST 渲染，改变既定契约。
-            # 只对「纯数据模板 + 引号外占位符」这一常见误用做修复。
-            repaired = _quote_bare_placeholders(template_str)
-            tree = None
-            if repaired != template_str:
-                try:
-                    tree = json.loads(repaired)
-                except json.JSONDecodeError:
-                    tree = None
-            # 结构里有指令键 → **放弃修复**（交给既有守卫按原错误报），
-            # 避免补引号绕过 `test_fallback_must_not_silently_emit_directive_keys`。
-            # 注意这里看的是**解析结果**，不是原文子串（见 `_tree_has_directive_keys`）。
-            if tree is None or _tree_has_directive_keys(tree):
-                raise TemplateRenderError(
-                    "json_parse_error",
-                    f"第 {e.lineno} 行第 {e.colno} 列：{friendly_json_error(e)}",
-                    original=e,
-                ) from e
+        cached_output = _STATIC_CACHE.get(template_str)
+        if cached_output is not _MISS:
+            return cached_output
+        tree = _AST_CACHE.get(template_str)
+        if tree is _MISS:
+            try:
+                tree = json.loads(template_str)
+            except json.JSONDecodeError as e:
+                # 引号外的 `${...}`（如 `{"id": ${faker.address()}}`）会让模板不是合法 JSON。
+                # 先试着给这些占位符补引号再解析；成功就按 JSON 正规渲染
+                # （字符串结果才会被正确转义、加引号），失败仍按原错误抛出。
+                # ⚠️ 含指令键（$if/$set/$raw/$switch…）的模板**不做补引号**：
+                # 那条路径有既有守卫（`test_fallback_must_not_silently_emit_directive_keys`），
+                # 补引号会让它绕过守卫直接按 AST 渲染，改变既定契约。
+                # 只对「纯数据模板 + 引号外占位符」这一常见误用做修复。
+                repaired = _quote_bare_placeholders(template_str)
+                tree = None
+                if repaired != template_str:
+                    try:
+                        tree = json.loads(repaired)
+                    except json.JSONDecodeError:
+                        tree = None
+                # 结构里有指令键 → **放弃修复**（交给既有守卫按原错误报），
+                # 避免补引号绕过 `test_fallback_must_not_silently_emit_directive_keys`。
+                # 注意这里看的是**解析结果**，不是原文子串（见 `_tree_has_directive_keys`）。
+                if tree is None or _tree_has_directive_keys(tree):
+                    raise TemplateRenderError(
+                        "json_parse_error",
+                        f"第 {e.lineno} 行第 {e.colno} 列：{friendly_json_error(e)}",
+                        original=e,
+                    ) from e
 
+            _AST_CACHE.put(template_str, tree)
         result = _eval_node(tree, ctx, depth=0)
         if result is _REMOVE:
             # 顶层条件不满足，按 JSON null 输出
@@ -801,6 +952,8 @@ def render_json(template_str: str, ctx: dict[str, Any]) -> str:
                 "output_too_large",
                 f"渲染输出超过上限 {_MAX_OUTPUT_CHARS} 字符",
             )
+        if _is_static_tree(tree):
+            _STATIC_CACHE.put(template_str, out, size=max(len(template_str), len(out)))
         return out
     finally:
         end_render()

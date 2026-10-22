@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ast
 import functools
+import os
 import re
 from collections.abc import Mapping
 from functools import lru_cache
@@ -515,6 +516,30 @@ for _fname in _FILTER_WIDTH_LIMITS:
         _SAFE_ENV.filters[_fname] = _wrap_width_limited(_fname, _orig)
 
 
+#: 表达式编译缓存容量（WP11）。0 = 关闭；默认 4096 条，按表达式文本做 key。
+#: 编译产物与 ctx 无关、无状态，可跨请求/线程复用；放在渲染子进程内，
+#: 不占主进程内存（见 `render_isolated`）。
+def _read_expr_cache_size() -> int:
+    raw = os.getenv("MOCKAPI_EXPR_CACHE_SIZE", "4096")
+    try:
+        return max(0, int(raw))
+    except (TypeError, ValueError):
+        return 4096
+
+
+_EXPR_CACHE_SIZE = _read_expr_cache_size()
+
+
+@lru_cache(maxsize=max(1, _EXPR_CACHE_SIZE))
+def _compile_expression_cached(expr: str):
+    """按表达式文本缓存 Jinja 编译产物；语法错误由 lru_cache 自然不缓存。"""
+    return _SAFE_ENV.compile_expression(expr, undefined_to_none=False)
+
+
+def clear_expression_cache() -> None:
+    """清空表达式编译缓存（测试/热更新用）。"""
+    _compile_expression_cached.cache_clear()
+
 
 @lru_cache(maxsize=4096)
 def find_syntax_error(expr: str) -> str | None:
@@ -946,7 +971,10 @@ def eval_expression(expr: str, ctx: dict[str, Any]) -> Any:
             "确实需要大数请改用字符串/查表。）",
         )
     try:
-        compiled = _SAFE_ENV.compile_expression(expr, undefined_to_none=False)
+        if _EXPR_CACHE_SIZE > 0:
+            compiled = _compile_expression_cached(expr)
+        else:
+            compiled = _SAFE_ENV.compile_expression(expr, undefined_to_none=False)
         result = compiled(**ctx)
     except TemplateSyntaxError as e:
         message = f"表达式语法错误：{e.message}"

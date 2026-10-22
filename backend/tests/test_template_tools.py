@@ -1063,7 +1063,7 @@ async def test_preview_releases_db_connection_before_render(session, monkeypatch
             holder["s"] = s
             yield s
 
-    async def _fake_run_render(fn, payload):
+    async def _fake_run_render(fn, payload, **kwargs):
         captured["in_transaction"] = holder["s"].in_transaction()
         return ("rendered", "text")
 
@@ -1098,7 +1098,7 @@ async def test_try_releases_db_connection_before_render(session, monkeypatch):
             holder["s"] = s
             yield s
 
-    async def _fake_run_render(fn, payload):
+    async def _fake_run_render(fn, payload, **kwargs):
         captured["in_transaction"] = holder["s"].in_transaction()
         return {"ok": True, "value": 2, "type": "int"}
 

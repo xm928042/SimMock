@@ -519,11 +519,11 @@
 | 8 | AI 流式/成本 | TODO | |
 | 9 | 断言/校验 | TODO | |
 | 10 | 协作 | TODO | |
-| 11 | 表达式缓存 | TODO | |
-| 12 | AST 缓存 | TODO | |
+| 11 | 表达式缓存 | DONE（2026-10-23） | 100 表达式×100 次：0.037s vs 直接编译 1.343s（35.9×）；端到端渲染 25.4×；`tests/test_template_caches.py` 11 passed |
+| 12 | AST 缓存 | DONE（2026-10-23） | 160KB 静态模板：0.765s → 0.002s（488×）；动态模板解析树命中 1.06×；解析树/静态输出双缓存，条数+字符双上限 |
 | 13 | 异步日志 | TODO | |
 | 14 | 配置缓存 | TODO | |
-| 15 | 渲染隔离 | TODO | |
+| 15 | 渲染隔离 | DONE（2026-10-23） | 大模板独立线程池（1 线程/5s 排队），小模板 2 线程/3s；`tests/test_render_pool_isolation.py` 5 passed（大任务不阻塞 10 个小任务、大队列超时 render_busy） |
 | 16 | 日志分区 | TODO | |
 
 
@@ -574,3 +574,16 @@ challenger 结论：**需修订后执行**。已逐项处理：
 - **WP2**：新增 `backend/app/services/log_retention.py`（专用连接 + GET_LOCK + 分批 DELETE）与 `scheduler.py`（启动 60s 后每日跑，多 worker 由 GET_LOCK 互斥）；系统设置新增 `log_cleanup_enabled/interval_h/batch`；`clean-expired` 改为分批；新增管理员 `POST /api/v1/system/logs/cleanup`；`DEFAULT_LOG_RETENTION_DAYS=30`、`LEGACY_DEFAULT_LOG_RETENTION_DAYS=90` 保住老快照还原语义。
 - **WP3**：`mockplat_projects.cors_origins`（JSON）+ 迁移 0055 + `schema.sql`；`ProjectCorsMiddleware` 挂在全局 CORS 外层；项目设置页新增「跨域来源」textarea；`ProjectRead/Create/Update` 校验（http(s)、无路径、无账号、最多 20、拒绝 `*`）；项目增删改后失效缓存。
 - **证据**：`pytest tests/test_health.py tests/test_log_retention.py tests/test_project_cors.py tests/test_logs.py tests/test_projects.py tests/test_mock_routing.py -q` → 90 passed；`vue-tsc --noEmit` → exit 0；迁移 0055 在 `mockapi_mig_test` 执行 `upgrade head → downgrade 0054 → upgrade head` 成功并核对 `cors_origins json NULL`。
+
+
+### M2（2026-10-23）
+
+- **WP11**：`backend/app/template/sandbox.py` 新增 `_compile_expression_cached`（`lru_cache`，容量 `MOCKAPI_EXPR_CACHE_SIZE`，默认 4096，0 关闭）；`eval_expression` 走缓存；`clear_expression_cache()` 供测试。语法错误不进缓存。
+- **WP12**：`backend/app/template/json_ast.py` 新增 `_JsonAstCache`（线程安全、条数+字符双上限、LRU）与 `_STATIC_CACHE`；静态模板（无 `${}`/指令键）直接缓存序列化结果；`ast_cache_info()` 暴露命中/淘汰。
+- **WP15**：`backend/app/services/render_pool.py` 拆 `_RENDER_EXECUTOR`（2 线程）与 `_RENDER_LARGE_EXECUTOR`（默认 1 线程）；`run_render(..., template_size=)` 按 `MOCKAPI_RENDER_LARGE_BYTES` 分流，大模板排队 5s、小模板 3s；`pool_stats()` 增加 `large` 段。8 个调用点全部传模板体积。
+- **证据**：
+  - `pytest tests/test_template_caches.py tests/test_render_pool_isolation.py tests/test_render_isolated.py tests/test_template_tools.py tests/test_mock_routing.py -q` → 173 passed。
+  - 微基准 `/tmp/bench_m2c.py`：100 表达式模板 ×50 次，关闭缓存 0.726s、开启 0.029s（25.4×）。
+  - 微基准 `/tmp/bench_m2b.py`：158KB 静态模板 ×30 次，关闭 0.765s、开启 0.002s（488×）；动态模板仅解析树缓存约 1.06×，收益主要在表达式与静态输出。
+  - `vue-tsc --noEmit` 未受后端改动影响（M1 已 exit 0）；本轮无前端改动。
+- **遗留**：WP15 只隔离线程，底层仍是 2 个常驻渲染子进程；若真实压测出现大模板拖慢小请求，再评估独立子进程池（会增加常驻进程数）。
