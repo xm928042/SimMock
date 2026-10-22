@@ -217,7 +217,7 @@
         </div>
 
         <!-- 危险操作：去掉顶部标题与说明，保留禁用/删除项的名称与描述 -->
-        <div v-if="canManage" class="mp-danger-zone">
+        <div v-if="canDeleteProject" class="mp-danger-zone">
           <div class="dz-item">
             <span class="dz-item-icon" :class="{ 'is-off': form.is_disabled }" aria-hidden="true">
               <el-icon><component :is="form.is_disabled ? VideoPlay : VideoPause" /></el-icon>
@@ -304,10 +304,10 @@
           <el-table-column label="角色" width="100">
             <template #default="{ row }">
               <el-tag
-                :type="row.role === 'owner' ? 'success' : row.role === 'viewer' ? 'warning' : 'info'"
+                :type="row.role === 'owner' ? 'success' : row.role === 'viewer' ? 'warning' : row.role === 'admin' ? 'danger' : 'info'"
                 size="small"
               >
-                {{ row.role === 'owner' ? '负责人' : row.role === 'viewer' ? '访客' : '成员' }}
+                {{ row.role === 'owner' ? '负责人' : row.role === 'viewer' ? '访客' : row.role === 'admin' ? '管理员' : '成员' }}
               </el-tag>
             </template>
           </el-table-column>
@@ -316,7 +316,7 @@
               <span class="member-time" :title="utcTitle(row.joined_at)">{{ formatTime(row.joined_at) }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="250" class-name="member-actions" v-if="canManage">
+          <el-table-column label="操作" width="330" class-name="member-actions" v-if="canManage">
             <template #default="{ row }">
               <template v-if="row.role !== 'owner'">
                 <el-button
@@ -336,6 +336,18 @@
                   type="warning"
                   @click="onSetRole(row, 'viewer')"
                 >设为访客</el-button>
+                <el-button
+                  v-if="row.role !== 'admin'"
+                  link
+                  type="danger"
+                  @click="onSetRole(row, 'admin')"
+                >设为管理员</el-button>
+                <el-button
+                  v-else
+                  link
+                  type="info"
+                  @click="onSetRole(row, 'member')"
+                >取消管理员</el-button>
                 <el-button
                   link
                   type="danger"
@@ -987,7 +999,7 @@ function onMemberSizeChange() {
 
 /**
  * 是否可编辑项目设置（基本信息 / 成员管理）。
- * 对齐后端 require_owner：owner 本人或系统管理员可编辑，
+ * 对齐后端 require_project_admin：owner、项目 admin 或系统管理员可编辑，
  * 普通成员 / 公开项目访客只能查看。变更历史的还原走成员权限，
  * 不受此限制（成员本来就能改接口/模板/目录）。
  */
@@ -995,7 +1007,8 @@ const canManage = computed(() => {
   const u = auth.user
   if (!u) return false
   if (u.is_admin) return true
-  return form.owner_id != null && form.owner_id === u.id
+  if (form.owner_id != null && form.owner_id === u.id) return true
+  return members.value.some(m => m.user_id === u.id && m.role === 'admin')
 })
 
 /**
@@ -1007,7 +1020,15 @@ const canEditContent = computed(() => {
   if (!u) return false
   if (u.is_admin) return true
   if (form.owner_id != null && form.owner_id === u.id) return true
-  return members.value.some(m => m.user_id === u.id)
+  return members.value.some(m => m.user_id === u.id && m.role !== 'viewer')
+})
+
+/** 删除项目仅 owner / 平台管理员可见（后端 require_owner）。 */
+const canDeleteProject = computed(() => {
+  const u = auth.user
+  if (!u) return false
+  if (u.is_admin) return true
+  return form.owner_id != null && form.owner_id === u.id
 })
 
 /** 跨域来源 textarea <-> string[]（一行一个；空行忽略） */
@@ -1195,9 +1216,11 @@ function onSelectUser(item: UserBrief) {
 }
 
 /** REQ-033：成员/访客互转 */
-async function onSetRole(row: ProjectMember, role: 'member' | 'viewer') {
+async function onSetRole(row: ProjectMember, role: 'member' | 'viewer' | 'admin') {
   if (!canManage.value) return
-  const label = role === 'viewer' ? '访客（不可编辑，仅查看+试一试+导出）' : '成员（可编辑）'
+  const label = role === 'viewer'
+    ? '访客（不可编辑，仅查看+试一试+导出）'
+    : role === 'admin' ? '管理员（可管理成员，不能删项目/转让）' : '成员（可编辑）'
   const ok = await confirmAction(`确认将「${row.username}」设为${label}？`, '角色确认')
   if (!ok) return
   await setMemberRole(projectId.value, row.user_id, role)

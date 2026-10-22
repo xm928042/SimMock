@@ -186,11 +186,11 @@ class MemberAdd(BaseModel):
     """添加成员请求体。"""
 
     username: str = Field(..., min_length=1, max_length=50, description="要添加成员的用户名")
-    role: Literal["member", "viewer"] = Field(default="member", description="成员角色")
+    role: Literal["member", "viewer", "admin"] = Field(default="member", description="成员角色：member 可编辑、viewer 只读、admin 可管理成员")
 
 
 class MemberRoleUpdate(BaseModel):
-    role: Literal["member", "viewer"] = Field(..., description="目标角色")
+    role: Literal["member", "viewer", "admin"] = Field(..., description="目标角色：member/viewer/admin")
 
 
 class MemberBatchFailure(BaseModel):

@@ -526,6 +526,8 @@
 | 15 | 渲染隔离 | DONE（2026-10-23） | 大模板独立线程池（1 线程/5s 排队），小模板 2 线程/3s；`tests/test_render_pool_isolation.py` 5 passed（大任务不阻塞 10 个小任务、大队列超时 render_busy） |
 | 16 | 日志分区 | DONE（2026-10-23） | 100k 行临时库 upgrade 7.3s / downgrade 4.8s；49 个分区；500 条 NULL 回填为 0；`EXPLAIN ... created_at < cutoff` 只扫 p202501–p202609；`DROP PARTITION` 0.17s；`tests/test_migrations.py::test_migration_0056_request_logs_partitioned` 1 passed |
 
+> **WP17（额外项，非 16 项之一）DONE（2026-10-23）**：项目管理员角色 `admin`。`require_project_admin` 放行 owner/项目 admin/平台管理员；members 的加人/批量加/改角色/移除改用它，转让与删项目仍 `require_owner`。前端成员页新增「设为管理员/取消管理员」，`canManage` 纳入项目 admin，删除项目区仅 owner/平台管理员可见。证据：`tests/test_members.py` 16 passed（含 admin 权限矩阵、viewer 403）；`vue-tsc --noEmit` exit 0；手册 §16 权限矩阵同步。
+
 
 ---
 

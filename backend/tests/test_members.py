@@ -377,3 +377,75 @@ async def test_viewer_read_ok_write_forbidden(session):
             json={"method": "GET", "path": "/x", "match_type": "exact"},
         )
         assert w2.status_code == 201, w2.text
+
+
+@pytest.mark.asyncio
+async def test_project_admin_can_manage_members_not_transfer_or_delete(session):
+    """WP17：项目 admin 可加人/改角色，但不能转让负责人或删项目。"""
+    await _seed_user(session, "alice")
+    await _seed_user(session, "bob")
+    await _seed_user(session, "carol")
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        pid = await _create_project(c, "alice")
+        r = await c.post(
+            f"/api/v1/projects/{pid}/members",
+            headers=_bearer("alice"),
+            json={"username": "bob", "role": "admin"},
+        )
+        assert r.status_code == 201, r.text
+        bob_id = r.json()["user_id"]
+
+        # admin 可加人
+        r = await c.post(
+            f"/api/v1/projects/{pid}/members",
+            headers=_bearer("bob"),
+            json={"username": "carol"},
+        )
+        assert r.status_code == 201, r.text
+        carol_id = r.json()["user_id"]
+
+        # admin 可改角色
+        r = await c.patch(
+            f"/api/v1/projects/{pid}/members/{carol_id}",
+            headers=_bearer("bob"),
+            json={"role": "viewer"},
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["role"] == "viewer"
+
+        # admin 不能转让负责人
+        r = await c.post(
+            f"/api/v1/projects/{pid}/transfer",
+            headers=_bearer("bob"),
+            json={"user_id": bob_id},
+        )
+        assert r.status_code == 403, r.text
+
+        # admin 不能删项目
+        r = await c.delete(f"/api/v1/projects/{pid}", headers=_bearer("bob"))
+        assert r.status_code == 403, r.text
+
+
+@pytest.mark.asyncio
+async def test_viewer_cannot_manage_members(session):
+    await _seed_user(session, "alice")
+    await _seed_user(session, "eye")
+    await _seed_user(session, "carol")
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        pid = await _create_project(c, "alice")
+        r = await c.post(
+            f"/api/v1/projects/{pid}/members",
+            headers=_bearer("alice"),
+            json={"username": "eye", "role": "viewer"},
+        )
+        assert r.status_code == 201, r.text
+        r = await c.post(
+            f"/api/v1/projects/{pid}/members",
+            headers=_bearer("eye"),
+            json={"username": "carol"},
+        )
+        assert r.status_code == 403, r.text

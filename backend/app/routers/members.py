@@ -7,7 +7,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
-from app.deps import get_current_user, require_member, require_owner
+from app.deps import get_current_user, require_member, require_owner, require_project_admin
 from app.errors import AppError, ErrorCode
 from app.models.project import Project, ProjectMember
 from app.models.user import User
@@ -79,11 +79,11 @@ async def list_members(
 )
 async def add_member(
     body: MemberAdd,
-    project: Annotated[Project, Depends(require_owner)],
+    project: Annotated[Project, Depends(require_project_admin)],
     current_user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ):
-    """添加成员。仅 owner 可调用。"""
+    """添加成员。owner 或项目 admin 可调用。"""
     target_user = (
         await session.execute(select(User).where(User.username == body.username))
     ).scalar_one_or_none()
@@ -106,8 +106,11 @@ async def add_member(
     if exists:
         raise AppError(ErrorCode.CONFLICT, f"用户 {body.username} 已经是项目成员")
 
-    member = ProjectMember(project_id=project.id, user_id=target_user.id,
-                           role=body.role if body.role in ("member", "viewer") else "member")
+    member = ProjectMember(
+        project_id=project.id,
+        user_id=target_user.id,
+        role=body.role if body.role in ("member", "viewer", "admin") else "member",
+    )
     session.add(member)
     await session.flush()
     await write_audit(
@@ -139,7 +142,7 @@ async def add_member(
 )
 async def batch_add_members(
     body: MemberBatchAdd,
-    project: Annotated[Project, Depends(require_owner)],
+    project: Annotated[Project, Depends(require_project_admin)],
     current_user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ):
@@ -203,12 +206,12 @@ async def batch_add_members(
 )
 async def set_member_role(
     body: MemberRoleUpdate,
-    project: Annotated[Project, Depends(require_owner)],
+    project: Annotated[Project, Depends(require_project_admin)],
     user_id: Annotated[int, Path(description="目标用户 ID")],
     current_user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ):
-    """切换成员角色（member/viewer）。仅 owner 可调用，不能改 owner 自己。"""
+    """切换成员角色（member/viewer/admin）。owner 或项目 admin 可调用，不能改 owner。"""
     if user_id == project.owner_id:
         raise AppError(ErrorCode.BAD_REQUEST, "不能修改 owner 的角色")
     member = (
@@ -253,12 +256,12 @@ async def set_member_role(
     status_code=204,
 )
 async def remove_member(
-    project: Annotated[Project, Depends(require_owner)],
+    project: Annotated[Project, Depends(require_project_admin)],
     user_id: Annotated[int, Path(description="要移除的用户 ID")],
     current_user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ):
-    """移除项目成员。仅 owner 可调用。
+    """移除项目成员。owner 或项目 admin 可调用。
 
     不能移除 owner 自己（要换负责人走转让接口）。
     """
