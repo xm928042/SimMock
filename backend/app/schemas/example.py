@@ -160,6 +160,16 @@ class ExampleCreate(ExampleBase):
     pass
 
 
+class ExampleImportBase(ExampleBase):
+    """导入校验模型：**不带保存体积闸**。
+
+    存量 >1MB 的模板必须能导出再导入（备份/迁移）；1MB 上限只约束
+    create/update 的“新保存”，不能挡住旧包。字段重声明即可去掉 max_length。
+    """
+
+    response_body: str | None = None
+
+
 class ExampleUpdate(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=100)
     match_headers: dict[str, Any] | None = None

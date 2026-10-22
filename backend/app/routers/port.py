@@ -31,7 +31,7 @@ from app.models.example import ApiExample
 from app.models.project import Project
 from app.models.user import User
 from app.schemas.api import validate_regex_path, validate_template_path
-from app.schemas.example import ExampleBase
+from app.schemas.example import ExampleImportBase
 from app.services.audit_writer import write_audit
 from app.services.cascade import purge_interface_variables_for_apis
 from app.services.mock_router import validate_match_regexes
@@ -715,7 +715,7 @@ async def _execute_import(
             # 统一走 Pydantic（与创建接口同规则），非法值返回 400 并定位字段，
             # 而不是绕过校验直接入库后在运行时 500。
             try:
-                ex_validated = ExampleBase(**ex_raw)
+                ex_validated = ExampleImportBase(**ex_raw)
             except PydanticValidationError as e:
                 loc = "; ".join(
                     f"{'.'.join(str(p) for p in err['loc'])}: {err['msg']}"

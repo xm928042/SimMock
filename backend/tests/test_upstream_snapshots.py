@@ -1671,3 +1671,17 @@ def test_apis_router_has_upstream_helpers_imported():
 
     assert callable(getattr(apis_module, "refs_for_save_template", None))
     assert callable(getattr(apis_module, "refs_to_column", None))
+
+
+def test_import_model_has_no_body_size_cap():
+    """导入校验不能带 1MB 上限：存量 >1MB 模板必须能导出再导入。"""
+    from app.schemas.example import ExampleCreate, ExampleImportBase
+
+    big = "x" * 1_200_000
+    ExampleImportBase(response_body=big)  # 不抛
+    try:
+        ExampleCreate(response_body=big)
+    except Exception:
+        pass
+    else:  # pragma: no cover
+        raise AssertionError("create 仍应有 1MB 上限")
