@@ -523,7 +523,11 @@ def refs_from_any(
     if _depth > 4:  # 响应头是扁平 dict；嵌套只做有限深度防御
         return set()
     if isinstance(value, str):
-        if _budget[0] <= 0 or time.monotonic() >= deadline:
+        # 小值（常规响应头）扫描成本极低，不因 30ms 预算在负载下被饿掉；
+        # 只有大值才受 wall-clock 约束（第 22 轮 P3 flaky 根因）。
+        if _budget[0] <= 0 or (
+            len(value) > 4096 and time.monotonic() >= deadline
+        ):
             return set()
         return refs_from_placeholders(
             value, budget=_budget,
@@ -556,8 +560,15 @@ def refs_from_any(
         return out
     if isinstance(value, (list, tuple)):
         # 渲染侧对非 str 头值是 `str(v)` 后渲染；扫描侧也按同一形态处理：
-        # 先 str + 64KB 长度闸，再当一段模板扫，不再逐项无闸递归。
-        if time.monotonic() >= deadline or _budget[0] <= 0:
+        # 先按元素长度闸（避免 10MB 列表直接 str），再当一段模板扫。
+        total = 0
+        for item in value:
+            total += (len(item) + 2) if isinstance(item, str) else 34
+            if total > MAX_HEADER_SCAN_VALUE_CHARS:
+                return set()
+        if total > 4096 and (
+            time.monotonic() >= deadline or _budget[0] <= 0
+        ):
             return set()
         text = str(value)
         if len(text) > MAX_HEADER_SCAN_VALUE_CHARS:
@@ -636,8 +647,9 @@ async def collect_step_refs(
             )
         ).all()
         for op_id, sql_text in legacy:
-            # legacy 行必须全量扫描（截断结果回写会让运行时永久漏引用）
-            found = refs_for_save_sql(sql_text)
+            # legacy 行必须全量扫描（截断结果回写会让运行时永久漏引用）；
+            # 放线程避免大 SQL 阻塞事件循环（第 22 轮 P2）。
+            found = await asyncio.to_thread(refs_for_save_sql, sql_text)
             refs |= found
             try:
                 await session.execute(

@@ -1276,8 +1276,10 @@ async def mock_entry(
         # 扫描本身也必须 best-effort：辅助能力（引用预加载）失败不能把公开端点
         # 打成 500（第 14 轮 P2）。
         try:
-            # 回退必须用 full 扫描：截断结果写回会让运行时永久漏引用。
-            upstream_refs = refs_for_save_template(
+            # 回退必须用 full 扫描：截断结果写回会让运行时永久漏引用；
+            # 放线程避免病态存量正文冻结事件循环（第 22 轮 P2，免认证可达）。
+            upstream_refs = await asyncio.to_thread(
+                refs_for_save_template,
                 example.response_body, example.response_headers,
             )
             # 只回写仍是 NULL 的行：并发保存可能已经算好列，不能被旧扫描覆盖。

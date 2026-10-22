@@ -547,8 +547,14 @@ async def clone_api(
                 sort_order=ex.sort_order or 0,
                 is_default=keep_default,
             )
-        # 源列存在才复制（legacy NULL 让事件扫描一次并回写）
+        # 源列存在才复制；legacy NULL 在本次请求里线程预计算，不要留给事件同步扫
         if ex.upstream_refs is not None:
+            _cloned_example._upstream_refs_precomputed = True
+        else:
+            _refs = await asyncio.to_thread(
+                refs_for_save_template, ex.response_body, ex.response_headers,
+            )
+            _cloned_example.upstream_refs = refs_to_column(_refs)
             _cloned_example._upstream_refs_precomputed = True
         session.add(_cloned_example)
 

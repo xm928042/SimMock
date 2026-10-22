@@ -569,8 +569,14 @@ async def clone_example(
         # 而用户看不出「我克隆过来的模板预览方式变了」。
         asset_delivery=source.asset_delivery,
     )
-    # 复制源行引用列：克隆不得在事件循环里同步重扫（第 21 轮 P2）
+    # 复制源行引用列：克隆不得在事件循环里同步重扫（第 21/22 轮 P2）
     if source.upstream_refs is not None:
+        cloned._upstream_refs_precomputed = True
+    else:
+        _refs = await asyncio.to_thread(
+            refs_for_save_template, source.response_body, source.response_headers,
+        )
+        cloned.upstream_refs = refs_to_column(_refs)
         cloned._upstream_refs_precomputed = True
     # 排到同 API 下最后
     max_order = (
