@@ -25,6 +25,7 @@ from app.models.ai_conversation import AIConversation, AIMessage
 from app.models.system_setting import SystemSetting
 from app.models.confirm_token_use import ConfirmTokenUse
 from app.models.asset import Asset  # noqa: F401
+from app.models.counter import MockCounter
 
 __all__ = [
     "User",
@@ -52,4 +53,5 @@ __all__ = [
     "SystemSetting",
     "ConfirmTokenUse",
     "Asset",
+    "MockCounter",
 ]

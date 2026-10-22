@@ -168,6 +168,45 @@ async def test_import_round_trip(session):
 
 
 @pytest.mark.asyncio
+async def test_roundtrip_preserves_scenario_fault_state(session):
+    """0057：场景/故障/state_ops 必须随导出导入往返。"""
+    _, src = await _seed_project(session, code="src0057")
+    api = Api(project_id=src.id, directory_id=0, method="GET", path="/s", match_type="exact")
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    session.add(ApiExample(
+        api_id=api.id, name="pay_fail", is_default=True,
+        response_body='{"n": "${state.n}"}',
+        scenario="pay_fail",
+        fault_type="error",
+        fault_config={"error_rate": 30, "status_code": 503, "body": "down"},
+        state_ops=[{"name": "n", "op": "inc", "value": 1}],
+    ))
+    await session.commit()
+    dst = Project(code="dst0057", name="dst", owner_id=src.owner_id)
+    session.add(dst)
+    await session.commit()
+    await session.refresh(dst)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        snapshot = (await c.post(
+            f"/api/v1/projects/{src.id}/export", headers=_bearer("alice"),
+        )).json()
+        r = await c.post(
+            f"/api/v1/projects/{dst.id}/import", headers=_bearer("alice"),
+            json={"data": snapshot},
+        )
+    assert r.status_code == 200, r.text
+    imported = (await session.execute(
+        select(ApiExample).join(Api, Api.id == ApiExample.api_id).where(Api.project_id == dst.id)
+    )).scalar_one()
+    assert imported.scenario == "pay_fail"
+    assert imported.fault_type == "error"
+    assert imported.fault_config == {"error_rate": 30, "status_code": 503, "body": "down"}
+    assert imported.state_ops == [{"name": "n", "op": "inc", "value": 1}]
+
+
+@pytest.mark.asyncio
 async def test_roundtrip_preserves_m18_m19_fields(session):
     """schema v2 往返：response_format / sort_order 必须保真（历史 v1 文件会丢）。"""
     _, src = await _seed_project(session, code="srcv2")

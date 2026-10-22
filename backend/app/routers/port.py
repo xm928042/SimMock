@@ -80,6 +80,10 @@ def _serialize_example(ex: ApiExample) -> dict[str, Any]:
         "delay_min": ex.delay_min,
         "delay_max": ex.delay_max,
         "asset_delivery": ex.asset_delivery,
+        "scenario": ex.scenario,
+        "fault_type": ex.fault_type,
+        "fault_config": ex.fault_config,
+        "state_ops": ex.state_ops,
         "sort_order": ex.sort_order,
         "is_default": bool(ex.is_default),
     }
@@ -822,6 +826,10 @@ async def _execute_import(
                 delay_min=ex_validated.delay_min,
                 delay_max=ex_validated.delay_max,
                 asset_delivery=ex_validated.asset_delivery,
+                scenario=ex_validated.scenario,
+                fault_type=ex_validated.fault_type,
+                fault_config=ex_validated.fault_config,
+                state_ops=ex_validated.state_ops,
                 sort_order=_safe_int(ex_raw.get("sort_order"), "sort_order"),
                 is_default=bool(ex_raw.get("is_default")),
             )

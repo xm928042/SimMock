@@ -217,6 +217,10 @@ async def create_example(
         # 灌进去，而「字段漏列」在这条路径上**没有任何报错** —— schema 校验通过、
         # 201 返回成功，只是那一列永远是 NULL。这是本仓库反复吃亏的那类静默丢失。
         asset_delivery=body.asset_delivery,
+        scenario=body.scenario,
+        fault_type=body.fault_type,
+        fault_config=body.fault_config,
+        state_ops=body.state_ops,
     )
     # 新 example 排到最后：取当前最大 sort_order + 1
     max_order = (
@@ -616,6 +620,10 @@ async def clone_example(
         # 而档位是用户已经做出的决定。漏掉它 ⇒ 副本静默回落成「跟随资源库」，
         # 而用户看不出「我克隆过来的模板预览方式变了」。
         asset_delivery=source.asset_delivery,
+        scenario=source.scenario,
+        fault_type=source.fault_type,
+        fault_config=source.fault_config,
+        state_ops=source.state_ops,
     )
     # 复制源行引用列：克隆不得在事件循环里同步重扫（第 21/22 轮 P2）
     if source.upstream_refs is not None:
@@ -770,7 +778,11 @@ async def match_test(
         )
 
         # 第 2 层：按真实路由逻辑在同 API 的 examples 里选一遍
-        selected = select_example(examples, headers, query, body.body, path_params)
+        # 0057：用被测模板自己的场景评估，否则场景专用模板会被当成"未命中"
+        selected = select_example(
+            examples, headers, query, body.body, path_params,
+            scenario=target.scenario,
+        )
 
         # 额外校验 method 是否匹配：如果用户模拟的 method 与本 API 注册的 method
         # 不一致，即使 example 条件全满足，在真实路由中也不会被选到（API 级 method

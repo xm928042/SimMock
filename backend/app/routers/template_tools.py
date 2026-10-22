@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import re
@@ -241,6 +240,8 @@ def _ctx_payload(req: _RequestCtx, faker_locale: str | None = None) -> dict[str,
         # 命名空间在 build_default_context 里恒存在（空映射），
         # `${upstream.api[1].body.x | default('N/A')}` 在预览里能兜底渲染。
         upstream=None,
+        # 0057：预览没有真实计数器，给空映射；`${state.x}` 用 default() 兜底。
+        state={},
     )
 
 

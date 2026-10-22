@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 from datetime import datetime
 from typing import Any, Literal
@@ -31,6 +32,82 @@ RESPONSE_FORMATS = ("json", "xml", "html", "text", "asset")
 # 'attachment'"），违反规格 §9 的 vendor-neutral。白名单由 `_check_asset_delivery`
 # 手写，**文案由我们自己给**。
 ASSET_DELIVERIES = ("inline", "attachment")
+
+# ---- 场景 / 故障 / 有状态（0057，WP6）------------------------------------
+SCENARIO_MAX_CHARS = 50
+FAULT_TYPES = ("none", "error", "timeout", "abort", "malformed")
+MAX_STATE_OPS = 10
+_STATE_NAME_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,63}$")
+_FAULT_CONFIG_KEYS = {"error_rate", "status_code", "body"}
+MAX_FAULT_BODY_CHARS = 10_000
+
+
+def _normalize_scenario(value: str | None) -> str | None:
+    """场景名去空白；空串等价于「不启用场景」。"""
+    if value is None:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if len(text) > SCENARIO_MAX_CHARS:
+        raise ValueError(f"场景名最多 {SCENARIO_MAX_CHARS} 个字符")
+    return text
+
+
+def _check_fault_config(fault_type: str, config: dict[str, Any] | None) -> None:
+    """故障参数白名单与范围校验；非法值一律 422，不静默忽略。"""
+    if fault_type == "none":
+        if config:
+            raise ValueError("故障类型为 none 时不能配置故障参数")
+        return
+    if config is None:
+        return
+    if not isinstance(config, dict):
+        raise ValueError("故障参数必须是对象")
+    unknown = set(config) - _FAULT_CONFIG_KEYS
+    if unknown:
+        raise ValueError(f"故障参数包含未知键：{', '.join(sorted(unknown))}")
+    rate = config.get("error_rate")
+    if rate is not None and (
+        isinstance(rate, bool) or not isinstance(rate, (int, float))
+        or rate < 0 or rate > 100
+    ):
+        raise ValueError("error_rate 必须是 0~100 的数字")
+    if fault_type == "error":
+        code = config.get("status_code")
+        if code is not None and (
+            isinstance(code, bool) or not isinstance(code, int)
+            or code < 100 or code > 599
+        ):
+            raise ValueError("故障状态码必须是 100~599 的整数")
+        body = config.get("body")
+        if body is not None:
+            if not isinstance(body, str):
+                raise ValueError("故障响应体必须是字符串")
+            if len(body) > MAX_FAULT_BODY_CHARS:
+                raise ValueError(f"故障响应体最多 {MAX_FAULT_BODY_CHARS} 个字符")
+
+
+def _check_state_ops(ops: list[dict[str, Any]] | None) -> None:
+    """state_ops 结构校验：≤10 条、名字可作模板变量、op 只有 inc/set。"""
+    if not ops:
+        return
+    if len(ops) > MAX_STATE_OPS:
+        raise ValueError(f"状态操作最多 {MAX_STATE_OPS} 条")
+    for item in ops:
+        if not isinstance(item, dict):
+            raise ValueError("状态操作必须是对象")
+        name = item.get("name")
+        if not isinstance(name, str) or not _STATE_NAME_RE.match(name):
+            raise ValueError("状态变量名必须以字母/下划线开头，且只含字母数字下划线（≤64）")
+        op = item.get("op")
+        if op not in ("inc", "set"):
+            raise ValueError("状态操作只能是 inc 或 set")
+        value = item.get("value")
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError("状态操作 value 必须是整数")
+        if value < -1_000_000_000 or value > 1_000_000_000:
+            raise ValueError("状态操作 value 超出范围（±10 亿）")
 
 # 保存体积闸的唯一口径。创建侧在 schema 层直接拦；更新侧要兼容「存量 >1MB
 # 行整表单原样回传」（2026-10-22 P3-4），所以 ExampleUpdate 不设 max_length，
@@ -122,6 +199,21 @@ class ExampleBase(BaseModel):
     # 资源」的那条路径。None = 继承资源库那一行的 delivery。
     # 自由 str 而非 Literal，理由见 `_check_asset_delivery`。
     asset_delivery: str | None = None
+
+    # 场景：NULL/空 = 默认场景；非空 = 仅该场景参选（0057）
+    scenario: str | None = Field(None, max_length=SCENARIO_MAX_CHARS)
+    # 故障注入：none/error/timeout/abort/malformed + 参数
+    fault_type: Literal[*FAULT_TYPES] = "none"
+    fault_config: dict[str, Any] | None = None
+    # 有状态：命中后原子更新计数器，并把 state 注入模板上下文
+    state_ops: list[dict[str, Any]] | None = Field(None, max_length=MAX_STATE_OPS)
+
+    @model_validator(mode="after")
+    def _check_scenario_fault_state(self) -> "ExampleBase":
+        self.scenario = _normalize_scenario(self.scenario)
+        _check_fault_config(self.fault_type, self.fault_config)
+        _check_state_ops(self.state_ops)
+        return self
 
     @model_validator(mode="after")
     def _check_asset_delivery_value(self) -> "ExampleBase":
@@ -219,6 +311,22 @@ class ExampleUpdate(BaseModel):
     # 清空地址会造出坏行，这边「null = 恢复默认」是用户唯一能取消覆盖的办法
     # （否则覆盖一旦设上就再也撤不掉，只能删模板）。两条规则各自成立。
     asset_delivery: str | None = None
+    scenario: str | None = Field(None, max_length=SCENARIO_MAX_CHARS)
+    fault_type: Literal[*FAULT_TYPES] | None = None
+    fault_config: dict[str, Any] | None = None
+    state_ops: list[dict[str, Any]] | None = Field(None, max_length=MAX_STATE_OPS)
+
+    @model_validator(mode="after")
+    def _check_scenario_fault_state(self) -> "ExampleUpdate":
+        if "fault_type" in self.model_fields_set and self.fault_type is None:
+            raise ValueError("fault_type 不能为 null；关闭故障请用 \"none\"")
+        if self.scenario is not None:
+            self.scenario = _normalize_scenario(self.scenario)
+        # fault_type 为 None = 本次不改；只有显式给了类型才校验参数组合
+        if self.fault_type is not None:
+            _check_fault_config(self.fault_type, self.fault_config)
+        _check_state_ops(self.state_ops)
+        return self
 
     @model_validator(mode="after")
     def _check_asset_delivery_value(self) -> "ExampleUpdate":
@@ -292,6 +400,10 @@ class ExampleRead(BaseModel):
     # 用户改资源库的 delivery 却发现这个接口没变，只能猜。
     # 无默认值 = 缺字段直接报错，避免「漏查时静默当成继承」（假信息）。
     asset_delivery: str | None
+    scenario: str | None = None
+    fault_type: str = "none"
+    fault_config: dict[str, Any] | None = None
+    state_ops: list[dict[str, Any]] | None = None
     created_at: datetime
 
 

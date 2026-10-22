@@ -2700,3 +2700,81 @@ def test_migration_0056_request_logs_partitioned():
         engine.dispose()
     finally:
         _set_async_db_url(old_url)
+
+
+def test_migration_0057_scenario_fault_state():
+    """0057：场景/故障/状态列与 mockplat_counters，可逆且默认值正确。"""
+    db = "mockapi_0057tmp"
+    _run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    _precreate_system_settings_mysql(sync_url)
+    old_url = _set_async_db_url(async_url)
+    cfg = _make_alembic_cfg(async_url)
+    try:
+        command.upgrade(cfg, "0056")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO mockplat_users (username, password_hash) VALUES ('u', 'x')"
+            ))
+            conn.execute(text(
+                "INSERT INTO mockplat_projects (code, name, owner_id) "
+                "VALUES ('p', 'p', 1)"
+            ))
+            conn.execute(text(
+                "INSERT INTO mockplat_apis (project_id, method, path) VALUES (1, 'GET', '/x')"
+            ))
+            conn.execute(text(
+                "INSERT INTO mockplat_api_examples (api_id, name, status_code) "
+                "VALUES (1, 'old', 200)"
+            ))
+
+        command.upgrade(cfg, "head")
+        with engine.begin() as conn:
+            header = conn.execute(text(
+                "SELECT COLUMN_DEFAULT, IS_NULLABLE FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mockplat_projects' "
+                "AND COLUMN_NAME='scenario_header'"
+            )).mappings().one()
+            assert header["COLUMN_DEFAULT"] == "X-Mock-Scenario", dict(header)
+            assert header["IS_NULLABLE"] == "NO"
+
+            fault = conn.execute(text(
+                "SELECT COLUMN_DEFAULT, IS_NULLABLE FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mockplat_api_examples' "
+                "AND COLUMN_NAME='fault_type'"
+            )).mappings().one()
+            assert fault["COLUMN_DEFAULT"] == "none", dict(fault)
+            assert fault["IS_NULLABLE"] == "NO"
+
+            old = conn.execute(text(
+                "SELECT scenario, fault_type FROM mockplat_api_examples WHERE id=1"
+            )).mappings().one()
+            assert old["scenario"] is None
+            assert old["fault_type"] == "none"
+
+            pk = conn.execute(text(
+                "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mockplat_counters' "
+                "AND CONSTRAINT_NAME='PRIMARY' ORDER BY ORDINAL_POSITION"
+            )).scalars().all()
+            assert pk == ["project_id", "scenario", "name"], pk
+
+        command.downgrade(cfg, "0056")
+        with engine.begin() as conn:
+            tables = conn.execute(text(
+                "SELECT COUNT(*) FROM information_schema.TABLES "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mockplat_counters'"
+            )).scalar_one()
+            assert tables == 0
+            cols = conn.execute(text(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mockplat_api_examples' "
+                "AND COLUMN_NAME IN ('scenario','fault_type','fault_config','state_ops')"
+            )).scalar_one()
+            assert cols == 0
+
+        command.upgrade(cfg, "head")
+        engine.dispose()
+    finally:
+        _set_async_db_url(old_url)

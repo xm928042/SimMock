@@ -86,6 +86,15 @@ class Project(Base):
     created_at = Column(UTCDateTime, default=_utcnow)
     updated_at = Column(UTCDateTime, default=_utcnow, onupdate=_utcnow)
 
+    # ---- 场景（0057，WP6）---------------------------------------------------
+    # 项目默认场景：请求没有带场景头/query 时使用；NULL = 不启用场景。
+    active_scenario = Column(String(50), nullable=True)
+    # 场景请求头名（默认 X-Mock-Scenario）；只允许 HTTP token 字符。
+    scenario_header = Column(
+        String(64), nullable=False, default="X-Mock-Scenario",
+        server_default="X-Mock-Scenario",
+    )
+
 
 class ProjectMember(Base):
     """项目成员表 - 一个用户在某个项目里的成员关系。

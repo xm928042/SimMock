@@ -162,6 +162,35 @@
               <div class="form-tip">附加到本项目所有 mock 响应；模板里同名响应头会覆盖它。</div>
             </div>
           </el-form-item>
+          <el-form-item label="默认场景">
+            <div style="width: 100%">
+              <el-input
+                v-model="form.active_scenario"
+                maxlength="50"
+                clearable
+                :disabled="!canManage"
+                placeholder="留空 = 不启用场景"
+                style="max-width: 320px"
+              />
+              <div class="form-tip">
+                请求没有携带场景头或 <code>__scenario</code> 时使用；未打场景标签的模板仍作为默认回退。
+              </div>
+            </div>
+          </el-form-item>
+          <el-form-item label="场景请求头">
+            <div style="width: 100%">
+              <el-input
+                v-model="form.scenario_header"
+                maxlength="64"
+                :disabled="!canManage"
+                placeholder="X-Mock-Scenario"
+                style="max-width: 320px"
+              />
+              <div class="form-tip">
+                请求头名（默认 <code>X-Mock-Scenario</code>）；也可用 query <code>__scenario</code> 指定场景。
+              </div>
+            </div>
+          </el-form-item>
           <el-form-item label="跨域来源">
             <div style="width: 100%">
               <el-input
@@ -706,6 +735,8 @@ const form = reactive<Partial<Project>>({
   is_disabled: false,
   global_headers: {},
   cors_origins: [],
+  active_scenario: '',
+  scenario_header: 'X-Mock-Scenario',
   // 30 天：与后端 ProjectCreate.log_retention_days 的默认值一致
   // （新建项目 → 后端落库 30；此处只是让「加载前」也不闪空）
   log_retention_days: DEFAULT_RETENTION_DAYS,
@@ -748,6 +779,8 @@ type BasicSnap = {
   log_retention_days: number | null
   global_headers: Record<string, string>
   cors_origins: string[]
+  active_scenario: string
+  scenario_header: string
 }
 /** global_headers 归一：null→{}、丢空 key 行，保证「空表」与 null 判为相等 */
 function normHeaders(h: Record<string, string> | null | undefined): Record<string, string> {
@@ -777,6 +810,8 @@ function snapBasic(): BasicSnap {
     log_retention_days: form.log_retention_days ?? null,
     global_headers: normHeaders(form.global_headers),
     cors_origins: [...(form.cors_origins || [])],
+    active_scenario: form.active_scenario || '',
+    scenario_header: form.scenario_header || 'X-Mock-Scenario',
   }
 }
 /** 基本信息 7 字段的服务端原始态；loadProject / onSave 成功后刷新为基准 */
@@ -799,6 +834,8 @@ const basicDirtyAdvanced = computed<string[]>(() => {
   if ((form.log_retention_days ?? null) !== s.log_retention_days) out.push('日志保留')
   if (!headersEqual(form.global_headers, s.global_headers)) out.push('全局响应头')
   if ((form.cors_origins || []).join('\n') !== s.cors_origins.join('\n')) out.push('跨域来源')
+  if ((form.active_scenario || '') !== s.active_scenario) out.push('默认场景')
+  if ((form.scenario_header || 'X-Mock-Scenario') !== s.scenario_header) out.push('场景请求头')
   return out
 })
 /** 基本信息 Tab：丢弃改动，还原 4 个身份字段为服务端原始态 */
@@ -817,6 +854,8 @@ function onResetAdvanced() {
   // 拷贝而非直接引用：避免 form 与快照共享同一对象，后续编辑相互污染
   form.global_headers = { ...s.global_headers }
   form.cors_origins = [...s.cors_origins]
+  form.active_scenario = s.active_scenario
+  form.scenario_header = s.scenario_header
 }
 
 /* ---------- 假数据语言（faker_locale） ----------
@@ -1082,6 +1121,8 @@ async function onSaveAdvanced() {
       // ⚠️ global_headers 传 {} = 清空（用户删空即为意图）；「不传」才保留，这里总传当前值。
       global_headers: form.global_headers || {},
       cors_origins: form.cors_origins || [],
+      active_scenario: (form.active_scenario || '').trim() || null,
+      scenario_header: form.scenario_header || 'X-Mock-Scenario',
     })
     savedBasic.value = snapBasic()
     ElMessage.success('保存成功')

@@ -670,6 +670,132 @@
           :results="stepTestResults.post" :testing-step-idx="testingStepIdx.post"
           @manage-bank="openBank" @edit-op="onEditStepOp" @test-step="(opId: number, i: number) => onTestStep('post', opId, i)" />
           </el-tab-pane>
+          <el-tab-pane name="fault" :lazy="true">
+            <template #label>
+              <span>场景/故障</span>
+            </template>
+            <section class="ee-card ee-card-dark">
+              <div class="ee-card-head">
+                <div class="ee-card-title-row">
+                  <span class="ee-card-title-text">场景与故障注入</span>
+                </div>
+              </div>
+              <div class="scenario-pane">
+                <div class="scenario-row">
+                  <span class="scenario-label">场景</span>
+                  <el-input
+                    v-model="form.scenario"
+                    :disabled="readonly"
+                    maxlength="50"
+                    clearable
+                    placeholder="留空 = 默认场景"
+                    style="max-width: 260px"
+                  />
+                  <span class="scenario-hint">
+                    请求头 X-Mock-Scenario（项目可配）或 query __scenario 命中；未命中回退默认模板。
+                  </span>
+                </div>
+                <div class="scenario-row">
+                  <span class="scenario-label">故障</span>
+                  <el-select
+                    v-model="form.fault_type"
+                    :disabled="readonly"
+                    style="width: 150px"
+                    @change="onFaultTypeChange"
+                  >
+                    <el-option label="不注入" value="none" />
+                    <el-option label="错误响应" value="error" />
+                    <el-option label="超时" value="timeout" />
+                    <el-option label="连接中断" value="abort" />
+                    <el-option label="畸形 JSON" value="malformed" />
+                  </el-select>
+                  <template v-if="form.fault_type !== 'none'">
+                    <span class="scenario-label">触发概率</span>
+                    <el-input-number
+                      v-model="faultConfig.error_rate"
+                      :disabled="readonly"
+                      :min="0"
+                      :max="100"
+                      :step="10"
+                      size="small"
+                      controls-position="right"
+                      style="width: 110px"
+                    />
+                    <span class="scenario-hint">%</span>
+                  </template>
+                </div>
+                <div v-if="form.fault_type === 'error'" class="scenario-row">
+                  <span class="scenario-label">状态码</span>
+                  <el-input-number
+                    v-model="faultConfig.status_code"
+                    :disabled="readonly"
+                    :min="100"
+                    :max="599"
+                    size="small"
+                    controls-position="right"
+                    style="width: 120px"
+                  />
+                  <span class="scenario-label">响应体</span>
+                  <el-input
+                    v-model="faultConfig.body"
+                    :disabled="readonly"
+                    type="textarea"
+                    :rows="2"
+                    maxlength="10000"
+                    placeholder="留空 = 内置 JSON 错误体"
+                    style="flex: 1; min-width: 220px"
+                  />
+                </div>
+                <div class="scenario-row">
+                  <span class="scenario-label">有状态</span>
+                  <span class="scenario-hint">
+                    命中后按序原子更新计数器，模板里用 ${state.变量名} 读取；每个模板最多 10 条。
+                  </span>
+                </div>
+                <div
+                  v-for="(op, idx) in stateOps"
+                  :key="idx"
+                  class="scenario-row state-row"
+                >
+                  <el-input
+                    v-model="op.name"
+                    :disabled="readonly"
+                    maxlength="64"
+                    placeholder="变量名，如 n"
+                    style="width: 180px"
+                  />
+                  <el-select v-model="op.op" :disabled="readonly" style="width: 90px">
+                    <el-option label="累加" value="inc" />
+                    <el-option label="设为" value="set" />
+                  </el-select>
+                  <el-input-number
+                    v-model="op.value"
+                    :disabled="readonly"
+                    :min="-1000000000"
+                    :max="1000000000"
+                    size="small"
+                    controls-position="right"
+                    style="width: 150px"
+                  />
+                  <el-button
+                    v-if="!readonly"
+                    :icon="Delete"
+                    link
+                    type="danger"
+                    @click="removeStateOp(idx)"
+                  />
+                </div>
+                <el-button
+                  v-if="!readonly && stateOps.length < 10"
+                  :icon="Plus"
+                  size="small"
+                  @click="addStateOp"
+                >
+                  添加计数器
+                </el-button>
+              </div>
+            </section>
+          </el-tab-pane>
         </el-tabs>
       </section>
     </div>
@@ -830,7 +956,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch, inje
 // ElementPlus 本体），模板里写一个没 import 的标签（如曾经的 `<close />`）Vue 只会
 // 打一条 resolveComponent 警告并**渲染成空**——按钮还在 DOM 里但 0 宽 0 高，
 // 用户看到的就是"浮层没有关闭按钮"（2026-10-22 用户反馈的实拍故障）。
-import { Brush, ChatDotRound, Clock, Close, Cpu, Delete, DocumentCopy, FullScreen, MagicStick, Picture, Promotion, QuestionFilled, Timer, Warning} from '@element-plus/icons-vue'
+import { Brush, ChatDotRound, Clock, Close, Cpu, Delete, DocumentCopy, FullScreen, MagicStick, Picture, Plus, Promotion, QuestionFilled, Timer, Warning} from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 
 import {
@@ -955,7 +1081,34 @@ if ((_initial.delay_strategy as string) === 'weak_network') {
   if (_initial.delay_min == null) _initial.delay_min = 800
   if (_initial.delay_max == null) _initial.delay_max = 3000
 }
+if (!_initial.fault_type) _initial.fault_type = 'none'
+if (!_initial.fault_config || typeof _initial.fault_config !== 'object') _initial.fault_config = {}
+if (!Array.isArray(_initial.state_ops)) _initial.state_ops = []
 const form = reactive<ApiExample>(_initial)
+const faultConfig = computed(() => {
+  if (!form.fault_config || typeof form.fault_config !== 'object') form.fault_config = {}
+  return form.fault_config
+})
+const stateOps = computed(() => form.state_ops || [])
+function addStateOp() {
+  if (!form.state_ops) form.state_ops = []
+  if (form.state_ops.length >= 10) return
+  form.state_ops.push({ name: '', op: 'inc', value: 1 })
+}
+function removeStateOp(idx: number) {
+  form.state_ops?.splice(idx, 1)
+}
+function onFaultTypeChange(value: string) {
+  if (!form.fault_config) form.fault_config = {}
+  if (value === 'none') {
+    form.fault_config = {}
+    return
+  }
+  if (form.fault_config.error_rate == null) form.fault_config.error_rate = 100
+  if (value === 'error' && form.fault_config.status_code == null) {
+    form.fault_config.status_code = 500
+  }
+}
 // 载入时的正文基线：保存前只在“用户真的改过正文”时才静默格式化。
 // 不能用长度阈值判断（P2-1）：600KB~1MB 的紧凑 JSON 美化后会膨胀过 1MB，
 // 用户只改名字也会被后端判成“改大了”。基线随载入/回滚/保存成功同步。
@@ -3154,6 +3307,11 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   min-height: 0;
 }
 .ee-left :deep(.el-tab-pane) { height: 100%; }
+.scenario-pane { padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+.scenario-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.scenario-label { color: var(--el-text-color-regular); font-size: 13px; white-space: nowrap; }
+.scenario-hint { color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.5; }
+.state-row { padding: 4px 0; border-bottom: 1px dashed var(--el-border-color-lighter); }
 .ee-left :deep(.code-card) {
   height: 100%;
   display: flex;

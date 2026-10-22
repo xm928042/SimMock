@@ -15,6 +15,10 @@ export interface Project {
   global_headers?: Record<string, string> | null
   /** 项目级 CORS 来源（仅 /mock/*；后端拒绝 *） */
   cors_origins?: string[] | null
+  /** 项目默认场景；null/空 = 不启用场景 */
+  active_scenario?: string | null
+  /** 场景请求头名（默认 X-Mock-Scenario） */
+  scenario_header?: string
   log_retention_days?: number | null
   /**
    * 假数据语言（Faker locale，如 `zh_CN`）。决定模板里 faker 生成的

@@ -442,3 +442,36 @@ async def test_list_projects_page_size_upper_limit_is_200(session):
     err = over.json()["detail"][0]
     assert err["loc"] == ["query", "page_size"]
     assert err["type"] == "less_than_equal"
+
+
+@pytest.mark.asyncio
+async def test_create_and_update_scenario_cors_fields(session):
+    """0055/0057 新字段必须能从创建/更新接口落库（防 router 漏传）。"""
+    await _seed_user(session, "alice")
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(
+            "/api/v1/projects",
+            headers=_bearer("alice"),
+            json={
+                "code": "scn-1",
+                "name": "Scn",
+                "cors_origins": ["http://app.test"],
+                "active_scenario": "pay_fail",
+                "scenario_header": "X-Scenario",
+            },
+        )
+        assert r.status_code == 201, r.text
+        body = r.json()
+        assert body["cors_origins"] == ["http://app.test"]
+        assert body["active_scenario"] == "pay_fail"
+        assert body["scenario_header"] == "X-Scenario"
+
+        r = await c.put(
+            f"/api/v1/projects/{body['id']}",
+            headers=_bearer("alice"),
+            json={"active_scenario": None, "cors_origins": []},
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["active_scenario"] is None
+        assert r.json()["cors_origins"] == []

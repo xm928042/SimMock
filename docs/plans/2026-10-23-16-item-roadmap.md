@@ -441,7 +441,7 @@
 |---|---|---|---|
 | 0055 | `projects.cors_origins` JSON NULL | WP3 | M1-1 |
 | 0056 | `request_logs.created_at` 回填+NOT NULL；PK `(id,created_at)`；月分区；`example_id` 索引；schema.sql 补 `idx_project_created`/`idx_api_created` | WP16 | M3-1 |
-| 0057 | `mockplat_log_daily_stats` | WP5 | 暂缓：当前 90 天内按分区直接聚合，量级需要更长保留时再上日汇总 |
+| 0057 | `api_examples.scenario/fault/state + mockplat_counters` | WP6 | DONE（2026-10-23，原计划的日汇总表暂缓） |
 | 0058 | `api_examples.assertions/test_request` | WP9 | M4-2 |
 | 0059 | `api_examples.scenario/fault_type/fault_config/state_ops`；`projects.active_scenario/scenario_header`；`mockplat_counters` | WP6 | M5-1 |
 | 0060 | `projects.fallback_upstream/record_misses`；`api_examples.is_recorded` | WP7 | M5-2 |
@@ -514,7 +514,7 @@
 | 3 | CORS | DONE（2026-10-23） | 最外层 `ProjectCorsMiddleware`、预检 204 不写日志、`*` 拒绝；`tests/test_project_cors.py` 14 passed；迁移 0055 临时库 upgrade/downgrade 通过 |
 | 4 | OpenAPI+CLI | DONE（2026-10-23） | `GET /projects/{id}/openapi.json`（3.1，x-mock-*，`?download=1`）+ `cli openapi export/import/lint/diff`；`tests/test_cli_openapi.py` 7 passed |
 | 5 | 可观测性 | DONE（2026-10-23） | 统计看板 + `/metrics`（fail-closed）；`test_log_stats` 2 + `test_metrics` 4 passed |
-| 6 | 场景/故障/状态 | TODO | |
+| 6 | 场景/故障/状态 | DONE（2026-10-23） | 场景 header/query/项目默认/回退、4 类故障、计数器 100 并发=100、reset API；`test_mock_scenario_fault_state.py` 12 passed；迁移 0057 临时库 upgrade/downgrade 通过 |
 | 7 | 代理/录制 | TODO | |
 | 8 | AI 流式/成本 | TODO | |
 | 9 | 断言/校验 | TODO | |
@@ -639,7 +639,7 @@ challenger 结论：**需修订后执行**。已逐项处理：
 - **前端**：`frontend/src/views/LogStatsView.vue`（侧栏「调用统计」，路由 `workbench-stats`），CSS 柱状图不引图表库；1h/24h/7d/30d；API 类型在 `frontend/src/api/logs.ts`。
 - **测试**：`tests/test_log_stats.py` 2 passed（聚合/空区间/倒序范围 400）；`tests/test_metrics.py` 4 passed（暴露格式、token、无 token 404、mock 4xx 计数）。
 - **验证**：`pytest tests/test_log_stats.py tests/test_metrics.py -q` → 6 passed；`vue-tsc --noEmit` exit 0。
-- **取舍**：**没有**按路线图建 `mockplat_log_daily_stats`（0057）。理由：90 天窗口内 MySQL 按 `created_at` 分区裁剪 + 索引聚合足够；日汇总表会引入第二份数据与回填/校准成本，等保留期确实超过 90 天再上。路线图迁移表已标注暂缓。
+- **取舍**：**没有**按路线图建 `mockplat_log_daily_stats`（原计划编号 0057，现 0057 已用于 WP6 场景/故障/状态）。理由：90 天窗口内 MySQL 按 `created_at` 分区裁剪 + 索引聚合足够；日汇总表会引入第二份数据与回填/校准成本，等保留期确实超过 90 天再上。路线图迁移表已标注暂缓。
 
 
 ### M3-4（2026-10-23）：WP4 OpenAPI 导出 + CLI
@@ -655,3 +655,15 @@ challenger 结论：**需修订后执行**。已逐项处理：
 - **测试**：`tests/test_cli_openapi.py` 7 passed（lint 合法/重复 operationId/缺 path 参数/坏版本；diff 忽略 version/新增删除；导出 3.1/多状态码/模板标记/默认标记/variants/`?download=1`）；导出文档自身通过 lint。
 - **验证**：`pytest tests/test_cli_openapi.py -q` → 7 passed；`ruff check app/services/openapi_export.py app/routers/port.py app/cli.py` → All checks passed。
 - **未做**：`--project CODE`（当前只接受数字 id，避免 token 无项目列表权限）；CLI 未做 `verify`（WP9 再接）。
+
+### M5-1（2026-10-23）：WP6 场景、故障注入与有状态 Mock
+
+- **模型/迁移**：`ApiExample` 追加 `scenario/fault_type/fault_config/state_ops`；`Project` 追加 `active_scenario/scenario_header`；新表 `mockplat_counters`（PK `project_id+scenario+name`）。迁移 `0057_scenario_fault_state.py`，downgrade 可逆；`mockapi_schema.sql` 同步。
+- **场景**：`services/mock_state.resolve_scenario` 按「项目配置的场景头 > query `__scenario` > 项目默认场景」解析；`mock_router.select_example` 先精确匹配场景、无命中回退未打标签模板，未指定场景时只选未打标签模板。
+- **故障**：`services/mock_fault.maybe_fault` 支持 `error/timeout/abort/malformed`，按 `error_rate` 概率触发；`mock.py` 在渲染前短路，故障响应带 `X-Mock-Fault`/`X-Mock-Fault-Type`，日志记录故障状态码，跳过 post_steps 与上游快照。**偏差**：`timeout` 立即返回 504，不 sleep（公开端点不能被长配置占住渲染线程）；未实现 `seed`（测试直接注入 rng）。
+- **状态**：`services/mock_state.apply_state_ops` 用 MySQL `ON DUPLICATE KEY UPDATE` 原子执行 `inc/set`，结果注入模板 `state`；每 example ≤10 条，名称白名单。owner 可 `POST /projects/{id}/counters/reset?scenario=`。
+- **配套同步**：`example_versions.SNAPSHOT_FIELDS`/`_canonical` 默认值归一、`recycle` 还原、`port` 导入导出、`openapi_export` 的 `x-mock-fault`/`x-mock-state-ops`、examples create/clone、项目 create/update 新字段。
+- **前端**：Example 编辑器「场景/故障」页签（场景、故障类型、概率、状态码/响应体、state_ops 行编辑）；项目设置「默认场景/场景请求头」。
+- **验证**：`tests/test_mock_scenario_fault_state.py` 12 passed（场景优先级/回退、4 类故障、error_rate=0、state inc/set/隔离、日志、API 持久化、非法配置、100 并发、reset）；`test_projects` 新增新字段持久化 1 passed；`test_mock_*` 121 passed；`test_projects+examples+port+example_versions+recycle+logs` 103 passed；迁移临时库 `mockapi_mig_wp6` upgrade head → downgrade 0056 → upgrade head；fresh `mockapi_schema.sql` 导入成功；`test_migrations.py` 33 passed（含 0057）。
+- **手册**：`docs/user-manual.md` 新增 §4.5（场景/故障/状态），§7.2 请求上下文加 `state.foo`。
+- **未做/边界**：计数器不随 Stub 版本回滚；`abort` 只能返回 502（HTTP 层不能真断连）；场景头对公开端点可见，属于设计选择。

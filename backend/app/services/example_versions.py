@@ -47,6 +47,11 @@ SNAPSHOT_FIELDS: tuple[str, ...] = (
     "is_default",
     # 展示档位是用户决策，回滚必须一起恢复（2026-10-22 P3-2）。
     "asset_delivery",
+    # 0057：场景 / 故障 / 有状态配置也必须可回滚
+    "scenario",
+    "fault_type",
+    "fault_config",
+    "state_ops",
 )
 
 
@@ -65,6 +70,13 @@ def _canonical(snap: dict[str, Any]) -> str:
     normalized = dict(snap)
     if normalized.get("asset_delivery") is None:
         normalized.pop("asset_delivery", None)
+    # 0057 新增字段：旧快照没有这些键，新快照是默认值；语义相同，去掉避免
+    # 上线后每个模板第一次保存都多记一版。
+    for _key in ("scenario", "fault_config", "state_ops"):
+        if normalized.get(_key) is None:
+            normalized.pop(_key, None)
+    if normalized.get("fault_type") in (None, "none"):
+        normalized.pop("fault_type", None)
     return json.dumps(normalized, ensure_ascii=False, sort_keys=True, default=str)
 
 

@@ -4,6 +4,8 @@ from datetime import datetime
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
+import re
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # 日志保留天数默认值（REQ-023）：新建项目默认 30 天；显式传 null = 永久保留。
@@ -11,6 +13,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 # 把新建默认改成 30 就让「删除→还原」静默缩短保留期。
 DEFAULT_LOG_RETENTION_DAYS = 30
 LEGACY_DEFAULT_LOG_RETENTION_DAYS = 90
+
+# 场景请求头名：只允许 RFC 7230 token 字符；默认 X-Mock-Scenario。
+SCENARIO_HEADER_DEFAULT = "X-Mock-Scenario"
+_SCENARIO_HEADER_RE = re.compile(r"^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$")
 
 
 def _normalize_cors_origins(value: list[str] | None) -> list[str] | None:
@@ -63,7 +69,31 @@ class ProjectCreate(BaseModel):
     cors_origins: list[str] | None = Field(
         default=None, description="项目级跨域来源（仅 /mock/*；不支持 *）"
     )
+    active_scenario: str | None = Field(
+        default=None, max_length=50, description="项目默认场景；NULL=不启用"
+    )
+    scenario_header: str = Field(
+        default=SCENARIO_HEADER_DEFAULT,
+        max_length=64,
+        description="场景请求头名（默认 X-Mock-Scenario）",
+    )
     is_public: bool = Field(default=False, description="是否公开给所有登录用户")
+
+    @field_validator("scenario_header")
+    @classmethod
+    def _check_scenario_header(cls, v: str) -> str:
+        text = (v or "").strip()
+        if not _SCENARIO_HEADER_RE.match(text):
+            raise ValueError("场景请求头名只能包含字母数字和 -!#$%&'*+.^_`|~，且不超过 64 字符")
+        return text
+
+    @field_validator("active_scenario")
+    @classmethod
+    def _check_active_scenario(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        text = v.strip()
+        return text or None
 
     @field_validator("cors_origins")
     @classmethod
@@ -88,6 +118,8 @@ class ProjectRead(BaseModel):
     base_path: str
     global_headers: dict[str, Any] | None
     cors_origins: list[str] | None = None
+    active_scenario: str | None = None
+    scenario_header: str = SCENARIO_HEADER_DEFAULT
     owner_id: int
     is_public: bool
     is_disabled: bool = False
@@ -113,7 +145,27 @@ class ProjectUpdate(BaseModel):
     cors_origins: list[str] | None = Field(
         default=None, description="项目级跨域来源（仅 /mock/*；不支持 *）"
     )
+    active_scenario: str | None = Field(default=None, max_length=50)
+    scenario_header: str | None = Field(default=None, max_length=64)
     is_public: bool | None = None
+
+    @field_validator("scenario_header")
+    @classmethod
+    def _check_scenario_header(cls, v: str | None) -> str | None:
+        if v is None:
+            raise ValueError("场景请求头名不能为 null；不修改请省略该字段")
+        text = v.strip()
+        if not _SCENARIO_HEADER_RE.match(text):
+            raise ValueError("场景请求头名只能包含字母数字和 -!#$%&'*+.^_`|~，且不超过 64 字符")
+        return text
+
+    @field_validator("active_scenario")
+    @classmethod
+    def _check_active_scenario(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        text = v.strip()
+        return text or None
 
     @field_validator("cors_origins")
     @classmethod

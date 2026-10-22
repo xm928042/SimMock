@@ -168,6 +168,50 @@
 
 ---
 
+### 4.5 场景、故障注入与有状态 Mock（scenario-fault-state）
+
+Stub 编辑器的「场景/故障」页签提供三类能力，用于把“成功/失败/慢/异常”做成可切换的 Mock，而不必复制多套项目。
+
+**场景（scenario）**
+
+- 场景名留空 = 默认模板，只在不指定场景时参与匹配；填了场景名（≤50 字符）的模板只在对应场景下参与匹配。
+- 场景选择优先级：请求头 `X-Mock-Scenario` > 查询参数 `__scenario` > 项目设置里的「默认场景」。
+- 指定场景后，先找场景名完全相同的模板；没有则回退到未打场景标签的默认模板。未指定场景时，带场景标签的模板一律不参与匹配。
+- 项目设置可改「场景请求头」名称（默认 `X-Mock-Scenario`），适合与现有网关头对齐。
+
+```bash
+# 命中 scenario=pay_fail 的模板；没有则回退默认模板
+curl -H 'X-Mock-Scenario: pay_fail' http://localhost:8000/mock/demo/pay
+curl 'http://localhost:8000/mock/demo/pay?__scenario=pay_fail'
+```
+
+**故障注入（fault）**
+
+在「场景/故障」页签选择故障类型并设置「触发概率」（0–100%，100 表示每次触发）：
+
+| 类型 | 行为 | 默认状态码 |
+|---|---|---|
+| `none` | 不注入，正常渲染 | — |
+| `error` | 返回配置的状态码与响应体（默认 JSON 错误） | 500 |
+| `timeout` | 立即返回 504（**不真正 sleep**，避免公开端点被长配置占住渲染线程） | 504 |
+| `abort` | 返回 502 空 body（HTTP 层无法真正断连，用 502 表达） | 502 |
+| `malformed` | 返回非法 JSON 文本 `{"broken":`，用于测试客户端解析容错 | 200 |
+
+故障响应会带 `X-Mock-Fault: <类型>` 与 `X-Mock-Fault-Type: <类型>`，调用日志里同样能看到；平台会剥离调用方伪造的这三个头。故障触发时不执行后置步骤，也不写上游快照。
+
+**有状态计数器（state_ops）**
+
+每个 Stub 最多 10 条计数器操作，名称须匹配 `^[a-zA-Z_][a-zA-Z0-9_]{0,63}$`：
+
+- `inc`：原子自增（MySQL `ON DUPLICATE KEY UPDATE value = value + ...`），适合访问次数、库存扣减；
+- `set`：原子覆盖为指定值，适合重置或状态机跳转。
+
+操作在渲染前执行，结果注入模板变量 `state`，例如 `${state.visits}`；默认空对象，未配置时不会报“变量未定义”。计数器按「项目 + 场景 + 名称」隔离，同一项目不同场景互不影响。owner 可调用 `POST /api/v1/projects/{id}/counters/reset`（可选 `?scenario=`）清空。
+
+> 注意：计数器是**项目级持久状态**，删除项目会级联删除；它不参与 Stub 版本回滚（回滚只改模板配置，不回滚运行期计数）。并发自增由数据库保证原子性，实测 100 并发结果为 100。
+
+---
+
 ## 5. 匹配条件（match-conditions）
 
 匹配条件分两层：接口级路径匹配决定命中哪个接口；Stub 级条件匹配决定同一接口内路由到哪个 Stub。
@@ -618,6 +662,7 @@ Stub 自己的响应头 value 支持 `${...}` 模板表达式，命中后按请�
 | `request.form.foo` | 表单字段（`application/x-www-form-urlencoded`） |
 | `path_params.id` | 路径参数（接口 path 为 `/orders/{id}` 时） |
 | `request.client_ip` | 调用方 IP |
+| `default(state.foo, 0)` | 有状态计数器当前值（见 §4.5；未配置时为空对象，缺字段用 `default(state.foo, 0)` 兜底） |
 
 **在响应里引用请求体字段**（业务逻辑最常用）：
 

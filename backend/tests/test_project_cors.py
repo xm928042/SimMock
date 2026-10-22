@@ -59,6 +59,7 @@ async def test_allowed_origin_simple_request_gets_headers(session):
     assert r.headers["access-control-allow-origin"] == "http://app.test"
     assert "origin" in r.headers["vary"].lower()
     assert "X-Mock-Api-Id" in r.headers["access-control-expose-headers"]
+    assert "X-Mock-Scenario" in r.headers["access-control-expose-headers"]
     # 不擅自发 credentials
     assert "access-control-allow-credentials" not in r.headers
 

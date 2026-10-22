@@ -40,6 +40,7 @@ DROP TABLE IF EXISTS mockplat_request_logs;
 DROP TABLE IF EXISTS mockplat_api_examples;
 DROP TABLE IF EXISTS mockplat_apis;
 DROP TABLE IF EXISTS mockplat_directories;
+DROP TABLE IF EXISTS mockplat_counters;
 DROP TABLE IF EXISTS mockplat_project_members;
 DROP TABLE IF EXISTS mockplat_projects;
 DROP TABLE IF EXISTS mockplat_users;
@@ -89,6 +90,9 @@ CREATE TABLE mockplat_projects (
   default_datasource_id INT NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  -- 0057：场景（默认场景 + 请求头名）
+  active_scenario VARCHAR(50) NULL,
+  scenario_header VARCHAR(64) NOT NULL DEFAULT 'X-Mock-Scenario',
   PRIMARY KEY (id),
   UNIQUE KEY uk_mockplat_projects_code (code)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -116,6 +120,17 @@ CREATE TABLE mockplat_project_tokens (
   PRIMARY KEY (id),
   UNIQUE KEY ix_mockplat_project_tokens_token_hash (token_hash),
   KEY ix_mockplat_project_tokens_project_id (project_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE mockplat_counters (
+  project_id INT NOT NULL,
+  scenario VARCHAR(50) NOT NULL DEFAULT '',
+  name VARCHAR(64) NOT NULL,
+  value BIGINT NOT NULL DEFAULT 0,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (project_id, scenario, name),
+  CONSTRAINT fk_mockplat_counters_project
+    FOREIGN KEY (project_id) REFERENCES mockplat_projects (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE mockplat_directories (
@@ -182,6 +197,11 @@ CREATE TABLE mockplat_api_examples (
   -- 强制下载那条 XSS 防线（mock 端点仍是免认证公开的）。
   asset_delivery VARCHAR(10) NULL,
   upstream_refs JSON NULL,
+  -- 0057：场景 / 故障注入 / 有状态
+  scenario VARCHAR(50) NULL,
+  fault_type VARCHAR(20) NOT NULL DEFAULT 'none',
+  fault_config JSON NULL,
+  state_ops JSON NULL,
   PRIMARY KEY (id),
   KEY ix_mockplat_api_examples_api_id (api_id),
   KEY ix_mockplat_api_examples_sort_order (sort_order)

@@ -58,6 +58,17 @@ export interface ApiExample {
   //   用户刷新后又被改回去，且全程无报错。省略 ≠ 设为 null。
   asset_delivery?: 'inline' | 'attachment' | null
 
+  // 0057：场景 / 故障注入 / 有状态
+  scenario?: string | null
+  fault_type?: 'none' | 'error' | 'timeout' | 'abort' | 'malformed'
+  fault_config?: {
+    error_rate?: number
+    status_code?: number
+    body?: string
+    timeout_ms?: number
+  } | null
+  state_ops?: { name: string; op: 'inc' | 'set'; value: number }[] | null
+
   response_delay: number
   // M17 延迟策略；后端会根据 strategy + delay_min/max 计算实际延迟
   delay_strategy?: 'none' | 'fixed' | 'random_max' | 'random_range' | 'weak_network'
