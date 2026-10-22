@@ -263,10 +263,10 @@ curl -X POST http://localhost:8000/api/v1/projects/1/verify \
 
 ### 4.9 协作：评论、版本 diff、乐观锁与 Webhook（collaboration）
 
-- **评论**：`GET/POST /api/v1/projects/{id}/comments?api_id=&example_id=`，评论可挂在接口或模板上；`DELETE /api/v1/comments/{id}` 仅作者、项目 owner 或平台管理员可删。正文 1–4000 字符，列表最多返回最近 200 条。
-- **版本 diff**：`GET /api/v1/examples/{id}/versions/{base}/diff/{target}` 返回 `changes[]`（field/base/target），只列有差异字段；前端历史版本弹窗可基于此做左右对比。
+- **评论**：`GET/POST /api/v1/projects/{id}/comments?api_id=&example_id=`，评论可挂在接口或模板上；发表要求项目成员（viewer 与公开项目访客不可写），非成员删除统一返回 404 以避免按 id 枚举；`DELETE /api/v1/comments/{id}` 仅作者、项目 owner 或平台管理员可删。正文 1–4000 字符，列表最多返回最近 200 条。前端模板编辑器右上角「评论」按钮打开抽屉，可发表/删除。
+- **版本 diff**：`GET /api/v1/examples/{id}/versions/{base}/diff/{target}` 返回 `changes[]`（field/base/target），只列有差异字段；前端历史版本弹窗每行有「对比」按钮，展示左右字段差异。
 - **乐观锁**：`PUT /api/v1/examples/{id}` 支持 `If-Match: "<版本号>"`（也接受 `W/"..."`）。版本号取最新 `ExampleVersion.version_no`；不匹配返回 409 并提示当前版本。成功响应带 `ETag: "<新版本号>"`。不传 `If-Match` 时保持旧行为（last-write-wins），兼容存量调用。
-- **Webhook**：`GET/POST /api/v1/projects/{id}/webhooks`、`PUT/DELETE .../{webhook_id}`。仅项目 owner/管理员可写；`secret` 写-only（落库 Fernet 加密，不回显，只返回 `has_secret`）。订阅事件：`example.created/updated/deleted/rollback`。发送为异步任务，5s 超时、不跟随重定向、URL 必须是公网 http(s)；带 `X-Mock-Event`，配置 secret 时带 `X-Mock-Signature: sha256=<HMAC-SHA256(body)>`。发送失败只记日志，不影响保存。
+- **Webhook**：`GET/POST /api/v1/projects/{id}/webhooks`、`PUT/DELETE .../{webhook_id}`；前端项目设置「高级设置」底部有 Webhook 列表与新建/编辑/删除。仅项目 owner/管理员可写；`secret` 写-only（落库 Fernet 加密，不回显，只返回 `has_secret`）。订阅事件：`example.created/updated/deleted/rollback`。发送为异步任务，5s 超时、不跟随重定向、URL 必须是公网 http(s)；带 `X-Mock-Event`，配置 secret 时带 `X-Mock-Signature: sha256=<HMAC-SHA256(body)>`。发送失败只记日志，不影响保存。
 
 ---
 

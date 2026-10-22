@@ -413,12 +413,14 @@ async def lifespan(app: FastAPI):
 
     # WP2：日志保留自动清理。启动 task 本身不阻塞；多 worker 由 GET_LOCK 互斥。
     from app.services import scheduler as _scheduler
+    from app.services import webhooks as _webhooks
 
     await _scheduler.start()
     try:
         yield
     finally:
         await _scheduler.stop()
+        await _webhooks.shutdown()
 
 
 class RequestBudgetMiddleware:

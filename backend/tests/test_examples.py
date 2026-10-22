@@ -658,7 +658,7 @@ async def test_optimistic_lock_and_version_diff(session):
 
         ok = await c.put(
             f"/api/v1/examples/{eid}",
-            headers={**_bearer("alice"), "If-Match": f'"{rev}"'},
+            headers={**_bearer("alice"), "If-Match": f'w/"{rev}"'},
             json={"response_body": "two"},
         )
         assert ok.status_code == 200, ok.text

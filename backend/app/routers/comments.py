@@ -11,10 +11,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
-from app.deps import get_current_user, require_member
+from app.deps import get_current_user, require_member, require_member_strict
 from app.errors import AppError, ErrorCode
+from app.models.api import Api
 from app.models.comment import Comment
-from app.models.project import Project
+from app.models.example import ApiExample
+from app.models.project import Project, ProjectMember
 from app.models.user import User
 
 router = APIRouter()
@@ -35,11 +37,13 @@ class CommentRead(BaseModel):
     username: str | None = None
     body: str
     created_at: datetime
+    can_delete: bool = False
 
 
 @router.get("/projects/{project_id}/comments", response_model=list[CommentRead])
 async def list_comments(
     project: Annotated[Project, Depends(require_member)],
+    user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
     api_id: int | None = None,
     example_id: int | None = None,
@@ -57,6 +61,11 @@ async def list_comments(
             id=c.id, project_id=c.project_id, api_id=c.api_id,
             example_id=c.example_id, user_id=c.user_id, username=u,
             body=c.body, created_at=c.created_at,
+            can_delete=bool(
+                getattr(user, "is_admin", False)
+                or project.owner_id == user.id
+                or c.user_id == user.id
+            ),
         )
         for c, u in rows
     ]
@@ -65,15 +74,38 @@ async def list_comments(
 @router.post("/projects/{project_id}/comments", response_model=CommentRead, status_code=201)
 async def create_comment(
     body: CommentCreate,
-    project: Annotated[Project, Depends(require_member)],
+    project: Annotated[Project, Depends(require_member_strict)],
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> CommentRead:
+    text = body.body.strip()
+    if not text:
+        raise AppError(ErrorCode.BAD_REQUEST, "评论正文不能为空")
     if body.api_id is None and body.example_id is None:
         raise AppError(ErrorCode.BAD_REQUEST, "评论必须挂在 api_id 或 example_id 上")
+    if body.api_id is not None:
+        ok = (await session.execute(
+            select(Api.id).where(Api.id == body.api_id, Api.project_id == project.id)
+        )).scalar_one_or_none()
+        if ok is None:
+            raise AppError(ErrorCode.BAD_REQUEST, "api_id 不属于当前项目")
+    if body.example_id is not None:
+        ok = (await session.execute(
+            select(ApiExample.id).join(Api, Api.id == ApiExample.api_id).where(
+                ApiExample.id == body.example_id, Api.project_id == project.id
+            )
+        )).scalar_one_or_none()
+        if ok is None:
+            raise AppError(ErrorCode.BAD_REQUEST, "example_id 不属于当前项目")
+    if body.api_id is not None and body.example_id is not None:
+        owner_api = (await session.execute(
+            select(ApiExample.api_id).where(ApiExample.id == body.example_id)
+        )).scalar_one()
+        if owner_api != body.api_id:
+            raise AppError(ErrorCode.BAD_REQUEST, "example_id 不属于 api_id")
     c = Comment(
         project_id=project.id, api_id=body.api_id, example_id=body.example_id,
-        user_id=user.id, body=body.body.strip(),
+        user_id=user.id, body=text,
     )
     session.add(c)
     await session.commit()
@@ -81,6 +113,7 @@ async def create_comment(
     return CommentRead(
         id=c.id, project_id=c.project_id, api_id=c.api_id, example_id=c.example_id,
         user_id=c.user_id, username=user.username, body=c.body, created_at=c.created_at,
+        can_delete=True,
     )
 
 
@@ -94,7 +127,17 @@ async def delete_comment(
     if c is None:
         raise AppError(ErrorCode.NOT_FOUND, "评论不存在")
     project = (await session.execute(select(Project).where(Project.id == c.project_id))).scalar_one()
-    if not user.is_admin and project.owner_id != user.id and c.user_id != user.id:
-        raise AppError(ErrorCode.FORBIDDEN, "只能删除自己的评论")
+    if not getattr(user, "is_admin", False):
+        member = (await session.execute(
+            select(ProjectMember.id).where(
+                ProjectMember.project_id == c.project_id,
+                ProjectMember.user_id == user.id,
+            )
+        )).scalar_one_or_none()
+        # 非成员与不存在统一 404，避免按 id 枚举评论
+        if member is None and project.owner_id != user.id:
+            raise AppError(ErrorCode.NOT_FOUND, "评论不存在")
+        if project.owner_id != user.id and c.user_id != user.id:
+            raise AppError(ErrorCode.FORBIDDEN, "只能删除自己的评论")
     await session.delete(c)
     await session.commit()

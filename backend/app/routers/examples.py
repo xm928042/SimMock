@@ -296,7 +296,10 @@ async def update_example(
         )
     ).scalar_one()
     if if_match:
-        expected = if_match.strip().strip('"').removeprefix("W/").strip('"')
+        raw = if_match.strip()
+        if raw[:2].upper() == "W/":
+            raw = raw[2:].strip()
+        expected = raw.strip('"').strip()
         current_rev = int(latest_rev or 0)
         if expected != str(current_rev):
             raise AppError(

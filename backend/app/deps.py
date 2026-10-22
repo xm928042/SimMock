@@ -211,7 +211,7 @@ async def require_project_admin(
 ) -> Project:
     """要求 owner、项目 admin 或全局管理员。
 
-    仅用于成员管理（加人/改角色/移除）；删除项目、转让负责人仍走 require_owner。
+    用于成员管理（加人/改角色/移除）与项目级敏感配置（如 Webhook）；删除项目、转让负责人仍走 require_owner。
     """
     if getattr(current_user, "is_admin", False):
         await _log_admin_takeover(session, project, current_user)
@@ -228,7 +228,7 @@ async def require_project_admin(
     ).scalar_one_or_none()
     if row == "admin":
         return project
-    raise AppError(ErrorCode.FORBIDDEN, "仅项目 owner 或管理员可管理成员")
+    raise AppError(ErrorCode.FORBIDDEN, "仅项目 owner 或管理员可执行此操作")
 
 
 async def require_owner(

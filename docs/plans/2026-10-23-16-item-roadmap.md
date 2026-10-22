@@ -447,8 +447,8 @@
 | 0060 | `projects.fallback_upstream/record_misses`；`api_examples.is_recorded` | WP7 | M5-2 |
 | 0061 | `mockplat_ai_usage`；`ai_configs.input_price_per_1m/output_price_per_1m` | WP8 | M5-3 |
 | 0062 | `api_examples.revision` | WP10 | M6-1 |
-| 0063 | `mockplat_comments` | WP10 | M6-2 |
-| 0064 | `projects.webhook_*`；`mockplat_webhook_deliveries` | WP10 | M6-3 |
+| 0061 | `mockplat_comments` | WP10 | M6-2 |
+| 0062 | `mockplat_webhooks`（简化：不建 deliveries，失败只记日志） | WP10 | M6-3 |
 
 > 迁移编号按**实际执行顺序**线性递增，`down_revision` 只指向上一条；不允许按里程碑预留未来号（否则多 worktree 并行必冲突）。每个迁移必须同步 `mockapi_schema.sql`，并在 `mockapi_test` 临时库跑 `upgrade head` 与 `downgrade -1`。
 
@@ -518,7 +518,7 @@
 | 7 | 代理/录制 | DONE（2026-10-23） | 项目级 `fallback_upstream`/`record_misses`（0059）、SSRF/重定向/头剥离/2MB 截断、日志录 Stub；`tests/test_fallback_proxy.py` 6 passed、日志录制 2 passed、迁移 0059 1 passed |
 | 8 | AI 流式/成本 | DONE（2026-10-23，SSE 为整段分块，非上游 token 级） | `mockplat_ai_usage`+单价列（0060）、`record_usage`/`usage_summary`、`/ai/usage`、`/template-assist/stream` SSE；`tests/test_ai_usage.py` 3 passed、迁移 0060 1 passed |
 | 9 | 断言/校验 | DONE（2026-10-23） | `assertions/test_request`（0058）+ `POST /verify` + CLI `verify`；`tests/test_verify.py` 6 passed、迁移 0058 1 passed、port/版本回滚各 1 passed；前端断言页签 |
-| 10 | 协作 | DONE（2026-10-23；Webhook 后端+评论 API，前端评论/Webhook 面板未做） | 版本 diff + If-Match/ETag + 评论表/API（0061）+ Webhook 表/API/异步签名发送（0062）；`test_examples`/`test_comments`/`test_webhooks` 22 passed，迁移 0061/0062 各 1 passed |
+| 10 | 协作 | DONE（2026-10-23） | 版本 diff + If-Match/ETag + 评论表/API（0061）+ Webhook 表/API/异步签名发送（0062）；前端评论抽屉、版本对比弹窗、Webhook 管理面板；`test_examples`/`test_comments`/`test_webhooks` 11 passed，迁移 0061/0062 各 1 passed；审计后补公开项目访客/viewer 评论 403、非成员删除 404、跨接口挂载 400、secret 清除、普通 member 写 Webhook 403、小写 `w/` If-Match 回归；`vue-tsc`/`npm run build` 通过 |
 | 11 | 表达式缓存 | DONE（2026-10-23） | 100 表达式×100 次：0.037s vs 直接编译 1.343s（35.9×）；端到端渲染 25.4×；`tests/test_template_caches.py` 11 passed |
 | 12 | AST 缓存 | DONE（2026-10-23） | 160KB 静态模板：0.765s → 0.002s（488×）；动态模板解析树命中 1.06×；解析树/静态输出双缓存，条数+字符双上限 |
 | 13 | 异步日志 | DONE（2026-10-23） | 自适应队列：低峰同步、并发入队；20 并发写入落库 20 条、`flushed>=19`；`tests/test_log_writer.py` 7 passed；队列满丢弃计数、批量失败逐条降级、退出 flush 均有覆盖 |
@@ -675,11 +675,10 @@ challenger 结论：**需修订后执行**。已逐项处理：
 ## 11. M6 收尾记录（2026-10-23）
 
 - 16 项验收全部完成，另完成 WP17 项目管理员角色；迁移链新增 0055–0062（共 8 个），全部在临时库 upgrade/downgrade 通过，`mockapi_schema.sql` 与模型逐字段同步。
-- 全量后端回归（隔离库 `mockapi_test_final`）：`17 failed, 4979 passed, 11 skipped, 1 xfailed`（750.52s）。17 个失败均为本次开工前基线已有：`test_agent_round1::test_diagnose_respects_operator`、`test_ai_cov_boost` 3 个、`test_ai_multiprotocol` 3 个、`test_bank::test_write_mysql_real_table`、benchmark 9 个；无本次新增失败。
-- 前端：`vue-tsc --noEmit` exit 0；`npm test` 22/22 模板断言 + 212 条 icon 断言全过。
+- 全量后端回归（隔离库 `mockapi_test_final`）：`17 failed, 4987 passed, 11 skipped, 1 xfailed`（746.59s）。17 个失败均为本次开工前基线已有：`test_agent_round1::test_diagnose_respects_operator`、`test_ai_cov_boost` 3 个、`test_ai_multiprotocol` 3 个、`test_bank::test_write_mysql_real_table`、benchmark 9 个；无本次新增失败。
+- 前端：`vue-tsc --noEmit` exit 0；`npm test` 22/22 模板断言 + 214 条 icon 断言全过；`npm run build` 成功。评论抽屉、版本对比弹窗、Webhook 管理面板均已接入。
 - 已知未做（诚实记录）：
-  1. WP10 前端评论面板、Webhook 管理面板未做，仅后端 API；版本 diff 已有 API，前端历史版本弹窗尚未接左右对比。
-  2. WP8 SSE 是「生成完成后按 80 字符分块」，不是上游 token 级流式；上游仍整段返回。
-  3. WP7 录制未做自动去重/清理策略，未命中录制按 api+status+body 幂等，长期可能积累 recorded 模板。
-  4. 未做真实高 QPS 压测，WP14 缓存收益未写入数字；`bench_mock.py` 已提供脚本。
-  5. 评论/Webhook 未做前端，故未做浏览器 E2E。
+  1. WP8 SSE 是「生成完成后按 80 字符分块」，不是上游 token 级流式；上游仍整段返回。
+  2. WP7 录制未做自动去重/清理策略，未命中录制按 api+status+body 幂等，长期可能积累 recorded 模板。
+  3. 未做真实高 QPS 压测，WP14 缓存收益未写入数字；`bench_mock.py` 已提供脚本。
+  4. 评论/Webhook/版本 diff 未做浏览器 E2E，仅 `vue-tsc`/`npm run build` 与 SFC import 静态检查。

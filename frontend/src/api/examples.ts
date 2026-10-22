@@ -114,12 +114,17 @@ export function updateExample(
   exampleId: number,
   payload: Partial<ApiExample>,
   source?: 'manual' | 'ai_apply',
+  ifMatch?: number | null,
 ) {
   // source 记入历史版本来源（manual=手动保存 ai_apply=AI 应用）
+  // ifMatch：WP10 乐观锁，传当前最新 version_no；不传保持 last-write-wins
+  const config: AxiosRequestConfig = {}
+  if (source) config.params = { source }
+  if (ifMatch != null) config.headers = { 'If-Match': `"${ifMatch}"` }
   return api.put<ApiExample>(
     `/api/v1/examples/${exampleId}`,
     payload,
-    source ? { params: { source } } : undefined,
+    Object.keys(config).length ? config : undefined,
   )
 }
 
@@ -229,6 +234,20 @@ export function listExampleVersions(exampleId: number) {
 export function getExampleVersion(exampleId: number, versionNo: number) {
   return api.get<ExampleVersionDetail>(
     `/api/v1/examples/${exampleId}/versions/${versionNo}`,
+  )
+}
+
+export interface ExampleVersionDiff {
+  example_id: number
+  base_no: number
+  target_no: number
+  changes: Array<{ field: string; base: unknown; target: unknown }>
+}
+
+/** 两个版本的字段级 diff（WP10） */
+export function diffExampleVersions(exampleId: number, baseNo: number, targetNo: number) {
+  return api.get<ExampleVersionDiff>(
+    `/api/v1/examples/${exampleId}/versions/${baseNo}/diff/${targetNo}`,
   )
 }
 

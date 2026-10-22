@@ -277,6 +277,7 @@
             <el-button type="danger" plain @click="onDeleteProjectAsk">删除</el-button>
           </div>
         </div>
+        <webhook-settings :project-id="projectId" :readonly="!canManage" />
       </el-tab-pane>
 
       <el-tab-pane label="成员" name="members">
@@ -720,6 +721,7 @@ import AppShell from '@/components/AppShell.vue'
 import AuditDiff from '@/components/AuditDiff.vue'
 import ProjectAiDataTab from '@/components/ProjectAiDataTab.vue'
 import KvEditor from '@/components/workbench/KvEditor.vue'
+import WebhookSettings from '@/components/WebhookSettings.vue'
 import { confirmAction } from '@/utils/confirm'
 import { listApis } from '@/api/apis'
 import {

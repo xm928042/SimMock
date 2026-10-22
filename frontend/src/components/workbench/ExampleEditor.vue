@@ -441,6 +441,11 @@
                 <el-icon><clock /></el-icon>
               </el-button>
             </el-tooltip>
+            <el-tooltip content="评论：和同事讨论这个模板" placement="top">
+              <el-button size="small" link class="ee-code-action" aria-label="评论" @click="openComments">
+                <el-icon><chat-line-square /></el-icon>
+              </el-button>
+            </el-tooltip>
             <!-- 「引用资源」：图片 / 资源**两种格式都有**（2026-10-09）。
                  原来只在 asset 格式出现、且是个 24×24 的裸图标没有文字 ——
                  实测用户根本找不到（这就是「点资源没反应」的由来：按钮其实
@@ -868,6 +873,40 @@
       </section>
     </div>
 
+    <el-dialog v-model="diffVisible" :title="`版本对比 v${diffBase} → v${diffTarget}`" width="820px" append-to-body>
+      <el-table :data="diffRows" size="small" v-loading="diffLoading" max-height="460">
+        <el-table-column prop="field" label="字段" width="180" />
+        <el-table-column :label="`v${diffBase}`" min-width="280">
+          <template #default="{ row }"><pre class="diff-cell">{{ prettyDiff(row.base) }}</pre></template>
+        </el-table-column>
+        <el-table-column :label="`v${diffTarget}`" min-width="280">
+          <template #default="{ row }"><pre class="diff-cell">{{ prettyDiff(row.target) }}</pre></template>
+        </el-table-column>
+      </el-table>
+      <el-empty v-if="!diffLoading && !diffRows.length" description="两个版本没有差异" :image-size="64" />
+    </el-dialog>
+
+    <el-drawer v-model="commentsVisible" title="模板评论" size="420px" append-to-body>
+      <div v-loading="commentsLoading" class="cmt-list">
+        <div v-for="c in comments" :key="c.id" class="cmt-item">
+          <div class="cmt-head">
+            <span class="cmt-user">{{ c.username || '已注销用户' }}</span>
+            <span class="cmt-time">{{ formatTime(c.created_at) }}</span>
+            <el-button v-if="c.can_delete" link type="danger" size="small" @click="removeComment(c.id)">删除</el-button>
+          </div>
+          <div class="cmt-body">{{ c.body }}</div>
+        </div>
+        <el-empty v-if="!commentsLoading && !comments.length" description="还没有评论" :image-size="64" />
+      </div>
+      <div class="cmt-editor">
+        <el-input v-model="commentDraft" type="textarea" :rows="3" maxlength="4000"
+          show-word-limit placeholder="写下修改建议、边界值或验收结论…" />
+        <el-button type="primary" size="small" :loading="commentPosting" :disabled="!commentDraft.trim()" @click="postComment">
+          发表评论
+        </el-button>
+      </div>
+    </el-drawer>
+
     <function-library
       v-model:visible="functionVisible"
       :request-ctx="requestCtx"
@@ -907,14 +946,15 @@
             </template>
           </el-table-column>
           <el-table-column prop="created_by_name" label="操作人" width="92" />
-          <el-table-column label="时间" width="158">
+          <el-table-column label="时间" width="150">
             <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
           </el-table-column>
-          <el-table-column prop="status_code" label="状态码" width="72" />
-          <el-table-column prop="body_chars" label="正文字符" width="78" />
-          <el-table-column label="操作" width="116">
+          <el-table-column prop="status_code" label="状态码" width="68" />
+          <el-table-column prop="body_chars" label="正文字符" width="74" />
+          <el-table-column label="操作" width="160">
             <template #default="{ row }">
               <el-button link size="small" type="primary" @click="viewVersion(row.version_no)">查看</el-button>
+              <el-button v-if="hasPrevVersion(row.version_no)" link size="small" @click="openDiff(row.version_no - 1, row.version_no)">对比</el-button>
               <el-button v-if="!readonly" link size="small" type="warning" @click="onRollback(row.version_no)">回滚</el-button>
             </template>
           </el-table-column>
@@ -1024,10 +1064,12 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch, inje
 // ElementPlus 本体），模板里写一个没 import 的标签（如曾经的 `<close />`）Vue 只会
 // 打一条 resolveComponent 警告并**渲染成空**——按钮还在 DOM 里但 0 宽 0 高，
 // 用户看到的就是"浮层没有关闭按钮"（2026-10-22 用户反馈的实拍故障）。
-import { Brush, ChatDotRound, CircleCheck, Clock, Close, Cpu, Delete, DocumentCopy, FullScreen, MagicStick, Picture, Plus, Promotion, QuestionFilled, Timer, Warning} from '@element-plus/icons-vue'
+import { Brush, ChatDotRound, ChatLineSquare, CircleCheck, Clock, Close, Cpu, Delete, DocumentCopy, FullScreen, MagicStick, Picture, Plus, Promotion, QuestionFilled, Timer, Warning} from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 
 import { verifyExamples } from '@/api/verify'
+import { createComment, deleteComment, listComments, type ProjectComment } from '@/api/comments'
+import { diffExampleVersions, type ExampleVersionDiff } from '@/api/examples'
 import {
   updateExample,
   listExampleVersions,
@@ -1057,8 +1099,8 @@ import { fetchAssetBlob, formatBytes, listAssets, type Asset } from '@/api/asset
 import { smartFillCtx } from '@/utils/smartRequest'
 import { readTasks, readUnread, checkTaskSilent, notifyCountOf } from '@/utils/aiNotify'
 import { filterMarkersForDisplay } from '@/utils/previewMarkers'
-import { confirmAction } from '@/utils/confirm'
 import { formatTime } from '@/utils/datetime'
+import { confirmAction } from '@/utils/confirm'
 // 裸数字判定：与 BankOpDialog、放大窗（CodeExpandDialog）共用一份 ——
 // 三处的 parse→stringify 都曾被 20 位以上整数换成科学计数法（2026-10-12 实测）。
 import { isBareNumber } from '@/utils/codeFormat'
@@ -1695,6 +1737,23 @@ async function confirmAiApply(template: string): Promise<boolean> {
 // 用本组件局部 ref 而不是塞到 form 里，因为它跟「未保存修改」无关，
 // 不进入未保存对比；matchResult 重新点测试按钮时整体替换。
 const exampleId = computed(() => form.id)
+/** WP10：当前最新版本号，保存时作为 If-Match；null=未取到，退回 last-write-wins */
+const latestVersion = ref<number | null>(null)
+
+async function loadLatestVersion() {
+  const id = props.modelValue?.id
+  if (!id) {
+    latestVersion.value = null
+    return
+  }
+  try {
+    const { data } = await listExampleVersions(id)
+    latestVersion.value = data[0]?.version_no ?? null
+  } catch {
+    latestVersion.value = null
+  }
+}
+watch(() => props.modelValue?.id, loadLatestVersion, { immediate: true })
 
 // ===== 路由匹配条件（参考 wiremock-ui predicate 设计） =====
 
@@ -2201,6 +2260,94 @@ function consumeReplaySlot(): boolean {
     return true
   } catch {
     return false
+  }
+}
+
+// ===== 版本对比（WP10） =====
+const diffVisible = ref(false)
+const diffLoading = ref(false)
+const diffBase = ref(0)
+const diffTarget = ref(0)
+const diffRows = ref<ExampleVersionDiff['changes']>([])
+
+function prettyDiff(v: unknown) {
+  if (v === null || v === undefined) return '—'
+  if (typeof v === 'string') return v
+  try { return JSON.stringify(v, null, 2) } catch { return String(v) }
+}
+
+function hasPrevVersion(no: number) {
+  return versions.value.some((v) => v.version_no === no - 1)
+}
+
+async function openDiff(baseNo: number, targetNo: number) {
+  const exampleId = props.modelValue?.id
+  if (!exampleId) return
+  diffBase.value = baseNo
+  diffTarget.value = targetNo
+  diffVisible.value = true
+  diffLoading.value = true
+  diffRows.value = []
+  try {
+    const { data } = await diffExampleVersions(exampleId, baseNo, targetNo)
+    diffRows.value = data.changes
+  } catch {
+    diffVisible.value = false
+  } finally {
+    diffLoading.value = false
+  }
+}
+
+// ===== 评论（WP10） =====
+const commentsVisible = ref(false)
+const comments = ref<ProjectComment[]>([])
+const commentsLoading = ref(false)
+const commentPosting = ref(false)
+const commentDraft = ref('')
+
+async function openComments() {
+  commentsVisible.value = true
+  await loadComments()
+}
+
+async function loadComments() {
+  const projectId = props.projectId
+  const exampleId = props.modelValue?.id
+  if (!projectId || !exampleId) return
+  commentsLoading.value = true
+  try {
+    const { data } = await listComments(projectId, { example_id: exampleId })
+    comments.value = data
+  } catch {
+    comments.value = []
+  } finally {
+    commentsLoading.value = false
+  }
+}
+
+async function postComment() {
+  const body = commentDraft.value.trim()
+  const projectId = props.projectId
+  const exampleId = props.modelValue?.id
+  if (!body || !projectId || !exampleId) return
+  commentPosting.value = true
+  try {
+    await createComment(projectId, { body, example_id: exampleId })
+    commentDraft.value = ''
+    await loadComments()
+    ElMessage.success('评论已发表')
+  } finally {
+    commentPosting.value = false
+  }
+}
+
+async function removeComment(id: number) {
+  if (!(await confirmAction('确定删除这条评论？'))) return
+  try {
+    await deleteComment(id)
+    comments.value = comments.value.filter((c) => c.id !== id)
+  } catch {
+    // 全局拦截器已提示具体原因，这里不重复弹
   }
 }
 
@@ -2959,7 +3106,10 @@ async function onSave(opts: { silent?: boolean; source?: 'manual' | 'ai_apply' }
     // 用户仍可继续编辑（saving 不锁编辑器），`await` 之后读 `form` 拿到的是
     // **未保存的新文本** → 落地时版本比对会把告警指向错误版本。
     const savedTplSnapshot = form.response_body || ''
-    const { data } = await updateExample(payload.id, payload, opts.source)
+    const resp = await updateExample(payload.id, payload, opts.source, latestVersion.value)
+    const data = resp.data
+    const etag = String(resp.headers?.etag || '').replace(/"/g, '')
+    if (etag && Number.isFinite(Number(etag))) latestVersion.value = Number(etag)
     // silent：被「保存并试一试/填入并保存」等复合动作复用时不弹本提示，
     // 由调用方弹一个带完整语义的提示（避免双弹窗，2026-08-31 用户反馈）
     if (!opts.silent) {
@@ -4016,6 +4166,18 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 }
 
 /* 忽略大小写切换按钮：Aa 图标，激活时高亮 */
+/* 版本对比（WP10） */
+.diff-cell { margin: 0; white-space: pre-wrap; word-break: break-word; max-height: 180px; overflow: auto; font-size: 12px; }
+
+/* 评论抽屉（WP10） */
+.cmt-list { min-height: 120px; }
+.cmt-item { padding: 10px 0; border-bottom: 1px solid var(--el-border-color-lighter); }
+.cmt-head { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--el-text-color-secondary); }
+.cmt-user { font-weight: 600; color: var(--el-text-color-primary); }
+.cmt-time { flex: 1; }
+.cmt-body { margin-top: 6px; white-space: pre-wrap; word-break: break-word; font-size: 13px; }
+.cmt-editor { margin-top: 14px; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }
+
 /* 历史版本弹窗（2026-08-31） */
 .ver-hint {
   margin-top: 8px;

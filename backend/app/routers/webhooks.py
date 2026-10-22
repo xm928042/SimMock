@@ -11,10 +11,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
-from app.deps import assert_member_strict, get_current_user, require_member
+from app.deps import require_member, require_project_admin
 from app.errors import AppError, ErrorCode
 from app.models.project import Project
-from app.models.user import User
 from app.models.webhook import Webhook
 from app.services.secret_box import encrypt_secret
 from app.services.webhooks import EVENTS, validate_url
@@ -79,11 +78,9 @@ async def list_webhooks(
 @router.post("/projects/{project_id}/webhooks", response_model=WebhookRead, status_code=201)
 async def create_webhook(
     body: WebhookCreate,
-    project: Annotated[Project, Depends(require_member)],
-    user: Annotated[User, Depends(get_current_user)],
+    project: Annotated[Project, Depends(require_project_admin)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> WebhookRead:
-    await assert_member_strict(session, project, user)
     _check(body)
     w = Webhook(
         project_id=project.id, url=body.url,
@@ -100,11 +97,9 @@ async def create_webhook(
 async def update_webhook(
     webhook_id: int,
     body: WebhookUpdate,
-    project: Annotated[Project, Depends(require_member)],
-    user: Annotated[User, Depends(get_current_user)],
+    project: Annotated[Project, Depends(require_project_admin)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> WebhookRead:
-    await assert_member_strict(session, project, user)
     _check(body)
     w = (
         await session.execute(
@@ -114,8 +109,9 @@ async def update_webhook(
     if w is None:
         raise AppError(ErrorCode.NOT_FOUND, "Webhook 不存在")
     data = body.model_dump(exclude_unset=True)
-    if "secret" in data:
-        w.secret_enc = encrypt_secret(data.pop("secret")) if data["secret"] else None
+    secret = data.pop("secret", None)
+    if secret is not None:
+        w.secret_enc = encrypt_secret(secret) if secret else None
     for k, v in data.items():
         setattr(w, k, v)
     await session.commit()
@@ -126,11 +122,9 @@ async def update_webhook(
 @router.delete("/projects/{project_id}/webhooks/{webhook_id}", status_code=204, response_model=None)
 async def delete_webhook(
     webhook_id: int,
-    project: Annotated[Project, Depends(require_member)],
-    user: Annotated[User, Depends(get_current_user)],
+    project: Annotated[Project, Depends(require_project_admin)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> None:
-    await assert_member_strict(session, project, user)
     w = (
         await session.execute(
             select(Webhook).where(Webhook.id == webhook_id, Webhook.project_id == project.id)
