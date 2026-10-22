@@ -3217,11 +3217,15 @@ AI 系统配置有托管 Key 时，仅“项目被授权”还不够：**谁能�
 | `MOCKAPI_LOG_ASYNC_INTERVAL_MS` | `500` | 后台 flush 间隔（毫秒）。 |
 | `MOCKAPI_LOG_QUEUE_MAX` | `1000` | 进程内日志队列上限；满时丢弃并计数，绝不阻塞 mock 响应。 |
 | `MOCKAPI_METRICS_TOKEN` | 空 | Prometheus `/metrics` 的 Bearer token；为空时端点返回 404（fail-closed）。 |
+| `MOCKAPI_MOCK_CACHE_TTL_MS` | `1000` | Mock 热路径配置缓存 TTL（毫秒）；`0` 关闭。缓存项目行/候选接口/响应模板，写事务立即失效，多 worker 靠短 TTL 兜底。 |
+| `MOCKAPI_MOCK_CACHE_ENTRIES` | `256` | 配置缓存条数上限；`0` 关闭。 |
+| `MOCKAPI_MOCK_CACHE_BYTES` | `33554432` | 配置缓存总字节上限（约 32MB），超限按 LRU 淘汰；单条超过上限不缓存。 |
 
 说明：
 
 - 表达式/JSON 缓存都在**渲染子进程**内，不占主进程内存；模板内容一改，缓存 key 自然变化，不需要手工清。
 - 静态 JSON 模板（没有任何 `${...}` 与 `$if/$set/$raw/$switch`）会额外缓存**序列化结果**，重复请求直接命中；动态模板仍按解析树缓存。
+- Mock 配置缓存只缓存「项目行 / 候选接口 / 某接口的模板列表」，**不缓存匹配结果**；header/query/body 选择逻辑每次重跑，避免 A 模板串到 B 请求。项目/接口/模板保存后缓存立即清空；多 worker 下最多旧 1 秒。
 - 大模板分流只隔离**线程**：大模板最多占 1 个大模板线程，不会再挤占 2 个小模板线程；但底层仍是 2 个常驻渲染子进程，极端情况下大模板会与小模板共享子进程。若压测发现大模板仍拖慢小请求，优先调大 `MOCKAPI_RENDER_LARGE_BYTES` 让更多模板走大模板线程，而不是盲目增加线程数（渲染受 GIL 限制，加线程只会让每份更慢）。
 - 渲染池状态可在 `GET /api/v1/health/ready` 的 `render_pool` / `process_pool` 字段查看。
 - 日志写入是**自适应**的：低峰/单请求仍同步写穿，调用完立刻能在日志页看到；并发上来后

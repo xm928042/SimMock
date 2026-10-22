@@ -1058,11 +1058,9 @@ async def mock_entry(
             disabled_project = result.project
     else:
         # 未命中时也尝试查找项目，以便关联日志
-        proj = (
-            await session.execute(
-                select(Project).where(Project.code == project_code)
-            )
-        ).scalar_one_or_none()
+        from app.services import mock_cache
+
+        proj = await mock_cache.get_project(session, project_code)
         if proj is not None:
             project_id_for_log = proj.id
             if getattr(proj, "is_disabled", False):

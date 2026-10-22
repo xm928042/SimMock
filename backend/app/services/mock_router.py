@@ -1261,11 +1261,9 @@ async def match_request(
     """
     method = method.upper()
 
-    project = (
-        await session.execute(
-            select(Project).where(Project.code == project_code)
-        )
-    ).scalar_one_or_none()
+    from app.services import mock_cache
+
+    project = await mock_cache.get_project(session, project_code)
     if project is None:
         return None
 
@@ -1278,17 +1276,8 @@ async def match_request(
     # 数据库返回顺序 —— 同一份数据在两种索引/两种 MySQL 版本下可能不同，用户会
     # 看到"昨天能命中的接口今天 404"。按 id 升序 = 早建的先参与匹配，与
     # `_rank_key` 的"早创建优先"口径一致。
-    candidates = list(
-        (
-            await session.execute(
-                select(Api)
-                .where(Api.project_id == project.id, Api.method == method)
-                .order_by(Api.id.asc())
-                # 多取一条用来**精确判断**是否截断（取满 ≠ 还有更多）
-                .limit(_MAX_MATCH_CANDIDATES + 1)
-            )
-        ).scalars().all()
-    )
+    # WP14：候选 API 走进程内短 TTL 缓存；写事务 after_flush 立即失效。
+    candidates = list(await mock_cache.get_candidates(session, project.id, method))
 
     # ⚠️ 候选上限（第 25 轮 P2-5）：正则求值走子进程，N 个候选 = N 次 IPC；
     # 极端情况（成员建几千条 API）会把一次请求放大成 N × 250ms。LIMIT 下推
@@ -1392,7 +1381,7 @@ async def match_request(
         matched.sort(key=lambda pair: _rank_key(pair[0], pair[1]), reverse=True)
         best_api, path_params = matched[0]
 
-        examples, examples_truncated = await load_match_examples(
+        examples, examples_truncated = await mock_cache.get_examples(
             session, best_api.id
         )
         if examples_truncated:
