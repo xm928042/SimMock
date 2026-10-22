@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from typing import Any
 
 from sqlalchemy import select
@@ -140,7 +142,17 @@ async def restore_example_from_snapshot(
             )
         ).scalar() or 0
         kwargs["sort_order"] = _max + 1
+    from app.services.upstream_snapshots import (
+        refs_for_save_template, refs_to_column,
+    )
+
+    _refs = await asyncio.to_thread(
+        refs_for_save_template,
+        kwargs.get("response_body"), kwargs.get("response_headers"),
+    )
+    kwargs["upstream_refs"] = refs_to_column(_refs)
     example = ApiExample(**kwargs)
+    example._upstream_refs_precomputed = True
     session.add(example)
     await session.flush()
     await session.refresh(example)

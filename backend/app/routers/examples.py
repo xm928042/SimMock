@@ -558,6 +558,7 @@ async def clone_example(
         response_headers=source.response_headers,
         response_body=source.response_body,
         response_format=source.response_format,
+        upstream_refs=source.upstream_refs,
         response_delay=source.response_delay,
         delay_strategy=source.delay_strategy,
         delay_min=source.delay_min,
@@ -568,6 +569,9 @@ async def clone_example(
         # 而用户看不出「我克隆过来的模板预览方式变了」。
         asset_delivery=source.asset_delivery,
     )
+    # 复制源行引用列：克隆不得在事件循环里同步重扫（第 21 轮 P2）
+    if source.upstream_refs is not None:
+        cloned._upstream_refs_precomputed = True
     # 排到同 API 下最后
     max_order = (
         await session.execute(

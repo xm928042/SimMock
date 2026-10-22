@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import json
 import logging
 from typing import Any
@@ -179,6 +181,16 @@ async def rollback_to_version(
             )
             .values(is_default=False)
         )
+    # 回滚写回正文后，引用列必须同步重算；放线程避免病态模板冻结事件循环
+    from app.services.upstream_snapshots import (
+        refs_for_save_template, refs_to_column,
+    )
+
+    _refs = await asyncio.to_thread(
+        refs_for_save_template, example.response_body, example.response_headers,
+    )
+    example.upstream_refs = refs_to_column(_refs)
+    example._upstream_refs_precomputed = True
     await session.flush()
     await session.refresh(example)
     await record_version(session, example, source="rollback", user_id=user_id)

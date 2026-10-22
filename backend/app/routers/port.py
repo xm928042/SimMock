@@ -761,6 +761,16 @@ async def _execute_import(
                 sort_order=_safe_int(ex_raw.get("sort_order"), "sort_order"),
                 is_default=bool(ex_raw.get("is_default")),
             )
+            from app.services.upstream_snapshots import (
+                refs_for_save_template, refs_to_column,
+            )
+
+            _refs = await asyncio.to_thread(
+                refs_for_save_template,
+                ex.response_body, ex.response_headers,
+            )
+            ex.upstream_refs = refs_to_column(_refs)
+            ex._upstream_refs_precomputed = True
             session.add(ex)
             examples_created += 1
             # REQ-045：前置引用的操作在目标项目不存在 → 警告（模板会 pre_steps_failed）

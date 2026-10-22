@@ -11,6 +11,7 @@
 - 还原接口：需要对该项目有写权限（成员），且原日志的资源类型在白名单内
 """
 
+import asyncio
 from datetime import datetime
 from typing import Annotated, Any
 
@@ -396,6 +397,16 @@ async def _restore_example(
             if k in _PROTECTED_FIELDS:
                 continue
             setattr(example, k, v)
+        from app.services.upstream_snapshots import (
+            refs_for_save_template, refs_to_column,
+        )
+
+        _refs = await asyncio.to_thread(
+            refs_for_save_template,
+            example.response_body, example.response_headers,
+        )
+        example.upstream_refs = refs_to_column(_refs)
+        example._upstream_refs_precomputed = True
         await session.flush()
         await session.refresh(example)
         after_dict = ExampleRead.model_validate(example).model_dump(mode="json")

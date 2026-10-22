@@ -186,6 +186,8 @@ def _fill_example_refs(_mapper, _connection, target) -> None:
 def _fill_operation_refs(_mapper, _connection, target) -> None:
     from app.services.upstream_snapshots import refs_for_save_sql
 
+    if getattr(target, "_upstream_refs_precomputed", False):
+        return
     if target.__dict__.get("id") is not None and not _attr_changed(target, "sql_text"):
         return
     target.upstream_refs = refs_to_column(

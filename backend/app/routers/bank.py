@@ -696,9 +696,11 @@ async def update_operation(
         bool(merged_write) and merged_type == "db_query")
     for key, value in data.items():
         setattr(op, key, value)
-    _refs = await asyncio.to_thread(refs_for_save_sql, op.sql_text)
-    op.upstream_refs = refs_to_column(_refs)
-    op._upstream_refs_precomputed = True
+    # 只有 SQL 真变化才重算；改名等无关更新不扫描、不回填存量 NULL
+    if "sql_text" in data:
+        _refs = await asyncio.to_thread(refs_for_save_sql, op.sql_text)
+        op.upstream_refs = refs_to_column(_refs)
+        op._upstream_refs_precomputed = True
     await session.commit()
     await session.refresh(op)
     return OperationRead.model_validate(op)
