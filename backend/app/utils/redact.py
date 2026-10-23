@@ -21,7 +21,6 @@ from urllib.parse import (
     parse_qsl,
     quote,
     unquote,
-    unquote_plus,
     urlencode,
     urlsplit,
     urlunsplit,
@@ -253,7 +252,8 @@ def redact_key(key: Any) -> str:
     raw = str(key)
     decoded = raw
     for _ in range(3):
-        nxt = unquote_plus(decoded)
+        # 键名不用 unquote_plus：`sign+type` 里的 + 不是空格，否则会误伤。
+        nxt = unquote(decoded)
         if nxt == decoded:
             break
         decoded = nxt
@@ -290,7 +290,8 @@ def is_sensitive_key(
     # 与 multipart 的 unquote 口径一致，否则编码形式绕过词表。
     decoded = str(name)
     for _ in range(10):
-        nxt = unquote_plus(decoded)
+        # 键名不用 unquote_plus：`sign+type` 里的 + 不是空格，否则会误伤。
+        nxt = unquote(decoded)
         if nxt == decoded:
             break
         decoded = nxt
@@ -446,13 +447,16 @@ def redact_csv(text: str) -> str:
         # 未闭合引号会让 csv.reader 把后续行并成一行，rows<2 会 fail-open。
         return "***"
     if len(rows) < 2:
+        # SQL 片段/散文可能含逗号（SELECT id,token FROM users），不能当表头。
+        if _looks_like_sql(normalized):
+            return original
         # 单行 TSV/CSV（password\thunter2）没有独立数据行：首格敏感时
         # 其余格一律掩码，避免 rows<2 直接放行。畸形 JSON 含逗号时
         # 首格不是简单列名，交回 k=v/JSON 路径，不能当表格改写。
         if rows and not all(_simple_header_cell(c) for c in rows[0]):
             return original
         if rows and len(rows[0]) >= 2 and any(
-            is_sensitive_key(c.strip(), compact_fallback=False) for c in rows[0]
+            _csv_header_is_sensitive(c.strip()) for c in rows[0]
         ):
             rows[0][:] = ["***"] * len(rows[0])
             out = io.StringIO()
@@ -595,7 +599,7 @@ def _redact_json_value(value, depth: int = 0, path: str = ""):
         out = {}
         for k, v in value.items():
             safe_key = redact_key(k)
-            full = f"{path}.{safe_key}" if path else str(safe_key)
+            full = f"{path}.{k}" if path else str(k)
             sensitive = is_sensitive_key(full, json_alias=True)
             if (
                 sensitive

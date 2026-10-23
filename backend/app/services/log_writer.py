@@ -188,7 +188,9 @@ def _redact_value(value: Any, _depth: int = 0, _path: str = "") -> Any:
         out = {}
         for k, v in value.items():
             safe_key = redact_key(k)
-            full = f"{_path}.{safe_key}" if _path else str(safe_key)
+            # 判定必须用原始键：`password%3Dhunter2` 掩成 `***` 后
+            # is_sensitive_key("***") 恒 False，值和子树会漏掩。
+            full = f"{_path}.{k}" if _path else str(k)
             # 传完整路径：a.key 是表别名不掩，db.key 仍按凭据掩码。
             # 但 a.key/t.sign 的值是字符串时按凭据处理，与 query/form 一致；
             # 数字/布尔/空值才视为表别名结构。
@@ -395,7 +397,11 @@ def _redact_multipart(body: str, ctype: str) -> str:
     for chunk in body.split(boundary):
         sep = "\r\n\r\n" if "\r\n\r\n" in chunk else "\n\n"
         header, found, content = chunk.partition(sep)
-        name = re.search(r'name\*?\s*=\s*(?:"([^"]+)"|([^\s;]+))', header, re.IGNORECASE)
+        name = re.search(
+            r'(?<![-\w])name\*?\s*=\s*(?:"([^"]+)"|([^\s;]+))',
+            header,
+            re.IGNORECASE,
+        )
         raw_name = (name.group(1) or name.group(2)) if name else ""
         # RFC 5987：name*=UTF-8''password
         raw_name = re.sub(r"^[^']*''", "", raw_name)
@@ -403,7 +409,7 @@ def _redact_multipart(body: str, ctype: str) -> str:
         if safe_name != raw_name:
             # part 名本身带编码凭据（password%3Dhunter2）：头里也不能留原文。
             header = re.sub(
-                r'name\*?\s*=\s*(?:"[^"]*"|[^\s;]+)',
+                r'(?<![-\w])name\*?\s*=\s*(?:"[^"]*"|[^\s;]+)',
                 f'name="{safe_name}"',
                 header,
                 count=1,

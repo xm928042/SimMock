@@ -730,3 +730,16 @@ def test_literal_encoded_key_is_redacted():
         "\r\n\r\nx\r\n--B--"
     )
     assert "hunter2" not in _redact_multipart(mp, "multipart/form-data; boundary=B")
+
+
+def test_key_redaction_keeps_value_and_multipart_filename_order():
+    from app.services.log_writer import _redact_multipart, _redact_value
+
+    got = _redact_value({"password%3Dhunter2": "hunter2"})
+    assert "hunter2" not in str(got)
+    mp = (
+        '--B\r\nContent-Disposition: form-data; filename="a.txt"; '
+        'name="password%3Dhunter2"\r\n\r\nhunter2\r\n--B--'
+    )
+    out = _redact_multipart(mp, "multipart/form-data; boundary=B")
+    assert "hunter2" not in out and "password%3D" not in out
