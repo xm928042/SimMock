@@ -172,7 +172,7 @@ _MAX_REDACT_DEPTH = 64
 # 文本兜底正则的输入上限：`(?P<name>...)(?P<sep>[:=])...` 在超长文本上会
 # 回溯爆炸（实测 1MB 含一个冒号 5s，足以卡死单 worker）。超过上限整体掩码，
 # 宁可少记日志，也不让匿名 /mock 请求把事件循环占死。
-_MAX_TEXT_REDACT_CHARS = 8192
+_MAX_TEXT_REDACT_CHARS = 65536
 
 
 def _redact_value(value: Any, _depth: int = 0) -> Any:
@@ -254,7 +254,7 @@ def redact_body(body: str | None, headers: dict[str, Any] | None) -> str | None:
     ctype = ctype_raw.lower()
     # 不只看 Content-Type：客户端可以不声明/伪造 text/plain 逃避脱敏。
     # 形似 JSON 的 body 一律尝试结构化掩码，解析失败再原样返回。
-    if "json" in ctype or body.lstrip()[:1] in ("{", "["):
+    if "json" in ctype or body.lstrip("\ufeff \t\r\n")[:1] in ("{", "["):
         try:
             parsed = json.loads(body)
         except Exception:
@@ -300,7 +300,9 @@ def _redact_multipart(body: str, ctype: str) -> str:
     """multipart 按 part 名掩码内容；兼容 Boundary=、无引号 name、LF-only。"""
     match = re.search(r"boundary=(?:\"([^\"]+)\"|([^;]+))", ctype, re.IGNORECASE)
     if not match:
-        return _redact_text_pairs(body)
+        # multipart 没有 boundary 时无法可靠拆 part，整段掩码（fail-closed）：
+        # 退回文本兜底认不出 part 头后的裸值，日志会泄露 password。
+        return _REDACTED
     boundary = "--" + (match.group(1) or match.group(2) or "").strip()
     out: list[str] = []
     for chunk in body.split(boundary):
@@ -316,8 +318,12 @@ def _redact_multipart(body: str, ctype: str) -> str:
             # part 名不敏感但内容像 JSON：不管 part 级 Content-Type 有没有
             # 写 application/json，都按 JSON 结构再脱敏（R5 P2-1）。
             out.append(f"{header}{sep}{redact_body(content, {'Content-Type': 'application/json'})}")
+        elif found:
+            # part 名不敏感，但内容仍可能是 `password=...` 的文本/嵌套表单。
+            out.append(f"{header}{sep}{_redact_text_pairs(content)}")
         else:
-            out.append(chunk)
+            # preamble/epilogue 也可能直接写 password=...。
+            out.append(_redact_text_pairs(chunk))
     return boundary.join(out)
 
 

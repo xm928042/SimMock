@@ -244,6 +244,14 @@ class OperationCreate(OperationBase):
     # 显式 null 穿透到路由守卫转 400（与 update 路径同文案），避免 422/500 口径分叉
     is_write: bool | None = Field(default=False, description="写入开关；null 直接 400")
 
+    @field_validator("http_body")
+    @classmethod
+    def _body_bytes_limit(cls, v: str | None) -> str | None:
+        # http_body 落 MySQL TEXT（65535 字节），20 万字符会 DataError→500。
+        if v is not None and len(v.encode("utf-8")) > 60_000:
+            raise ValueError("http_body 超过 60000 字节")
+        return v
+
 
 class OperationUpdate(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=100)
@@ -269,6 +277,13 @@ class OperationUpdate(BaseModel):
     max_rows: int | None = Field(None, ge=1, le=1000)
     is_write: bool | None = Field(None, description="写入开关；开后仅允许自建源单条 DML")
     description: str | None = Field(None, max_length=500)
+
+    @field_validator("http_body")
+    @classmethod
+    def _body_bytes_limit(cls, v: str | None) -> str | None:
+        if v is not None and len(v.encode("utf-8")) > 60_000:
+            raise ValueError("http_body 超过 60000 字节")
+        return v
 
 
 class OperationPreviewRequest(BaseModel):

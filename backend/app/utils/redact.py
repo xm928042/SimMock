@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode, quote, unquote
 
 # query 参数名 → 该参数的值是否算凭据。判定只做「参数名精确匹配（小写）」，
@@ -110,7 +111,8 @@ def redact_url(raw: str | None) -> str:
                 quote_via=_quote_keep_mask)
         else:
             q = parts.query
-        return urlunsplit((parts.scheme, netloc, path, q, parts.fragment))
+        frag = redact_text(parts.fragment) if parts.fragment else parts.fragment
+        return urlunsplit((parts.scheme, netloc, path, q, frag))
     except ValueError:
         # 爆炸半径（CPython 3.13 实测，两条独立触发路径，都会让 return raw
         # 把带 userinfo 与 token 的**整条 URL 原样**吐回，即本次脱敏彻底失效）：
@@ -167,7 +169,7 @@ _SENSITIVE_COMPACT = {k.replace("_", "") for k in _SENSITIVE}
 
 # user:pass（无 @ 的异常文本，如 "connect cbuser:cbpass failed"）。排除常见
 # 标签与 URL scheme，避免把 "error: failed" 之类正常文案整段吃掉。
-_CRED_PAIR_RE = re.compile(r"(?<![A-Za-z0-9._%+</-])([A-Za-z0-9._%+-]{2,})[：:]([^\s@/]{3,})")
+_CRED_PAIR_RE = re.compile(r"""(?<![A-Za-z0-9._%+<])(?<!</)(?=[A-Za-z0-9._%+-]*[A-Za-z])([A-Za-z0-9._%+-]{2,})[：:]([^\s@/&;,'"<>:>]{3,})""")
 _AUTH_SCHEME_RE = re.compile(
     r"(?i)(?:\b(authorization|proxy-authorization)\s*[:=]\s*)?"
     r"\b(bearer|basic|token|digest)\s+[A-Za-z0-9._~+/=-]{8,}"
@@ -185,41 +187,64 @@ _NON_CRED_LABELS = {
     # `required:false`、`default:...` 这类可操作文案变成 ***。
     "required", "optional", "nullable", "default", "min", "max",
     "minlength", "maxlength", "pattern", "enum", "const", "example",
-    "description", "title", "additionalproperties",
+    "description", "title", "additionalproperties", "uuid", "urn", "timestamp",
     "ref", "schema", "format", "mode", "kind", "method",
 }
 
 
-def _normalized_key(name: str) -> str:
-    # `sign[]` / `sign%20` 归一后要落回 sign；否则数组/空白变形绕过词表。
-    text = name.strip().strip("\"'").lower().replace("-", "_")
-    # 双重编码（sign%255B%255D）要解两轮；`sign.key` 按末段判定。
-    for _ in range(2):
+def _normalized_key(name: str, flat: bool = False) -> str:
+    text = unicodedata.normalize("NFKC", name)
+    text = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", text)
+    text = text.strip().strip("\"'").lower().replace("-", "_")
+    # 三重编码（sign%25255B%25255D）要能解到 sign。
+    for _ in range(3):
         decoded = unquote(text)
         if decoded == text:
             break
         text = decoded
-    if "." in text:
+    if not flat and "." in text:
         text = text.rsplit(".", 1)[-1]
-    # sign[] / sign[0] / sign%20 都要落回 sign；只去一层数组下标。
-    return re.sub(r"\[[^\]]*\]$", "", text).strip()
+    # sign[0][x] / sign[0][x][y]：循环剥掉所有尾部下标，不能只剥一层。
+    for _ in range(8):
+        stripped = re.sub(r"\[[^\]]*\]$", "", text)
+        if stripped == text:
+            break
+        text = stripped
+    return text.strip()
 
 
-def is_sensitive_key(name: str) -> bool:
-    """键名归一后是否命中凭据词表（query/JSON/XML 共用）。"""
-    key = _normalized_key(name)
-    return key in _SENSITIVE or key.replace("_", "") in _SENSITIVE_COMPACT
+def _key_is_sensitive(key: str) -> bool:
+    return key in _SENSITIVE or key in _SENSITIVE_COMPACT
 
 
-def is_sensitive_value(name: str, value: str) -> bool:
-    """键名 + 值联合判定；泛化容器名只在值像凭据时才算敏感。"""
-    if is_sensitive_key(name):
+def is_sensitive_key(name: str, flat: bool = False) -> bool:
+    """键名归一后是否命中凭据词表（query/JSON/XML 共用）。
+
+    flat=True 用于 SQL/纯文本：`a.key` 是表别名，不是凭据，不按点号切段。
+    JSON 路径（data.password、sign[0].value）按段判定，任一段命中即敏感。
+    """
+    if _key_is_sensitive(_normalized_key(name, flat)):
         return True
-    key = _normalized_key(name)
+    if flat and ("[" in str(name) or "]" in str(name)):
+        # 文本里的 sign[0].value 带数组下标：去掉下标后按段判定；
+        # 纯 SQL 的 a.key 没有下标，仍按 flat 整体判定，不误伤别名。
+        for part in re.split(r"[.\[\]]+", str(name)):
+            if part and _key_is_sensitive(_normalized_key(part, flat=True)):
+                return True
+    if not flat:
+        for part in re.split(r"[.\[\]]+", str(name)):
+            if part and _key_is_sensitive(_normalized_key(part, flat=True)):
+                return True
+    return False
+
+
+def is_sensitive_value(name: str, value: str, flat: bool = False) -> bool:
+    """键名 + 值联合判定；泛化容器名只在值像凭据时才算敏感。"""
+    if is_sensitive_key(name, flat):
+        return True
+    key = _normalized_key(name, flat)
     if key not in _GENERIC_CONTAINERS:
         return False
-    # 高熵粗判：长度 >= 12 且字母/数字混合；不追求熵计算，只排除
-    # value=100 / response=200 这类正常标量。
     return bool(
         len(value) >= 12
         and re.search(r"[A-Za-z]", value)
@@ -231,7 +256,7 @@ _XML_SENSITIVE_TAGS = sorted(_SENSITIVE, key=len, reverse=True)
 _XML_TAG_RE = re.compile(
     r"(?P<open><(?P<tag>(?:[A-Za-z_][\w.-]*:)?(?:"
     + "|".join(re.escape(t) for t in _XML_SENSITIVE_TAGS)
-    + r"))(?:\s[^>]*)?>)(?P<value>.*?)(?P<close></(?P=tag)>)",
+    + r"))(?:\s[^>]*)?>)(?P<value>.*?)(?P<close></(?P=tag)\s*>)",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -241,11 +266,19 @@ def _redact_json_value(value, depth: int = 0):
     if depth > 32:
         return "***"
     if isinstance(value, dict):
-        return {
-            k: ("***" if is_sensitive_value(str(k), json.dumps(v, ensure_ascii=False))
-                else _redact_json_value(v, depth + 1))
-            for k, v in value.items()
-        }
+        out = {}
+        for k, v in value.items():
+            if is_sensitive_key(str(k)):
+                out[k] = "***"
+            elif isinstance(v, (dict, list)):
+                # 泛化容器名（value/items/properties）只在标量像凭据时掩码；
+                # 对象/数组继续递归，避免把正常结构化数据整段打码。
+                out[k] = _redact_json_value(v, depth + 1)
+            elif is_sensitive_value(str(k), str(v)):
+                out[k] = "***"
+            else:
+                out[k] = _redact_json_value(v, depth + 1)
+        return out
     if isinstance(value, list):
         return [_redact_json_value(v, depth + 1) for v in value]
     if isinstance(value, str):
@@ -264,7 +297,7 @@ def redact_text(raw: str | None) -> str | None:
         return raw
     if len(raw) > 8192:
         return "***"
-    stripped = raw.lstrip()
+    stripped = raw.lstrip("\ufeff \t\r\n")
     if stripped[:1] in ("{", "["):
         try:
             parsed = json.loads(raw)
@@ -280,10 +313,14 @@ def redact_text(raw: str | None) -> str | None:
     return redact_scalar_text(raw)
 
 
-def redact_scalar_text(raw: str) -> str | None:
+def redact_scalar_text(raw: str, _depth: int = 0) -> str | None:
     if not raw:
         return raw
-    text = _CRED_TEXT_RE.sub("***@", raw)
+    # 全角/零宽键名先归一，否则 ｓｉｇｎ / sign\u200b 绕过文本兜底。
+    raw = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", unicodedata.normalize("NFKC", raw))
+    # `_CRED_TEXT_RE` 的值类允许 ':'，无 '@' 时会从每个位置贪到串尾再回溯，
+    # 8KB 的 "a:a:a:..." 可烧 0.4s 事件循环；没有 '@' 必然不匹配，直接跳过。
+    text = _CRED_TEXT_RE.sub("***@", raw) if "@" in raw else raw
 
     def cred_pair(m: re.Match[str]) -> str:
         name, value = m.group(1), m.group(2)
@@ -309,9 +346,16 @@ def redact_scalar_text(raw: str) -> str | None:
     text = _XML_TAG_RE.sub(xml_repl, text)
 
     def json_repl(m: re.Match[str]) -> str:
-        if not is_sensitive_key(m.group("name")):
-            return m.group(0)
-        return f"{m.group('name')}{m.group('sep')}***"
+        name, sep, value = m.group("name"), m.group("sep"), m.group("value")
+        if is_sensitive_key(name):
+            return f"{name}{sep}***"
+        # 非敏感外层键包对象/数组（畸形 JSON 的兜底路径）必须继续往里扫，
+        # 否则 `{"data":{"password":{"v":"X"}}}` 被外层整段消费后内层逃逸。
+        if _depth < 8:
+            inner = redact_scalar_text(value, _depth + 1)
+            if inner != value:
+                return f"{name}{sep}{inner}"
+        return m.group(0)
 
     text = _JSON_VALUE_PAIR_RE.sub(json_repl, text)
     return _mask_text_pairs(text)
@@ -324,10 +368,14 @@ def _mask_text_pairs(text: str, depth: int = 0) -> str:
 
     def repl(m: re.Match[str]) -> str:
         value = m.group("value")
-        if is_sensitive_value(m.group("name"), value):
+        if is_sensitive_value(m.group("name"), value, flat=True):
             quote = value[0] if value and value[0] in "\"'" else ""
             prefix = m.group(0)[: m.start("value") - m.start(0)]
             return f"{prefix}{quote}***{quote}"
+        # ISO 时间戳（2024-01-01T12:00:00Z）不是 user:pass，递归会把
+        # T12:00 误当凭据；带两位小时:分钟的片段直接跳过。
+        if re.search(r"\d{2}:\d{2}", value):
+            return m.group(0)
         if "=" in value or ":" in value:
             inner = _mask_text_pairs(value, depth + 1)
             if inner != value:

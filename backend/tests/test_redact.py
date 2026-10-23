@@ -152,3 +152,131 @@ def test_redact_text_namespaced_xml_and_nested_embedded_vectors():
 
     out = redact_url("https://x.com/p?a=1%3Bsign=U_SEMI")
     assert "U_SEMI" not in out, out
+
+
+def test_redact_malformed_json_nested_objects_and_bom():
+    """R10 P1-1：畸形/前后缀 JSON 里外层普通键包对象，内层敏感键不能逃逸。"""
+    from app.utils.redact import redact_text
+
+    cases = [
+        ('{"data":{"password":{"v":"LEAK_OBJ"}},}', "LEAK_OBJ"),
+        ('x=1 {"data":{"password":{"v":"LEAK_PRE"}}}', "LEAK_PRE"),
+        ('{"data":{"password":["LEAK_ARR"]},}', "LEAK_ARR"),
+        ("{'data':{'password':{'v':'LEAK_SQ'}}}", "LEAK_SQ"),
+        ('\ufeff{"data":{"password":{"v":"LEAK_BOM"}}}', "LEAK_BOM"),
+        ('{"a":{"b":{"sign":{"c":"LEAK_DEEP"}}},}', "LEAK_DEEP"),
+        ('{"data":{"password":{"v":"LEAK_CMT"}}} // x', "LEAK_CMT"),
+    ]
+    for raw, marker in cases:
+        out = redact_text(raw)
+        assert marker not in out, (raw, out)
+
+
+def test_redact_text_does_not_treat_timestamps_or_urns_as_credentials():
+    """R10 P2-1：时间戳/URN 不能被 user:pass 兜底误伤。"""
+    from app.utils.redact import redact_text
+
+    for raw in [
+        "timestamp=2024-01-01T12:00:00Z&ok=1",
+        '{"url":"urn:uuid:1234-5678","ok":1}',
+        "<r><time>2024-01-01T12:00:00Z</time><ok>1</ok></r>",
+    ]:
+        assert redact_text(raw) == raw
+
+
+def test_redact_generic_container_objects_are_not_blanked():
+    """R10 P2-2：value/items/properties 的对象值应递归，不整段 ***。"""
+    from app.utils.redact import redact_text
+
+    assert redact_text('{"value":{"amount":100,"unit":"CNY"}}') == (
+        '{"value":{"amount":100,"unit":"CNY"}}'
+    )
+    assert redact_text('{"items":[{"id":1,"name":"a"}]}') == (
+        '{"items":[{"id":1,"name":"a"}]}'
+    )
+
+
+def test_redact_text_body_is_bounded_on_colon_runs():
+    """R10 P1-2：无 @ 的 a:a:a... 不能走 O(n²) 回溯。"""
+    import time
+
+    from app.services.log_writer import redact_body
+
+    started = time.perf_counter()
+    out = redact_body("a:" * 4096, {"content-type": "text/plain"})
+    elapsed = time.perf_counter() - started
+    assert elapsed < 0.2, elapsed
+    assert out
+
+
+def test_large_urlencoded_body_keeps_fields():
+    """R10 P2-3：>8KB 的正常表单不应整段 ***。"""
+    from app.services.log_writer import redact_body
+
+    body = "&".join(f"k{i}=v{i}" for i in range(4000))
+    out = redact_body(body, {"content-type": "application/x-www-form-urlencoded"})
+    assert out != "***"
+    assert "k0=v0" in out
+
+
+def test_redact_nested_array_keys_fullwidth_zero_width_and_triple_encoding():
+    """R10 P2-1/P3-2：数组下标、全角、零宽、三重编码都要归一。"""
+    from app.utils.redact import redact_text
+
+    for raw, marker in [
+        ("sign[0][x]=NESTED_ARR", "NESTED_ARR"),
+        ("sign[0].value=NESTED_DOT", "NESTED_DOT"),
+        ("sign%25255B%25255D=TRIPLE", "TRIPLE"),
+        ("ｓｉｇｎ=FULLWIDTH", "FULLWIDTH"),
+        ("sign\u200b=ZEROWIDTH", "ZEROWIDTH"),
+    ]:
+        out = redact_text(raw)
+        assert marker not in out, (raw, out)
+
+
+def test_redact_flat_sql_alias_is_not_masked():
+    """R10 P3-4：a.key/t.sign 是表别名，纯文本/SQL 不能当凭据。"""
+    from app.utils.redact import redact_text
+
+    for raw in ["SELECT * FROM t WHERE a.key = 1", "t.sign = 'x'"]:
+        assert redact_text(raw) == raw
+
+
+def test_redact_multipart_without_boundary_is_fail_closed():
+    """R10 P2-2：multipart 无 boundary 时不能退回文本兜底放行裸值。"""
+    from app.services.log_writer import redact_body
+
+    out = redact_body(
+        'Content-Disposition: form-data; name="password"\r\n\r\nNOBOUND_LEAK',
+        {"content-type": "multipart/form-data"},
+    )
+    assert out == "***"
+
+
+def test_redact_multipart_preamble_and_nested_text():
+    """R10 P3-3：preamble 与非敏感 part 内的 password=... 也要掩码。"""
+    from app.services.log_writer import redact_body
+
+    out = redact_body(
+        "password=PRE_LEAK\r\n--LB\r\nContent-Disposition: form-data; "
+        'name="data"\r\n\r\npassword=NESTED_LEAK\r\n--LB--',
+        {"content-type": "multipart/form-data; boundary=LB"},
+    )
+    assert "PRE_LEAK" not in out
+    assert "NESTED_LEAK" not in out
+
+
+def test_redact_xml_closing_tag_with_whitespace():
+    """R10 P3-1：XML 允许 </password >，闭合标签空白不能绕过。"""
+    from app.utils.redact import redact_text
+
+    out = redact_text("<root><password>XML_ENDSPACE</password ></root>")
+    assert "XML_ENDSPACE" not in out
+
+
+def test_redact_url_fragment():
+    """R10 P3-5：fragment 里的 sign= 也不能原样带出。"""
+    from app.utils.redact import redact_url
+
+    out = redact_url("https://h/x#sign=FRAG_LEAK")
+    assert "FRAG_LEAK" not in out

@@ -2767,6 +2767,13 @@ async def test_viewer_list_masks_http_body_sql_and_signed_url(session):
         session, p, http_body_format="form_data",
         http_body='--b\r\nContent-Disposition: form-data; name="password"\r\n\r\nMP_LEAK\r\n--b--',
     )
+    await _mk_http_op(
+        session, p, http_body_format="form_data",
+        http_body=(
+            'preamble\n-- note\n--b\r\nContent-Disposition: form-data; '
+            'name="password"\r\n\r\nMP_PRE_LEAK\r\n--b--'
+        ),
+    )
     async with _client() as c:
         r = await c.get(
             f"/api/v1/projects/{p.id}/bank-operations",
@@ -2781,6 +2788,7 @@ async def test_viewer_list_masks_http_body_sql_and_signed_url(session):
     assert "XML_LEAK" not in r.text
     assert "XML_PWD" not in r.text
     assert "MP_LEAK" not in r.text
+    assert "MP_PRE_LEAK" not in r.text
     item = r.json()["items"][0]
     assert item["http_body"] != '{"username":"svc","password":"BODY_SECRET"}'
 

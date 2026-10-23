@@ -700,3 +700,9 @@ def test_redact_url_covers_x_sign_hash_array_and_matrix_params():
     assert "design=ok" in out
     matrix = redact_url("https://h.example/p;sign=MATRIX_LEAK;x=1")
     assert "MATRIX_LEAK" not in matrix
+
+
+def test_redact_query_masks_x_csrftoken():
+    from app.services.log_writer import redact_query
+
+    assert redact_query({"x-csrftoken": "CSRF_SECRET"})["x-csrftoken"] == "***"

@@ -1829,6 +1829,11 @@ async def mock_entry(
         err_body = json.dumps(log_payload, ensure_ascii=False)
         resp_body = json.dumps(error_payload, ensure_ascii=False)
         err_headers = {"Content-Type": "application/json"}
+        # 渲染池排队超时是容量问题，不是模板错误：503 + Retry-After，
+        # 避免客户端把 500 当永久失败或立即重试放大。
+        err_status = 503 if (render_failed is not None and render_failed.code == "render_busy") else 500
+        if err_status == 503:
+            err_headers["Retry-After"] = "1"
         await write_log(
             session,
             project_id=project.id,
@@ -1841,7 +1846,7 @@ async def mock_entry(
             request_headers=headers,
             request_query=query,
             request_body=body_text,
-            response_status=500,
+            response_status=err_status,
             response_headers=err_headers,
             response_body=err_body,
             latency_ms=elapsed,
@@ -1852,7 +1857,7 @@ async def mock_entry(
             upstream_refs=upstream_log_refs,
         )
         return Response(
-            status_code=500,
+            status_code=err_status,
             content=resp_body,
             headers=err_headers,
         )
