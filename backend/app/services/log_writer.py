@@ -33,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import SessionLocal
 from app.models.request_log import RequestLog
-from app.utils.redact import redact_text
+from app.utils.redact import is_sensitive_value, redact_text
 
 logger = logging.getLogger(__name__)
 
@@ -157,7 +157,10 @@ def _sensitive_name(name: Any) -> bool:
     # camelCase 都按"去掉分隔符后的包含关系"兜底：`monkey`/`keyboard`
     # 不含上述词根；`author` 也不再因为包含 "auth" 被误伤。
     compact = re.sub(r"[^a-z0-9]", "", lowered)
-    if compact in {"key", "sig", "auth", "pass", "pin", "otp", "pwd"}:
+    # sign/x_sign/hash 是支付/签名接口的常见简写；只做精确键匹配，
+    # 不能进子串表，否则 design/assignment 这类正常词会被误伤。
+    if compact in {"key", "sig", "auth", "pass", "pin", "otp", "pwd",
+                   "sign", "xsign", "hash"}:
         return True
     return any(part in compact for part in _SENSITIVE_SUBSTRINGS)
 
@@ -215,6 +218,9 @@ def redact_query(query: dict[str, Any] | None) -> dict[str, Any] | None:
         k: (
             _REDACTED
             if _sensitive_name(k)
+            # 泛化容器名（value/body/params）只在值像高熵凭据时掩码：
+            # `?value=10` 是正常参数，`?value=SECRET-TOKEN` 才是凭据。
+            or (isinstance(v, str) and is_sensitive_value(str(k), v))
             # OAuth 授权码等短参数名 `code` 不在词表里（避免误伤业务码），
             # 查询串里只对足够长的值掩码。
             or (

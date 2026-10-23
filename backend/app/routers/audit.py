@@ -294,11 +294,19 @@ async def export_audit_logs(
     w = csv.writer(buf)
     w.writerow(["id", "project_id", "username", "action", "resource_type",
                 "resource_name", "created_at"])
+    def _cell(v: Any) -> Any:
+        # 资源名/用户名由成员可控，Excel 打开 CSV 时 `=cmd|...` 会当公式执行。
+        if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r"):
+            return "'" + v
+        return v
+
     for r in rows:
-        w.writerow([r.id, r.project_id or "", r.username, r.action, r.resource_type,
-                    r.resource_name or "",
-                    # 本机时区文本：与界面显示同口径（库里存 UTC，见 logs.py 同处）
-                    to_local_text(r.created_at) if r.created_at else ""])
+        w.writerow([_cell(v) for v in (
+            r.id, r.project_id or "", r.username, r.action, r.resource_type,
+            r.resource_name or "",
+            # 本机时区文本：与界面显示同口径（库里存 UTC，见 logs.py 同处）
+            to_local_text(r.created_at) if r.created_at else "",
+        )])
     data = buf.getvalue().encode("utf-8-sig")
     return StreamingResponse(
         iter([data]),

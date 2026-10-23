@@ -2743,6 +2743,33 @@ async def test_edit_endpoint_requires_write_permission(session):
     assert "s3cret" not in one.text
 
 
+async def test_viewer_list_masks_http_body_sql_and_signed_url(session):
+    """R6 P2-1：列表对 viewer 开放，但不能把 body/SQL/签名 query 原文带出。"""
+    from app.models.project import ProjectMember
+    from app.models.user import User
+
+    u, p = await _seed(session, "bankmask")
+    viewer = User(username="bankviewer", password_hash=hash_password("p"))
+    session.add(viewer)
+    await session.commit()
+    session.add(ProjectMember(project_id=p.id, user_id=viewer.id, role="viewer"))
+    await session.commit()
+    await _mk_http_op(
+        session, p,
+        http_url="https://93.184.216.34/api?sign=SIGNED_SECRET",
+        http_body='{"username":"svc","password":"BODY_SECRET"}',
+    )
+    async with _client() as c:
+        r = await c.get(
+            f"/api/v1/projects/{p.id}/bank-operations",
+            headers=_bearer("bankviewer"))
+    assert r.status_code == 200, r.text
+    assert "BODY_SECRET" not in r.text
+    assert "SIGNED_SECRET" not in r.text
+    item = r.json()["items"][0]
+    assert item["http_body"] != '{"username":"svc","password":"BODY_SECRET"}'
+
+
 async def test_edit_endpoint_cross_project_is_404(session):
     """跨项目与不存在同返 404，不区分 —— 区分开就是存在性探测口。"""
     # 只调一次 _seed：它每次都建同一个 alice，第二次会撞 username 唯一约束

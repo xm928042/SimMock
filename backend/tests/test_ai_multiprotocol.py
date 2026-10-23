@@ -49,8 +49,13 @@ def _patch_net(monkeypatch, fake):
         kwargs.pop("extensions", None)
         return await client.post(url, **kwargs)
 
+    async def _pinned_get(client, url, **kwargs):
+        kwargs.pop("extensions", None)
+        return await client.get(url, **kwargs)
+
     monkeypatch.setattr(ai_mod, "_check_outbound_url", _ok_url)
     monkeypatch.setattr(ai_mod, "_pinned_post", _pinned)
+    monkeypatch.setattr(ai_mod, "_pinned_get", _pinned_get)
     monkeypatch.setattr(ai_mod, "_client_for",
                         lambda proxy, timeout: fake)
 

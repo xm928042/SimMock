@@ -28,6 +28,7 @@ from app.deps import (
 )
 from app.errors import AppError, ErrorCode
 from app.models.bank_operation import BankOperation
+from app.utils.redact import redact_text, redact_url
 from app.models.bank_variable import (
     SOURCE_MANUAL,
     VALUE_MAX_BYTES,
@@ -382,6 +383,22 @@ async def get_operation_for_edit(
     return await _get_project_operation(session, project, op_id)
 
 
+def _operation_for_list(op: BankOperation) -> OperationRead:
+    """列表对成员（含 viewer）开放，正文里的口令/签名 query 要同口径掩码。
+
+    写接口与编辑详情仍返回原文：那里有写权限，拿掩码回填会把密钥写成 `***`。
+    """
+    item = OperationRead.model_validate(op)
+    updates: dict[str, Any] = {}
+    if item.http_body:
+        updates["http_body"] = redact_text(item.http_body)
+    if item.sql_text:
+        updates["sql_text"] = redact_text(item.sql_text)
+    if item.http_url:
+        updates["http_url"] = redact_url(item.http_url)
+    return item.model_copy(update=updates) if updates else item
+
+
 @router.get("/projects/{project_id}/bank-operations", response_model=OperationPage)
 async def list_operations(
     project: ProjectViewDep,
@@ -452,7 +469,7 @@ async def list_operations(
         )
     ).scalars().all()
     return OperationPage(
-        items=[OperationRead.model_validate(op) for op in rows], total=total
+        items=[_operation_for_list(op) for op in rows], total=total
     )
 
 

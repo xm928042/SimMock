@@ -547,23 +547,22 @@ def test_redact_text_keeps_schema_labels_but_masks_credentials():
     assert "cbpass" not in msg
 
 
-async def test_pinned_post_keeps_https_hostname_and_pins_http(monkeypatch):
-    """R5 P0：httpx 0.27 会丢 sni_hostname，https 钉 IP 必然证书失败。
-
-    https 保留原 hostname（TLS 证书绑定域名，重绑定会证书不匹配）；
-    http 没有证书这层保护，继续钉到已校验 IP。
-    """
+async def test_pinned_post_pins_https_with_sni_and_http(monkeypatch):
+    """R6 P2：无代理时 https 也要钉 IP，用 Host + sni 扩展保留证书校验。"""
     import ipaddress
 
     from app.services import ai_assist as ai_mod
     from app.services import system_settings
 
     class _C:
-        def __init__(self):
+        def __init__(self, via_proxy=False):
             self.urls = []
+            self.kwargs = []
+            self._mockapi_via_proxy = via_proxy
 
         async def post(self, url, **kwargs):
             self.urls.append(url)
+            self.kwargs.append(kwargs)
             return url
 
     async def _allow():
@@ -576,7 +575,14 @@ async def test_pinned_post_keeps_https_hostname_and_pins_http(monkeypatch):
     c = _C()
     await ai_mod._pinned_post(c, "https://api.example.com/v1/chat", json={})
     await ai_mod._pinned_post(c, "http://api.example.com/v1/chat", json={})
-    assert c.urls[0] == "https://api.example.com/v1/chat"
+    assert c.urls[0] == "https://127.0.0.1/v1/chat"
+    assert c.kwargs[0]["headers"]["Host"] == "api.example.com"
+    assert c.kwargs[0]["extensions"] == {"sni_hostname": "api.example.com"}
+    assert c.urls[1] == "http://127.0.0.1/v1/chat"
+
+    proxied = _C(via_proxy=True)
+    await ai_mod._pinned_post(proxied, "https://api.example.com/v1/chat", json={})
+    assert proxied.urls[0] == "https://api.example.com/v1/chat"
     assert c.urls[1] == "http://127.0.0.1/v1/chat"
 
 
@@ -601,3 +607,81 @@ def test_redact_multipart_json_part_without_content_type():
     out = redact_body(body, {"Content-Type": "multipart/form-data; boundary=B"})
     assert "SECRET123" not in out
     assert "alice" in out
+
+
+def test_redact_text_does_not_mask_normal_sql_or_schema_labels():
+    """R6 P2-3：value/items/response 是正常文案/SQL 词，不能一律打码。"""
+    from app.utils.redact import redact_text
+
+    assert redact_text("SELECT * FROM t WHERE value = 100") == (
+        "SELECT * FROM t WHERE value = 100"
+    )
+    assert redact_text("items: 20") == "items: 20"
+    assert redact_text("response: 200 OK") == "response: 200 OK"
+    assert "value=SECRET-TOKEN" not in redact_text("?value=SECRET-TOKEN")
+
+
+def test_redact_text_masks_quoted_json_and_bare_bearer():
+    """R6 P3-2/P3-3：JSON 引号键、裸 Bearer 也要掩码。"""
+    from app.utils.redact import redact_text
+
+    assert "SECRET123" not in redact_text('{"password":"SECRET123"}')
+    assert "S1" not in redact_text('{"密码":"S1"}')
+    assert "SECRET123" not in redact_text("X-Custom: Bearer SECRET123")
+
+
+@pytest.mark.asyncio
+async def test_pinned_get_checks_private_before_https_and_pins(monkeypatch):
+    """R6 P2-2：GET 的私网复检不能因 https 早退而跳过。"""
+    import ipaddress
+
+    from app.errors import AppError
+    from app.services import ai_assist as ai_mod
+    from app.services import system_settings
+
+    class _C:
+        def __init__(self):
+            self.urls = []
+            self.kwargs = []
+
+        async def get(self, url, **kwargs):
+            self.urls.append(url)
+            self.kwargs.append(kwargs)
+            return url
+
+    async def _deny():
+        return False
+
+    monkeypatch.setattr(system_settings, "is_ai_private_allowed", _deny)
+    monkeypatch.setattr(
+        ai_mod, "_resolve_ips", lambda host: [ipaddress.ip_address("10.0.0.5")]
+    )
+    with pytest.raises(AppError):
+        await ai_mod._pinned_get(_C(), "https://evil.example.com/v1/models")
+
+    async def _allow():
+        return True
+
+    monkeypatch.setattr(system_settings, "is_ai_private_allowed", _allow)
+    monkeypatch.setattr(
+        ai_mod, "_resolve_ips", lambda host: [ipaddress.ip_address("127.0.0.1")]
+    )
+    c = _C()
+    await ai_mod._pinned_get(c, "https://api.example.com/v1/models")
+    assert c.urls[0] == "https://127.0.0.1/v1/models"
+    assert c.kwargs[0]["extensions"] == {"sni_hostname": "api.example.com"}
+
+
+def test_redact_query_masks_sign_xsign_hash_but_not_design():
+    """R6 P3-2：sign/x_sign/hash 是签名类凭据，design 不能被 sign 子串误伤。"""
+    from app.services.log_writer import redact_query
+
+    out = redact_query({
+        "sign": "9f8e7d6c", "x_sign": "Zm9v", "hash": "d41d8cd9",
+        "design": "ok", "sig": "abc",
+    })
+    assert out["sign"] == "***"
+    assert out["x_sign"] == "***"
+    assert out["hash"] == "***"
+    assert out["sig"] == "***"
+    assert out["design"] == "ok"

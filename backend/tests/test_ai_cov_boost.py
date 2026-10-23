@@ -76,6 +76,11 @@ def _net_ok(monkeypatch, fake):
 
     monkeypatch.setattr(ai_mod, "_pinned_post", _post)
 
+    async def _get(client, url, **kwargs):
+        return await client.get(url, headers=kwargs.get("headers"))
+
+    monkeypatch.setattr(ai_mod, "_pinned_get", _get)
+
 
 def _settings(**kw):
     base = dict(base_url="https://api.example.com/v1", api_key="k",

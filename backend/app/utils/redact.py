@@ -54,8 +54,12 @@ _SENSITIVE = {
     "csrf_token", "csrftoken",
     # 中文键：URL query / 文本里同样常见
     "密码", "口令", "密钥", "秘钥", "令牌", "凭证", "签名", "会话", "私钥",
-    # 泛化容器名：`value=SECRET`、`body=...` 在错误/日志文本里同样可能承载
-    # 凭据（R5 P2-17）。它们是**敏感**而不是 schema 标签，不能进白名单。
+}
+
+# 泛化容器名：`value=...`、`body=...` 本身不是凭据（`value=100`、`response: 200`
+# 是正常文案/SQL），只有值像高熵凭据时才掩码。放独立集合，避免把正常
+# `SELECT ... WHERE value = 100` 打码（R6 P2-3）。
+_GENERIC_CONTAINERS = {
     "value", "body", "params", "request", "response", "items", "properties",
 }
 
@@ -88,7 +92,7 @@ def redact_url(raw: str | None) -> str:
         pairs = parse_qsl(parts.query, keep_blank_values=True)
         if pairs:
             q = urlencode(
-                [(k, "***" if k.lower() in _SENSITIVE else v) for k, v in pairs],
+                [(k, "***" if is_sensitive_value(k, v) else v) for k, v in pairs],
                 quote_via=_quote_keep_mask)
         else:
             q = parts.query
@@ -126,7 +130,10 @@ _CRED_TEXT_RE = re.compile(
     r"(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]+[：:][^\s@/]+)@"
 )
 _TEXT_PAIR_RE = re.compile(
-    r"(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,63})(?P<sep>\s*[=:]\s*)"
+    # name/sep/value 都允许 JSON 引号：steps_detail 的 error 里常内嵌
+    # `{"password":"S1"}`，旧模式只认裸键，导致 JSON 文本整段漏掩码。
+    r'(?P<name>"?[A-Za-z_][A-Za-z0-9_.-]{0,63}"?)'
+    r'(?P<sep>\s*[=:]\s*)'
     r"(?P<value>\"[^\"]*\"|'[^']*'|[^\s,;&?}]+)"
 )
 
@@ -137,12 +144,13 @@ _SENSITIVE_COMPACT = {k.replace("_", "") for k in _SENSITIVE}
 # 标签与 URL scheme，避免把 "error: failed" 之类正常文案整段吃掉。
 _CRED_PAIR_RE = re.compile(r"(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]{2,})[：:]([^\s@/]{3,})")
 _AUTH_SCHEME_RE = re.compile(
-    r"(?i)\b(authorization|proxy-authorization)\s*[:=]\s*"
-    r"(bearer|basic|token|digest)\s+[^\s,;]+"
+    r"(?i)(?:\b(authorization|proxy-authorization)\s*[:=]\s*)?"
+    r"\b(bearer|basic|token|digest)\s+[A-Za-z0-9._~+/=-]{8,}"
 )
 _CN_PAIR_RE = re.compile(
-    r"(?P<name>密码|口令|密钥|秘钥|令牌|凭证|签名|会话|私钥)"
-    r"\s*[=:：]\s*(?P<value>\"[^\"]*\"|'[^']*'|[^\s,;&?}]+)"
+    r'(?P<name>"?(?:密码|口令|密钥|秘钥|令牌|凭证|签名|会话|私钥)"?)'
+    r'(?P<sep>\s*[=:：]\s*)'
+    r'(?P<value>\"[^\"]*\"|\'[^\']*\'|[^\s,;&?}]+)'
 )
 _NON_CRED_LABELS = {
     "http", "https", "mysql", "postgres", "postgresql", "redis", "sqlite",
@@ -155,6 +163,26 @@ _NON_CRED_LABELS = {
     "description", "title", "additionalproperties",
     "ref", "schema", "format", "mode", "kind", "method",
 }
+
+
+def _normalized_key(name: str) -> str:
+    return name.strip("\"'").lower().replace("-", "_")
+
+
+def is_sensitive_value(name: str, value: str) -> bool:
+    """键名 + 值联合判定；泛化容器名只在值像凭据时才算敏感。"""
+    key = _normalized_key(name)
+    if key in _SENSITIVE or key.replace("_", "") in _SENSITIVE_COMPACT:
+        return True
+    if key not in _GENERIC_CONTAINERS:
+        return False
+    # 高熵粗判：长度 >= 12 且字母/数字混合；不追求熵计算，只排除
+    # value=100 / response=200 这类正常标量。
+    return bool(
+        len(value) >= 12
+        and re.search(r"[A-Za-z]", value)
+        and (re.search(r"\d", value) or re.search(r"[-_]", value))
+    )
 
 
 def redact_text(raw: str | None) -> str | None:
@@ -176,13 +204,17 @@ def redact_text(raw: str | None) -> str | None:
 
     text = _AUTH_SCHEME_RE.sub("***", text)
     text = _CRED_PAIR_RE.sub(cred_pair, text)
-    text = _CN_PAIR_RE.sub(lambda m: "***", text)
+    def cn_repl(m: re.Match[str]) -> str:
+        value = m.group("value")
+        quote = value[0] if value and value[0] in "\"'" else ""
+        return f"{m.group('name')}{m.group('sep')}{quote}***{quote}"
+
+    text = _CN_PAIR_RE.sub(cn_repl, text)
 
     def repl(m: re.Match[str]) -> str:
-        name = m.group("name").lower().replace("-", "_")
-        if name not in _SENSITIVE and name.replace("_", "") not in _SENSITIVE_COMPACT:
-            return m.group(0)
         value = m.group("value")
+        if not is_sensitive_value(m.group("name"), value):
+            return m.group(0)
         quote = value[0] if value and value[0] in "\"'" else ""
         prefix = m.group(0)[: m.start("value") - m.start(0)]
         return f"{prefix}{quote}***{quote}"

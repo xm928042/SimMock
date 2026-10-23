@@ -857,3 +857,26 @@ async def test_audit_list_hidden_from_viewer_and_public_guest(session):
             assert p.name not in r.text, (name, r.text)
         owner_csv = await c.get("/api/v1/audit-logs/export", headers=_bearer("owner"))
         assert p.name in owner_csv.text
+
+
+@pytest.mark.asyncio
+async def test_audit_export_escapes_csv_formula_injection(session):
+    """R6 P3-1：项目名等成员可控字段进 CSV 前要加 ' 前缀。"""
+    from httpx import ASGITransport as _T, AsyncClient as _C
+    from app.main import app as _app
+    from app.models.audit_log import AuditLog
+
+    u = User(username="admin", password_hash=hash_password("p"), is_admin=True)
+    session.add(u)
+    await session.commit()
+    await session.refresh(u)
+    session.add(AuditLog(
+        project_id=None, user_id=u.id, username="admin", action="update",
+        resource_type="project", resource_name="=cmd|' /C calc'!A1",
+    ))
+    await session.commit()
+    h = {"Authorization": f"Bearer {create_access_token('admin')}"}
+    async with _C(transport=_T(app=_app), base_url="http://test") as c:
+        r = await c.get("/api/v1/audit-logs/export", headers=h)
+    assert r.status_code == 200, r.text
+    assert "'=cmd|' /C calc'!A1" in r.text

@@ -156,3 +156,23 @@ async def test_record_misses_off_does_not_write(session, monkeypatch):
         await c.get("/mock/fb-norec/x")
     count = len((await session.execute(select(ApiExample).where(ApiExample.api_id == api.id))).scalars().all())
     assert count == 0
+
+
+def test_check_url_pins_https_with_sni(monkeypatch):
+    """R6 P2：https 也要钉 IP，SNI/Host 保留域名以通过证书校验。"""
+    import ipaddress
+
+    from app.services import fallback_proxy
+    from app.template.functions import http_fns
+
+    monkeypatch.setattr(fallback_proxy, "_safe_url", lambda _: True)
+    monkeypatch.setattr(
+        http_fns, "_resolve_ips",
+        lambda _: [ipaddress.ip_address("127.0.0.1")],
+    )
+    pinned, host_header, sni = fallback_proxy._check_url(
+        _cfg(base_url="https://example.com", allow_private=True)
+    )
+    assert pinned == "https://127.0.0.1"
+    assert host_header == "example.com"
+    assert sni == "example.com"

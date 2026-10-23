@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import os
 from contextvars import ContextVar
 import logging
 import re
@@ -208,11 +209,10 @@ async def _pinned_post(client: "httpx.AsyncClient", url: str, **kwargs: Any):
             ErrorCode.BAD_REQUEST,
             f"{host} 解析到 {private[0]}（私网/环回地址，SSRF 防护）",
         )
-    # https 不能把 URL host 换成 IP：httpx 0.27 会把 sni_hostname 扩展丢掉，
-    # 证书按 IP 校验必然 CERTIFICATE_VERIFY_FAILED（R5 P0）。TLS 证书本身
-    # 绑定域名，DNS 重绑定到内网也会因证书不匹配失败，因此 https 保留原
-    # hostname 建连；http 没有证书这层保护，继续钉 IP。
-    if parsed.scheme == "https":
+    # 显式代理下 httpcore 用 CONNECT 目标 IP 做 TLS server_hostname，会忽略
+    # sni_hostname 扩展（httpcore/_async/http_proxy.py），此时只能交回原
+    # URL 让代理按域名 CONNECT；无代理时钉 IP + sni 扩展，证书按域名校验。
+    if parsed.scheme == "https" and getattr(client, "_mockapi_via_proxy", False):
         return await client.post(url, **kwargs)
     ip = str(ips[0])
     netloc = f"[{ip}]" if ":" in ip else ip
@@ -221,6 +221,8 @@ async def _pinned_post(client: "httpx.AsyncClient", url: str, **kwargs: Any):
     pinned = urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
     headers = dict(kwargs.pop("headers", None) or {})
     headers["Host"] = parsed.netloc
+    if parsed.scheme == "https":
+        kwargs["extensions"] = {"sni_hostname": host}
     return await client.post(pinned, headers=headers, **kwargs)
 
 
@@ -229,8 +231,6 @@ async def _pinned_get(client: "httpx.AsyncClient", url: str, **kwargs: Any):
     from urllib.parse import urlsplit, urlunsplit
 
     parsed = urlsplit(url)
-    if parsed.scheme == "https":
-        return await client.get(url, **kwargs)
     host = parsed.hostname or ""
     ips = await _asyncio.to_thread(_resolve_ips, host)
     if not ips:
@@ -243,6 +243,8 @@ async def _pinned_get(client: "httpx.AsyncClient", url: str, **kwargs: Any):
             ErrorCode.BAD_REQUEST,
             f"{host} 解析到 {private[0]}（私网/环回地址，SSRF 防护）",
         )
+    if parsed.scheme == "https" and getattr(client, "_mockapi_via_proxy", False):
+        return await client.get(url, **kwargs)
     ip = str(ips[0])
     netloc = f"[{ip}]" if ":" in ip else ip
     if parsed.port:
@@ -250,6 +252,8 @@ async def _pinned_get(client: "httpx.AsyncClient", url: str, **kwargs: Any):
     pinned = urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
     headers = dict(kwargs.pop("headers", None) or {})
     headers["Host"] = parsed.netloc
+    if parsed.scheme == "https":
+        kwargs["extensions"] = {"sni_hostname": host}
     return await client.get(pinned, headers=headers, **kwargs)
 
 
@@ -2417,7 +2421,9 @@ def _protocol_label(api_format: str) -> str:
 def _client_for(proxy_url: str | None, timeout_s: int) -> "httpx.AsyncClient":
     """构造出站 client：有代理则走 AsyncHTTPTransport（httpx 0.27 无 proxy 直传参数）。
 
-    无代理时保持原行为（默认 trust_env，容器级 HTTP(S)_PROXY 继续有效）。
+    无显式代理时保留 trust_env（容器级 HTTP(S)_PROXY 继续有效），但把
+    「是否走环境代理」记到 client 上：走代理时钉 IP 的 SNI 会被 httpcore
+    忽略，_pinned_post/get 改回原 URL。
 
     代理合法性在此处再守一次：写入入口（配置页/系统设置）虽已用 parse_proxy_url
     校验，但环境变量 MOCKAPI_AI_PROXY_URL 未经该入口。非法值在此抛 400 业务错，
@@ -2432,8 +2438,18 @@ def _client_for(proxy_url: str | None, timeout_s: int) -> "httpx.AsyncClient":
                 "请检查 AI 配置的出口代理、系统设置全局代理或 MOCKAPI_AI_PROXY_URL 环境变量",
             )
         transport = httpx.AsyncHTTPTransport(proxy=proxy)
-        return httpx.AsyncClient(transport=transport, timeout=timeout_s)
-    return httpx.AsyncClient(timeout=timeout_s)
+        client = httpx.AsyncClient(transport=transport, timeout=timeout_s)
+        client._mockapi_via_proxy = True
+        return client
+    client = httpx.AsyncClient(timeout=timeout_s)
+    # httpx 默认 trust_env；环境代理存在时 CONNECT 目标用 IP 会丢 SNI，
+    # 与显式 proxy_url 同样处理：不钉 IP，交回域名给代理。
+    if any(os.environ.get(k) for k in (
+        "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",
+        "ALL_PROXY", "all_proxy",
+    )):
+        client._mockapi_via_proxy = True
+    return client
 
 
 def _extract_anthropic_content(data: Any) -> str:

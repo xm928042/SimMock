@@ -22,6 +22,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.errors import AppError
 from app.models.api import Api
 from app.models.example import ApiExample
 from app.models.project import Project
@@ -81,14 +82,12 @@ def _check_url(cfg: dict[str, Any]) -> tuple[str, str, str | None]:
     private = [str(ip) for ip in ips if _is_private(str(ip))]
     if private and not cfg.get("allow_private"):
         raise ProxyError("透传地址命中私网且项目未允许")
-    # https 同 AI 出站：httpx 0.27 会丢 sni_hostname 扩展，钉 IP 后证书按
-    # IP 校验必然失败；TLS 证书已绑定域名，重绑定到内网会证书不匹配，故
-    # https 保留原 hostname，只有 http 钉 IP。
-    if parsed.scheme == "https":
-        return base, parsed.netloc, None
     pinned_ip = str(ips[0])
     pinned = parsed.copy_with(host=pinned_ip)
-    return str(pinned), parsed.netloc, None
+    # https 也钉 IP：Host 头 + sni_hostname 扩展保留域名证书校验；关闭
+    # trust_env 后没有代理路径，扩展不会被 httpcore 的 CONNECT 逻辑忽略。
+    host_header = parsed.netloc.decode() if isinstance(parsed.netloc, bytes) else parsed.netloc
+    return str(pinned), host_header, (parsed.host if parsed.scheme == "https" else None)
 
 
 def _forward_headers(headers: dict[str, str], cfg: dict[str, Any]) -> dict[str, str]:
@@ -154,7 +153,8 @@ async def forward(
     send_body = body if method.upper() not in ("GET", "HEAD") else None
     try:
         async with httpx.AsyncClient(
-            timeout=httpx.Timeout(timeout), follow_redirects=False
+            timeout=httpx.Timeout(timeout), follow_redirects=False,
+            trust_env=False,
         ) as client:
             fwd_headers = _forward_headers(headers, cfg)
             fwd_headers["Host"] = host_header
@@ -202,7 +202,12 @@ async def record_example(
 
     # 与 examples/log_to_example 同锁序：先锁父 API 并确认存在，避免并发删
     # 接口时 clear_other_defaults 拿到空集后 INSERT 撞外键 1452（R5 P2-8）。
-    await lock_api_for_write(session, api.id)
+    # 录制是响应后的副作用：接口已被删就放弃录制，不能把已取到的透传响应
+    # 替换成 404（R6 P3-4）。
+    try:
+        await lock_api_for_write(session, api.id)
+    except AppError:
+        return None
     existing = (
         await session.execute(
             select(ApiExample).where(
