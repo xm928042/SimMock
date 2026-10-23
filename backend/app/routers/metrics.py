@@ -1,13 +1,14 @@
 """Prometheus 指标端点（WP5）。
 
-默认无鉴权，便于容器内 Prometheus 抓取；设置 `MOCKAPI_METRICS_TOKEN`
-后要求 `Authorization: Bearer <token>`。指标本身不含项目/路径标签，
+fail-closed：未设置 `MOCKAPI_METRICS_TOKEN` 时端点返回 404（不裸奔）；
+设置后要求 `Authorization: Bearer <token>`。指标本身不含项目/路径标签，
 不会泄露业务数据。
 """
 
 from __future__ import annotations
 
 import asyncio
+import hmac
 import os
 
 from fastapi import APIRouter, HTTPException, Request
@@ -36,7 +37,7 @@ async def metrics(request: Request) -> PlainTextResponse:
     if not token:
         raise HTTPException(status_code=404, detail="metrics disabled")
     auth = request.headers.get("authorization") or ""
-    if auth != f"Bearer {token}":
+    if not hmac.compare_digest(auth, f"Bearer {token}"):
         raise HTTPException(status_code=401, detail="metrics token required")
 
     from app.services import metrics as metrics_svc

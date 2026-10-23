@@ -50,23 +50,68 @@ _PRIVATE_NETS = [
 ]
 
 
+def _normalize_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address):
+    """把 IPv6 里内嵌的 IPv4 还原出来，避免用外层 IPv6 段绕过私网判定。
+
+    覆盖 IPv4-mapped（::ffff:a.b.c.d）、IPv4-compatible（::a.b.c.d）、
+    NAT64（64:ff9b::/96）、6to4（2002::/16）与 Teredo（2001::/32）：
+    这些地址在路由层最终落到内嵌 IPv4，只比对外层 IPv6 段会全部漏放。
+    """
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return ip.ipv4_mapped
+        if ip.sixtofour is not None:
+            return ip.sixtofour
+        if ip.teredo is not None:
+            return ip.teredo[1]
+        if ip in ipaddress.ip_network("64:ff9b::/96"):
+            return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        if ip in ipaddress.ip_network("::/96"):
+            return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    return ip
+
+
+def _ip_is_private(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    ip = _normalize_ip(ip)
+    return (
+        any(ip in net for net in _PRIVATE_NETS)
+        or ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_unspecified
+        or ip.is_multicast
+    )
+
+
 def _is_private(host: str) -> bool:
     """解析 host 的 IP，落在私网/回环/保留段视为不安全。
 
-    注：对域名执行 gethostbyname 判定私网后，httpx 建连时会再次独立
-    DNS 解析——DNS 重绑（TOCTOU）攻击有极小窗口可绕过此判定；彻底消除
-    需让 httpx 使用判定时的同一 IP（自定义 transport），属独立工程。
+    对域名用 getaddrinfo 取**全部** A/AAAA 记录，任一落在私网即拒绝：
+    只查一条 A 记录会让"公网 A + 私网 AAAA"的域名绕过。
+    注：判定后 httpx 建连时会再次独立 DNS 解析——DNS 重绑（TOCTOU）
+    攻击仍有极小窗口；明文 http 已通过钉 IP 消除，https 由 TLS 证书兜底。
     """
     try:
         # 直接 IP 字面量
-        ip = ipaddress.ip_address(host)
+        return _ip_is_private(ipaddress.ip_address(host.split("%", 1)[0]))
     except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except (socket.gaierror, ValueError, OSError):
+        # DNS 查不到 → 当作不安全
+        return True
+    ips = []
+    for info in infos:
+        raw = str(info[4][0]).split("%", 1)[0]
         try:
-            ip = ipaddress.ip_address(socket.gethostbyname(host))
-        except (socket.gaierror, ValueError):
-            # DNS 查不到 → 当作不安全
+            ips.append(ipaddress.ip_address(raw))
+        except ValueError:
             return True
-    return any(ip in net for net in _PRIVATE_NETS)
+    if not ips:
+        return True
+    return any(_ip_is_private(ip) for ip in ips)
 
 
 def _safe_url(url: str) -> bool:

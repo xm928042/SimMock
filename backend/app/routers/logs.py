@@ -241,13 +241,15 @@ async def get_log_detail(
     if log is None:
         raise AppError(ErrorCode.NOT_FOUND, f"日志 {log_id} 不存在")
 
-    # project_id 为 None 的未命中日志，允许项目成员查看
     if log.project_id is not None:
         project = await load_project_or_404(session, log.project_id)
         await assert_member(session, project, current_user)
-    else:
-        # 未命中日志：仅校验当前用户已登录（上方已 Depends(get_current_user)）
-        pass
+    elif not getattr(current_user, "is_admin", False):
+        # project_id 为 NULL 的未命中日志不属于任何项目，无法用项目成员
+        # 关系判定归属；若只校验"已登录"，任意账号可枚举 id 读取他人
+        # 请求头/body（CI 打错项目编码时 Authorization 会直接泄漏）。
+        # 只有管理员能看，且用 404 避免暴露日志是否存在。
+        raise AppError(ErrorCode.NOT_FOUND, f"日志 {log_id} 不存在")
     return log
 
 
@@ -301,6 +303,11 @@ async def log_to_example(
         _json.loads(body)
     except (ValueError, TypeError):
         fmt = "text"
+    from app.services.example_defaults import clear_other_defaults
+
+    # 与 fallback 录制同口径：新录制的默认 Stub 必须顶掉旧默认，
+    # 否则多默认时旧行按 created_at 先赢，录制结果不生效。
+    await clear_other_defaults(session, api.id, keep_id=None)
     ex = ApiExample(
         api_id=api.id,
         name=f"录制 {log.request_method or 'GET'} {log.request_path or api.path}"[:100],

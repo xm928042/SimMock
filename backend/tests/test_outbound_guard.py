@@ -187,20 +187,23 @@ def test_gate_verdicts_match_http_fns_is_private():
             assert not _is_private(host), f"{host} 守门放行但 _is_private 判私网，比 HTTP 松"
 
 
-def test_guard_stricter_than_http_fns_is_private_by_design():
-    """契约（审查 M-3）：守门是 _is_private 的**超集**，这个不对称是有意的。
+def test_guard_and_http_share_ip_normalization():
+    """契约：DB 守门与 HTTP 门复用同一套内嵌 IPv4 归一化，不再各写一份。
 
-    判定取"_PRIVATE_NETS 命中 ∪ ipaddress 属性命中"的并集：后半段兜住
-    _PRIVATE_NETS 尚未枚举的段（240.0.0.0/4 保留段、未指定地址 ::、v4 映射段…）。
-    这些段 http_fns 判公网放行，DB 守门判私网拒——两个都是"拒"，并集只会更严，
-    不会误放。写成契约而不是留成巧合：将来谁把并集改成"只按 _PRIVATE_NETS"，
-    这条会红。
+    2026-10-23 红队实测：只比外层 IPv6 段时 `::ffff:127.0.0.1` /
+    `64:ff9b::127.0.0.1` / `2002:7f00:1::` 可绕过 HTTP 私网判定；
+    outbound_guard 也必须按同一规则拦，否则同一个地址在 DB 门被放行。
     """
     from app.template.functions.http_fns import _is_private
 
-    asymmetric = ("240.0.0.1", "255.255.255.255", "::", "::ffff:0:0", "64:ff9b::1.1.1.1")
-    for h in asymmetric:
-        assert not _is_private(h), f"{h} 不应被 _is_private 判私网（否则不构成不对称）"
+    embedded_private = (
+        "::ffff:127.0.0.1",
+        "64:ff9b::127.0.0.1",
+        "2002:7f00:1::",
+        "2001:0:0:0:0:0:0:1",
+    )
+    for h in embedded_private:
+        assert _is_private(h), f"{h} 必须被 _is_private 判私网"
         with pytest.raises(OutboundBlocked):
             assert_host_allowed(h, 3306, allow_private=False, allowlist=[])
 

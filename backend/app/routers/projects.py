@@ -106,8 +106,12 @@ def _project_read(project: Project, *, can_manage: bool) -> ProjectRead:
     data = ProjectRead.model_validate(project)
     if not can_manage and data.fallback_upstream:
         cfg = dict(data.fallback_upstream)
+        # headers 里可能有上游凭证；base_url 可能暴露内网地址。无写权限者
+        # 只需要知道"是否启用透传"，不需要看到具体目标。
         if cfg.get("headers"):
             cfg["headers"] = {}
+        if cfg.get("base_url"):
+            cfg["base_url"] = ""
         data.fallback_upstream = cfg
     return data
 

@@ -845,6 +845,12 @@ async def _execute_import(
                 ) from e
             ex.upstream_refs = refs_to_column(_refs)
             ex._upstream_refs_precomputed = True
+            if ex.is_default:
+                from app.services.example_defaults import clear_other_defaults
+
+                # 导入包可含多个 is_default=True；与新建/录制同口径，后写入者
+                # 成为唯一默认，避免多默认时旧行按 created_at 先赢。
+                await clear_other_defaults(session, api.id, keep_id=None)
             session.add(ex)
             examples_created += 1
             # REQ-045：前置引用的操作在目标项目不存在 → 警告（模板会 pre_steps_failed）

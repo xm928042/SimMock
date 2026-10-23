@@ -17,6 +17,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db import SessionLocal
 from app.models.ai_config import AIConfig
 from app.models.ai_usage import AIUsage
 
@@ -67,12 +68,15 @@ async def record_usage(
         total_tokens=total,
         cost_usd=_cost(prompt, completion, cfg),
     )
+    # 独立 session：记账不能 commit/rollback 调用方业务事务（否则会把调用方
+    # 其它未提交变更一起提交，失败时又一起回滚）。用量是旁路，失败只告警。
     try:
-        session.add(row)
-        await session.commit()
+        async with SessionLocal() as usage_session:
+            usage_session.add(row)
+            await usage_session.commit()
+            await usage_session.refresh(row)
     except Exception as exc:  # pragma: no cover - 旁路失败不影响生成
         logger.warning("AI 用量记账失败 project=%s: %s", project_id, exc)
-        await session.rollback()
         return None
     return row
 
@@ -80,16 +84,33 @@ async def record_usage(
 async def resolve_config_for_model(
     session: AsyncSession, project_id: int, model: str
 ) -> AIConfig | None:
-    """按项目 + 模型名找一行配置，用于取单价；找不到返回 None。"""
+    """按项目 + 模型名找一行配置，用于取单价；找不到返回 None。
+
+    先找项目配置，再回落到系统配置（scope=system）：只查 project 会让
+    全局 Key 的调用 cost_usd 永远为空，成本报表长期缺块。
+    """
     if not model:
         return None
-    return (
+    row = (
         await session.execute(
             select(AIConfig)
             .where(
                 AIConfig.project_id == project_id,
                 AIConfig.model == model,
                 AIConfig.scope == "project",
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if row is not None:
+        return row
+    return (
+        await session.execute(
+            select(AIConfig)
+            .where(
+                AIConfig.project_id.is_(None),
+                AIConfig.model == model,
+                AIConfig.scope == "system",
             )
             .limit(1)
         )

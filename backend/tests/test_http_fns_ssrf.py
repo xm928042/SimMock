@@ -31,12 +31,23 @@ PRIVATE_CASES = [
     ("::1", True),
     ("fe80::1", True),  # IPv6 link-local
     ("2001:db8::1", True),  # IPv6 文档段
+    # 内嵌 IPv4：外层 IPv6 段看似公网，实际路由到私网
+    ("::ffff:127.0.0.1", True),  # IPv4-mapped 回环
+    ("::ffff:192.168.1.1", True),  # IPv4-mapped RFC1918
+    ("64:ff9b::7f00:1", True),  # NAT64 → 127.0.0.1
+    ("64:ff9b::c0a8:101", True),  # NAT64 → 192.168.1.1
+    ("2002:7f00:1::1", True),  # 6to4 → 127.0.0.1
+    ("2002:c0a8:101::1", True),  # 6to4 → 192.168.1.1
+    ("2001:0000:4136:e378:8000:63bf:3fff:fdd2", True),  # Teredo → 192.0.2.45
 ]
 
 PUBLIC_CASES = [
     ("8.8.8.8", False),
     ("1.1.1.1", False),
     ("114.114.114.114", False),
+    ("::ffff:8.8.8.8", False),  # IPv4-mapped 公网
+    ("64:ff9b::808:808", False),  # NAT64 → 8.8.8.8
+    ("2002:808:808::1", False),  # 6to4 → 8.8.8.8
 ]
 
 
@@ -88,7 +99,13 @@ def _dns(monkeypatch, table, seen=None):
             raise _socket.gaierror(f"mock dns fail: {host}")
         return table[host]
 
+    def _fake_getaddrinfo(host, port, *args, **kwargs):
+        ip = _fake(host)
+        family = _socket.AF_INET6 if ":" in ip else _socket.AF_INET
+        return [(family, _socket.SOCK_STREAM, 6, "", (ip, port or 0))]
+
     monkeypatch.setattr("app.template.functions.http_fns.socket.gethostbyname", _fake)
+    monkeypatch.setattr("app.template.functions.http_fns.socket.getaddrinfo", _fake_getaddrinfo)
 
 
 def test_safe_url_accepts_public_host(monkeypatch):
@@ -110,11 +127,11 @@ def test_safe_url_accepts_public_host(monkeypatch):
 
 def test_http_request_pins_ip_and_keeps_host(monkeypatch):
     """明文 http 域名请求应直连已判定 IP 并保留原域名 Host 头 → 消除 DNS 重绑。"""
-    import socket
     from unittest import mock
 
     monkeypatch.setattr("app.template.functions.http_fns.socket.gethostbyname",
                         lambda h: "8.8.8.8")
+    monkeypatch.setattr("app.template.functions.http_fns._is_private", lambda h: False)
     with mock.patch("app.template.functions.http_fns.httpx.Client") as MC:
         client = MC.return_value.__enter__.return_value
         http_request("GET", "http://example.com:8080/api?x=1", timeout=1)

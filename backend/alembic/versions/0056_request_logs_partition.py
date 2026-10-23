@@ -121,11 +121,19 @@ def upgrade() -> None:
             op.create_index(name, _TABLE, [col], unique=False)
 
     # 4) 复合主键（分区前置条件）。已复合时跳过，兼容上次失败后重跑。
-    if _pk_columns() != ["id", "created_at"]:
-        op.execute(
-            sa.text(f"ALTER TABLE {_TABLE} DROP PRIMARY KEY, "
-                    "ADD PRIMARY KEY (id, created_at)")
-        )
+    # 注意"无主键"是上次升级在 DROP 后失败留下的中间态：此时不能再
+    # DROP PRIMARY KEY（MySQL 1091），必须直接 ADD。
+    pk = _pk_columns()
+    if pk != ["id", "created_at"]:
+        if not pk:
+            op.execute(
+                sa.text(f"ALTER TABLE {_TABLE} ADD PRIMARY KEY (id, created_at)")
+            )
+        else:
+            op.execute(
+                sa.text(f"ALTER TABLE {_TABLE} DROP PRIMARY KEY, "
+                        "ADD PRIMARY KEY (id, created_at)")
+            )
 
     # 5) 月分区。分区表达式用 TO_DAYS(created_at)，MySQL 可对
     #    `created_at < cutoff` 做分区裁剪。
@@ -154,6 +162,6 @@ def downgrade() -> None:
         )
     # 保留回填后的数据，只恢复可空性；不反向清空 created_at。
     op.execute(
-        sa.text(f"ALTER TABLE {_TABLE} MODIFY created_at DATETIME NULL "
-                "DEFAULT CURRENT_TIMESTAMP")
+        sa.text(f"ALTER TABLE {_TABLE} MODIFY created_at DATETIME(6) NULL "
+                "DEFAULT CURRENT_TIMESTAMP(6)")
     )

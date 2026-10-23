@@ -78,7 +78,6 @@ from app.services.step_runner import (
     normalize_db_type,
     resolve_datasource,
     run_db_query,
-    run_db_write,
     split_captures,
     sql_bind_placeholders,
     test_connection,
@@ -214,7 +213,14 @@ async def create_datasource(
         is_enabled=True,
     )
     session.add(ds)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "数据源保存失败：名称重复或字段不满足数据库约束",
+        ) from exc
     await session.refresh(ds)
     return _ds_read(ds)
 
@@ -249,7 +255,14 @@ async def update_datasource(
         data["db_type"] = normalize_db_type(data["db_type"])
     for key, value in data.items():
         setattr(ds, key, value)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "数据源保存失败：名称重复或字段不满足数据库约束",
+        ) from exc
     await session.refresh(ds)
     return _ds_read(ds)
 
@@ -269,13 +282,14 @@ async def delete_datasource(
 
 @router.post("/projects/{project_id}/datasources/{ds_id}/test")
 async def test_datasource(
-    project: ProjectDep, session: SessionDep, ds_id: int,
+    project: ProjectWriteDep, session: SessionDep, ds_id: int,
     user: UserDep,   # 只用于登录校验（get_current_user），不参与授权判定
 ) -> dict[str, Any]:
     """测试已保存数据源的连通性（SELECT 1）。
 
     项目级授权：预设源要求预设启用 + 项目授权有效。**不查个人授权**——
-    测试连接属于「所有人都可以调」（用户规则 2026-09-30）。
+    测试连接属于「项目成员都可以调」（用户规则 2026-09-30）；公开项目
+    访客（非成员）不可探测已保存数据源的连通性，故用 ProjectWriteDep。
     跟随行按预设现行参数活读（密码仍本行）。"""
     ds = await _get_project_datasource(session, project, ds_id)
     await check_datasource_project_access(session, project, ds)
@@ -827,14 +841,15 @@ def _require_binds(sql: str, binds: dict[str, Any] | None) -> None:
     response_model=OperationRunResult,
 )
 async def run_operation(
-    project: ProjectDep, session: SessionDep, op_id: int,
+    project: ProjectWriteDep, session: SessionDep, op_id: int,
     user: UserDep,   # 只用于登录校验，不参与授权判定
     body: OpRunRequest | None = None,
 ) -> OperationRunResult:
     """试运行操作：真实执行 + JSONPath 捕获。前端调试与 AI 校验共用。
 
     项目级授权：db_query 引用预设源时要求预设启用 + 项目授权有效
-    （**不查个人授权** —— 试运行对所有人开放，用户规则 2026-09-30）；
+    （**不查个人授权** —— 试运行对项目成员开放，用户规则 2026-09-30）；
+    公开项目访客（非成员）不可运行（run 会写项目变量/真实执行写操作）。
     跟随行按预设现行参数活读（密码仍本行）。
     写守卫：is_write 操作仅允许自建源，走写闸门真实执行（影响行数进 row_count）。
 
@@ -1101,7 +1116,8 @@ async def preview_operation(
     check_datasource_project_access 对自建源（preset_id is None）直接放行
     （step_runner.py 的 _load_gate_preset），用 ProjectDep 就等于给公开项目访客
     「对整个库结构做 ad-hoc 读」的能力（`SELECT password FROM users` 能过
-    只读闸门）。原 run_operation 保持 ProjectDep 不变。
+    只读闸门）。run_operation 也已改为 ProjectWriteDep：它会写项目变量
+    并可能真实执行写操作，公开访客不能借「试运行」绕过写守卫。
 
     守卫次序与 run_operation 逐项一致，且**授权必须在占位检查之前** ——
     见下面两处注释。

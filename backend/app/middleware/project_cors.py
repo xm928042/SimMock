@@ -38,6 +38,9 @@ _EXPOSE_HEADERS = (
     "X-Mock-Fallback, X-Mock-Truncated"
 )
 _TTL_S = 5.0
+# 上限防内存线性增长：key 是攻击者可控的 /mock/<随机 code>/，匿名请求
+# 每个唯一 code 插一条，5s TTL 后也不会自动清理（只有同 code 再访问才覆盖）。
+_CACHE_MAX = 2048
 
 # code -> (monotonic_ts, origins)
 _cache: dict[str, tuple[float, tuple[str, ...]]] = {}
@@ -75,6 +78,13 @@ async def _origins_for(code: str) -> tuple[str, ...]:
     except Exception:  # noqa: BLE001 —— CORS 查库失败按"未配置"处理，不挡 mock
         logger.warning("读取项目 CORS 配置失败（按未配置处理）", exc_info=True)
         origins = ()
+    if len(_cache) >= _CACHE_MAX:
+        # 先清过期项；仍超限就按插入顺序淘汰最旧的一批（近似 LRU）。
+        expired = [k for k, (ts, _) in _cache.items() if now - ts >= _TTL_S]
+        for k in expired:
+            _cache.pop(k, None)
+        while len(_cache) >= _CACHE_MAX:
+            _cache.pop(next(iter(_cache)), None)
     _cache[code] = (now, origins)
     return origins
 

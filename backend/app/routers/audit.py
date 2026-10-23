@@ -252,14 +252,16 @@ async def export_audit_logs(
 
     from fastapi.responses import StreamingResponse
 
+    # 与聚合列表同口径：owner ∪ 非 viewer 成员；公开项目的访客不能借
+    # 导出接口把审计资源名带走（导出只投影 7 列，但仍属项目活动信息）。
     joined_subq = select(ProjectMember.project_id).where(
-        ProjectMember.user_id == current_user.id
+        ProjectMember.user_id == current_user.id,
+        ProjectMember.role != "viewer",
     )
     accessible_projects = select(Project.id).where(
         or_(
             Project.owner_id == current_user.id,
             Project.id.in_(joined_subq),
-            Project.is_public.is_(True),
         )
     )
     if getattr(current_user, "is_admin", False):

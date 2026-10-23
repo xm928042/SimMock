@@ -521,6 +521,7 @@ async def test_fallback_headers_hidden_from_readonly_viewer(session):
         guest = await c.get(f"/api/v1/projects/{pid}", headers=_bearer("bob"))
         assert guest.status_code == 200
         assert guest.json()["fallback_upstream"]["headers"] == {}
+        assert guest.json()["fallback_upstream"]["base_url"] == ""
 
         listed = await c.get("/api/v1/projects?view=public", headers=_bearer("bob"))
         assert listed.status_code == 200

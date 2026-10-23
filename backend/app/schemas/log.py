@@ -6,9 +6,11 @@ import json
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
 from app.services.log_writer import (
+    redact_body,
+    redact_query,
     redact_request_headers,
     redact_response_headers,
 )
@@ -126,10 +128,24 @@ class LogDetail(BaseModel):
         # Authorization/Cookie 继续被 viewer 或公开项目访客读到。
         return redact_request_headers(v if isinstance(v, dict) else None)
 
+    @field_validator("request_query", mode="before")
+    @classmethod
+    def _mask_request_query(cls, v: Any) -> Any:
+        # 查询串同样可能带 ?token= / ?api_key=，历史行也要读侧兜底。
+        return redact_query(v if isinstance(v, dict) else None)
+
     @field_validator("response_headers", mode="before")
     @classmethod
     def _mask_response_headers(cls, v: Any) -> Any:
         return redact_response_headers(v if isinstance(v, dict) else None)
+
+    @model_validator(mode="after")
+    def _mask_bodies(self):
+        # 历史行 body 可能是脱敏上线前写入的：读侧按 Content-Type 再兜一层。
+        # 头已由字段级 validator 掩码，但 Content-Type 本身不敏感，仍可用于判断。
+        self.request_body = redact_body(self.request_body, self.request_headers)
+        self.response_body = redact_body(self.response_body, self.response_headers)
+        return self
 
     @field_validator("steps_detail", mode="before")
     @classmethod

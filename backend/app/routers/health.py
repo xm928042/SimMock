@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from typing import Any
 
@@ -25,6 +26,8 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.db import SessionLocal
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -82,9 +85,12 @@ async def _check_db(timeout_s: float = 2.0) -> dict[str, Any]:
             "latency_ms": round((time.monotonic() - started) * 1000, 1),
         }
     except Exception as exc:  # noqa: BLE001 —— 连接失败/鉴权失败/库不存在都算未就绪
+        # 对外只回稳定错误码：MySQL 异常原文可能带账号/主机（Access denied
+        # for user 'mockuser'@'172.x'），未认证的 /health/ready 不应回显。
+        logger.warning("readiness DB check failed: %s", exc, exc_info=True)
         return {
             "ok": False,
-            "detail": f"{type(exc).__name__}: {str(exc)[:160]}",
+            "detail": "db_unavailable",
             "latency_ms": round((time.monotonic() - started) * 1000, 1),
         }
 

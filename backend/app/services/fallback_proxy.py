@@ -81,10 +81,26 @@ def _forward_headers(headers: dict[str, str], cfg: dict[str, Any]) -> dict[str, 
     return out
 
 
+#: 实时透传必须剥掉的上游响应头：
+#: - set-cookie：否则上游可在平台域种 Cookie（录制路径早已剥，实时路径漏了）
+#: - location：3xx 不跟随，原样回传会把平台变成开放重定向跳板
+#: - access-control-allow-origin：CORS 由 ProjectCorsMiddleware 统一裁决，
+#:   透传会叠加出重复 ACAO，浏览器直接拒绝
+_RESPONSE_HEADER_DENY = frozenset({
+    "set-cookie", "set-cookie2", "location", "access-control-allow-origin",
+    "access-control-allow-credentials", "access-control-expose-headers",
+    "access-control-allow-methods", "access-control-allow-headers",
+    "access-control-max-age",
+})
+
+
 def _response_headers(headers: httpx.Headers) -> dict[str, str]:
     out: dict[str, str] = {}
     for k, v in headers.items():
-        if k.lower() in _HOP_BY_HOP or k.lower() in ("content-encoding",):
+        lower = k.lower()
+        if lower in _HOP_BY_HOP or lower in ("content-encoding",):
+            continue
+        if lower in _RESPONSE_HEADER_DENY:
             continue
         out[k] = v
     return out
@@ -178,6 +194,11 @@ async def record_example(
             "set-cookie",
         )
     }
+    from app.services.example_defaults import clear_other_defaults
+
+    # 录制 Stub 设为默认：必须先清掉同 API 其它默认，否则命中排序按
+    # created_at 升序，旧默认永远压住新录制，用户看到"录制成功"但线上不变。
+    await clear_other_defaults(session, api.id, keep_id=None)
     ex = ApiExample(
         api_id=api.id,
         name=f"录制 {method.upper()} {path}"[:100],

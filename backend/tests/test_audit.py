@@ -849,3 +849,11 @@ async def test_audit_list_hidden_from_viewer_and_public_guest(session):
             assert r.json()["total"] == 0, (name, r.text)
         owner_all = await c.get("/api/v1/audit-logs", headers=_bearer("owner"))
         assert owner_all.json()["total"] >= 1
+
+        # 导出也必须同口径：viewer/访客的 CSV 不能出现该项目资源名
+        for name in ("viewer", "guest"):
+            r = await c.get("/api/v1/audit-logs/export", headers=_bearer(name))
+            assert r.status_code == 200
+            assert p.name not in r.text, (name, r.text)
+        owner_csv = await c.get("/api/v1/audit-logs/export", headers=_bearer("owner"))
+        assert p.name in owner_csv.text

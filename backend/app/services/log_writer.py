@@ -22,9 +22,12 @@ V1 每请求同步 insert 会把 DB 延迟直接叠到响应上。
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
+import re
 from typing import Any
+from urllib.parse import parse_qsl, urlencode
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -119,6 +122,86 @@ _REDACT_REQUEST_HEADERS = frozenset({
 _REDACT_RESPONSE_HEADERS = frozenset({"set-cookie"})
 _REDACTED = "***"
 
+# 头/查询/JSON 字段名里的敏感词。头名有固定清单，但用户自定义头、查询参数
+# 与 JSON body 的键不可枚举，必须按词根兜底（`access_token`、`client_secret`、
+# `db_password` 等）。只匹配完整词根，避免把 `monkey`、`keyboard` 误伤。
+_SENSITIVE_FIELD_RE = re.compile(
+    r"(?:^|[-_.])(?:authorization|cookie|token|secret|password|passwd|pwd|"
+    r"api[-_]?key|apikey|credential|private[-_]?key|session)(?:$|[-_.])",
+    re.IGNORECASE,
+)
+
+
+def _sensitive_name(name: Any) -> bool:
+    text = str(name)
+    lowered = text.lower()
+    if lowered in _REDACT_REQUEST_HEADERS or _SENSITIVE_FIELD_RE.search(lowered):
+        return True
+    # camelCase（refreshToken/apiKey）拆成 snake_case 再匹配；只按小写匹配
+    # 会漏掉这类前端/JS 生态常见命名。
+    snake = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", text).lower()
+    return bool(_SENSITIVE_FIELD_RE.search(snake))
+
+
+def _redact_value(value: Any) -> Any:
+    """递归脱敏 JSON 值：命中敏感键的整棵子树替换为 ***。"""
+    if isinstance(value, dict):
+        return {
+            k: (_REDACTED if _sensitive_name(k) else _redact_value(v))
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_value(v) for v in value]
+    return value
+
+
+def redact_query(query: dict[str, Any] | None) -> dict[str, Any] | None:
+    """查询参数同样可能带 `?token=` / `?api_key=`，落库前按敏感键掩码。"""
+    if not query:
+        return query
+    return {
+        k: (_REDACTED if _sensitive_name(k) else v) for k, v in query.items()
+    }
+
+
+def redact_body(body: str | None, headers: dict[str, Any] | None) -> str | None:
+    """按 Content-Type 脱敏请求/响应体。
+
+    JSON 走结构解析（保留字段名、只换敏感值）；form 表单按键掩码；
+    其它类型（纯文本、XML、二进制）无法可靠识别字段，原样保留。
+    解析失败不抛异常：日志详情不能因为一条脏 body 打不开。
+    """
+    if not body:
+        return body
+    ctype = ""
+    for k, v in (headers or {}).items():
+        if str(k).lower() == "content-type":
+            ctype = str(v).lower()
+            break
+    # 不只看 Content-Type：客户端可以不声明/伪造 text/plain 逃避脱敏。
+    # 形似 JSON 的 body 一律尝试结构化掩码，解析失败再原样返回。
+    if "json" in ctype or body.lstrip()[:1] in ("{", "["):
+        try:
+            parsed = json.loads(body)
+        except Exception:
+            return body
+        redacted = _redact_value(parsed)
+        if redacted == parsed:
+            return body
+        try:
+            return json.dumps(redacted, ensure_ascii=False)
+        except Exception:
+            return body
+    if "application/x-www-form-urlencoded" in ctype:
+        try:
+            pairs = parse_qsl(body, keep_blank_values=True)
+        except Exception:
+            return body
+        return urlencode([
+            (k, _REDACTED if _sensitive_name(k) else v) for k, v in pairs
+        ])
+    return body
+
 
 def _redact_headers(
     headers: dict[str, Any] | None, names: frozenset[str]
@@ -128,7 +211,9 @@ def _redact_headers(
         return headers
     out: dict[str, Any] = {}
     for k, v in headers.items():
-        out[k] = _REDACTED if str(k).lower() in names else v
+        out[k] = (
+            _REDACTED if str(k).lower() in names or _sensitive_name(k) else v
+        )
     return out
 
 
@@ -198,11 +283,11 @@ def _build_payload(
         "request_method": _fit(request_method, 10),
         "request_path": _fit(request_path, 255),
         "request_headers": _redact_headers(request_headers, _REDACT_REQUEST_HEADERS),
-        "request_query": request_query,
-        "request_body": _truncate_body(request_body),
+        "request_query": redact_query(request_query),
+        "request_body": _truncate_body(redact_body(request_body, request_headers)),
         "response_status": response_status,
         "response_headers": _redact_headers(response_headers, _REDACT_RESPONSE_HEADERS),
-        "response_body": _truncate_body(response_body),
+        "response_body": _truncate_body(redact_body(response_body, response_headers)),
         "latency_ms": latency_ms,
         "delay_ms": delay_ms or 0,
         "total_ms": (latency_ms or 0) + (delay_ms or 0),

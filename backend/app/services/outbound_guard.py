@@ -27,7 +27,7 @@ import os
 from pathlib import Path
 
 from app.template.functions.http_fns import (
-    _PRIVATE_NETS,
+    _ip_is_private,
     _is_allowlisted,
     _parse_allowlist_tolerant,
     _read_setting_sync,
@@ -63,9 +63,9 @@ def _is_private_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
       （该表额外封了 0.0.0.0/8、100.64.0.0/10、文档段等 Python 属性未全覆盖的段）
     - ipaddress 属性命中：兜住 _PRIVATE_NETS 尚未枚举的段（含未来新增保留段）
     """
-    if any(ip in net for net in _PRIVATE_NETS):
-        return True
-    return bool(ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved)
+    # 直接复用 http_fns 的完整判定：它会先还原 IPv4-mapped/NAT64/6to4/
+    # Teredo 里内嵌的 IPv4，避免同一个地址在 HTTP 门被拦、DB 门被放。
+    return _ip_is_private(ip)
 
 
 def assert_host_allowed(

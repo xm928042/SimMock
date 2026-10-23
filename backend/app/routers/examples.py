@@ -40,6 +40,7 @@ from app.schemas.example import (
 )
 from app.services import off_loop
 from app.services.audit_writer import write_audit
+from app.services.example_defaults import clear_other_defaults
 from app.services.cascade import purge_upstream_snapshots_for_examples
 from app.services.upstream_snapshots import (
     refs_for_save_template,
@@ -114,25 +115,6 @@ async def _get_example_or_404(
         raise AppError(ErrorCode.NOT_FOUND, f"响应模板 {example_id} 不存在")
     return ex
 
-
-async def _clear_other_defaults(
-    session: AsyncSession, api_id: int, keep_id: int | None
-) -> None:
-    """把同 API 下除 keep_id 之外的 example 全部 is_default=False。
-
-    用于"同一 API 最多一个 default"的约束。
-    """
-    stmt = (
-        update(ApiExample)
-        .where(
-            ApiExample.api_id == api_id,
-            ApiExample.is_default.is_(True),
-        )
-        .values(is_default=False)
-    )
-    if keep_id is not None:
-        stmt = stmt.where(ApiExample.id != keep_id)
-    await session.execute(stmt)
 
 
 @router.get("/apis/{api_id}/examples", response_model=list[ExampleRead])
@@ -242,7 +224,7 @@ async def create_example(
     # 先 flush 拿到 id，再清理旧 default
     await session.flush()
     if body.is_default:
-        await _clear_other_defaults(session, api.id, keep_id=example.id)
+        await clear_other_defaults(session, api.id, keep_id=example.id)
     snapshot = ExampleRead.model_validate(example).model_dump(mode="json")
     await write_audit(
         session,
@@ -281,7 +263,8 @@ async def update_example(
     project = await load_project_or_404(session, api.project_id)
     await assert_member_strict(session, project, current_user)
     # WP10 乐观锁：If-Match 用最新版本号；不传保持旧行为（last-write-wins）。
-    if if_match:
+    # 注意用 `is not None`：空串也是"显式传了"，不能静默退化成 last-write-wins。
+    if if_match is not None:
         # 不能只用普通 SELECT MAX()。当前事务在鉴权阶段已经建立 REPEATABLE READ
         # 快照，拿到 example 行锁后普通读仍可能看到旧版本号；这里用锁定读强制读
         # 最新已提交版本（与上面的行锁配合，串行化 If-Match 比较与版本写入）。
@@ -295,13 +278,20 @@ async def update_example(
             )
         ).scalar_one_or_none()
         raw = if_match.strip()
-        if raw[:2].upper() == "W/":
-            raw = raw[2:].strip()
-        expected = raw.strip('"').strip()
-        if not expected.isdigit():
-            raise AppError(ErrorCode.BAD_REQUEST, "If-Match 版本号必须是数字")
+        if raw == "*":
+            # RFC 9110：If-Match: * 表示"只要资源存在就匹配"，不做版本比较。
+            # 资源已在上面的 SELECT 中确认存在，直接放行。
+            expected = None
+        else:
+            if raw[:2].upper() == "W/":
+                raw = raw[2:].strip()
+            expected = raw.strip('"').strip()
+            if not expected:
+                raise AppError(ErrorCode.BAD_REQUEST, "If-Match 不能为空")
+            if not expected.isdigit():
+                raise AppError(ErrorCode.BAD_REQUEST, "If-Match 版本号必须是数字")
         current_rev = int(latest_rev or 0)
-        if expected != str(current_rev):
+        if expected is not None and expected != str(current_rev):
             raise AppError(
                 ErrorCode.CONFLICT,
                 f"模板已被他人修改（当前版本 {current_rev}，提交版本 {expected}），请刷新后重试",
@@ -379,7 +369,7 @@ async def update_example(
         example._upstream_refs_precomputed = True
 
     if body.is_default is True:
-        await _clear_other_defaults(session, api.id, keep_id=example.id)
+        await clear_other_defaults(session, api.id, keep_id=example.id)
 
     await session.flush()
     await session.refresh(example)

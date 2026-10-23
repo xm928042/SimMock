@@ -22,7 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
-from app.deps import get_current_user, require_member
+from app.deps import get_current_user, require_member, require_member_strict
 
 if TYPE_CHECKING:  # 仅供注解；运行时各函数内按需局部导入（避循环导入）
     from app.models.ai_conversation import AIConversation
@@ -50,6 +50,8 @@ logger = logging.getLogger(__name__)
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 UserDep = Annotated[User, Depends(get_current_user)]
 ProjectDep = Annotated[Project, Depends(require_member)]
+# 写/花钱守卫：公开项目访客（viewer/匿名）不可创建配置、跑 AI、改会话
+ProjectWriteDep = Annotated[Project, Depends(require_member_strict)]
 
 
 class AIConfigRead(BaseModel):
@@ -405,7 +407,7 @@ async def list_ai_bindings(session: SessionDep, project: ProjectDep):
 
 @router.post("/projects/{project_id}/ai-bindings", response_model=AIConfigRead,
              status_code=201)
-async def create_ai_binding(session: SessionDep, project: ProjectDep,
+async def create_ai_binding(session: SessionDep, project: ProjectWriteDep,
                             payload: AIBindingPayload):
     """新建本项目配置：Key 必填落库加密；地址/模型必填（无继承间接层）。"""
     from app.services.system_settings import parse_proxy_url
@@ -446,7 +448,7 @@ async def create_ai_binding(session: SessionDep, project: ProjectDep,
 
 @router.put("/projects/{project_id}/ai-bindings/{binding_id}",
             response_model=AIConfigRead)
-async def update_ai_binding(session: SessionDep, project: ProjectDep,
+async def update_ai_binding(session: SessionDep, project: ProjectWriteDep,
                             binding_id: int, payload: AIBindingUpdate):
     """更新本项目配置：全字段可改；Key 传则 400（轮换请复制新建）。
 
@@ -514,7 +516,7 @@ async def update_ai_binding(session: SessionDep, project: ProjectDep,
 
 
 @router.delete("/projects/{project_id}/ai-bindings/{binding_id}", status_code=204)
-async def delete_ai_binding(session: SessionDep, project: ProjectDep, binding_id: int):
+async def delete_ai_binding(session: SessionDep, project: ProjectWriteDep, binding_id: int):
     cfg = await _get_binding(session, project.id, binding_id)
     if _is_system_row(cfg):
         raise AppError(ErrorCode.BAD_REQUEST, FOLLOW_READONLY_MSG)
@@ -530,7 +532,7 @@ async def delete_ai_binding(session: SessionDep, project: ProjectDep, binding_id
 
 
 @router.post("/projects/{project_id}/ai-bindings/{binding_id}/test")
-async def test_ai_binding(session: SessionDep, project: ProjectDep,
+async def test_ai_binding(session: SessionDep, project: ProjectWriteDep,
                           binding_id: int) -> dict[str, Any]:
     """测试本项目配置行的连通性（与旧 test-connectivity 同口径）。
 
@@ -840,7 +842,7 @@ async def get_ai_conversation_messages(
     "/projects/{project_id}/ai/conversations/{conversation_id}", status_code=204
 )
 async def delete_ai_conversation(
-    session: SessionDep, project: ProjectDep, conversation_id: int
+    session: SessionDep, project: ProjectWriteDep, conversation_id: int
 ):
     """删除会话（项目级路径 + 归属校验，防跨项目越权删除）。"""
     from app.models.ai_conversation import AIConversation
@@ -867,7 +869,7 @@ class ConversationBind(BaseModel):
 
 @router.patch("/projects/{project_id}/ai/conversations/{conversation_id}")
 async def bind_ai_conversation(
-    session: SessionDep, project: ProjectDep, conversation_id: int,
+    session: SessionDep, project: ProjectWriteDep, conversation_id: int,
     payload: ConversationBind,
 ) -> dict:
     """把会话绑定到操作资产（新建操作保存后补写 op_id）。
@@ -1006,7 +1008,7 @@ async def ai_sources(session: SessionDep, project: ProjectDep, user: UserDep) ->
 )
 async def template_assist(
     request: Request,
-    session: SessionDep, project: ProjectDep, user: UserDep, payload: TemplateAssistRequest
+    session: SessionDep, project: ProjectWriteDep, user: UserDep, payload: TemplateAssistRequest
 ) -> TemplateAssistResult:
     """会话式模板生成：带 conversation_id 则装载历史（继续修复），否则新建会话。
 
@@ -1188,7 +1190,7 @@ class SqlAssistResult(BaseModel):
 async def template_assist_stream(
     request: Request,
     session: SessionDep,
-    project: ProjectDep,
+    project: ProjectWriteDep,
     user: UserDep,
     payload: TemplateAssistRequest,
 ) -> StreamingResponse:
@@ -1224,7 +1226,7 @@ async def template_assist_stream(
     "/projects/{project_id}/ai/sql-assist", response_model=SqlAssistResult
 )
 async def sql_assist(
-    session: SessionDep, project: ProjectDep, user: UserDep, payload: SqlAssistRequest
+    session: SessionDep, project: ProjectWriteDep, user: UserDep, payload: SqlAssistRequest
 ) -> SqlAssistResult:
     """AI 生成只读 SQL：读数据源表结构 → 生成 → 在该数据源真实试运行（失败回喂）。"""
     from app.models.ai_conversation import AIConversation
