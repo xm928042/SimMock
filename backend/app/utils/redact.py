@@ -129,7 +129,7 @@ def redact_url(raw: str | None) -> str:
         if not parts.scheme or not parts.netloc:
             return raw                      # 不是 URL，原样返回，不加工
         netloc = parts.netloc.rsplit("@", 1)[-1]      # 剥 userinfo
-        path = _MATRIX_RE.sub(_redact_matrix, parts.path)
+        path = _redact_matrix_path(parts.path)
         pairs = parse_qsl(parts.query, keep_blank_values=True)
         if pairs:
             q = urlencode(
@@ -232,6 +232,8 @@ _NON_CRED_LABELS = {
     "minlength", "maxlength", "pattern", "enum", "const", "example",
     "description", "title", "additionalproperties", "uuid", "urn", "timestamp",
     "ref", "schema", "format", "mode", "kind", "method",
+    # 排序/时间枚举：`sort=created_at:desc` 不是凭据，掩掉会丢排障信息。
+    "sort", "order", "direction", "created_at", "updated_at",
 }
 
 
@@ -276,7 +278,9 @@ def redact_key(key: Any) -> str:
             break
         decoded = nxt
     parts = [p for p in re.split(r"[;&\n\t ]+", decoded) if p]
-    if len(parts) == 1 and not any(sep in parts[0] for sep in ("=", ":", "＝")):
+    if len(parts) == 1 and not any(
+        sep in decoded for sep in ("=", ":", "＝", ";", "&", "；", "＆")
+    ):
         # 纯键名（password / public_key）保持原样，只掩 value。
         return raw
     for part in parts:
@@ -323,7 +327,7 @@ def is_sensitive_key(
     decoded = unicodedata.normalize("NFKC", decoded)
     # `user+password` 在表单/query 里是空格分隔；一并当路径分隔符，
     # 避免只掩后半段或整段漏掉。
-    parts = [p for p in re.split(r"[.\[\]\s+]+", decoded) if p]
+    parts = [p for p in re.split(r"[.\[\]\s+;&]+", decoded) if p]
     # 配置项名不是凭据：password_policy / token_expire / secret_enabled。
     last_token = re.split(r"[_\-\s]+", parts[-1].lower())[-1] if parts else ""
     if last_token in {
@@ -694,12 +698,8 @@ def _escape_control_chars(text: str) -> str:
     return re.sub(r"[\x00-\x1f\x7f]", lambda m: f"%{ord(m.group()):02X}", text)
 
 
-def redact_path(path: str | None) -> str | None:
-    """裸路径（无 scheme/netloc）上的矩阵参数脱敏；redact_url 对裸路径早退。"""
-    if not isinstance(path, str) or not path:
-        return path
-    # 先掩原始编码串，保留原始形态；再解码检查编码键名（%70wd）等，只有解码后
-    # 出现新命中才覆盖。不能早退：同路径里可能同时有明文键和编码键。
+def _redact_matrix_path(path: str) -> str:
+    """路径矩阵参数脱敏（redact_path 与 redact_url 的 path 段共用）。"""
     masked = _MATRIX_RE.sub(_redact_matrix, path)
     decoded = masked
     for _ in range(6):
@@ -711,12 +711,18 @@ def redact_path(path: str | None) -> str | None:
     if decoded != masked:
         remasked = _MATRIX_RE.sub(_redact_matrix, decoded)
         working = remasked if remasked != decoded else decoded
-    # 空格分隔的敏感参数（Starlette 已把 %20 解成空格）：
-    # `;q=x pwd=hunter2`。只对敏感键生效，避免误伤 `sort=created_at:desc`。
     if re.search(r"\s", working):
         spaced = _SPACE_PARAM_RE.sub(_redact_space_param, working)
         if spaced != working:
             working = spaced
+    return working
+
+
+def redact_path(path: str | None) -> str | None:
+    """裸路径（无 scheme/netloc）上的矩阵参数脱敏；redact_url 对裸路径早退。"""
+    if not isinstance(path, str) or not path:
+        return path
+    working = _redact_matrix_path(path)
     if working != path:
         return _escape_control_chars(working)
     return _escape_control_chars(path)

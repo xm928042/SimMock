@@ -915,3 +915,21 @@ def test_path_fullwidth_separators_and_trailing_punct():
         out = redact_path(raw)
         assert "hunter2" not in out and "sk-live" not in out, (raw, out)
     assert redact_path("/m；b:c") == "/m；b:c"
+
+
+def test_url_path_matrix_and_separator_key_parity():
+    from app.utils.redact import redact_path, redact_text, redact_url
+
+    for raw in (
+        "/p;%20pwd=hunter2",
+        "/p;%C2%A0pwd=hunter2",
+        "/p;%70wd=hunter2",
+        "/p；pwd=hunter2",
+        "/p%EF%BC%9Bpwd=hunter2",
+    ):
+        assert "hunter2" not in (redact_path(raw) or ""), raw
+        assert "hunter2" not in redact_url("https://h" + raw), raw
+    for q in ("?；pwd=hunter2", "?%EF%BC%9Bpwd=hunter2", "?%3Bpwd=hunter2"):
+        assert "hunter2" not in redact_url("https://h/cb" + q), q
+    assert redact_text("sort=created_at:desc") == "sort=created_at:desc"
+    assert "hunter2" not in redact_text("%EF%BC%9Bpwd=hunter2")
