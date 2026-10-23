@@ -969,3 +969,17 @@ def test_relative_url_query_is_redacted():
     assert "SECRET" not in (redact_url("/x?pwd=SECRET") or "")
     assert "SECRET" not in (redact_url("https:///x?pwd=SECRET") or "")
     assert "SECRET" not in (redact_url("/x?a=1&token=SECRET") or "")
+
+
+def test_r36_control_char_matrix_and_fullwidth_colon():
+    """R36 P1：%00 不能吞掉后随矩阵参数；R35 P1：全角冒号键内凭据。"""
+    from app.utils.redact import redact_key, redact_path, redact_url
+
+    for raw in ("/m;x=1%00pwd=hunter2", "/m;x=1%7Ftoken=sk-live"):
+        out = redact_path(raw)
+        assert "hunter2" not in out and "sk-live" not in out
+    assert "hunter2" not in redact_path("/xpwd=hunter2")
+    assert "AKIA_LEAK_9911" not in redact_key("api_key：AKIA_LEAK_9911")
+    assert "AKIA_LEAK_9911" not in redact_url("https://h/x?api_key：AKIA_LEAK_9911")
+    # 误伤边界：普通排序/分页保留
+    assert redact_url("https://h/x?order=id:desc&page=2").endswith("order=id:desc&page=2")

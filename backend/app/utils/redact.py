@@ -83,12 +83,23 @@ _GENERIC_CONTAINERS = {
 }
 
 
+_CTRL_CHARS = r"\x00-\x08\x0b\x0c\x0e-\x1f\x7f"
+
 _MATRIX_RE = re.compile(
     # 矩阵参数不只 ; 分隔：& 在 path 里也合法（R25 P1）；键名放宽到 Unicode，
     # 分隔符兼容 =/:/%3D/%3A，并支持 %253D 等多重编码（调用方先解 3 轮）。
-    r"((?:;|%3B|&|%26|\?|%3F|\uFF1B|\uFF06|%EF%BC%9B|%EF%BC%86))\s*([^;&#\s=:%\uFF1D\uFF1A]+(?:\s+[^;&#\s=:%\uFF1D\uFF1A]+)*?)\s*(?:=|%3D|:|\uFF1A|\uFF1D)([^;&#\uFF1B\uFF06]+)",
+    # 非空白控制字符也当分隔符（R36 P1）：%00 解码后不能把后面的 pwd= 吞掉。
+    rf"((?:;|%3B|&|%26|\?|%3F|\uFF1B|\uFF06|%EF%BC%9B|%EF%BC%86|[{_CTRL_CHARS}]))\s*"
+    rf"([^;&#\s=:\uFF1D\uFF1A{_CTRL_CHARS}]+(?:\s+[^;&#\s=:\uFF1D\uFF1A{_CTRL_CHARS}]+)*?)\s*"
+    rf"(?:=|%3D|:|\uFF1A|\uFF1D)([^;&#\uFF1B\uFF06{_CTRL_CHARS}]+)",
     re.IGNORECASE | re.UNICODE,
 )
+
+_BARE_PAIR_RE = re.compile(r"(?<![A-Za-z0-9_.%~-])([^/=&?#;\s%]{1,64})=(?!=)([^/&?#;\s]+)")
+
+
+def _redact_bare_pair(m: re.Match[str]) -> str:
+    return f"{m.group(1)}=***" if is_sensitive_key(m.group(1)) else m.group(0)
 
 
 def _redact_matrix(m: re.Match[str]) -> str:
@@ -231,6 +242,8 @@ _NON_CRED_LABELS = {
     "required", "optional", "nullable", "default", "min", "max",
     # 算法名本身不是凭据；具体摘要值由 _HASH_ALGOS 的十六进制判定放行。
     "algo", "algorithm",
+    # 排序/分页不是凭据；避免 order=id:desc 被当成 user:pass（R35 P2-1）。
+    "id", "uid", "name", "asc", "desc", "created", "updated", "page", "size",
     "minlength", "maxlength", "pattern", "enum", "const", "example",
     "description", "title", "additionalproperties", "uuid", "urn", "timestamp",
     "ref", "schema", "format", "mode", "kind", "method",
@@ -279,15 +292,16 @@ def redact_key(key: Any) -> str:
         if nxt == decoded:
             break
         decoded = nxt
-    parts = [p for p in re.split(r"[;&\n\t ]+", decoded) if p]
+    parts = [p for p in re.split(r"[;&\n\t ：﹕∶]+", decoded) if p]
     if len(parts) == 1 and not any(
-        sep in decoded for sep in ("=", ":", "＝", ";", "&", "；", "＆")
+        sep in decoded
+        for sep in ("=", ":", "＝", "：", "﹕", "∶", ";", "&", "；", "＆")
     ):
         # 纯键名（password / public_key）保持原样，只掩 value。
         return raw
     for part in parts:
         left = part
-        for sep in ("=", ":", "＝"):
+        for sep in ("=", ":", "＝", "：", "﹕", "∶"):
             if sep in part:
                 left = part.split(sep, 1)[0]
                 break
@@ -296,7 +310,7 @@ def redact_key(key: Any) -> str:
     # R24 P2-1：`filename=password=hunter2` 的凭据在第二个分隔符右侧；
     # 逐段再查一次，任一段命中就把整键掩掉。
     for part in parts:
-        for seg in re.split(r"[=:＝]", part):
+        for seg in re.split(r"[=:＝：﹕∶]", part):
             if seg and is_sensitive_key(seg.strip()):
                 return "***"
     return raw
@@ -687,7 +701,7 @@ def redact_text(raw: str | None) -> str | None:
 
 
 _SPACE_PARAM_RE = re.compile(
-    r"(\s+)([^;&#\s=:%\uFF1D\uFF1A]+?)(\s*(?:=|%3D|:|\uFF1A|\uFF1D))([^;&#\uFF1B\uFF06]+)",
+    r"(\s+)([^;&#\s=:\uFF1D\uFF1A]+?)(\s*(?:=|%3D|:|\uFF1A|\uFF1D))([^;&#\uFF1B\uFF06]+)",
     re.U,
 )
 
@@ -700,12 +714,16 @@ def _redact_space_param(m: re.Match[str]) -> str:
 
 def _escape_control_chars(text: str) -> str:
     """解码后可能带换行/制表等控制字符；日志里回写成 %XX，避免伪造行。"""
-    return re.sub(r"[\x00-\x1f\x7f]", lambda m: f"%{ord(m.group()):02X}", text)
+    def esc(m: re.Match[str]) -> str:
+        cp = ord(m.group())
+        return f"%{cp:02X}" if cp <= 0xFF else f"\\u{cp:04X}"
+
+    return re.sub(r"[\x00-\x1f\x7f\x85\u00a0\u2028\u2029]", esc, text)
 
 
 def _redact_matrix_path(path: str) -> str:
     """路径矩阵参数脱敏（redact_path 与 redact_url 的 path 段共用）。"""
-    masked = _MATRIX_RE.sub(_redact_matrix, path)
+    masked = _BARE_PAIR_RE.sub(_redact_bare_pair, _MATRIX_RE.sub(_redact_matrix, path))
     decoded = masked
     for _ in range(6):
         nxt = unquote(decoded)
