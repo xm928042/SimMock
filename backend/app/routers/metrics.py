@@ -37,7 +37,10 @@ async def metrics(request: Request) -> PlainTextResponse:
     if not token:
         raise HTTPException(status_code=404, detail="metrics disabled")
     auth = request.headers.get("authorization") or ""
-    if not hmac.compare_digest(auth, f"Bearer {token}"):
+    # compare_digest 对含非 ASCII 的 str 会抛 TypeError（→500）；统一按 bytes 比。
+    if not hmac.compare_digest(
+        auth.encode("utf-8", "replace"), f"Bearer {token}".encode("utf-8")
+    ):
         raise HTTPException(status_code=401, detail="metrics token required")
 
     from app.services import metrics as metrics_svc

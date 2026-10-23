@@ -35,14 +35,35 @@ def _dns(monkeypatch, table, seen=None):
     """
     import socket as _socket
 
+    def _values(host):
+        value = table[host]
+        return value if isinstance(value, (list, tuple)) else [value]
+
     def _fake(host):
         if seen is not None:
             seen.append(host)
         if host not in table:
             raise _socket.gaierror(f"mock dns fail: {host}")
-        return table[host]
+        # gethostbyname 只回 IPv4；IPv6 字面量走 getaddrinfo。
+        return next((v for v in _values(host) if ":" not in v), _values(host)[0])
+
+    def _fake_addrinfo(host, port=None, family=0, type=0, proto=0, flags=0):
+        if seen is not None:
+            seen.append(host)
+        if host not in table:
+            raise _socket.gaierror(f"mock dns fail: {host}")
+        out = []
+        for value in _values(host):
+            if ":" in value:
+                out.append((_socket.AF_INET6, _socket.SOCK_STREAM, 6, "", (value, 0, 0, 0)))
+            else:
+                out.append((_socket.AF_INET, _socket.SOCK_STREAM, 6, "", (value, 0)))
+        return out
 
     monkeypatch.setattr("app.template.functions.http_fns.socket.gethostbyname", _fake)
+    monkeypatch.setattr(
+        "app.template.functions.http_fns.socket.getaddrinfo", _fake_addrinfo
+    )
 
 
 @pytest.mark.parametrize("host,port", [
@@ -722,3 +743,43 @@ async def test_setting_defs_registered_with_expected_shape():
         meta = SETTING_DEFS[key]
         assert meta["group"] == "出站安全", key
         assert meta["label"] and meta["description"], key
+
+
+def test_public_a_plus_private_aaaa_blocked(monkeypatch):
+    """DNS 返回公网 A + 私网 AAAA：任一记录私网即拒，不能被首条 A 放行。"""
+    _dns(monkeypatch, {"evil.example": ["93.184.216.34", "10.0.0.7"]})
+    with pytest.raises(OutboundBlocked):
+        assert_host_allowed("evil.example", 3306, allow_private=False, allowlist=[])
+
+
+def test_public_a_plus_private_aaaa_not_opened_by_public_allowlist(monkeypatch):
+    """开关打开时，白名单只放行公网记录也不够：私网记录仍需名单命中。"""
+    _dns(monkeypatch, {"evil.example": ["93.184.216.34", "10.0.0.7"]})
+    with pytest.raises(OutboundBlocked):
+        assert_host_allowed(
+            "evil.example", 3306, allow_private=True,
+            allowlist=["93.184.216.34"],
+        )
+
+
+def test_assert_host_allowed_returns_pinned_ip(monkeypatch):
+    """守门返回已校验 IP，调用方建连用它而不是再解析一次 host。"""
+    _dns(monkeypatch, {"db.example": "93.184.216.34"})
+    assert assert_host_allowed(
+        "db.example", 3306, allow_private=False, allowlist=[]) == "93.184.216.34"
+
+
+def test_step_runner_pins_guard_ip(monkeypatch):
+    """接入层把守门 IP 写到 datasource 上，驱动建连走 _ds_connect_host。"""
+    from app.services import step_runner as sr
+
+    ds = _DS("mysql", "db.example", 3306, "x")
+    monkeypatch.setattr(sr, "_db_outbound_policy", lambda: (False, [], ""))
+    _dns(monkeypatch, {"db.example": "93.184.216.34"})
+    import asyncio
+
+    asyncio.get_event_loop_policy()
+    # 直接跑协程（pytest 未启用 asyncio 插件时也能跑）
+    asyncio.run(sr._assert_datasource_outbound(ds, "mysql"))
+    assert ds._outbound_ip == "93.184.216.34"
+    assert sr._ds_connect_host(ds) == "93.184.216.34"

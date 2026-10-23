@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import httpx
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
@@ -53,6 +54,18 @@ def test_forward_headers_strips_sensitive_and_honors_config():
     )
     assert "Authorization" not in out and "Cookie" not in out and "Host" not in out
     assert out["X-Trace"] == "t" and out["X-Api-Key"] == "k"
+
+
+def test_response_headers_drops_date_and_server():
+    """上游 date/server 不能与本服务同名头合并成多值，也不泄漏上游横幅。"""
+    out = fallback_proxy._response_headers(httpx.Headers({
+        "Date": "Fri, 23 Oct 2026 05:00:00 GMT",
+        "Server": "upstream-srv/9.9",
+        "X-Trace": "keep",
+    }))
+    assert "date" not in {k.lower() for k in out}
+    assert "server" not in {k.lower() for k in out}
+    assert out.get("x-trace") == "keep"
 
 
 def test_check_url_blocks_private_by_default():

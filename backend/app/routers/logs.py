@@ -282,9 +282,18 @@ async def log_to_example(
     ).scalar_one_or_none()
     if api is None:
         raise AppError(ErrorCode.BAD_REQUEST, "日志关联的接口不存在")
-    body = log.response_body or ""
+    # response_body 是脱敏后的展示副本（可能含 ***），录制必须用原始副本；
+    # 旧日志没有 raw 列时退回展示副本，并在发现 *** 时拒绝，避免把脱敏占位
+    # 写进 Stub 变成永久错误数据。
+    raw_body = getattr(log, "response_body_raw", None)
+    body = raw_body if raw_body is not None else (log.response_body or "")
     if not body:
         raise AppError(ErrorCode.BAD_REQUEST, "该日志没有响应体，无法录制")
+    if raw_body is None and "***" in body:
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "该日志的响应体已脱敏，无法还原为 Stub；请重新发起一次调用后再录制",
+        )
     status = int(log.response_status or 200)
     existing = (
         await session.execute(

@@ -214,6 +214,8 @@ CREATE TABLE mockplat_request_logs (
   response_status INT NULL,
   response_headers JSON NULL,
   response_body MEDIUMTEXT NULL,
+  -- 0067：未脱敏响应体，仅供服务端录制 Stub；API 不返回该列
+  response_body_raw MEDIUMTEXT NULL,
   latency_ms INT NULL,
   delay_ms INT NULL,
   total_ms INT NULL,

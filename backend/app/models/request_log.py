@@ -62,6 +62,11 @@ class RequestLog(Base):
     response_status = Column(Integer, nullable=True)
     response_headers = Column(JSON, nullable=True)
     response_body = Column(Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=True)
+    # 未脱敏响应体，仅供服务端「录成 Stub」；LogDetail 不暴露该列。
+    # 写侧 response_body 是脱敏后的展示副本，不能拿它录制（会把 *** 写进 Stub）。
+    response_body_raw = Column(
+        Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=True
+    )
 
     latency_ms = Column(Integer, nullable=True)
     # REQ-022：人工延迟与总耗时（total = latency + delay）

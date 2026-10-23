@@ -89,6 +89,26 @@ def _ip_is_private(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     )
 
 
+def _resolve_ips(host: str) -> list:
+    """host 的全部 IP（getaddrinfo 的 A/AAAA 记录），解析失败返回空列表。"""
+    try:
+        return [ipaddress.ip_address(host.split("%", 1)[0])]
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except (socket.gaierror, ValueError, OSError):
+        return []
+    ips = []
+    for info in infos:
+        raw = str(info[4][0]).split("%", 1)[0]
+        try:
+            ips.append(ipaddress.ip_address(raw))
+        except ValueError:
+            return []
+    return ips
+
+
 def _is_private(host: str) -> bool:
     """解析 host 的 IP，落在私网/回环/保留段视为不安全。
 
@@ -97,23 +117,7 @@ def _is_private(host: str) -> bool:
     注：判定后 httpx 建连时会再次独立 DNS 解析——DNS 重绑（TOCTOU）
     攻击仍有极小窗口；明文 http 已通过钉 IP 消除，https 由 TLS 证书兜底。
     """
-    try:
-        # 直接 IP 字面量
-        return _ip_is_private(ipaddress.ip_address(host.split("%", 1)[0]))
-    except ValueError:
-        pass
-    try:
-        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-    except (socket.gaierror, ValueError, OSError):
-        # DNS 查不到 → 当作不安全
-        return True
-    ips = []
-    for info in infos:
-        raw = str(info[4][0]).split("%", 1)[0]
-        try:
-            ips.append(ipaddress.ip_address(raw))
-        except ValueError:
-            return True
+    ips = _resolve_ips(host)
     if not ips:
         return True
     return any(_ip_is_private(ip) for ip in ips)

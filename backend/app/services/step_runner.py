@@ -1895,6 +1895,11 @@ def _db_outbound_policy() -> tuple[bool, list[str], str]:
     )
 
 
+def _ds_connect_host(datasource: DataSource) -> str:
+    """建连用守门时已解析并校验过的 IP，避免驱动二次 DNS（重绑定）。"""
+    return getattr(datasource, "_outbound_ip", None) or datasource.host
+
+
 async def _assert_datasource_outbound(datasource: DataSource, db_type: str) -> None:
     """建连前的出站守门：sqlite 查文件路径，其余查主机私网/白名单。
 
@@ -1908,10 +1913,12 @@ async def _assert_datasource_outbound(datasource: DataSource, db_type: str) -> N
         else:
             # host 留空时与驱动自身的兜底一致（redis 客户端默认连环回），
             # 判定的必须是"驱动真正会去连的那个地址"，不是数据源行里的空串。
-            assert_host_allowed(
+            resolved = assert_host_allowed(
                 datasource.host or "127.0.0.1", datasource.port or 0,
                 allow_private=allow_private, allowlist=allowlist,
             )
+            # 钉住守门看到的 IP：驱动建连时不再自行解析，关掉 DNS 重绑定窗口。
+            datasource._outbound_ip = resolved
     except OutboundBlocked as e:
         raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
 
@@ -2008,7 +2015,7 @@ async def _run_mysql_write(
     try:
         conn = await asyncio.wait_for(
             aiomysql.connect(
-                host=datasource.host,
+                host=_ds_connect_host(datasource),
                 port=int(datasource.port or 3306),
                 user=datasource.username,
                 password=decrypt_secret(datasource.password_enc),
@@ -2078,7 +2085,7 @@ async def _run_pg_write(
     try:
         conn = await asyncio.wait_for(
             asyncpg.connect(
-                host=datasource.host,
+                host=_ds_connect_host(datasource),
                 port=int(datasource.port or 5432),
                 user=datasource.username,
                 password=decrypt_secret(datasource.password_enc),
@@ -2215,7 +2222,7 @@ async def _run_mysql_query(
     try:
         conn = await asyncio.wait_for(
             aiomysql.connect(
-                host=datasource.host,
+                host=_ds_connect_host(datasource),
                 port=int(datasource.port or 3306),
                 user=datasource.username,
                 password=decrypt_secret(datasource.password_enc),
@@ -2293,7 +2300,7 @@ async def _run_pg_query(
     try:
         conn = await asyncio.wait_for(
             asyncpg.connect(
-                host=datasource.host,
+                host=_ds_connect_host(datasource),
                 port=int(datasource.port or 5432),
                 user=datasource.username,
                 password=decrypt_secret(datasource.password_enc),
@@ -2584,7 +2591,7 @@ async def run_redis_query(
         except Exception:
             password = None
         client = aioredis.Redis(
-            host=datasource.host or "127.0.0.1",
+            host=_ds_connect_host(datasource),
             port=int(datasource.port or 6379),
             db=int(datasource.database_name or 0) if str(datasource.database_name or "0").isdigit() else 0,
             password=password,

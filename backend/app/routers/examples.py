@@ -220,11 +220,12 @@ async def create_example(
         raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
     example.upstream_refs = refs_to_column(_refs)
     example._upstream_refs_precomputed = True
-    session.add(example)
-    # 先 flush 拿到 id，再清理旧 default
-    await session.flush()
+    # 先清旧默认（并锁父 API 行）再插入新行：顺序反过来会形成
+    # 「各持自己的新行锁、再互等父行锁」的 1213 死锁（R3 12 并发实测）。
     if body.is_default:
-        await clear_other_defaults(session, api.id, keep_id=example.id)
+        await clear_other_defaults(session, api.id, keep_id=None)
+    session.add(example)
+    await session.flush()
     snapshot = ExampleRead.model_validate(example).model_dump(mode="json")
     await write_audit(
         session,
@@ -256,10 +257,18 @@ async def update_example(
     source: str = Query("manual", description="变更来源：manual=手动保存 ai_apply=AI 应用"),
     if_match: Annotated[str | None, Header(alias="If-Match")] = None,
 ) -> ApiExample:
+    # 先读一次拿到 api_id；只有「设为默认」会清其它行，才需要按
+    # 「父 API 行 → example 行」的固定顺序加锁。普通改名/改正文不加父锁，
+    # 避免同一 API 的所有保存被串行化（R3 P2 性能回归）。
+    example_probe = await _get_example_or_404(session, example_id)
+    api = await _get_api_or_404(session, example_probe.api_id)
+    if body.is_default is True:
+        await session.execute(
+            select(Api.id).where(Api.id == api.id).with_for_update()
+        )
     example = await _get_example_or_404(
         session, example_id, for_update=if_match is not None
     )
-    api = await _get_api_or_404(session, example.api_id)
     project = await load_project_or_404(session, api.project_id)
     await assert_member_strict(session, project, current_user)
     # WP10 乐观锁：If-Match 用最新版本号；不传保持旧行为（last-write-wins）。
@@ -288,7 +297,7 @@ async def update_example(
             expected = raw.strip('"').strip()
             if not expected:
                 raise AppError(ErrorCode.BAD_REQUEST, "If-Match 不能为空")
-            if not expected.isdigit():
+            if not (expected.isascii() and expected.isdigit()):
                 raise AppError(ErrorCode.BAD_REQUEST, "If-Match 版本号必须是数字")
         current_rev = int(latest_rev or 0)
         if expected is not None and expected != str(current_rev):

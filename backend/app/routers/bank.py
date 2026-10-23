@@ -1306,7 +1306,7 @@ class OpCountResult(BaseModel):
 
 @router.post("/projects/{project_id}/bank-op-count", response_model=OpCountResult)
 async def bank_op_count(
-    project: ProjectDep, session: SessionDep, body: OpCountRequest,
+    project: ProjectWriteDep, session: SessionDep, body: OpCountRequest,
     user: UserDep,   # 只用于登录校验，不参与授权判定
 ) -> OpCountResult:
     """行数预览：返回操作将读/写多少行，不真实改库。

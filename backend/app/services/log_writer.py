@@ -127,8 +127,17 @@ _REDACTED = "***"
 # `db_password` 等）。只匹配完整词根，避免把 `monkey`、`keyboard` 误伤。
 _SENSITIVE_FIELD_RE = re.compile(
     r"(?:^|[-_.])(?:authorization|cookie|token|secret|password|passwd|pwd|"
-    r"api[-_]?key|apikey|credential|private[-_]?key|session)(?:$|[-_.])",
+    r"key|sig|signature|auth|authentication|credential|private[-_]?key|"
+    r"session|session[-_]?id|access[-_]?key)(?:$|[-_.])",
     re.IGNORECASE,
+)
+
+
+_SENSITIVE_SUBSTRINGS = (
+    "auth", "secret", "token", "password", "passwd", "pwd", "credential",
+    "signature", "session", "cookie", "apikey", "accesskey", "privatekey",
+    "publickey", "secretkey", "csrftoken", "accesstoken", "idtoken",
+    "refreshtoken",
 )
 
 
@@ -137,21 +146,34 @@ def _sensitive_name(name: Any) -> bool:
     lowered = text.lower()
     if lowered in _REDACT_REQUEST_HEADERS or _SENSITIVE_FIELD_RE.search(lowered):
         return True
-    # camelCase（refreshToken/apiKey）拆成 snake_case 再匹配；只按小写匹配
-    # 会漏掉这类前端/JS 生态常见命名。
-    snake = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", text).lower()
-    return bool(_SENSITIVE_FIELD_RE.search(snake))
+    # 无分隔符拼写（x-csrftoken / x-accesstoken / accessKeyId）和
+    # camelCase 都按"去掉分隔符后的包含关系"兜底：`monkey`/`keyboard`
+    # 不含上述词根，不会误伤。
+    compact = re.sub(r"[^a-z0-9]", "", lowered)
+    if compact in {"key", "sig"}:
+        return True
+    return any(part in compact for part in _SENSITIVE_SUBSTRINGS)
 
 
-def _redact_value(value: Any) -> Any:
-    """递归脱敏 JSON 值：命中敏感键的整棵子树替换为 ***。"""
+_MAX_REDACT_DEPTH = 64
+
+
+def _redact_value(value: Any, _depth: int = 0) -> Any:
+    """递归脱敏 JSON 值：命中敏感键的整棵子树替换为 ***。
+
+    深度上限防递归炸弹：匿名请求可以带 ~1000 层嵌套 JSON（约 2KB），
+    无上限递归会抛 RecursionError，而 write_log 的调用点没有 try，
+    一次成功 mock 会变 500 且日志丢失。超过上限整体掩码，宁可少记。
+    """
+    if _depth > _MAX_REDACT_DEPTH:
+        return _REDACTED
     if isinstance(value, dict):
         return {
-            k: (_REDACTED if _sensitive_name(k) else _redact_value(v))
+            k: (_REDACTED if _sensitive_name(k) else _redact_value(v, _depth + 1))
             for k, v in value.items()
         }
     if isinstance(value, list):
-        return [_redact_value(v) for v in value]
+        return [_redact_value(v, _depth + 1) for v in value]
     return value
 
 
@@ -160,7 +182,15 @@ def redact_query(query: dict[str, Any] | None) -> dict[str, Any] | None:
     if not query:
         return query
     return {
-        k: (_REDACTED if _sensitive_name(k) else v) for k, v in query.items()
+        k: (
+            _REDACTED
+            if _sensitive_name(k)
+            # OAuth 授权码等短参数名 `code` 不在词表里（避免误伤业务码），
+            # 查询串里只对足够长的值掩码。
+            or (str(k).lower() == "code" and len(str(v)) >= 16)
+            else v
+        )
+        for k, v in query.items()
     }
 
 
@@ -173,18 +203,20 @@ def redact_body(body: str | None, headers: dict[str, Any] | None) -> str | None:
     """
     if not body:
         return body
-    ctype = ""
+    ctype_raw = ""
     for k, v in (headers or {}).items():
         if str(k).lower() == "content-type":
-            ctype = str(v).lower()
+            ctype_raw = str(v)
             break
+    ctype = ctype_raw.lower()
     # 不只看 Content-Type：客户端可以不声明/伪造 text/plain 逃避脱敏。
     # 形似 JSON 的 body 一律尝试结构化掩码，解析失败再原样返回。
     if "json" in ctype or body.lstrip()[:1] in ("{", "["):
         try:
             parsed = json.loads(body)
         except Exception:
-            return body
+            # 畸形 JSON 也要兜底：不能因为多了一个尾字符就把 password 原样落库。
+            return _redact_text_pairs(body)
         redacted = _redact_value(parsed)
         if redacted == parsed:
             return body
@@ -196,11 +228,56 @@ def redact_body(body: str | None, headers: dict[str, Any] | None) -> str | None:
         try:
             pairs = parse_qsl(body, keep_blank_values=True)
         except Exception:
-            return body
+            return _redact_text_pairs(body)
         return urlencode([
             (k, _REDACTED if _sensitive_name(k) else v) for k, v in pairs
         ])
-    return body
+    if "multipart/form-data" in ctype:
+        # boundary 大小写敏感，必须用原始 Content-Type，不能拿 lower 后的值
+        return _redact_multipart(body, ctype_raw)
+    # text/plain 或畸形 JSON：按 `name=value` / `"name": "value"` 兜底，
+    # 不因为整段解析失败就把密码原样落库。
+    return _redact_text_pairs(body)
+
+
+_TEXT_PAIR_RE = re.compile(
+    r'(?P<name>"?[A-Za-z0-9_.\-]{1,64}"?)'
+    r'(?P<sep>\s*[:=]\s*)'
+    r'(?P<quote>"?)'
+    r'(?P<value>[^"&,\s}]+)'
+)
+
+
+def _redact_text_pairs(text: str) -> str:
+    """畸形 JSON / text/plain 的兜底：只替换敏感键后面的值，保留原结构。"""
+    # 大段二进制/纯文本没有键值分隔符，直接跳过正则：256KB 全 'y' 在
+    # 旧实现里会因回溯跑满 CPU（R3 日志用例卡 120s 的根因）。
+    if "=" not in text and ":" not in text:
+        return text
+
+    def repl(match: re.Match[str]) -> str:
+        if not _sensitive_name(match.group("name")):
+            return match.group(0)
+        return f"{match.group('name')}{match.group('sep')}{match.group('quote')}{_REDACTED}"
+
+    return _TEXT_PAIR_RE.sub(repl, text)
+
+
+def _redact_multipart(body: str, ctype: str) -> str:
+    """multipart 按 part 名掩码内容；解析不了就退化为文本键值兜底。"""
+    match = re.search(r"boundary=([^;]+)", ctype)
+    if not match:
+        return _redact_text_pairs(body)
+    boundary = "--" + match.group(1).strip().strip('"')
+    out: list[str] = []
+    for chunk in body.split(boundary):
+        header, sep, content = chunk.partition("\r\n\r\n")
+        name = re.search(r'name="([^"]+)"', header)
+        if sep and name and _sensitive_name(name.group(1)):
+            out.append(f"{header}{sep}{_REDACTED}")
+        else:
+            out.append(chunk)
+    return boundary.join(out)
 
 
 def _redact_headers(
@@ -274,7 +351,9 @@ def _build_payload(
     steps_detail: dict[str, Any] | None,
     upstream_refs: list[dict[str, Any]] | None,
 ) -> dict[str, Any]:
-    return {
+    # 先落必然安全的标量字段；脱敏/截断任何一步失败都降级为不带
+    # headers/body，而不是让异常从 write_log 逃出去打断 mock 响应。
+    payload: dict[str, Any] = {
         "project_id": project_id,
         "api_id": api_id,
         "api_name": _fit(api_name, 200),
@@ -282,12 +361,7 @@ def _build_payload(
         "example_name": _fit(example_name, 100),
         "request_method": _fit(request_method, 10),
         "request_path": _fit(request_path, 255),
-        "request_headers": _redact_headers(request_headers, _REDACT_REQUEST_HEADERS),
-        "request_query": redact_query(request_query),
-        "request_body": _truncate_body(redact_body(request_body, request_headers)),
         "response_status": response_status,
-        "response_headers": _redact_headers(response_headers, _REDACT_RESPONSE_HEADERS),
-        "response_body": _truncate_body(redact_body(response_body, response_headers)),
         "latency_ms": latency_ms,
         "delay_ms": delay_ms or 0,
         "total_ms": (latency_ms or 0) + (delay_ms or 0),
@@ -296,6 +370,34 @@ def _build_payload(
         "steps_detail": steps_detail,
         "upstream_refs": upstream_refs,
     }
+    try:
+        payload.update({
+            "request_headers": _redact_headers(
+                request_headers, _REDACT_REQUEST_HEADERS),
+            "request_query": redact_query(request_query),
+            "request_body": _truncate_body(
+                redact_body(request_body, request_headers)),
+            "response_headers": _redact_headers(
+                response_headers, _REDACT_RESPONSE_HEADERS),
+            "response_body": _truncate_body(
+                redact_body(response_body, response_headers)),
+            # 原始响应体只供服务端「录成 Stub」使用，LogDetail 不暴露该列；
+            # response_body 是脱敏后的展示副本，录制不能用它（会把 *** 写进 Stub）。
+            # 不截断：截断标记会让录制出的 Stub 变成非法 JSON；响应体本身受
+            # 模板 1MB / fallback 1MB 上限约束，MEDIUMTEXT 足够。
+            "response_body_raw": response_body,
+        })
+    except Exception:  # noqa: BLE001 —— 日志失败不能打断响应
+        logger.exception("构建请求日志失败，降级为不记录 headers/body")
+        payload.update({
+            "request_headers": None,
+            "request_query": None,
+            "request_body": None,
+            "response_headers": None,
+            "response_body": None,
+            "response_body_raw": None,
+        })
+    return payload
 
 
 def _to_model(payload: dict[str, Any]) -> RequestLog:
@@ -309,6 +411,7 @@ def _strip_large_fields(log: RequestLog) -> None:
     log.request_body = None
     log.response_headers = None
     log.response_body = None
+    log.response_body_raw = None
     log.request_path = _fit(log.request_path, 255)
     log.client_ip = _fit(log.client_ip, 50)
 

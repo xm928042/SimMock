@@ -31,10 +31,9 @@ from app.errors import AppError, ErrorCode
 from app.models.ai_config import AIConfig
 from app.services.secret_box import decrypt_secret
 import asyncio as _asyncio
-import socket as _socket
 import time as _time
 
-from app.template.functions.http_fns import _PRIVATE_NETS
+from app.template.functions.http_fns import _ip_is_private, _resolve_ips
 from app.template.context import build_default_context
 from app.template.engine import _scan_placeholders, render_text, scan_placeholders_ex
 from app.template.errors import TemplateRenderError
@@ -210,20 +209,17 @@ async def _check_outbound_url(url: str) -> tuple[bool, str]:
 
     if await is_ai_private_allowed():
         return True, ""
-    try:
-        ip_str = await _asyncio.to_thread(_socket.gethostbyname, host)
-    except OSError:
+    ips = await _asyncio.to_thread(_resolve_ips, host)
+    if not ips:
         return False, f"域名无法解析：{host}（请检查拼写；这不是私网拦截）"
-    import ipaddress as _ipaddress
-
-    ip = _ipaddress.ip_address(ip_str)
-    for net in _PRIVATE_NETS:
-        if ip in net:
-            return (
-                False,
-                f"{host} 解析到 {ip_str}（私网/环回地址，SSRF 防护）。自托管 LLM 请管理员"
-                "在「系统设置」页面放行（或配置 MOCKAPI_AI_ALLOW_PRIVATE_URLS=1）",
-            )
+    # 与 HTTP/DB 出站门同源：getaddrinfo 全部 A/AAAA 记录，任一私网即拒。
+    private = [str(ip) for ip in ips if _ip_is_private(ip)]
+    if private:
+        return (
+            False,
+            f"{host} 解析到 {private[0]}（私网/环回地址，SSRF 防护）。自托管 LLM 请管理员"
+            "在「系统设置」页面放行（或配置 MOCKAPI_AI_ALLOW_PRIVATE_URLS=1）",
+        )
     return True, ""
 
 

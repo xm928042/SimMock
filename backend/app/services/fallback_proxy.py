@@ -87,6 +87,9 @@ def _forward_headers(headers: dict[str, str], cfg: dict[str, Any]) -> dict[str, 
 #: - access-control-allow-origin：CORS 由 ProjectCorsMiddleware 统一裁决，
 #:   透传会叠加出重复 ACAO，浏览器直接拒绝
 _RESPONSE_HEADER_DENY = frozenset({
+    # date/server 由本服务/前置代理生成：上游同名头会造成 Date 多值
+    # （RFC 7231 要求单值）并泄漏上游 Server 横幅。
+    "date", "server",
     "set-cookie", "set-cookie2", "location", "access-control-allow-origin",
     "access-control-allow-credentials", "access-control-expose-headers",
     "access-control-allow-methods", "access-control-allow-headers",

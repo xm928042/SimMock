@@ -193,13 +193,16 @@ async def test_write_log_redacts_auth_headers(session):
             "Authorization": "Bearer secret",
             "Cookie": "sid=abc",
             "X-Api-Key": "k",
+            "X-Auth": "auth-secret",
+            "X-Signature": "sig-secret",
+            "X-AccessToken": "access-secret",
             "X-Trace": "keep",
         },
-        request_query=None,
-        request_body=None,
+        request_query={"key": "query-key", "sig": "query-sig", "auth": "query-auth", "page": "1"},
+        request_body='{"key":"body-key","password":"body-password","ok":1}',
         response_status=200,
         response_headers={"Set-Cookie": "sid=abc", "X-Trace": "keep"},
-        response_body="{}",
+        response_body='{"access_token":"response-token","ok":2}',
         latency_ms=1,
         client_ip="127.0.0.1",
         matched_rule="exact",
@@ -208,5 +211,17 @@ async def test_write_log_redacts_auth_headers(session):
     assert log.request_headers["Cookie"] == "***"
     assert log.request_headers["X-Api-Key"] == "***"
     assert log.request_headers["X-Trace"] == "keep"
+    assert log.request_headers["X-Auth"] == "***"
+    assert log.request_headers["X-Signature"] == "***"
+    assert log.request_headers["X-AccessToken"] == "***"
+    assert log.request_query["key"] == "***"
+    assert log.request_query["sig"] == "***"
+    assert log.request_query["auth"] == "***"
+    assert log.request_query["page"] == "1"
+    assert "body-key" not in (log.request_body or "")
+    assert "body-password" not in (log.request_body or "")
     assert log.response_headers["Set-Cookie"] == "***"
     assert log.response_headers["X-Trace"] == "keep"
+    assert "response-token" not in (log.response_body or "")
+    # raw 副本保留原文供录制，但不通过 API 暴露
+    assert "response-token" in (log.response_body_raw or "")

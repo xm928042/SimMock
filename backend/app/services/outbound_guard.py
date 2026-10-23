@@ -31,7 +31,7 @@ from app.template.functions.http_fns import (
     _is_allowlisted,
     _parse_allowlist_tolerant,
     _read_setting_sync,
-    _resolve_ip,
+    _resolve_ips,
 )
 
 log = logging.getLogger(__name__)
@@ -39,20 +39,6 @@ log = logging.getLogger(__name__)
 
 class OutboundBlocked(Exception):
     """命中私网/名单外/路径越界。调用方转成 AppError(BAD_REQUEST)。"""
-
-
-def _to_ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
-    """host 转 ipaddress 对象；解析不出来返回 None（调用方按"拦"处理）。
-
-    刻意只解析一次：先按 IP 字面量判、再 DNS 判会让同一 host 解析两遍，
-    两次结果不一致（DNS 轮转/重绑）时"判定看到的 IP"与"驱动实际连的 IP"
-    可能不是同一个，判定就失去意义。
-    """
-    try:
-        return _resolve_ip((host or "").strip())
-    except Exception:  # noqa: BLE001 —— 解析异常一律 fail-closed
-        log.warning("数据源地址解析异常，按拦截处理：%r", host, exc_info=True)
-        return None
 
 
 def _is_private_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -70,7 +56,7 @@ def _is_private_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
 
 def assert_host_allowed(
     host: str, port: int, *, allow_private: bool, allowlist: list[str],
-) -> None:
+) -> str:
     """私网默认拒绝；allow_private 只是放它"进入名单判定"，不命中名单仍拒。
 
     port 只为与调用方签名对齐/日志可读，判定不参与（与 HTTP 白名单同口径：
@@ -82,16 +68,20 @@ def assert_host_allowed(
     _is_allowlisted 解析失败即 return False，两处都不放。域名条目要生效，
     必须先解析得出 IP，与 http_allowlist 完全一致。
     """
-    ip = _to_ip(host)
-    if ip is None:
+    ips = _resolve_ips((host or "").strip())
+    if not ips:
         raise OutboundBlocked(f"数据源地址无法解析：{host}")
-    if not allow_private:
-        if _is_private_ip(ip):
-            raise OutboundBlocked(f"数据源地址命中私网/保留网段：{host}")
-        return
-    # 传已解析的 IP 字面量给 _is_allowlisted：命中字面量快路径，避免再解析一遍
-    if _is_private_ip(ip) and not _is_allowlisted(str(ip), allowlist):
+    private_ips = [ip for ip in ips if _is_private_ip(ip)]
+    if not allow_private and private_ips:
+        raise OutboundBlocked(f"数据源地址命中私网/保留网段：{host}")
+    # 每一条私网记录都必须被名单命中：只按 host 判定时，攻击者可用
+    # "公网 A + 私网 AAAA"让 host 解析到公网条目而放行私网记录。
+    if allow_private and private_ips and not all(
+        _is_allowlisted(str(ip), allowlist) for ip in private_ips
+    ):
         raise OutboundBlocked(f"数据源地址命中私网且不在数据源白名单：{host}")
+    # 返回第一个解析结果供调用方钉 IP；返回字符串避免驱动再解析一次。
+    return str(ips[0])
 
 
 def assert_sqlite_path_allowed(database_name: str, *, data_dir: str) -> None:

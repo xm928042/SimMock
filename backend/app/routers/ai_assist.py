@@ -208,6 +208,7 @@ async def _can_manage(
             select(ProjectMember).where(
                 ProjectMember.project_id == cfg.project_id,
                 ProjectMember.user_id == user.id,
+                ProjectMember.role != "viewer",
             )
         )
     ).scalar_one_or_none()
