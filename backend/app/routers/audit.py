@@ -188,18 +188,20 @@ async def list_all_audit_logs(
     until: datetime | None = Query(None, description="截止时间（含）"),
     keyword: str | None = Query(None, description="资源名/快照关键字模糊"),
 ) -> PaginatedResponse[AuditLogRead]:
-    """聚合查询：当前用户能访问的所有项目的审计日志。
+    """聚合查询：当前用户可写项目的审计日志。
 
-    可见范围 = owner 项目 ∪ member 项目 ∪ public 项目；admin 全局可读。
+    可见范围 = owner 项目 ∪ 非 viewer 成员项目；admin 全局可读。
+    审计快照含项目配置（可能含透传 Authorization），不向 viewer 与公开项目
+    访客开放，避免绕过项目详情脱敏。
     """
     joined_subq = select(ProjectMember.project_id).where(
-        ProjectMember.user_id == current_user.id
+        ProjectMember.user_id == current_user.id,
+        ProjectMember.role != "viewer",
     )
     accessible_projects = select(Project.id).where(
         or_(
             Project.owner_id == current_user.id,
             Project.id.in_(joined_subq),
-            Project.is_public.is_(True),
         )
     )
 

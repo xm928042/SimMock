@@ -841,3 +841,11 @@ async def test_audit_list_hidden_from_viewer_and_public_guest(session):
         assert (await c.get(url, headers=_bearer("guest"))).status_code == 403
         ok = await c.get(url, headers=_bearer("owner"))
         assert ok.status_code == 200, ok.text
+
+        # 全局聚合列表同样不能把公开项目的审计快照带给 viewer/访客
+        for name in ("viewer", "guest"):
+            r = await c.get("/api/v1/audit-logs", headers=_bearer(name))
+            assert r.status_code == 200
+            assert r.json()["total"] == 0, (name, r.text)
+        owner_all = await c.get("/api/v1/audit-logs", headers=_bearer("owner"))
+        assert owner_all.json()["total"] >= 1
