@@ -795,3 +795,13 @@ def test_json_value_query_key_and_filename_guard():
         'Content-Disposition: form-data; name="a"; x-filename="a.png"'
     )
     assert "hunter2" not in redact_url("https://h/p;pwd%3Dhunter2=x")
+
+
+def test_path_matrix_and_header_key_r24():
+    from app.services.log_writer import redact_request_headers
+    from app.utils.redact import redact_path, redact_text
+
+    assert "hunter2" not in redact_path("/mock/p/echo;pwd%3Dhunter2=x")
+    assert redact_request_headers({"pwd%3Dhunter2": "hunter2"}) == {"***": "***"}
+    out = redact_text('{"filename=password=hunter2":"x"}')
+    assert "hunter2" not in out, out

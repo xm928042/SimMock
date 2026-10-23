@@ -15,6 +15,7 @@ from app.services.log_writer import (
     redact_response_headers,
     redact_steps_detail,
 )
+from app.utils.redact import redact_path
 
 # steps_detail 只认这两个阶段键：写入侧（mock.py）就是按 pre / post 落的，
 # 其它键一律是脏数据，不外泄给前端。
@@ -79,6 +80,12 @@ class LogBrief(BaseModel):
     example_name: str | None = None
     request_method: str | None
     request_path: str | None
+
+    @field_validator("request_path")
+    @classmethod
+    def _clean_path(cls, v: str | None) -> str | None:
+        return redact_path(v)
+
     response_status: int | None
     latency_ms: int | None
     delay_ms: int | None = None
@@ -101,6 +108,12 @@ class LogDetail(BaseModel):
     example_name: str | None = None
     request_method: str | None
     request_path: str | None
+
+    @field_validator("request_path")
+    @classmethod
+    def _clean_path(cls, v: str | None) -> str | None:
+        return redact_path(v)
+
     request_headers: dict[str, Any] | None
     request_query: dict[str, Any] | None
     request_body: str | None

@@ -83,7 +83,7 @@ from app.services.step_runner import (
 )
 # 从定义处 import 而不是从 step_runner 转发过来：step_runner 只是它的消费者，
 # 从那里 import 会把「谁在用」错记成「谁定义它」。
-from app.utils.redact import redact_url
+from app.utils.redact import redact_path, redact_url
 from app.utils.datetimes import localize_datetimes
 from app.models.project import Project
 from sqlalchemy import func, or_, select, update
@@ -1083,7 +1083,7 @@ async def mock_entry(
             example_id=None,
             example_name=None,
             request_method=request.method,
-            request_path=str(request.url.path),
+            request_path=redact_path(str(request.url.path)),
             request_headers=headers,
             request_query=query,
             request_body=body_text,
@@ -1132,7 +1132,7 @@ async def mock_entry(
                 example_id=None,
                 example_name=None,
                 request_method=request.method,
-                request_path=str(request.url.path),
+                request_path=redact_path(str(request.url.path)),
                 request_headers=headers,
                 request_query=query,
                 request_body=body_text,
@@ -1164,7 +1164,7 @@ async def mock_entry(
                 example_id=recorded.id if recorded is not None else None,
                 example_name=recorded.name if recorded is not None else None,
                 request_method=request.method,
-                request_path=str(request.url.path),
+                request_path=redact_path(str(request.url.path)),
                 request_headers=headers,
                 request_query=query,
                 request_body=body_text,
@@ -1212,7 +1212,7 @@ async def mock_entry(
             example_id=None,
             example_name=None,
             request_method=request.method,
-            request_path=str(request.url.path),
+            request_path=redact_path(str(request.url.path)),
             request_headers=headers,
             request_query=query,
             request_body=body_text,
@@ -1266,7 +1266,7 @@ async def mock_entry(
             example_id=None,
             example_name=None,
             request_method=request.method,
-            request_path=str(request.url.path),
+            request_path=redact_path(str(request.url.path)),
             request_headers=headers,
             request_query=query,
             request_body=body_text,
@@ -1848,7 +1848,7 @@ async def mock_entry(
             example_id=example.id,
             example_name=example.name,
             request_method=request.method,
-            request_path=str(request.url.path),
+            request_path=redact_path(str(request.url.path)),
             request_headers=headers,
             request_query=query,
             request_body=body_text,
@@ -2060,7 +2060,7 @@ async def mock_entry(
                 example_id=example.id,
                 example_name=example.name,
                 request_method=request.method,
-                request_path=str(request.url.path),
+                request_path=redact_path(str(request.url.path)),
                 request_headers=headers,
                 request_query=query,
                 request_body=body_text,
@@ -2167,7 +2167,7 @@ async def mock_entry(
         example_id=resp_example_id,
         example_name=example.name,
         request_method=request.method,
-        request_path=str(request.url.path),
+        request_path=redact_path(str(request.url.path)),
         request_headers=headers,
         request_query=query,
         request_body=body_text,

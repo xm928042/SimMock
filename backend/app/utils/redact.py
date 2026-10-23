@@ -278,6 +278,12 @@ def redact_key(key: Any) -> str:
                 break
         if is_sensitive_key(left.strip()):
             return "***"
+    # R24 P2-1：`filename=password=hunter2` 的凭据在第二个分隔符右侧；
+    # 逐段再查一次，任一段命中就把整键掩掉。
+    for part in parts:
+        for seg in re.split(r"[=:＝]", part):
+            if seg and is_sensitive_key(seg.strip()):
+                return "***"
     return raw
 
 
@@ -660,6 +666,13 @@ def redact_text(raw: str | None) -> str | None:
                 except Exception:
                     return "***"
     return redact_scalar_text(raw)
+
+
+def redact_path(path: str | None) -> str | None:
+    """裸路径（无 scheme/netloc）上的矩阵参数脱敏；redact_url 对裸路径早退。"""
+    if not isinstance(path, str) or not path:
+        return path
+    return _MATRIX_RE.sub(_redact_matrix, path)
 
 
 def redact_scalar_text(raw: str, _depth: int = 0) -> str | None:

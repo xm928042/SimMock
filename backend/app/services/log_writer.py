@@ -476,8 +476,9 @@ def _redact_headers(
     out: dict[str, Any] = {}
     for k, v in headers.items():
         lowered = str(k).lower()
-        if lowered in names or _sensitive_name(k):
-            out[k] = _REDACTED
+        safe_key = redact_key(k)
+        if safe_key == _REDACTED or lowered in names or _sensitive_name(k):
+            out[safe_key] = _REDACTED
         elif lowered in {"referer", "referrer", "origin", "x-original-url"} and isinstance(v, str):
             # Referer/Origin 的值本身不是敏感头，但 URL 可能带 ?token=...。
             out[k] = redact_text(v)
