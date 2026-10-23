@@ -86,7 +86,7 @@ _GENERIC_CONTAINERS = {
 _MATRIX_RE = re.compile(
     # 矩阵参数不只 ; 分隔：& 在 path 里也合法（R25 P1）；键名放宽到 Unicode，
     # 分隔符兼容 =/:/%3D/%3A，并支持 %253D 等多重编码（调用方先解 3 轮）。
-    r"((?:;|%3B|&|%26|\?|%3F|\uFF1B|\uFF06|%EF%BC%9B|%EF%BC%86))\s*([^;&#\s=:%\uFF1D\uFF1A]+(?:\s+[^;&#\s=:%\uFF1D\uFF1A]+)*?)\s*(?:=|%3D|:|\uFF1A|\uFF1D)([^;&#]+)",
+    r"((?:;|%3B|&|%26|\?|%3F|\uFF1B|\uFF06|%EF%BC%9B|%EF%BC%86))\s*([^;&#\s=:%\uFF1D\uFF1A]+(?:\s+[^;&#\s=:%\uFF1D\uFF1A]+)*?)\s*(?:=|%3D|:|\uFF1A|\uFF1D)([^;&#\uFF1B\uFF06]+)",
     re.IGNORECASE | re.UNICODE,
 )
 
@@ -127,7 +127,9 @@ def redact_url(raw: str | None) -> str:
     try:
         parts = urlsplit(raw)
         if not parts.scheme or not parts.netloc:
-            return raw                      # 不是 URL，原样返回，不加工
+            # 相对 URL / 无 host（/x?pwd=...、https:///x?pwd=...）仍可能带
+            # 敏感 query；退化为路径矩阵脱敏，不能原样返回。
+            return redact_path(raw)
         netloc = parts.netloc.rsplit("@", 1)[-1]      # 剥 userinfo
         path = _escape_control_chars(_redact_matrix_path(parts.path))
         pairs = parse_qsl(parts.query, keep_blank_values=True)
@@ -685,7 +687,7 @@ def redact_text(raw: str | None) -> str | None:
 
 
 _SPACE_PARAM_RE = re.compile(
-    r"(\s+)([^;&#\s=:%\uFF1D\uFF1A]+?)(\s*(?:=|%3D|:|\uFF1A|\uFF1D))([^;&#]+)",
+    r"(\s+)([^;&#\s=:%\uFF1D\uFF1A]+?)(\s*(?:=|%3D|:|\uFF1A|\uFF1D))([^;&#\uFF1B\uFF06]+)",
     re.U,
 )
 

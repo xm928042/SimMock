@@ -951,3 +951,21 @@ def test_url_path_control_chars_and_encoded_query_keep_fidelity():
     assert "AKIA" not in redact_url("https://h/a%3Fapi_key=AKIA")
     assert "AKIA" not in redact_url("https://h/a?api_key=AKIA")
     assert redact_url("https://h/x?sort=created_at:desc") == "https://h/x?sort=created_at:desc"
+
+
+def test_matrix_value_stops_at_fullwidth_separator_and_encoded_question_path():
+    from app.utils.redact import redact_path, redact_url
+
+    for raw in ("/m;q=1；pwd=hunter2", "/m;q=1%EF%BC%9Bpwd=hunter2", "/m;a=1&b=2；token=sk-live"):
+        assert "hunter2" not in (redact_path(raw) or ""), raw
+        assert "sk-live" not in (redact_path(raw) or ""), raw
+    for raw in ("/x%3Fpwd=SECRET123", "/x?pwd=SECRET123", "/x%3F%3Bpwd=SECRET123"):
+        assert "SECRET123" not in (redact_path(raw) or ""), raw
+
+
+def test_relative_url_query_is_redacted():
+    from app.utils.redact import redact_url
+
+    assert "SECRET" not in (redact_url("/x?pwd=SECRET") or "")
+    assert "SECRET" not in (redact_url("https:///x?pwd=SECRET") or "")
+    assert "SECRET" not in (redact_url("/x?a=1&token=SECRET") or "")
