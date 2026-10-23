@@ -53,3 +53,23 @@ def test_mask_readable_but_other_values_still_encoded():
     assert "\n" not in got, "真换行进日志＝可伪造多行记录"
     assert "%0A" in got, got
     assert " " not in got, "裸空格同样会破坏日志行结构"
+
+
+def test_redact_text_keeps_bind_placeholders():
+    """R8 P2-2：掩码 SQL 不能把 :request.* 占位打掉，否则试运行不弹上下文框。"""
+    from app.utils.redact import redact_text
+
+    sql = "SELECT * FROM t WHERE hash = :request.query.h AND token = :request.headers.x"
+    out = redact_text(sql)
+    assert ":request.query.h" in out, out
+    assert ":request.headers.x" in out, out
+    # 真值仍要掩码
+    assert "SECRET" not in redact_text("SELECT * FROM t WHERE hash = 'SECRET'")
+
+
+def test_redact_url_masks_indexed_and_percent_encoded_matrix_keys():
+    """R8 P2-6：sign[0] 与 %3Bsign= 都是签名参数变体。"""
+    from app.utils.redact import redact_url
+
+    assert "SECRET" not in redact_url("https://h/p?sign[0]=SECRET&x=1")
+    assert "SECRET" not in redact_url("https://h/p%3Bsign=SECRET")

@@ -5,9 +5,9 @@ step_runner 曾把 http_url 原样写进 request_logs.steps_detail，失败 warn
 https://user:pass@host/ 与 ?api_key=... 会明文落库。日志与明细共用这一个函数，
 避免两处口径漂移。
 
-覆盖范围有限，别当通用凭据清洗器用：只处理 userinfo 与「参数名命中
-_SENSITIVE 的 query 值」；`;` 矩阵参数与 fragment 不覆盖。解析失败时退化为
-redact_text 的文本级掩码（至少不把 userinfo/token 原样吐回）。
+覆盖范围有限，别当通用凭据清洗器用：只处理 userinfo、命中 `_SENSITIVE`
+的 query 值，以及路径里的 `;name=value` 矩阵参数；fragment 不覆盖。解析失败时
+退化为 redact_text 的文本级掩码（至少不把 userinfo/token 原样吐回）。
 """
 from __future__ import annotations
 
@@ -64,7 +64,9 @@ _GENERIC_CONTAINERS = {
 }
 
 
-_MATRIX_RE = re.compile(r"(;)([A-Za-z_][A-Za-z0-9_.-]*)=([^;&#\s]+)")
+_MATRIX_RE = re.compile(
+    r"((?:;|%3B))([A-Za-z_][A-Za-z0-9_.-]*)=([^;&#\s]+)", re.IGNORECASE
+)
 
 
 def _redact_matrix(m: re.Match[str]) -> str:
@@ -144,7 +146,9 @@ _TEXT_PAIR_RE = re.compile(
     # `{"password":"S1"}`，旧模式只认裸键，导致 JSON 文本整段漏掩码。
     r'(?P<name>"?[A-Za-z_][A-Za-z0-9_.-]{0,63}"?)'
     r'(?P<sep>\s*[=:]\s*)'
-    r"(?P<value>\"[^\"]*\"|'[^']*'|[^\s,;&?}]+)"
+    # `:request.query.h` 这类绑定占位不是凭据：掩掉会让前端的
+    # mayHaveBindPlaceholder 失配，试运行不再弹上下文框（R8 P2-2）。
+    r"(?P<value>(?!:)(?:\"[^\"]*\"|'[^']*'|[^\s,;&?}]+))"
 )
 
 
@@ -178,7 +182,8 @@ _NON_CRED_LABELS = {
 def _normalized_key(name: str) -> str:
     # `sign[]` / `sign%20` 归一后要落回 sign；否则数组/空白变形绕过词表。
     text = name.strip().strip("\"'").lower().replace("-", "_")
-    return text.removesuffix("[]").strip()
+    # sign[] / sign[0] / sign%20 都要落回 sign；只去一层数组下标。
+    return re.sub(r"\[[^\]]*\]$", "", text).strip()
 
 
 def is_sensitive_value(name: str, value: str) -> bool:

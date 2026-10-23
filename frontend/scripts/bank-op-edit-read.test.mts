@@ -19,10 +19,11 @@
  * 跑法：cd frontend && node --experimental-strip-types scripts/bank-op-edit-read.test.mts
  * 预期末行「N 条断言全部通过」，退出码 0。整组跑：cd frontend && npm test
  *
- * ============================= 断言清单（3 组 / 14 条）============================
+ * ============================= 断言清单（4 组 / 19 条）============================
  *   1) api 层：getOperation 存在且打单条路径（5）
  *   2) 弹窗打开时调它、不直接回填列表行（5）
  *   3) 重置表单也走未脱敏那一份（4）
+ *   4) 详情拉取失败禁用保存 + 迟到响应不覆盖新表单（5）
  *
  * 各组条数与下面的 `// ---- N) …（条数）----` 一律对得上，改断言时同步改这两处。
  * ===========================================================================
@@ -90,6 +91,20 @@ console.log('== 3) 重置表单也走未脱敏那一份（4 条）==')
     '3.3 重置优先用 editRow')
   yes(/props\.op \? fillForm\(props\.op\)/.test(resetBlk),
     '3.4 仍有 props.op 兜底（拉不到时的降级路径）')
+}
+
+console.log('== 4) 详情拉取失败禁用保存 + 迟到响应不覆盖新表单（5 条）==')
+{
+  yes(/const detailLoadFailed = ref\(false\)/.test(dlg), '4.1 声明 detailLoadFailed')
+  const openBlk = dlg.slice(dlg.indexOf('watch(() => props.modelValue'))
+  yes(/detailLoadFailed\.value = true/.test(openBlk.slice(0, openBlk.indexOf('resetAiPanelState()'))),
+    '4.2 详情拉取失败置 true')
+  yes(/props\.readonly \|\| detailLoadFailed\.value/.test(dlg),
+    '4.3 onSaveOp 首行拒绝保存')
+  yes(/:disabled="readonly \|\| detailLoadFailed"/.test(dlg),
+    '4.4 保存按钮同步禁用')
+  yes(/myDetailEpoch !== detailEpoch/.test(dlg),
+    '4.5 迟到响应按代次丢弃')
 }
 
 console.log(fails ? `\n${pass} 条断言：${pass} 通过, ${fails} 失败` : `\n${pass} 条断言全部通过`)

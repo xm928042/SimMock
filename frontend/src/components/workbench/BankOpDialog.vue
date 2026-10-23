@@ -1033,6 +1033,8 @@ const datasources = ref<DataSource[]>([])
 const saving = ref(false)
 /** 详情接口失败时列表行含掩码值，禁止保存回填。 */
 const detailLoadFailed = ref(false)
+// 详情请求的代次：慢响应回来时若用户已关窗/打开另一条，不能覆盖新表单。
+let detailEpoch = 0
 
 function blankForm(): OpForm {
   return {
@@ -3152,18 +3154,22 @@ watch(() => props.modelValue, async (open) => {
   // 编辑已有操作时**必须**按 id 拉一次未脱敏原文：props.op 来自列表行，而列表把
   // http_headers 的每个值掩码成 "***"（公开项目里任何登录用户都能读）。拿掩码值
   // 回填再保存 = 把用户所有密钥头静默写成 "***"（这个 bug 从 2026-08-29 躺到现在）。
-  // 拉不到（无写权限 / 网络）就回退到列表行：弹窗不该因此打不开，只读态本来也改不了。
+  // 拉不到（无写权限 / 网络）仍回退列表行让弹窗打开，但保存会被禁用：
+  // 列表行的这些字段是脱敏值，回填保存等于把 *** 写进库。
   let row: BankOperation | null = props.op ?? null
+  const myDetailEpoch = ++detailEpoch
   detailLoadFailed.value = false
   if (row?.id) {
     try {
       const { data } = await getOperation(props.projectId, row.id)
+      if (myDetailEpoch !== detailEpoch || !props.modelValue) return
       row = data
     } catch {
+      if (myDetailEpoch !== detailEpoch || !props.modelValue) return
       // 列表行里的 http_url/http_body/sql_text 是掩码值，绝不能当原文回填保存：
       // 详情拉不到就禁用保存，否则用户改一个字段会把 "***" 静默写进库。
       detailLoadFailed.value = true
-      ElMessage.warning('操作详情加载失败，已切换为只读；请关闭后重试，避免把掩码值写回')
+      ElMessage.warning('操作详情加载失败，已禁用保存；请关闭后重试，避免把掩码值写回')
     }
   }
   editRow.value = row
