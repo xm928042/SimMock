@@ -313,6 +313,15 @@ def test_redact_dotted_form_keys_are_masked_but_sql_alias_is_not():
     assert "FORM_LEAK" not in out
     assert "TOKEN_LEAK" not in out
     assert "PCT_LEAK" not in out and "PCT_BR_LEAK" not in out
+    plus = redact_body(
+        "user+password=PLUS_LEAK&user%2Bpassword=PCT_PLUS_LEAK",
+        {"content-type": "application/x-www-form-urlencoded"},
+    )
+    assert "PLUS_LEAK" not in plus
+    nul = redact_body(
+        "%00password=NUL_LEAK", {"content-type": "application/x-www-form-urlencoded"}
+    )
+    assert "NUL_LEAK" not in nul
     assert redact_text("SELECT * FROM t WHERE a.key = 1") == "SELECT * FROM t WHERE a.key = 1"
     assert redact_text("t.sign = 'x'") == "t.sign = 'x'"
 

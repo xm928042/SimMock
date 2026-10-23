@@ -14,7 +14,15 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode, quote, unquote
+from urllib.parse import (
+    parse_qsl,
+    quote,
+    unquote,
+    unquote_plus,
+    urlencode,
+    urlsplit,
+    urlunsplit,
+)
 
 # query 参数名 → 该参数的值是否算凭据。判定只做「参数名精确匹配（小写）」，
 # 不做子串包含：子串包含会把 keyword/tokenizer/session 这类正常业务参数
@@ -197,7 +205,7 @@ _NON_CRED_LABELS = {
 
 def _normalized_key(name: str, flat: bool = False) -> str:
     text = unicodedata.normalize("NFKC", name)
-    text = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", text)
+    text = re.sub(r"[\u200b-\u200f\u2060\ufeff\x00-\x1f\x7f]", "", text)
     text = text.strip().strip("\"'").lower().replace("-", "_")
     # 三重编码（sign%25255B%25255D）要能解到 sign。
     for _ in range(3):
@@ -232,11 +240,13 @@ def is_sensitive_key(name: str, flat: bool = False) -> bool:
     # 与 multipart 的 unquote 口径一致，否则编码形式绕过词表。
     decoded = str(name)
     for _ in range(3):
-        nxt = unquote(decoded)
+        nxt = unquote_plus(decoded)
         if nxt == decoded:
             break
         decoded = nxt
-    parts = [p for p in re.split(r"[.\[\]]+", decoded) if p]
+    # `user+password` 在表单/query 里是空格分隔；一并当路径分隔符，
+    # 避免只掩后半段或整段漏掉。
+    parts = [p for p in re.split(r"[.\[\]\s+]+", decoded) if p]
     for idx, part in enumerate(parts):
         part_norm = _normalized_key(part, flat=True)
         if not _key_is_sensitive(part_norm):
