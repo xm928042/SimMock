@@ -20,7 +20,13 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
-from app.deps import assert_member_strict, get_current_user, load_project_or_404, require_admin, require_member
+from app.deps import (
+    assert_member_strict,
+    get_current_user,
+    load_project_or_404,
+    require_admin,
+    require_member_strict,
+)
 from app.errors import AppError, ErrorCode
 from app.utils.datetimes import to_local_text
 from app.models.api import Api
@@ -129,7 +135,7 @@ async def _fetch_page(
     response_model=PaginatedResponse[AuditLogRead],
 )
 async def list_audit_logs(
-    project: Annotated[Project, Depends(require_member)],
+    project: Annotated[Project, Depends(require_member_strict)],
     session: Annotated[AsyncSession, Depends(get_session)],
     page: int = Query(1, ge=1, le=MAX_PAGE),
     # 上限 200 = 前端 page-sizes 的最大档（ProjectSettingsView.vue 的审计列表）；同 projects.py
@@ -141,7 +147,11 @@ async def list_audit_logs(
     until: datetime | None = Query(None, description="截止时间（含）"),
     keyword: str | None = Query(None, description="资源名/快照关键字模糊"),
 ) -> PaginatedResponse[AuditLogRead]:
-    """列出项目下的审计日志，按时间倒序，支持按资源类型/操作/操作人筛选。"""
+    """列出项目下的审计日志，按时间倒序，支持按资源类型/操作/操作人筛选。
+
+    审计快照可能包含项目配置（含透传 headers），只对可写成员开放；
+    viewer 与公开项目访客不得读取，避免借历史快照绕过详情脱敏。
+    """
     base = select(AuditLog).where(AuditLog.project_id == project.id)
     count_base = select(func.count(AuditLog.id)).where(
         AuditLog.project_id == project.id

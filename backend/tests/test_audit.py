@@ -815,3 +815,29 @@ async def test_audit_export_never_selects_the_wide_snapshot_columns(session):
         assert "SNAPSHOT_BEFORE" not in norm(s) and "SNAPSHOT_AFTER" not in norm(s), (
             "导出把宽快照列拉进 SELECT 了（CSV 并不写它们）：\n" + s
         )
+
+
+@pytest.mark.asyncio
+async def test_audit_list_hidden_from_viewer_and_public_guest(session):
+    """审计快照可能含透传 Authorization：viewer 与公开访客不得读。"""
+    owner = await _seed_user(session, "owner")
+    viewer = await _seed_user(session, "viewer")
+    guest = await _seed_user(session, "guest")
+    p = await _seed_project(session, owner, code="audit-private")
+    p.is_public = True
+    session.add(ProjectMember(project_id=p.id, user_id=viewer.id, role="viewer"))
+    session.add(AuditLog(
+        project_id=p.id, user_id=owner.id, username="owner",
+        action="update", resource_type="project", resource_id=p.id,
+        resource_name=p.name,
+        snapshot_after={"fallback_upstream": {"headers": {"Authorization": "Bearer secret"}}},
+    ))
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        url = f"/api/v1/projects/{p.id}/audit-logs"
+        assert (await c.get(url, headers=_bearer("viewer"))).status_code == 403
+        assert (await c.get(url, headers=_bearer("guest"))).status_code == 403
+        ok = await c.get(url, headers=_bearer("owner"))
+        assert ok.status_code == 200, ok.text
