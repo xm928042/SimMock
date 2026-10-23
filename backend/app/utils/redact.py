@@ -496,7 +496,7 @@ def _redact_json_value(value, depth: int = 0, path: str = ""):
                 # 泛化容器名（value/items/properties）只在标量像凭据时掩码；
                 # 对象/数组继续递归，避免把正常结构化数据整段打码。
                 out[k] = _redact_json_value(v, depth + 1, full)
-            elif is_sensitive_value(full, str(v)):
+            elif is_sensitive_value(full, str(v), json_alias=True):
                 out[k] = "***"
             else:
                 out[k] = _redact_json_value(v, depth + 1, full)
@@ -586,8 +586,17 @@ _SQL_HINT_RE = re.compile(
 )
 
 
+_SQL_START_RE = re.compile(
+    r"^\s*(?:(?:--[^\n]*\n)|(?:/\*.*?\*/)\s*)*"
+    r"(?:select|insert|update|delete|with|replace)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
 def _looks_like_sql(text: str) -> bool:
-    return bool(_SQL_HINT_RE.search(text[:300]))
+    # 必须从语句开头就是 SQL 关键字；任意位置出现 select/where 就让
+    # 表单正文借别名豁免（q=select&t.sign=SECRET 曾因此漏掩）。
+    return bool(_SQL_START_RE.match(text[:300]))
 
 
 def _mask_text_pairs(text: str, depth: int = 0) -> str:

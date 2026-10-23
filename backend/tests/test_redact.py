@@ -597,3 +597,13 @@ def test_tsv_with_leading_blank_or_comment_masks_password():
     for prefix in ("\n", "# c\n"):
         out = _redact_text_pairs(prefix + "user\tpassword\nu\thunter2\n")
         assert "hunter2" not in out
+
+
+def test_csv_excel_sep_and_oversized_field_fail_closed():
+    """R16 P2-2：Excel sep= 前置行、单字段 >131072 都要掩码。"""
+    from app.services.log_writer import _redact_text_pairs
+
+    out = _redact_text_pairs("sep=,\nuser,password\nalice,pw\n")
+    assert "pw" not in out
+    out = _redact_text_pairs("user,password,blob\nu,hunter2," + "x" * 140000 + "\n")
+    assert "hunter2" not in out
