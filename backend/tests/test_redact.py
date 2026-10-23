@@ -420,3 +420,56 @@ def test_redact_multipart_sensitive_part_keeps_trailing_crlf():
     )
     out = redact_body(body, {"content-type": "multipart/form-data; boundary=X"})
     assert "***\r\n--X--" in out
+
+
+def test_sql_alias_expansion_does_not_leak_structured_json_query_url():
+    """R14 P1：u/s/b/e/c/o 只用于 SQL 文本，不能把 JSON/query/URL 的 u.key 放过。"""
+    from app.services.log_writer import redact_body, redact_query
+    from app.utils.redact import redact_text, redact_url
+
+    for body in (
+        '{"u":{"key":"LEAK"},"s":{"key":"LEAK2"},"c":{"hash":"LEAK3"}}',
+        '{"u":[{"key":"LEAK4"}]}',
+    ):
+        out = redact_body(body, {"content-type": "application/json"})
+        assert "LEAK" not in out
+    assert redact_query({"u.key": "LEAK5", "db.key": "LEAK6"}) == {
+        "u.key": "***",
+        "db.key": "***",
+    }
+    assert "LEAK7" not in redact_url("https://h/p?u.key=LEAK7&db.key=LEAK8")
+    # 纯 SQL/文本仍保留表别名。
+    assert redact_text("SELECT * FROM u WHERE u.key = 1") == "SELECT * FROM u WHERE u.key = 1"
+
+
+def test_xml_cdata_does_not_swallow_trailing_content():
+    """R14 P2：合法 CDATA 只掩标签内区间，后面的正常 XML 要保留。"""
+    from app.utils.redact import redact_text
+
+    out = redact_text("<root><password><![CDATA[p]]></password><user>NORMAL</user></root>")
+    assert "NORMAL" in out
+    assert "<![CDATA[p]]>" not in out
+
+
+def test_text_file_extension_wins_over_octet_stream_ct():
+    """R14 红队 P2-1：Go/curl 对 .txt 文件 part 常发 octet-stream，不能免检。"""
+    from app.services.log_writer import redact_body
+
+    body = (
+        "--X\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\n"
+        "Content-Type: application/octet-stream\r\n\r\npassword=hunter2\r\n--X--"
+    )
+    out = redact_body(body, {"content-type": "multipart/form-data; boundary=X"})
+    assert "hunter2" not in out
+    assert "***" in out
+
+
+def test_csv_header_password_column_is_masked():
+    """R14 红队 P2-2：CSV 列式凭据没有 k=v，要按表头整列掩码。"""
+    from app.services.log_writer import redact_body
+
+    out = redact_body(
+        "user,password,note\nu,hunter2,ok\n", {"content-type": "text/plain"}
+    )
+    assert "hunter2" not in out
+    assert "u,***,ok" in out

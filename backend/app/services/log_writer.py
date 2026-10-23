@@ -289,6 +289,11 @@ def _redact_text_pairs(text: str) -> str:
     嵌套对象只修一处。
     """
     # 大段无键值分隔符的正文直接跳过：256KB 全 'y' 走正则会回溯跑满 CPU。
+    from app.utils.redact import redact_csv
+
+    csv_text = redact_csv(text)
+    if csv_text != text:
+        return csv_text
     if "=" not in text and ":" not in text and "<" not in text:
         return text
     if len(text) > _MAX_TEXT_REDACT_CHARS:
@@ -303,11 +308,35 @@ def _is_binary_file_part(header: str) -> bool:
     if not m or not (m.group(1) or m.group(2) or "").strip():
         return False
     filename = (m.group(1) or m.group(2) or "").strip()
+    if filename.startswith("UTF-8''") or "''" in filename:
+        filename = filename.split("''", 1)[1]
+    from urllib.parse import unquote
+
+    filename = unquote(filename)
+    text_ext = bool(
+        re.search(
+            r"(?i)\.(txt|text|log|csv|tsv|json|jsonl|xml|ya?ml|md|markdown|html?|"
+            r"ini|conf|cfg|env|properties|sql|toml|sh|py|js|ts|css)$",
+            filename,
+        )
+    )
+    # 扩展名明确为文本时优先于客户端 CT：Go/curl 的 multipart 文件 part 常
+    # 固定发 application/octet-stream，不能因此把 .txt/.csv 里的口令原样落库。
+    if text_ext:
+        return False
     ct = re.search(r"content-type:\s*([^\s;]+)", header, re.IGNORECASE)
     if not ct:
-        # 没有 part 级 Content-Type 时按扩展名兜底：requests files=('a.txt',…)
-        # 不发 CT，不能因此把文本文件当二进制免检。
-        return not re.search(r"(?i)\.(txt|json|xml|csv|log|md|ya?ml|html?)$", filename)
+        # 没有 part 级 Content-Type 时默认按文本掩码，只对明确的二进制
+        # 扩展名免检；.env/.ini/.sql/.conf 这些最常放凭据的文本文件不能被
+        # 当二进制放行。
+        return bool(
+            re.search(
+                r"(?i)\.(png|jpe?g|gif|bmp|webp|ico|tiff?|pdf|zip|gz|tgz|bz2|xz|7z|rar|"
+                r"tar|exe|dll|so|dylib|bin|class|jar|mp3|mp4|mov|avi|mkv|wav|flac|"
+                r"woff2?|ttf|otf|eot|docx?|xlsx?|pptx?)$",
+                filename,
+            )
+        )
     return not re.match(r"(?i)(text/|application/(json|xml|x-www-form-urlencoded))", ct.group(1))
 
 

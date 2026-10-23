@@ -12,6 +12,8 @@ https://user:pass@host/ 与 ?api_key=... 会明文落库。日志与明细共用
 from __future__ import annotations
 
 import json
+import csv
+import io
 import re
 import unicodedata
 from urllib.parse import (
@@ -71,6 +73,7 @@ _SENSITIVE = {
 # `SELECT ... WHERE value = 100` 打码（R6 P2-3）。
 # SQL 常见表别名：u.key / t1.sign / c.hash 是列引用，不是凭据。
 # x.sign / db.key / v1.key / id.hash 不在白名单，仍按凭据掩码。
+_STRUCTURED_ALIASES = {"a", "t"}
 _SQL_ALIASES = {
     "a", "t", "u", "s", "b", "e", "c", "o",
     "t1", "t2", "u1", "u2", "c1", "c2", "o1", "o2",
@@ -239,7 +242,7 @@ def _key_is_sensitive(key: str) -> bool:
     return key in _SENSITIVE or key in _SENSITIVE_COMPACT
 
 
-def is_sensitive_key(name: str, flat: bool = False) -> bool:
+def is_sensitive_key(name: str, flat: bool = False, sql_alias: bool = False) -> bool:
     """键名归一后是否命中凭据词表（query/JSON/XML 共用）。
 
     flat=True 用于 SQL/纯文本：`a.key` 是表别名，不是凭据，不按点号切段。
@@ -250,7 +253,7 @@ def is_sensitive_key(name: str, flat: bool = False) -> bool:
     # 先解码再切段：urlencoded 的 user%2Epassword / user%5Bpassword%5D
     # 与 multipart 的 unquote 口径一致，否则编码形式绕过词表。
     decoded = str(name)
-    for _ in range(6):
+    for _ in range(10):
         nxt = unquote_plus(decoded)
         if nxt == decoded:
             break
@@ -269,10 +272,17 @@ def is_sensitive_key(name: str, flat: bool = False) -> bool:
         if part_norm in {"key", "sig", "sign", "hash"} and idx > 0:
             # 只放过明确的 SQL/对象别名 a.key / t.sign / public.key；
             # db.key / id.hash / v1.key 是真实凭据字段，不能因短前缀放过。
-            if prev_norm in _SQL_ALIASES or prev_norm == "public":
+            aliases = _SQL_ALIASES if sql_alias else _STRUCTURED_ALIASES
+            if prev_norm in aliases or prev_norm == "public":
                 continue
-            # a[0].key 同样按数组下标别名处理。
-            if prev_norm.isdigit() and idx >= 2 and _normalized_key(parts[idx - 2], flat=True) in {"a", "t"}:
+            # a[0].key 同样按数组下标别名处理（仅 SQL 文本上下文）。
+            if (
+                sql_alias
+                and prev_norm.isdigit()
+                and idx >= 2
+                and _normalized_key(parts[idx - 2], flat=True)
+                in (_SQL_ALIASES if sql_alias else _STRUCTURED_ALIASES)
+            ):
                 continue
         return True
     # 无分隔符拼写（userpassword / pass%00word 归一后）按词根兜底。
@@ -282,9 +292,11 @@ def is_sensitive_key(name: str, flat: bool = False) -> bool:
     return False
 
 
-def is_sensitive_value(name: str, value: str, flat: bool = False) -> bool:
+def is_sensitive_value(
+    name: str, value: str, flat: bool = False, sql_alias: bool = False
+) -> bool:
     """键名 + 值联合判定；泛化容器名只在值像凭据时才算敏感。"""
-    if is_sensitive_key(name, flat):
+    if is_sensitive_key(name, flat, sql_alias):
         return True
     key = _normalized_key(name, flat)
     if key not in _GENERIC_CONTAINERS:
@@ -305,6 +317,30 @@ _XML_OPEN_RE = re.compile(
 )
 
 
+def redact_csv(text: str) -> str:
+    """表头含敏感列名的 CSV/TSV 整列掩码（列式数据没有 k=v 可认）。"""
+    if len(text) > 200_000 or "\n" not in text:
+        return text
+    first = text.split("\n", 1)[0]
+    delim = "," if first.count(",") >= first.count("\t") else "\t"
+    try:
+        rows = list(csv.reader(io.StringIO(text), delimiter=delim))
+    except csv.Error:
+        return text
+    if len(rows) < 2 or not rows[0]:
+        return text
+    cols = [i for i, name in enumerate(rows[0]) if is_sensitive_key(name.strip())]
+    if not cols:
+        return text
+    for row in rows[1:]:
+        for i in cols:
+            if i < len(row):
+                row[i] = "***"
+    out = io.StringIO()
+    csv.writer(out, delimiter=delim, lineterminator="\n").writerows(rows)
+    return out.getvalue()
+
+
 def _redact_xml_tags(text: str) -> str:
     """掩码敏感 XML 标签的整段内容，支持子元素/CDATA/同名嵌套。
 
@@ -322,9 +358,18 @@ def _redact_xml_tags(text: str) -> str:
         cdata_at = text.find("<![CDATA[", m.end())
         first_close = close_re.search(text, m.end())
         if cdata_at != -1 and (first_close is None or cdata_at < first_close.start()):
-            # CDATA 里的 `</password>` 是字面量，不能当闭合标签；直接
-            # fail-closed 掩到开标签前，避免 `SECRET]]>` 露出。
-            return text[: m.start()] + "***"
+            # CDATA 里的 `</password>` 是字面量，不能当闭合标签；先跳到
+            # `]]>` 之后，再找真正的闭合标签。只有 CDATA 未闭合才整段
+            # fail-closed，避免把后面的正常 XML 一起吞掉。
+            cdata_end = text.find("]]>", cdata_at + 9)
+            if cdata_end == -1:
+                return text[: m.start()] + "***"
+            real_close = close_re.search(text, cdata_end + 3)
+            if not real_close:
+                return text[: m.start()] + "***"
+            text = text[: m.end()] + "***" + text[real_close.start():]
+            pos = real_close.end()
+            continue
         depth, scan, close_start = 1, m.end(), None
         while depth:
             om = open_re.search(text, scan)
@@ -453,7 +498,9 @@ def _mask_text_pairs(text: str, depth: int = 0) -> str:
 
     def repl(m: re.Match[str]) -> str:
         value = m.group("value")
-        if is_sensitive_value(m.group("name"), value, flat=False):
+        if is_sensitive_value(
+            m.group("name"), value, flat=False, sql_alias=True
+        ):
             quote = value[0] if value and value[0] in "\"'" else ""
             prefix = m.group(0)[: m.start("value") - m.start(0)]
             return f"{prefix}{quote}***{quote}"

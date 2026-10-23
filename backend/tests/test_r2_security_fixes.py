@@ -715,4 +715,5 @@ def test_parse_body_deep_json_does_not_raise_recursion_error():
     body = ("[" * 25000) + ("]" * 25000)
     parsed, fmt = _parse_body(body)
     assert parsed is None
-    assert fmt in {"text", "json"}
+    # 50KB 嵌套 JSON 超过解析深度后按文本处理，不能抛 RecursionError。
+    assert fmt == "text"
