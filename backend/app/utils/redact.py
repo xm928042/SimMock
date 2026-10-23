@@ -156,7 +156,7 @@ _CRED_TEXT_RE = re.compile(
 _TEXT_PAIR_RE = re.compile(
     # name/sep/value 都允许 JSON 引号：steps_detail 的 error 里常内嵌
     # `{"password":"S1"}`，旧模式只认裸键，导致 JSON 文本整段漏掩码。
-    r'(?P<name>["\']?(?:[^\W\d_]|[\u4e00-\u9fff])[\w.\[\]%\-]{0,63}["\']?)'
+    r'(?P<name>["\']?(?:[^\W\d_]|[\u4e00-\u9fff]|%)[\w.\[\]%\-]{0,63}["\']?)'
     r'(?P<sep>\s*[=:]\s*)'
     # `:request.query.h` 这类绑定占位不是凭据：掩掉会让前端的
     # mayHaveBindPlaceholder 失配，试运行不再弹上下文框（R8 P2-2）。
@@ -167,7 +167,7 @@ _TEXT_PAIR_RE = re.compile(
 
 
 _JSON_VALUE_PAIR_RE = re.compile(
-    r'(?P<name>["\']?(?:[^\W\d_]|[\u4e00-\u9fff])[\w.\[\]%\-]{0,63}["\']?)'
+    r'(?P<name>["\']?(?:[^\W\d_]|[\u4e00-\u9fff]|%)[\w.\[\]%\-]{0,63}["\']?)'
     r'(?P<sep>\s*:\s*)'
     r'(?P<value>\{[^{}]*\}|\[[^\[\]]*\])',
     re.DOTALL,
@@ -244,6 +244,8 @@ def is_sensitive_key(name: str, flat: bool = False) -> bool:
         if nxt == decoded:
             break
         decoded = nxt
+    # 全角点/全角括号先 NFKC 再切段，否则 `user．password` 整段不命中。
+    decoded = unicodedata.normalize("NFKC", decoded)
     # `user+password` 在表单/query 里是空格分隔；一并当路径分隔符，
     # 避免只掩后半段或整段漏掉。
     parts = [p for p in re.split(r"[.\[\]\s+]+", decoded) if p]
@@ -316,8 +318,10 @@ def _redact_xml_tags(text: str) -> str:
                 close_start = cm.start()
                 scan = cm.end()
         if depth or close_start is None:
-            pos = m.end()
-            continue
+            # 未闭合（截断/恶意构造）不能 fail-open：从开标签起整段掩掉。
+            # 不能只掩 m.end() 之后：`<password S7</password>` 会把 S7 吞进
+            # 属性段，m.end() 已在 S7 之后。宁可少记，不可漏记。
+            return text[: m.start()] + "***"
         text = text[: m.end()] + "***" + text[close_start:]
         pos = m.end() + 3
 

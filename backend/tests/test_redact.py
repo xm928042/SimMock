@@ -318,10 +318,14 @@ def test_redact_dotted_form_keys_are_masked_but_sql_alias_is_not():
         {"content-type": "application/x-www-form-urlencoded"},
     )
     assert "PLUS_LEAK" not in plus
-    nul = redact_body(
-        "%00password=NUL_LEAK", {"content-type": "application/x-www-form-urlencoded"}
-    )
-    assert "NUL_LEAK" not in nul
+    for raw in (
+        "%00password=NUL_LEAK",
+        "%70assword=FIRST_LEAK",
+        "%50ASSWORD=FIRST_UPPER_LEAK",
+        "user%EF%BC%8Epassword=FULLWIDTH_LEAK",
+    ):
+        out = redact_body(raw, {"content-type": "application/x-www-form-urlencoded"})
+        assert "LEAK" not in out, (raw, out)
     assert redact_text("SELECT * FROM t WHERE a.key = 1") == "SELECT * FROM t WHERE a.key = 1"
     assert redact_text("t.sign = 'x'") == "t.sign = 'x'"
 
@@ -374,6 +378,10 @@ def test_redact_nested_xml_and_short_alias_keys():
         out = redact_text(xml)
         assert "***" in out
         assert "SECRET" not in out and ">Y<" not in out
+
+    for xml in ("<root><password>SECRET_x", "<root><password S7</password>", "<root><password><x>S8</x>"):
+        out = redact_text(xml)
+        assert "SECRET" not in out and "S7" not in out and "S8" not in out
 
     assert redact_text("db.key=LEAK") == "db.key=***"
     assert redact_text("x.sign=LEAK") == "x.sign=***"
