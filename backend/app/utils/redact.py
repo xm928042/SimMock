@@ -418,10 +418,10 @@ def redact_csv(text: str) -> str:
         # 首格不是简单列名，交回 k=v/JSON 路径，不能当表格改写。
         if rows and not all(_simple_header_cell(c) for c in rows[0]):
             return original
-        if rows and len(rows[0]) >= 2 and is_sensitive_key(
-            rows[0][0].strip(), compact_fallback=True
+        if rows and len(rows[0]) >= 2 and any(
+            is_sensitive_key(c.strip(), compact_fallback=False) for c in rows[0]
         ):
-            rows[0][1:] = ["***"] * (len(rows[0]) - 1)
+            rows[0][:] = ["***"] * len(rows[0])
             out = io.StringIO()
             csv.writer(out, delimiter=delim, lineterminator="\n").writerows(rows)
             return out.getvalue()
@@ -673,18 +673,35 @@ _INDEXED_PAIR_RE = re.compile(
 )
 
 
+def _decode_separator_entities(text: str) -> str:
+    """只解码键值分隔符，不整体 unquote。
+
+    %20/%0A/%FF 保留原样：整体 unquote 会改写无凭据正文，还会把 %0A
+    变成真换行，形成日志行伪造面。%25 前缀最多剥 3 层，覆盖双重编码。
+    """
+    if "%" not in text:
+        return text
+    for _ in range(3):
+        nxt = re.sub(r"%25(3[dD])", r"%\1", text)
+        if nxt == text:
+            break
+        text = nxt
+    return (
+        text.replace("%3D", "=").replace("%3d", "=")
+        .replace("%09", "\t")
+        .replace("%3B", ";").replace("%3b", ";")
+        .replace("%26", "&")
+    )
+
+
 def _mask_text_pairs(text: str, depth: int = 0) -> str:
     """掩码 name=value；外层普通键吞掉内层凭据时递归扫 value。"""
     if depth > 8:
         return text
     if "%" in text:
         # password%3Dhunter2 / 双重编码 %253D：有界解 3 次，再对解码结果
-        # 重跑 CSV 判定（%09/%3B%0A 解出来可能是 TSV/分号表）。
-        for _ in range(3):
-            nxt = unquote(text)
-            if nxt == text:
-                break
-            text = nxt
+        # 重跑 CSV 判定（%09/%3B 解出来可能是 TSV/分号表）。
+        text = _decode_separator_entities(text)
         csv_text = redact_csv(text)
         if csv_text != text:
             return csv_text
