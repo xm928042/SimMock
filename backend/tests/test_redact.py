@@ -743,3 +743,37 @@ def test_key_redaction_keeps_value_and_multipart_filename_order():
     )
     out = _redact_multipart(mp, "multipart/form-data; boundary=B")
     assert "hunter2" not in out and "password%3D" not in out
+
+
+def test_multipart_filename_and_url_key_are_sensitive():
+    from app.services.log_writer import _redact_multipart
+    from app.utils.redact import redact_url
+
+    mp = (
+        '--B\r\nContent-Disposition: form-data; name="a"; '
+        'filename="password=hunter2"\r\n\r\nhunter2\r\n--B--'
+    )
+    out = _redact_multipart(mp, "multipart/form-data; boundary=B")
+    assert "hunter2" not in out and "password=" not in out
+    url = redact_url("http://h/p?password%3Dhunter2=x&token=sk-live-R22")
+    assert "hunter2" not in url and "sk-live-R22" not in url
+
+
+def test_encoded_key_value_subtree_and_steps_detail_are_masked():
+    from app.services.log_writer import _redact_value, redact_steps_detail
+    from app.utils.redact import redact_url
+
+    for key in ("key%3Dsk-live-abc", "sign%3Dabc123", "sig%3Dabc", "pass%3Dhunter2"):
+        got = _redact_value({key: "VALUE-SECRET-1234"})
+        assert "VALUE-SECRET-1234" not in str(got), got
+    steps = redact_steps_detail({"pre": [{"password%3Dhunter2": "hunter2"}]})
+    assert "hunter2" not in str(steps)
+    steps = redact_steps_detail({"pre": [{"captured": {"token=sk-live": "sk-live"}}]})
+    assert "sk-live" not in str(steps)
+    for url in (
+        "https://h/p?pwd%3Dhunter2=x",
+        "https://h/p?key%3Dsk-live-abc=x",
+        "https://h/p?sign%3Dabc123=x",
+    ):
+        assert "hunter2" not in redact_url(url)
+        assert "sk-live-abc" not in redact_url(url)

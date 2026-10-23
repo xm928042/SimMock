@@ -123,9 +123,17 @@ def redact_url(raw: str | None) -> str:
         pairs = parse_qsl(parts.query, keep_blank_values=True)
         if pairs:
             q = urlencode(
-                [(k, "***" if is_sensitive_value(k, v) else (redact_text(v) or v))
-                 for k, v in pairs],
-                quote_via=_quote_keep_mask)
+                [
+                    (
+                        redact_key(k),
+                        "***"
+                        if redact_key(k) == "***" or is_sensitive_value(k, v)
+                        else (redact_text(v) or v),
+                    )
+                    for k, v in pairs
+                ],
+                quote_via=_quote_keep_mask,
+            )
         else:
             q = parts.query
         frag = redact_text(parts.fragment) if parts.fragment else parts.fragment

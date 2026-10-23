@@ -196,7 +196,7 @@ def _redact_value(value: Any, _depth: int = 0, _path: str = "") -> Any:
             # 数字/布尔/空值才视为表别名结构。
             from app.utils.redact import _json_structural_alias
 
-            sensitive = _sensitive_name(full, json_alias=True)
+            sensitive = safe_key == "***" or _sensitive_name(full, json_alias=True)
             if (
                 sensitive
                 and _json_structural_alias(full)
@@ -406,6 +406,28 @@ def _redact_multipart(body: str, ctype: str) -> str:
         # RFC 5987：name*=UTF-8''password
         raw_name = re.sub(r"^[^']*''", "", raw_name)
         safe_name = redact_key(raw_name)
+        # filename/filename* 也是落库的键名通道：`filename="password=hunter2"`
+        # 不能因为 part 名是 a 就原样保留，否则值也一起漏。
+        sensitive_filename = False
+        for attr in ("filename", "filename*"):
+            fm = re.search(
+                rf'(?<![-\w]){re.escape(attr)}\s*=\s*(?:"([^"]*)"|([^\s;]+))',
+                header,
+                re.IGNORECASE,
+            )
+            if not fm:
+                continue
+            fval = fm.group(1) or fm.group(2) or ""
+            fprobe = re.sub(r"^[^']*''", "", fval)
+            if redact_key(fprobe) == "***":
+                sensitive_filename = True
+                header = re.sub(
+                    rf'(?<![-\w]){re.escape(attr)}\s*=\s*(?:"[^"]*"|[^\s;]+)',
+                    f'{attr}="***"',
+                    header,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
         if safe_name != raw_name:
             # part 名本身带编码凭据（password%3Dhunter2）：头里也不能留原文。
             header = re.sub(
@@ -415,7 +437,11 @@ def _redact_multipart(body: str, ctype: str) -> str:
                 count=1,
                 flags=re.IGNORECASE,
             )
-        if found and (safe_name == "***" or (raw_name and _sensitive_name(raw_name))):
+        if found and (
+            sensitive_filename
+            or safe_name == "***"
+            or (raw_name and _sensitive_name(raw_name))
+        ):
             # 保留 part 尾换行，否则日志里 `***--boundary` 紧贴。
             suffix = "\r\n" if content.endswith("\r\n") else ("\n" if content.endswith("\n") else "")
             out.append(f"{header}{sep}{_REDACTED}{suffix}")
@@ -798,10 +824,14 @@ def redact_steps_detail(
         if depth > _MAX_REDACT_DEPTH:
             return _REDACTED
         if isinstance(value, dict):
-            return {
-                k: (_REDACTED if _sensitive_name(k) else walk(v, depth + 1))
-                for k, v in value.items()
-            }
+            out = {}
+            for k, v in value.items():
+                safe_key = redact_key(k)
+                if safe_key == "***" or _sensitive_name(k):
+                    out[safe_key] = _REDACTED
+                else:
+                    out[safe_key] = walk(v, depth + 1)
+            return out
         if isinstance(value, list):
             return [walk(v, depth + 1) for v in value]
         if isinstance(value, str):
