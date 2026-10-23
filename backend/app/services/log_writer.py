@@ -189,9 +189,16 @@ def _redact_value(value: Any, _depth: int = 0, _path: str = "") -> Any:
         for k, v in value.items():
             full = f"{_path}.{k}" if _path else str(k)
             # 传完整路径：a.key 是表别名不掩，db.key 仍按凭据掩码。
+            # 但 a.key/t.sign 的值是字符串时按凭据处理，与 query/form 一致；
+            # 数字/布尔/空值才视为表别名结构。
+            from app.utils.redact import _json_structural_alias
+
+            sensitive = _sensitive_name(full, json_alias=True)
+            if sensitive and _json_structural_alias(full) and not isinstance(v, str):
+                sensitive = False
             out[k] = (
                 _REDACTED
-                if _sensitive_name(full, json_alias=True)
+                if sensitive
                 else _redact_value(v, _depth + 1, full)
             )
         return out

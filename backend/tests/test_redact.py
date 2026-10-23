@@ -567,3 +567,13 @@ def test_csv_header_tokenizer_is_not_sensitive():
         {"content-type": "text/csv"},
     )
     assert "alice,bpe,42" in out
+
+
+def test_json_a_key_string_masks_like_query_form():
+    """R16 P2：JSON a.key 字符串与 query/form 同口径；数字仍视为表别名。"""
+    from app.services.log_writer import redact_body
+
+    out = redact_body('{"a":{"key":"LEAKJA"}}', {"content-type": "application/json"})
+    assert "LEAKJA" not in out
+    out = redact_body('{"a":{"key":1}}', {"content-type": "application/json"})
+    assert '"key": 1' in out or '"key":1' in out

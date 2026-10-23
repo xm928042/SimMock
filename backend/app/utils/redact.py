@@ -288,9 +288,9 @@ def is_sensitive_key(
             # db.key / id.hash / v1.key 是真实凭据字段，不能因短前缀放过。
             if sql_alias:
                 aliases = _SQL_ALIASES
-            elif json_alias:
-                aliases = _STRUCTURED_ALIASES
             else:
+                # JSON/query/form 不套 SQL 表别名：{"a":{"key":"SECRET"}}
+                # 与 ?a.key=SECRET 必须同口径掩码；数字值由调用方保留结构。
                 aliases = set()
             if prev_norm in aliases or prev_norm == "public":
                 continue
@@ -454,6 +454,20 @@ def _redact_xml_tags(text: str) -> str:
         pos = m.end() + 3
 
 
+def _json_structural_alias(path: str) -> bool:
+    """a.key / t.sign 只在 JSON 值不是字符串时视为表别名结构。
+
+    字符串值按凭据处理：`{"a":{"key":"LEAK"}}` 与 query/form 的 a.key
+    口径一致；数字/布尔/空值保留，避免误伤 `{"a":{"key":1}}`。
+    """
+    parts = [p for p in re.split(r"[.\[\]]+", path) if p]
+    return (
+        len(parts) >= 2
+        and parts[-2] in _STRUCTURED_ALIASES
+        and parts[-1] in ("key", "sign")
+    )
+
+
 def _redact_json_value(value, depth: int = 0, path: str = ""):
     """结构化 JSON 脱敏：敏感键的整棵子树直接换 ***，对象/数组值也不漏。"""
     if depth > 32:
@@ -462,7 +476,10 @@ def _redact_json_value(value, depth: int = 0, path: str = ""):
         out = {}
         for k, v in value.items():
             full = f"{path}.{k}" if path else str(k)
-            if is_sensitive_key(full, json_alias=True):
+            sensitive = is_sensitive_key(full, json_alias=True)
+            if sensitive and _json_structural_alias(full) and not isinstance(v, str):
+                sensitive = False
+            if sensitive:
                 out[k] = "***"
             elif isinstance(v, (dict, list)):
                 # 泛化容器名（value/items/properties）只在标量像凭据时掩码；
