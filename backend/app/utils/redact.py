@@ -69,6 +69,12 @@ _SENSITIVE = {
 # 泛化容器名：`value=...`、`body=...` 本身不是凭据（`value=100`、`response: 200`
 # 是正常文案/SQL），只有值像高熵凭据时才掩码。放独立集合，避免把正常
 # `SELECT ... WHERE value = 100` 打码（R6 P2-3）。
+# SQL 常见表别名：u.key / t1.sign / c.hash 是列引用，不是凭据。
+# x.sign / db.key / v1.key / id.hash 不在白名单，仍按凭据掩码。
+_SQL_ALIASES = {
+    "a", "t", "u", "s", "b", "e", "c", "o",
+    "t1", "t2", "u1", "u2", "c1", "c2", "o1", "o2",
+}
 _GENERIC_CONTAINERS = {
     "value", "body", "params", "request", "response", "items", "properties",
 }
@@ -174,6 +180,11 @@ _JSON_VALUE_PAIR_RE = re.compile(
 )
 
 _SENSITIVE_COMPACT = {k.replace("_", "") for k in _SENSITIVE}
+_COMPACT_SUBSTRINGS = (
+    "password", "passwd", "passphrase", "secret", "token", "apikey",
+    "accesskey", "privatekey", "signature", "credential", "sessionid",
+    "csrftoken", "accesstoken", "idtoken", "refreshtoken", "clientsecret",
+)
 
 # user:pass（无 @ 的异常文本，如 "connect cbuser:cbpass failed"）。排除常见
 # 标签与 URL scheme，避免把 "error: failed" 之类正常文案整段吃掉。
@@ -239,7 +250,7 @@ def is_sensitive_key(name: str, flat: bool = False) -> bool:
     # 先解码再切段：urlencoded 的 user%2Epassword / user%5Bpassword%5D
     # 与 multipart 的 unquote 口径一致，否则编码形式绕过词表。
     decoded = str(name)
-    for _ in range(3):
+    for _ in range(6):
         nxt = unquote_plus(decoded)
         if nxt == decoded:
             break
@@ -258,11 +269,15 @@ def is_sensitive_key(name: str, flat: bool = False) -> bool:
         if part_norm in {"key", "sig", "sign", "hash"} and idx > 0:
             # 只放过明确的 SQL/对象别名 a.key / t.sign / public.key；
             # db.key / id.hash / v1.key 是真实凭据字段，不能因短前缀放过。
-            if prev_norm in {"a", "t"} or prev_norm == "public":
+            if prev_norm in _SQL_ALIASES or prev_norm == "public":
                 continue
             # a[0].key 同样按数组下标别名处理。
             if prev_norm.isdigit() and idx >= 2 and _normalized_key(parts[idx - 2], flat=True) in {"a", "t"}:
                 continue
+        return True
+    # 无分隔符拼写（userpassword / pass%00word 归一后）按词根兜底。
+    compact = re.sub(r"[^a-z0-9]", "", decoded.lower())
+    if any(word in compact for word in _COMPACT_SUBSTRINGS):
         return True
     return False
 
@@ -304,6 +319,12 @@ def _redact_xml_tags(text: str) -> str:
         tag = m.group("tag")
         open_re = re.compile(rf"<{re.escape(tag)}(?:\s[^>]*)?>", re.IGNORECASE)
         close_re = re.compile(rf"</{re.escape(tag)}\s*>", re.IGNORECASE)
+        cdata_at = text.find("<![CDATA[", m.end())
+        first_close = close_re.search(text, m.end())
+        if cdata_at != -1 and (first_close is None or cdata_at < first_close.start()):
+            # CDATA 里的 `</password>` 是字面量，不能当闭合标签；直接
+            # fail-closed 掩到开标签前，避免 `SECRET]]>` 露出。
+            return text[: m.start()] + "***"
         depth, scan, close_start = 1, m.end(), None
         while depth:
             om = open_re.search(text, scan)

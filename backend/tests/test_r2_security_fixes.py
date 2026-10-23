@@ -706,3 +706,13 @@ def test_redact_query_masks_x_csrftoken():
     from app.services.log_writer import redact_query
 
     assert redact_query({"x-csrftoken": "CSRF_SECRET"})["x-csrftoken"] == "***"
+
+
+def test_parse_body_deep_json_does_not_raise_recursion_error():
+    """R13 P1：match_body 的 50KB 嵌套 JSON 不能从 match_request 逃逸成 500。"""
+    from app.services.mock_router import _parse_body
+
+    body = ("[" * 25000) + ("]" * 25000)
+    parsed, fmt = _parse_body(body)
+    assert parsed is None
+    assert fmt in {"text", "json"}

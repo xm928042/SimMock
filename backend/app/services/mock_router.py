@@ -285,7 +285,9 @@ def _parse_body(body: str | None) -> tuple[Any, str]:
         return None, "empty"
     try:
         return json.loads(body), "json"
-    except (json.JSONDecodeError, TypeError):
+    except (json.JSONDecodeError, TypeError, RecursionError):
+        # 匿名请求可用 50KB 未闭合嵌套 JSON 触发 RecursionError；这里不兜住
+        # 会从 match_request 逃逸成无调用日志的 500（与 mock.py 请求体同源）。
         pass
     if body.lstrip().startswith("<"):
         try:

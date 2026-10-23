@@ -323,6 +323,8 @@ def test_redact_dotted_form_keys_are_masked_but_sql_alias_is_not():
         "%70assword=FIRST_LEAK",
         "%50ASSWORD=FIRST_UPPER_LEAK",
         "user%EF%BC%8Epassword=FULLWIDTH_LEAK",
+        "user%00password=NUL_MID_LEAK",
+        "user%2525252Epassword=QUAD_LEAK",
     ):
         out = redact_body(raw, {"content-type": "application/x-www-form-urlencoded"})
         assert "LEAK" not in out, (raw, out)
@@ -359,6 +361,12 @@ def test_redact_multipart_binary_file_is_verbatim_but_text_is_masked():
     )
     assert "hunter2" not in redact_body(text, {"content-type": "multipart/form-data; boundary=X"})
 
+    no_ct = (
+        "--X\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\n"
+        "\r\npassword=hunter2\r\n--X--"
+    )
+    assert "hunter2" not in redact_body(no_ct, {"content-type": "multipart/form-data; boundary=X"})
+
     empty = (
         "--X\r\nContent-Disposition: form-data; name=\"f\"; filename=\"\"\r\n"
         "\r\npassword=hunter2\r\n--X--"
@@ -385,6 +393,10 @@ def test_redact_nested_xml_and_short_alias_keys():
 
     assert redact_text("db.key=LEAK") == "db.key=***"
     assert redact_text("x.sign=LEAK") == "x.sign=***"
+    for sql in ("u.key=1", "t1.sign=1", "c.hash=1"):
+        assert redact_text(sql) == sql
+    # CDATA 里的闭合字面量不能被当成真闭合，导致 `SECRET]]>` 露出。
+    assert "SECRET" not in redact_text("<password><![CDATA[a</password>SECRET]]></password>")
     assert redact_text("a[0].key=1") == "a[0].key=1"
     assert redact_text("a.key=1") == "a.key=1"
     # 结构化 JSON 也按完整路径判定：a.key 保留，db.key 仍掩码。

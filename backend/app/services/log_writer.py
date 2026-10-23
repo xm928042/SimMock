@@ -302,9 +302,12 @@ def _is_binary_file_part(header: str) -> bool:
     m = re.search(r'filename\*?\s*=\s*(?:"([^"]*)"|([^\s;]+))', header, re.IGNORECASE)
     if not m or not (m.group(1) or m.group(2) or "").strip():
         return False
+    filename = (m.group(1) or m.group(2) or "").strip()
     ct = re.search(r"content-type:\s*([^\s;]+)", header, re.IGNORECASE)
     if not ct:
-        return True
+        # 没有 part 级 Content-Type 时按扩展名兜底：requests files=('a.txt',…)
+        # 不发 CT，不能因此把文本文件当二进制免检。
+        return not re.search(r"(?i)\.(txt|json|xml|csv|log|md|ya?ml|html?)$", filename)
     return not re.match(r"(?i)(text/|application/(json|xml|x-www-form-urlencoded))", ct.group(1))
 
 
