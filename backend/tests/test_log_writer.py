@@ -176,3 +176,37 @@ async def test_batch_failure_is_best_effort(session):
         await write_log(session, **_kw(i))
     await log_writer.stop()
     assert log_writer.queue_stats()["failed"] >= monkeypatch_failed
+
+
+async def test_write_log_redacts_auth_headers(session):
+    """调用日志对 viewer/公开访客可读，Authorization/Cookie/Set-Cookie 必须掩码。"""
+    log = await write_log(
+        session,
+        project_id=None,
+        api_id=None,
+        api_name=None,
+        example_id=None,
+        example_name=None,
+        request_method="GET",
+        request_path="/secure",
+        request_headers={
+            "Authorization": "Bearer secret",
+            "Cookie": "sid=abc",
+            "X-Api-Key": "k",
+            "X-Trace": "keep",
+        },
+        request_query=None,
+        request_body=None,
+        response_status=200,
+        response_headers={"Set-Cookie": "sid=abc", "X-Trace": "keep"},
+        response_body="{}",
+        latency_ms=1,
+        client_ip="127.0.0.1",
+        matched_rule="exact",
+    )
+    assert log.request_headers["Authorization"] == "***"
+    assert log.request_headers["Cookie"] == "***"
+    assert log.request_headers["X-Api-Key"] == "***"
+    assert log.request_headers["X-Trace"] == "keep"
+    assert log.response_headers["Set-Cookie"] == "***"
+    assert log.response_headers["X-Trace"] == "keep"

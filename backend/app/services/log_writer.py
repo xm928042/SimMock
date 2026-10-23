@@ -104,19 +104,31 @@ def queue_stats() -> dict[str, Any]:
 #: 不是鉴权 —— 但项目成员能看到调用日志，读到别人的会话值后就能带同一个头
 #: 把伪造快照写进受害者的会话（审计 S-1 实测）。模板侧 `${request.headers.*}`
 #: 仍用未脱敏的原值，不影响既有渲染。
-_REDACT_REQUEST_HEADERS = frozenset({"x-mock-session"})
+#:
+#: 调用日志对 viewer 与公开项目访客可读，因此标准鉴权头也必须掩码；否则
+#: 任何人读一条日志就能拿到调用方的 Authorization/Cookie。响应侧同理，
+#: `Set-Cookie` 不应通过日志二次分发。
+_REDACT_REQUEST_HEADERS = frozenset({
+    "x-mock-session",
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "x-api-key",
+    "x-auth-token",
+})
+_REDACT_RESPONSE_HEADERS = frozenset({"set-cookie"})
 _REDACTED = "***"
 
 
-def _redact_request_headers(
-    headers: dict[str, Any] | None,
+def _redact_headers(
+    headers: dict[str, Any] | None, names: frozenset[str]
 ) -> dict[str, Any] | None:
-    """复制一份请求头并把敏感值掩码；None 原样返回。"""
+    """复制一份头并把敏感值掩码；None 原样返回。"""
     if not headers:
         return headers
     out: dict[str, Any] = {}
     for k, v in headers.items():
-        out[k] = _REDACTED if str(k).lower() in _REDACT_REQUEST_HEADERS else v
+        out[k] = _REDACTED if str(k).lower() in names else v
     return out
 
 
@@ -175,11 +187,11 @@ def _build_payload(
         "example_name": _fit(example_name, 100),
         "request_method": _fit(request_method, 10),
         "request_path": _fit(request_path, 255),
-        "request_headers": _redact_request_headers(request_headers),
+        "request_headers": _redact_headers(request_headers, _REDACT_REQUEST_HEADERS),
         "request_query": request_query,
         "request_body": _truncate_body(request_body),
         "response_status": response_status,
-        "response_headers": response_headers,
+        "response_headers": _redact_headers(response_headers, _REDACT_RESPONSE_HEADERS),
         "response_body": _truncate_body(response_body),
         "latency_ms": latency_ms,
         "delay_ms": delay_ms or 0,
