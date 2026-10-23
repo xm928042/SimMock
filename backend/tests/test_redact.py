@@ -899,3 +899,19 @@ def test_path_leading_whitespace_and_nbsp_before_key():
         out = redact_path(raw)
         assert "hunter2" not in out and "sk-live" not in out, (raw, out)
     assert redact_path("/m; q=hello world") == "/m; q=hello world"
+
+
+def test_path_fullwidth_separators_and_trailing_punct():
+    from app.utils.redact import redact_path
+
+    for raw in (
+        "/m；pwd=hunter2",
+        "/m%EF%BC%9Bpwd=hunter2",
+        "/m；pwd＝hunter2",
+        "/m＆token=sk-live",
+        "/m;pwd-=hunter2",
+        "/m;pwd_=hunter2",
+    ):
+        out = redact_path(raw)
+        assert "hunter2" not in out and "sk-live" not in out, (raw, out)
+    assert redact_path("/m；b:c") == "/m；b:c"
