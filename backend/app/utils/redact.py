@@ -167,7 +167,7 @@ _TEXT_PAIR_RE = re.compile(
     # name/sep/value 都允许 JSON 引号：steps_detail 的 error 里常内嵌
     # `{"password":"S1"}`，旧模式只认裸键，导致 JSON 文本整段漏掩码。
     r'(?P<name>["\']?(?:[^\W\d_]|[\u4e00-\u9fff]|%)[\w.\[\]%\-]{0,63}["\']?)'
-    r'(?P<sep>\s*[=:]\s*)'
+    r'(?P<sep>\s*[=:＝]\s*)'
     # `:request.query.h` 这类绑定占位不是凭据：掩掉会让前端的
     # mayHaveBindPlaceholder 失配，试运行不再弹上下文框（R8 P2-2）。
     # 值里排除 `{ } [ ]`：否则 `{"data":{"password":"X"}}` 会先被 `data`
@@ -358,8 +358,10 @@ _CSV_POLICY_SUFFIXES = (
 
 
 def _simple_header_cell(cell: str) -> bool:
+    # 撇号/引号/下标在真实列名里合法（user's_email、items[0].name）；
+    # 只把结构字符视为“可能不是表格”，交给 JSON/k=v 路径。
     value = cell.strip().strip("\"'")
-    return bool(value) and not re.search(r"[={}\[\]\"']", value)
+    return bool(value) and not re.search(r"[={}:]", value)
 
 
 def _csv_header_is_sensitive(name: str) -> bool:
@@ -723,8 +725,8 @@ def _decode_separator_entities(text: str) -> str:
     """
     if "%" not in text:
         return text
-    for _ in range(3):
-        nxt = re.sub(r"%25(3[dD])", r"%\1", text)
+    for _ in range(10):
+        nxt = re.sub(r"%25(?=(?:25)*3[dDaA])", "%", text)
         if nxt == text:
             break
         text = nxt
@@ -733,6 +735,8 @@ def _decode_separator_entities(text: str) -> str:
         .replace("%09", "\t")
         .replace("%3B", ";").replace("%3b", ";")
         .replace("%26", "&")
+        .replace("%3A", ":").replace("%3a", ":")
+        .replace("%EF%BC%9D", "＝")
     )
 
 
@@ -746,7 +750,8 @@ def _mask_text_pairs(text: str, depth: int = 0) -> str:
         text = _decode_separator_entities(text)
         csv_text = redact_csv(text)
         if csv_text != text:
-            return csv_text
+            # 表格掩码后仍要跑 k=v 兜底：CSV 单元格里可能还有 api_key=...
+            text = csv_text
 
     def indexed_repl(m: re.Match[str]) -> str:
         if is_sensitive_key(m.group("name")):

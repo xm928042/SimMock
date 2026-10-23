@@ -320,7 +320,13 @@ def _redact_text_pairs(text: str) -> str:
         # CSV 列脱敏只处理表头命中列；同 body 里的 api_key=... 仍要交给
         # 下面的 scalar 路径，且超长仍要 fail-closed，不能在这里直接 return。
         text = csv_text
-    if "=" not in text and ":" not in text and "<" not in text and "%" not in text:
+    if (
+        "=" not in text
+        and ":" not in text
+        and "＝" not in text
+        and "<" not in text
+        and "%" not in text
+    ):
         # 无 k=v 分隔符的正文没有可掩凭据；先早退，保留 256KB 截断标记。
         # 含 % 不能早退：password%3Dhunter2 解码后才有 =。
         return text

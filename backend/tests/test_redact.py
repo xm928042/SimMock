@@ -696,3 +696,24 @@ def test_encoded_credentials_in_keys_and_large_single_column():
         "password\n" + "hunter2" + "y" * 210000 + "\n"
     )
     assert "LEAK" not in _redact_text_pairs("select 1&t.sign=LEAK")
+
+
+def test_large_single_column_csv_direct():
+    from app.utils.redact import redact_csv
+
+    assert redact_csv("password\n" + "hunter2" + "y" * 210000 + "\n") == "***"
+
+
+def test_r20_colon_and_r19_csv_gate_regressions():
+    from app.services.log_writer import _redact_text_pairs
+    from app.utils.redact import redact_csv
+
+    for raw in (
+        "password%3Ahunter2",
+        "password%253Ahunter2",
+        "password%25253Ahunter2",
+        "password＝hunter2",
+    ):
+        assert "hunter2" not in _redact_text_pairs(raw)
+    assert "hunter2" not in redact_csv("user's_email,password\na@b,hunter2\n")
+    assert "SECRET" not in _redact_text_pairs("select =1&t.sign=SECRET")
