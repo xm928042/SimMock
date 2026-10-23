@@ -365,7 +365,8 @@ def redact_csv(text: str) -> str:
     try:
         rows = list(csv.reader(io.StringIO(text), delimiter=delim))
     except csv.Error:
-        return original
+        # 单字段超限/引号畸形时不能原样放行：形似表格就 fail-closed。
+        return "***" if ("," in text or "\t" in text) else original
     if len(rows) < 2:
         return original
     header_idx = 0
@@ -373,6 +374,7 @@ def redact_csv(text: str) -> str:
         not rows[header_idx]
         or not "".join(rows[header_idx]).strip()
         or rows[header_idx][0].lstrip().startswith("#")
+        or rows[header_idx][0].strip().lower().startswith("sep=")
     ):
         header_idx += 1
     if header_idx >= len(rows):
