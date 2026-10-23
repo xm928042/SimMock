@@ -95,7 +95,7 @@ _MATRIX_RE = re.compile(
     re.IGNORECASE | re.UNICODE,
 )
 
-_BARE_PAIR_RE = re.compile(r"(?<![A-Za-z0-9_.%~-])([^/=&?#;\s%]{1,64})=(?!=)([^/&?#;\s]+)")
+_BARE_PAIR_RE = re.compile(r"(?<![A-Za-z0-9_.%~-])([^/=&?#;\s%]{1,64})[=:：＝﹕∶](?!=)([^/&?#;\s]+)")
 
 
 def _redact_bare_pair(m: re.Match[str]) -> str:

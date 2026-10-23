@@ -983,3 +983,19 @@ def test_r36_control_char_matrix_and_fullwidth_colon():
     assert "AKIA_LEAK_9911" not in redact_url("https://h/x?api_key：AKIA_LEAK_9911")
     # 误伤边界：普通排序/分页保留
     assert redact_url("https://h/x?order=id:desc&page=2").endswith("order=id:desc&page=2")
+
+
+def test_r37_bare_colon_path_credentials():
+    """R37 P2：裸路径的冒号形态凭据（无 ;/&/? 前缀）也要掩。"""
+    from app.utils.redact import redact_path
+
+    for raw in (
+        "/xapi_key：AKIA_LEAK_9911",
+        "/xpwd：hunter2",
+        "/xpassword:hunter2",
+        "/xapi_key＝AKIA_LEAK_9911",
+    ):
+        out = redact_path(raw)
+        assert "AKIA_LEAK_9911" not in out and "hunter2" not in out, (raw, out)
+    # 普通路径冒号（AIP 风格）不误伤
+    assert redact_path("/v1/users:batchGet") == "/v1/users:batchGet"
