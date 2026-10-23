@@ -883,3 +883,19 @@ def test_path_mixed_encoded_keys_and_space_boundary():
         assert "hunter2" not in out and "sk-live" not in out, (raw, out)
     assert "%0A" in redact_path("/x%0AFAKE")
     assert redact_path("/m;sort=created_at:desc") == "/m;sort=created_at:desc"
+
+
+def test_path_leading_whitespace_and_nbsp_before_key():
+    from app.utils.redact import redact_path
+
+    for raw in (
+        "/m; pwd=hunter2",
+        "/m; pwd =hunter2",
+        "/m;  pwd  =hunter2",
+        "/m; token[0]=sk-live",
+        "/m; 密码=hunter2",
+        "/m;\u00a0pwd=hunter2",
+    ):
+        out = redact_path(raw)
+        assert "hunter2" not in out and "sk-live" not in out, (raw, out)
+    assert redact_path("/m; q=hello world") == "/m; q=hello world"

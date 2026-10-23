@@ -86,7 +86,7 @@ _GENERIC_CONTAINERS = {
 _MATRIX_RE = re.compile(
     # 矩阵参数不只 ; 分隔：& 在 path 里也合法（R25 P1）；键名放宽到 Unicode，
     # 分隔符兼容 =/:/%3D/%3A，并支持 %253D 等多重编码（调用方先解 3 轮）。
-    r"((?:;|%3B|&|%26))([^;&#\s=:%\uFF1D\uFF1A]+?)\s*(?:=|%3D|:|\uFF1A|\uFF1D)([^;&#]+)",
+    r"((?:;|%3B|&|%26))\s*([^;&#\s=:%\uFF1D\uFF1A]+?)\s*(?:=|%3D|:|\uFF1A|\uFF1D)([^;&#]+)",
     re.IGNORECASE | re.UNICODE,
 )
 
@@ -713,7 +713,7 @@ def redact_path(path: str | None) -> str | None:
         working = remasked if remasked != decoded else decoded
     # 空格分隔的敏感参数（Starlette 已把 %20 解成空格）：
     # `;q=x pwd=hunter2`。只对敏感键生效，避免误伤 `sort=created_at:desc`。
-    if " " in working:
+    if re.search(r"\s", working):
         spaced = _SPACE_PARAM_RE.sub(_redact_space_param, working)
         if spaced != working:
             working = spaced
