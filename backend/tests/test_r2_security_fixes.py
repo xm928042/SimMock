@@ -545,3 +545,59 @@ def test_redact_text_keeps_schema_labels_but_masks_credentials():
     msg = redact_text("在步骤上设 required:false + fallback 兜底，connect cbuser:cbpass failed")
     assert "required:false" in msg
     assert "cbpass" not in msg
+
+
+async def test_pinned_post_keeps_https_hostname_and_pins_http(monkeypatch):
+    """R5 P0：httpx 0.27 会丢 sni_hostname，https 钉 IP 必然证书失败。
+
+    https 保留原 hostname（TLS 证书绑定域名，重绑定会证书不匹配）；
+    http 没有证书这层保护，继续钉到已校验 IP。
+    """
+    import ipaddress
+
+    from app.services import ai_assist as ai_mod
+    from app.services import system_settings
+
+    class _C:
+        def __init__(self):
+            self.urls = []
+
+        async def post(self, url, **kwargs):
+            self.urls.append(url)
+            return url
+
+    async def _allow():
+        return True
+
+    monkeypatch.setattr(system_settings, "is_ai_private_allowed", _allow)
+    monkeypatch.setattr(
+        ai_mod, "_resolve_ips", lambda host: [ipaddress.ip_address("127.0.0.1")]
+    )
+    c = _C()
+    await ai_mod._pinned_post(c, "https://api.example.com/v1/chat", json={})
+    await ai_mod._pinned_post(c, "http://api.example.com/v1/chat", json={})
+    assert c.urls[0] == "https://api.example.com/v1/chat"
+    assert c.urls[1] == "http://127.0.0.1/v1/chat"
+
+
+def test_redact_text_masks_chinese_keys_and_query_embedded():
+    from app.services.log_writer import redact_query
+    from app.utils.redact import redact_text
+
+    assert "SECRET123" not in redact_text("连接失败 密码=SECRET123 其他")
+    assert "SECRET123" not in redact_text("Authorization: Bearer SECRET123")
+    assert redact_query({"q": "password=SECRET123"})["q"].find("SECRET123") < 0
+    # 正常业务值不能被误伤
+    assert redact_text("X-Tag=ABC") == "X-Tag=ABC"
+
+
+def test_redact_multipart_json_part_without_content_type():
+    from app.services.log_writer import redact_body
+
+    body = (
+        "--B\r\nContent-Disposition: form-data; name=\"data\"\r\n\r\n"
+        '{"password":"SECRET123","user":"alice"}\r\n--B--\r\n'
+    )
+    out = redact_body(body, {"Content-Type": "multipart/form-data; boundary=B"})
+    assert "SECRET123" not in out
+    assert "alice" in out

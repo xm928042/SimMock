@@ -52,6 +52,11 @@ _SENSITIVE = {
     "x-amz-signature", "x-amz-credential", "x-amz-security-token",
     # CSRF 令牌：会话绑定，泄露等于把会话交出去
     "csrf_token", "csrftoken",
+    # 中文键：URL query / 文本里同样常见
+    "密码", "口令", "密钥", "秘钥", "令牌", "凭证", "签名", "会话", "私钥",
+    # 泛化容器名：`value=SECRET`、`body=...` 在错误/日志文本里同样可能承载
+    # 凭据（R5 P2-17）。它们是**敏感**而不是 schema 标签，不能进白名单。
+    "value", "body", "params", "request", "response", "items", "properties",
 }
 
 
@@ -131,6 +136,14 @@ _SENSITIVE_COMPACT = {k.replace("_", "") for k in _SENSITIVE}
 # user:pass（无 @ 的异常文本，如 "connect cbuser:cbpass failed"）。排除常见
 # 标签与 URL scheme，避免把 "error: failed" 之类正常文案整段吃掉。
 _CRED_PAIR_RE = re.compile(r"(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]{2,})[：:]([^\s@/]{3,})")
+_AUTH_SCHEME_RE = re.compile(
+    r"(?i)\b(authorization|proxy-authorization)\s*[:=]\s*"
+    r"(bearer|basic|token|digest)\s+[^\s,;]+"
+)
+_CN_PAIR_RE = re.compile(
+    r"(?P<name>密码|口令|密钥|秘钥|令牌|凭证|签名|会话|私钥)"
+    r"\s*[=:：]\s*(?P<value>\"[^\"]*\"|'[^']*'|[^\s,;&?}]+)"
+)
 _NON_CRED_LABELS = {
     "http", "https", "mysql", "postgres", "postgresql", "redis", "sqlite",
     "error", "warning", "detail", "message", "time", "code", "status", "type",
@@ -139,9 +152,8 @@ _NON_CRED_LABELS = {
     # `required:false`、`default:...` 这类可操作文案变成 ***。
     "required", "optional", "nullable", "default", "min", "max",
     "minlength", "maxlength", "pattern", "enum", "const", "example",
-    "description", "title", "additionalproperties", "items", "properties",
-    "ref", "schema", "format", "mode", "kind", "method", "response",
-    "request", "body", "query", "header", "headers", "params", "value",
+    "description", "title", "additionalproperties",
+    "ref", "schema", "format", "mode", "kind", "method",
 }
 
 
@@ -162,7 +174,9 @@ def redact_text(raw: str | None) -> str | None:
             return m.group(0)
         return "***"
 
+    text = _AUTH_SCHEME_RE.sub("***", text)
     text = _CRED_PAIR_RE.sub(cred_pair, text)
+    text = _CN_PAIR_RE.sub(lambda m: "***", text)
 
     def repl(m: re.Match[str]) -> str:
         name = m.group("name").lower().replace("-", "_")

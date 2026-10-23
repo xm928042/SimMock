@@ -369,10 +369,11 @@ async def get_operation_for_edit(
 ):
     """单个操作的**未脱敏**读取，仅供编辑器回填。
 
-    为什么挂 ``ProjectWriteDep``（而不是列表那个 ``ProjectDep``）：
-    ``OperationRead`` 把所有 Header 值掩码成 ``***``，因为公开项目里任何登录
-    用户都能读列表。而编辑器需要原文 —— 拿掩码值回填再保存，等于把用户所有
-    密钥头静默写成 ``***``（这个 bug 从 2026-08-29 躺到现在，无任何测试覆盖）。
+    为什么挂 ``ProjectWriteDep``（而不是列表那个 ``ProjectViewDep``）：
+    ``OperationRead`` 把所有 Header 值掩码成 ``***``，因为列表对项目成员
+    （含 viewer）开放；公开项目访客已被 ``ProjectViewDep`` 挡在 403。
+    而编辑器需要原文 —— 拿掩码值回填再保存，等于把用户所有密钥头静默写成
+    ``***``（这个 bug 从 2026-08-29 躺到现在，无任何测试覆盖）。
 
     所以读列表仍掩码，编辑另开一个口并提到写权限：没有写权限的人本来也改不了，
     给他原文没有意义，只扩大泄露面。跨项目与不存在同返 404（复用
@@ -383,7 +384,7 @@ async def get_operation_for_edit(
 
 @router.get("/projects/{project_id}/bank-operations", response_model=OperationPage)
 async def list_operations(
-    project: ProjectWriteDep,
+    project: ProjectViewDep,
     session: SessionDep,
     page: int = Query(1, ge=1, le=MAX_PAGE, description="页码，从 1 开始"),
     page_size: int = Query(_OP_PAGE_SIZE, ge=1, le=200, description="每页条数"),
@@ -1511,7 +1512,7 @@ def _interface_scope_clause(api_id: int):
 
 @router.get("/projects/{project_id}/bank-variables", response_model=VariablePage)
 async def list_variables(
-    project: ProjectDep,
+    project: ProjectViewDep,
     session: SessionDep,
     page: int = Query(1, ge=1, le=MAX_PAGE, description="页码，从 1 开始"),
     page_size: int = Query(_VAR_PAGE_SIZE, ge=1, le=200, description="每页条数"),

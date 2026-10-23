@@ -81,11 +81,14 @@ def _check_url(cfg: dict[str, Any]) -> tuple[str, str, str | None]:
     private = [str(ip) for ip in ips if _is_private(str(ip))]
     if private and not cfg.get("allow_private"):
         raise ProxyError("透传地址命中私网且项目未允许")
+    # https 同 AI 出站：httpx 0.27 会丢 sni_hostname 扩展，钉 IP 后证书按
+    # IP 校验必然失败；TLS 证书已绑定域名，重绑定到内网会证书不匹配，故
+    # https 保留原 hostname，只有 http 钉 IP。
+    if parsed.scheme == "https":
+        return base, parsed.netloc, None
     pinned_ip = str(ips[0])
     pinned = parsed.copy_with(host=pinned_ip)
-    host_header = parsed.netloc
-    sni = host if parsed.scheme == "https" else None
-    return str(pinned), host_header, sni
+    return str(pinned), parsed.netloc, None
 
 
 def _forward_headers(headers: dict[str, str], cfg: dict[str, Any]) -> dict[str, str]:
@@ -195,6 +198,11 @@ async def record_example(
 ) -> ApiExample | None:
     """把透传响应录成该 API 下的默认 Stub；同 api+状态+正文幂等。"""
     text = result.body.decode("utf-8", errors="replace")[:MAX_RECORD_BODY_CHARS]
+    from app.services.example_defaults import lock_api_for_write
+
+    # 与 examples/log_to_example 同锁序：先锁父 API 并确认存在，避免并发删
+    # 接口时 clear_other_defaults 拿到空集后 INSERT 撞外键 1452（R5 P2-8）。
+    await lock_api_for_write(session, api.id)
     existing = (
         await session.execute(
             select(ApiExample).where(
@@ -202,7 +210,7 @@ async def record_example(
                 ApiExample.is_recorded.is_(True),
                 ApiExample.status_code == result.status,
                 ApiExample.response_body == text,
-            ).limit(1)
+            ).limit(1).with_for_update()
         )
     ).scalar_one_or_none()
     if existing is not None:

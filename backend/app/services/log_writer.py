@@ -222,7 +222,7 @@ def redact_query(query: dict[str, Any] | None) -> dict[str, Any] | None:
                 and not str(v).isdigit()
                 and len(str(v)) >= 4
             )
-            else v
+            else (redact_text(v) if isinstance(v, str) else v)
         )
         for k, v in query.items()
     }
@@ -330,8 +330,9 @@ def _redact_multipart(body: str, ctype: str) -> str:
         part_name = re.sub(r"^[^']*''", "", part_name)
         if found and part_name and _sensitive_name(part_name):
             out.append(f"{header}{sep}{_REDACTED}")
-        elif found and "json" in header.lower() and content.strip()[:1] in ("{", "["):
-            # part 名不敏感但内容是 JSON：按 JSON 结构再脱敏（data={"password":...}）。
+        elif found and content.strip()[:1] in ("{", "["):
+            # part 名不敏感但内容像 JSON：不管 part 级 Content-Type 有没有
+            # 写 application/json，都按 JSON 结构再脱敏（R5 P2-1）。
             out.append(f"{header}{sep}{redact_body(content, {'Content-Type': 'application/json'})}")
         else:
             out.append(chunk)
@@ -351,6 +352,10 @@ def _redact_headers(
             out[k] = _REDACTED
         elif lowered in {"referer", "referrer", "origin", "x-original-url"} and isinstance(v, str):
             # Referer/Origin 的值本身不是敏感头，但 URL 可能带 ?token=...。
+            out[k] = redact_text(v)
+        elif isinstance(v, str):
+            # 自定义头里也可能塞 "Authorization: Bearer ..."；值也过一遍
+            # 文本级掩码，名字不是敏感头不代表值里没有凭据（R5 P2-4）。
             out[k] = redact_text(v)
         else:
             out[k] = v

@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import gzip
 import json
 from contextvars import ContextVar
 import logging
@@ -35,10 +34,10 @@ import time as _time
 
 from app.template.functions.http_fns import _ip_is_private, _resolve_ips
 from app.template.context import build_default_context
-from app.template.engine import _scan_placeholders, render_text, scan_placeholders_ex
+from app.template.engine import scan_placeholders_ex
 from app.template.errors import TemplateRenderError
 from app.template.functions.faker_fns import find_bare_member_use
-from app.template.json_ast import find_unknown_directives, render_json
+from app.template.json_ast import find_unknown_directives
 from app.template.sandbox import find_syntax_error
 from app.services.render_isolated import lint_isolated, render_isolated
 from app.services.render_pool import run_render
@@ -209,6 +208,12 @@ async def _pinned_post(client: "httpx.AsyncClient", url: str, **kwargs: Any):
             ErrorCode.BAD_REQUEST,
             f"{host} 解析到 {private[0]}（私网/环回地址，SSRF 防护）",
         )
+    # https 不能把 URL host 换成 IP：httpx 0.27 会把 sni_hostname 扩展丢掉，
+    # 证书按 IP 校验必然 CERTIFICATE_VERIFY_FAILED（R5 P0）。TLS 证书本身
+    # 绑定域名，DNS 重绑定到内网也会因证书不匹配失败，因此 https 保留原
+    # hostname 建连；http 没有证书这层保护，继续钉 IP。
+    if parsed.scheme == "https":
+        return await client.post(url, **kwargs)
     ip = str(ips[0])
     netloc = f"[{ip}]" if ":" in ip else ip
     if parsed.port:
@@ -216,8 +221,36 @@ async def _pinned_post(client: "httpx.AsyncClient", url: str, **kwargs: Any):
     pinned = urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
     headers = dict(kwargs.pop("headers", None) or {})
     headers["Host"] = parsed.netloc
-    extensions = {"sni_hostname": host} if parsed.scheme == "https" else None
-    return await client.post(pinned, headers=headers, extensions=extensions, **kwargs)
+    return await client.post(pinned, headers=headers, **kwargs)
+
+
+async def _pinned_get(client: "httpx.AsyncClient", url: str, **kwargs: Any):
+    """GET 版钉 IP：http 钉到已校验 IP；https 保留域名（证书绑定域名）。"""
+    from urllib.parse import urlsplit, urlunsplit
+
+    parsed = urlsplit(url)
+    if parsed.scheme == "https":
+        return await client.get(url, **kwargs)
+    host = parsed.hostname or ""
+    ips = await _asyncio.to_thread(_resolve_ips, host)
+    if not ips:
+        raise AppError(ErrorCode.BAD_REQUEST, f"域名无法解析：{host}")
+    private = [str(ip) for ip in ips if _ip_is_private(ip)]
+    from app.services.system_settings import is_ai_private_allowed
+
+    if private and not await is_ai_private_allowed():
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"{host} 解析到 {private[0]}（私网/环回地址，SSRF 防护）",
+        )
+    ip = str(ips[0])
+    netloc = f"[{ip}]" if ":" in ip else ip
+    if parsed.port:
+        netloc = f"{netloc}:{parsed.port}"
+    pinned = urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
+    headers = dict(kwargs.pop("headers", None) or {})
+    headers["Host"] = parsed.netloc
+    return await client.get(pinned, headers=headers, **kwargs)
 
 
 async def _check_outbound_url(url: str) -> tuple[bool, str]:
@@ -3037,7 +3070,7 @@ async def test_connectivity(
     if want_models:
         async with _client_for(proxy_url, 20) as client:
             try:
-                resp = await client.get(models_url, headers=headers)
+                resp = await _pinned_get(client, models_url, headers=headers)
             except httpx.HTTPError as e:
                 resp = None
                 models_note = (

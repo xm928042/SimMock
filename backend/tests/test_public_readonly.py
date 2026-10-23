@@ -21,6 +21,7 @@ async def _setup(session):
     session.add(User(username="owner", password_hash=hash_password("p")))
     session.add(User(username="member", password_hash=hash_password("p")))
     session.add(User(username="stranger", password_hash=hash_password("p")))
+    session.add(User(username="viewer", password_hash=hash_password("p")))
     await session.commit()
 
 
@@ -143,10 +144,32 @@ async def test_stranger_cannot_read_logs_datasources_or_ai_bindings(session):
     async with AsyncClient(transport=transport, base_url="http://test") as c:
         pid, _ = await _public_project_with_api(c)
         s = _bearer("stranger")
-        for path in ("logs", "datasources", "ai-bindings"):
+        # 造一条变量与一条操作，验证读侧同样收紧（R5 P1-1）
+        assert (await c.post(
+            f"/api/v1/projects/{pid}/bank-variables", headers=_bearer("owner"),
+            json={"name": "secret_var", "value": "SECRET-TOKEN-ABC"},
+        )).status_code == 201
+        assert (await c.post(
+            f"/api/v1/projects/{pid}/bank-operations", headers=_bearer("owner"),
+            json={"name": "op", "op_type": "http_request",
+                  "http_method": "GET", "http_url": "http://example.com/x"},
+        )).status_code == 201
+        for path in ("logs", "datasources", "ai-bindings", "bank-variables",
+                     "bank-operations"):
             r = await c.get(f"/api/v1/projects/{pid}/{path}", headers=s)
             assert r.status_code == 403, (path, r.status_code, r.text)
-        m = _bearer("member")
-        for path in ("logs", "datasources", "ai-bindings"):
-            r = await c.get(f"/api/v1/projects/{pid}/{path}", headers=m)
+        # viewer 是项目成员：日志/数据源/变量/操作可读（R5 P1-2），但仍不可写
+        await c.post(
+            f"/api/v1/projects/{pid}/members", headers=_bearer("owner"),
+            json={"username": "viewer", "role": "viewer"},
+        )
+        v = _bearer("viewer")
+        for path in ("logs", "datasources", "ai-bindings", "bank-variables",
+                     "bank-operations"):
+            r = await c.get(f"/api/v1/projects/{pid}/{path}", headers=v)
             assert r.status_code == 200, (path, r.status_code, r.text)
+        r = await c.post(
+            f"/api/v1/projects/{pid}/bank-variables", headers=v,
+            json={"name": "nope", "value": "x"},
+        )
+        assert r.status_code == 403

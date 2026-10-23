@@ -221,27 +221,28 @@ async def export_logs(
     cols = ["id", "created_at", "request_method", "request_path", "api_name",
             "example_name", "response_status", "latency_ms", "matched_rule", "client_ip"]
 
-    def _row(r: RequestLog) -> list:
+    def _values(r: RequestLog) -> list:
         # created_at 转本机时区文本：库里是 UTC，直接 isoformat() 导出的是
         # UTC 墙钟，用户在本机（UTC+8）打开 Excel 看到的时间比界面少 8 小时
         # —— 与 mock 响应体/变量值同一口径（2026-10-12「全出口本地」）。
-        return [_csv_cell(v) for v in (
+        return [
             r.id, to_local_text(r.created_at) if r.created_at else "",
             r.request_method, r.request_path, r.api_name or "",
             r.example_name or "", r.response_status, r.latency_ms,
             r.matched_rule or "", r.client_ip or "",
-        )]
+        ]
 
     if format == "json":
+        # JSON 是机器可读格式，不能套 CSV 的公式注入前缀（会把 "-x" 变成 "'-x"）。
         buf = io.StringIO()
-        _json.dump([dict(zip(cols, _row(r))) for r in rows], buf, ensure_ascii=False)
+        _json.dump([dict(zip(cols, _values(r))) for r in rows], buf, ensure_ascii=False)
         data = buf.getvalue().encode("utf-8")
         media, fname = "application/json", f"logs-{project.code}.json"
     else:
         buf = io.StringIO(newline="")
         w = csv.writer(buf)
         w.writerow(cols)
-        w.writerows(_row(r) for r in rows)
+        w.writerows([_csv_cell(v) for v in _values(r)] for r in rows)
         data = buf.getvalue().encode("utf-8-sig")  # BOM：Excel 直接认中文
         media, fname = "text/csv", f"logs-{project.code}.csv"
 
