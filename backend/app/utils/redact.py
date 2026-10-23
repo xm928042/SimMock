@@ -148,7 +148,7 @@ _CRED_TEXT_RE = re.compile(
 _TEXT_PAIR_RE = re.compile(
     # name/sep/value 都允许 JSON 引号：steps_detail 的 error 里常内嵌
     # `{"password":"S1"}`，旧模式只认裸键，导致 JSON 文本整段漏掩码。
-    r'(?P<name>["\']?[A-Za-z_][A-Za-z0-9_.\[\]%\-]{0,63}["\']?)'
+    r'(?P<name>["\']?(?:[^\W\d_]|[\u4e00-\u9fff])[\w.\[\]%\-]{0,63}["\']?)'
     r'(?P<sep>\s*[=:]\s*)'
     # `:request.query.h` 这类绑定占位不是凭据：掩掉会让前端的
     # mayHaveBindPlaceholder 失配，试运行不再弹上下文框（R8 P2-2）。
@@ -159,7 +159,7 @@ _TEXT_PAIR_RE = re.compile(
 
 
 _JSON_VALUE_PAIR_RE = re.compile(
-    r'(?P<name>["\']?[A-Za-z_][A-Za-z0-9_.\[\]%\-]{0,63}["\']?)'
+    r'(?P<name>["\']?(?:[^\W\d_]|[\u4e00-\u9fff])[\w.\[\]%\-]{0,63}["\']?)'
     r'(?P<sep>\s*:\s*)'
     r'(?P<value>\{.*?\}|\[.*?\])',
     re.DOTALL,
@@ -186,6 +186,8 @@ _NON_CRED_LABELS = {
     # JSON Schema / 模板提示里的「键:值」不是凭据；误掩码会把
     # `required:false`、`default:...` 这类可操作文案变成 ***。
     "required", "optional", "nullable", "default", "min", "max",
+    # 摘要/算法标签不是 user:pass：sha256:deadbeef 必须逐字保留。
+    "sha1", "sha256", "sha512", "md5", "blake2b", "blake2s", "algo", "algorithm",
     "minlength", "maxlength", "pattern", "enum", "const", "example",
     "description", "title", "additionalproperties", "uuid", "urn", "timestamp",
     "ref", "schema", "format", "mode", "kind", "method",
@@ -316,8 +318,9 @@ def redact_text(raw: str | None) -> str | None:
 def redact_scalar_text(raw: str, _depth: int = 0) -> str | None:
     if not raw:
         return raw
-    # 全角/零宽键名先归一，否则 ｓｉｇｎ / sign\u200b 绕过文本兜底。
-    raw = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", unicodedata.normalize("NFKC", raw))
+    # 只去零宽，不做整段 NFKC：NFKC 会把中文全角标点（：，）改成半角，
+    # 改坏日志里的原始错误文案；键名的全角由正则 \w + is_sensitive_key 归一。
+    raw = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", raw)
     # `_CRED_TEXT_RE` 的值类允许 ':'，无 '@' 时会从每个位置贪到串尾再回溯，
     # 8KB 的 "a:a:a:..." 可烧 0.4s 事件循环；没有 '@' 必然不匹配，直接跳过。
     text = _CRED_TEXT_RE.sub("***@", raw) if "@" in raw else raw

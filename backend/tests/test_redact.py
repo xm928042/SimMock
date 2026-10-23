@@ -280,3 +280,13 @@ def test_redact_url_fragment():
 
     out = redact_url("https://h/x#sign=FRAG_LEAK")
     assert "FRAG_LEAK" not in out
+
+
+def test_redact_preserves_asset_digest_and_chinese_punctuation():
+    """R11 回归：sha256:deadbeef 不是 user:pass；全角标点不能被 NFKC 改坏。"""
+    from app.utils.redact import redact_text
+
+    body = '{"algo": "sha256", "digest": "sha256:deadbeef"}'
+    assert redact_text(body) == body
+    msg = "变量「tok」因值过大未写回：值有 65536 个字符、65536 字节"
+    assert redact_text(msg) == msg
