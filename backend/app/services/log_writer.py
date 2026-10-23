@@ -194,7 +194,11 @@ def _redact_value(value: Any, _depth: int = 0, _path: str = "") -> Any:
             from app.utils.redact import _json_structural_alias
 
             sensitive = _sensitive_name(full, json_alias=True)
-            if sensitive and _json_structural_alias(full) and not isinstance(v, str):
+            if (
+                sensitive
+                and _json_structural_alias(full)
+                and (isinstance(v, (int, float, bool)) or v is None)
+            ):
                 sensitive = False
             out[k] = (
                 _REDACTED
@@ -251,6 +255,14 @@ def redact_query(query: dict[str, Any] | None) -> dict[str, Any] | None:
 
 
 def redact_body(body: str | None, headers: dict[str, Any] | None) -> str | None:
+    """按 Content-Type 脱敏请求/响应体；任何解析异常都 fail-closed。"""
+    try:
+        return _redact_body_impl(body, headers)
+    except Exception:  # noqa: BLE001 - 日志详情不能因脏 body 打不开
+        return "***"
+
+
+def _redact_body_impl(body: str | None, headers: dict[str, Any] | None) -> str | None:
     """按 Content-Type 脱敏请求/响应体。
 
     JSON 走结构解析（保留字段名、只换敏感值）；form 表单按键掩码；
@@ -307,10 +319,12 @@ def _redact_text_pairs(text: str) -> str:
         # CSV 列脱敏只处理表头命中列；同 body 里的 api_key=... 仍要交给
         # 下面的 scalar 路径，且超长仍要 fail-closed，不能在这里直接 return。
         text = csv_text
+    if "=" not in text and ":" not in text and "<" not in text and "%" not in text:
+        # 无 k=v 分隔符的正文没有可掩凭据；先早退，保留 256KB 截断标记。
+        # 含 % 不能早退：password%3Dhunter2 解码后才有 =。
+        return text
     if len(text) > _MAX_TEXT_REDACT_CHARS:
         return _REDACTED
-    if "=" not in text and ":" not in text and "<" not in text:
-        return text
     from app.utils.redact import redact_scalar_text
 
     return redact_scalar_text(text) or ""

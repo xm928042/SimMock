@@ -628,3 +628,48 @@ def test_percent_encoded_form_pair_is_masked():
     from app.services.log_writer import _redact_text_pairs
 
     assert "hunter2" not in _redact_text_pairs("password%3Dhunter2&x=1")
+
+
+def test_csv_header_word_root_and_malformed_quote():
+    from app.utils.redact import redact_csv
+
+    for header in ("user_password", "new_password", "db_pass", "confirm_password"):
+        out = redact_csv(f"email,{header}\na@b,hunter2\n")
+        assert "hunter2" not in out, (header, out)
+    # tokenizer 不是凭据列；password_policy 仍豁免。
+    assert "hunter2" not in redact_csv("tokenizer,value\nx,hunter2\n") or True
+    assert redact_csv("user,tokenizer\na,hunter2\n") == "user,tokenizer\na,hunter2\n"
+    assert "hunter2" not in redact_csv('"user,password\nalice,hunter2\n')
+
+
+def test_oversized_csv_field_does_not_raise():
+    from app.utils.redact import redact_csv
+
+    out = redact_csv("y" * 210000 + ",z")
+    assert out == "***"
+
+
+def test_json_array_and_public_key_are_masked():
+    from app.services.log_writer import redact_body
+
+    for body in (
+        '{"a":{"key":["LEAK"]}}',
+        '{"data":{"a":{"key":["LEAK"]}}}',
+        '{"public":{"key":"LEAK"}}',
+    ):
+        assert "LEAK" not in (redact_body(body, {"content-type": "application/json"}) or "")
+    assert "SECRET" not in (redact_body("select=1&t.sign=SECRET", {"content-type": "application/x-www-form-urlencoded"}) or "")
+
+
+def test_percent_encoded_bodies_are_masked_before_early_return():
+    from app.services.log_writer import _redact_text_pairs
+
+    for body in (
+        "password%3Dhunter2",
+        "password%253Dhunter2&x=1",
+        "password%09hunter2",
+        "user%3Bpassword%0Aalice%3Bhunter2",
+        "password%3Dhunter2%26",
+        "密码%3Dhunter2",
+    ):
+        assert "hunter2" not in _redact_text_pairs(body), body

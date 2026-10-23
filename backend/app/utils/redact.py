@@ -292,7 +292,7 @@ def is_sensitive_key(
                 # JSON/query/form 不套 SQL 表别名：{"a":{"key":"SECRET"}}
                 # 与 ?a.key=SECRET 必须同口径掩码；数字值由调用方保留结构。
                 aliases = set()
-            if prev_norm in aliases or prev_norm == "public":
+            if prev_norm in aliases or (sql_alias and prev_norm == "public"):
                 continue
             # a[0].key 同样按数组下标别名处理（仅 SQL 文本上下文）。
             if (
@@ -313,6 +313,36 @@ def is_sensitive_key(
     if compact_fallback and any(word in compact for word in _COMPACT_SUBSTRINGS):
         return True
     return False
+
+
+_CSV_CRED_RE = re.compile(
+    r"(?:^|[_.\-\s])(password|passwd|pass|pwd|secret|token|api_?key|"
+    r"private_?key|access_?key|client_?secret|credential|session_?id|signature)"
+    r"(?:$|[_.\-\s])"
+)
+_CSV_POLICY_SUFFIXES = (
+    "_policy", "_enabled", "_enable", "_expire", "_expires", "_expiry",
+    "_min_length", "_max_length", "_required", "_strength", "_hint",
+    "_length", "_count", "_total", "_num", "_number",
+)
+
+
+def _simple_header_cell(cell: str) -> bool:
+    value = cell.strip().strip("\"'")
+    return bool(value) and not re.search(r"[={}\[\]\"']", value)
+
+
+def _csv_header_is_sensitive(name: str) -> bool:
+    """CSV 列名判定：保留词根兜底，但按分隔符边界，避免 tokenizer 误伤。"""
+    norm = _normalized_key(name)
+    if is_sensitive_key(name, compact_fallback=False):
+        return True
+    if norm.endswith(_CSV_POLICY_SUFFIXES):
+        return False
+    # 密码类词根不要求边界：mypassword / userpassword 也是凭据列。
+    if any(word in norm for word in ("password", "passwd", "pass_word", "pwd")):
+        return True
+    return bool(_CSV_CRED_RE.search(norm))
 
 
 def is_sensitive_value(
@@ -364,14 +394,14 @@ def redact_csv(text: str) -> str:
         # 但普通大 body 没有分隔符，必须交回调用方走 256KB 截断。
         if delim not in header_line:
             return original
-        header_cells = next(csv.reader([header_line], delimiter=delim), [])
-        if any(
-            is_sensitive_key(str(c).strip(), compact_fallback=False)
-            for c in header_cells
-        ):
+        if header_line.count('"') % 2:
             return "***"
-        return original
-    if "\n" not in normalized:
+        try:
+            header_cells = next(csv.reader([header_line], delimiter=delim), [])
+        except csv.Error:
+            return "***"
+        if any(_csv_header_is_sensitive(str(c).strip()) for c in header_cells):
+            return "***"
         return original
     text = normalized
     try:
@@ -379,9 +409,15 @@ def redact_csv(text: str) -> str:
     except csv.Error:
         # 单字段超限/引号畸形时不能原样放行：形似表格就 fail-closed。
         return "***" if ("," in text or "\t" in text) else original
+    if header_line.count('"') % 2:
+        # 未闭合引号会让 csv.reader 把后续行并成一行，rows<2 会 fail-open。
+        return "***"
     if len(rows) < 2:
         # 单行 TSV/CSV（password\thunter2）没有独立数据行：首格敏感时
-        # 其余格一律掩码，避免 rows<2 直接放行。
+        # 其余格一律掩码，避免 rows<2 直接放行。畸形 JSON 含逗号时
+        # 首格不是简单列名，交回 k=v/JSON 路径，不能当表格改写。
+        if rows and not all(_simple_header_cell(c) for c in rows[0]):
+            return original
         if rows and len(rows[0]) >= 2 and is_sensitive_key(
             rows[0][0].strip(), compact_fallback=True
         ):
@@ -405,10 +441,14 @@ def redact_csv(text: str) -> str:
     # 不是单列表头，交给 _mask_text_pairs；表头单元格也不该含 =/:。
     if any(("=" in c or ":" in c) for c in header):
         return original
+    # 一行畸形 JSON 也可能含逗号；表头必须是简单列名，不能把
+    # `{"data":{"password":"X"}` 当表格列名。
+    if not all(_simple_header_cell(c) for c in header):
+        return "***" if len(normalized) > 200_000 else original
     if len(header) == 1:
         # 单列导出（password\nhunter2、密码\nhunter2）没有分隔符，
         # 只要表头是凭据就按列掩码，不能因为列数不足 2 放行。
-        if not is_sensitive_key(header[0].strip(), compact_fallback=True):
+        if not _csv_header_is_sensitive(header[0].strip()):
             return original
         for row in rows[header_idx + 1:]:
             if row:
@@ -419,7 +459,7 @@ def redact_csv(text: str) -> str:
     cols = [
         i
         for i, name in enumerate(header)
-        if is_sensitive_key(name.strip(), compact_fallback=False)
+        if _csv_header_is_sensitive(name.strip())
     ]
     if not cols:
         return original
@@ -513,7 +553,11 @@ def _redact_json_value(value, depth: int = 0, path: str = ""):
         for k, v in value.items():
             full = f"{path}.{k}" if path else str(k)
             sensitive = is_sensitive_key(full, json_alias=True)
-            if sensitive and _json_structural_alias(full) and not isinstance(v, str):
+            if (
+                sensitive
+                and _json_structural_alias(full)
+                and (isinstance(v, (int, float, bool)) or v is None)
+            ):
                 sensitive = False
             if sensitive:
                 out[k] = "***"
@@ -613,7 +657,7 @@ _SQL_HINT_RE = re.compile(
 
 _SQL_START_RE = re.compile(
     r"^\s*(?:(?:--[^\n]*\n)|(?:/\*.*?\*/)\s*)*"
-    r"(?:select|insert|update|delete|with|replace)\b",
+    r"(?:select|insert|update|delete|with|replace)(?=\s|$)",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -624,13 +668,33 @@ def _looks_like_sql(text: str) -> bool:
     return bool(_SQL_START_RE.match(text[:300]))
 
 
+_INDEXED_PAIR_RE = re.compile(
+    r"(?P<name>[A-Za-z_][\w.]*)\[[^\]]*\]\s*=\s*(?P<value>[^\s,;&?]+)"
+)
+
+
 def _mask_text_pairs(text: str, depth: int = 0) -> str:
     """掩码 name=value；外层普通键吞掉内层凭据时递归扫 value。"""
     if depth > 8:
         return text
-    if re.search(r"%3[dD]", text):
-        # password%3Dhunter2 的等号被编码，先解码一次再配对。
-        text = unquote(text)
+    if "%" in text:
+        # password%3Dhunter2 / 双重编码 %253D：有界解 3 次，再对解码结果
+        # 重跑 CSV 判定（%09/%3B%0A 解出来可能是 TSV/分号表）。
+        for _ in range(3):
+            nxt = unquote(text)
+            if nxt == text:
+                break
+            text = nxt
+        csv_text = redact_csv(text)
+        if csv_text != text:
+            return csv_text
+
+    def indexed_repl(m: re.Match[str]) -> str:
+        if is_sensitive_key(m.group("name")):
+            return f"{m.group(0).split('=', 1)[0]}=***"
+        return m.group(0)
+
+    text = _INDEXED_PAIR_RE.sub(indexed_repl, text)
 
     def repl(m: re.Match[str]) -> str:
         value = m.group("value")
