@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from dataclasses import dataclass
@@ -102,7 +103,9 @@ async def forward(
     cfg = config_of(project)
     if cfg is None:
         return None
-    base = _check_url(cfg)
+    # `_safe_url` 内部可能做同步 DNS 解析；放到线程里，避免公开 mock 端点
+    # 被一个慢解析卡住整个事件循环。
+    base = await asyncio.to_thread(_check_url, cfg)
     url = f"{base}{path}"
     if query:
         url = str(httpx.URL(url).copy_merge_params(query))
