@@ -84,12 +84,13 @@ _GENERIC_CONTAINERS = {
 
 
 _MATRIX_RE = re.compile(
-    r"((?:;|%3B))([A-Za-z_][A-Za-z0-9_.-]*)=([^;&#\s]+)", re.IGNORECASE
+    r"((?:;|%3B))([A-Za-z_%][A-Za-z0-9_.%\-]*?)(?:=|%3D)([^;&#\s]+)",
+    re.IGNORECASE,
 )
 
 
 def _redact_matrix(m: re.Match[str]) -> str:
-    if is_sensitive_value(m.group(2), m.group(3)):
+    if redact_key(m.group(2)) == "***" or is_sensitive_value(m.group(2), m.group(3)):
         return f"{m.group(1)}{m.group(2)}=***"
     return m.group(0)
 
@@ -608,9 +609,10 @@ def _redact_json_value(value, depth: int = 0, path: str = ""):
         for k, v in value.items():
             safe_key = redact_key(k)
             full = f"{path}.{k}" if path else str(k)
-            sensitive = is_sensitive_key(full, json_alias=True)
+            sensitive = safe_key == "***" or is_sensitive_key(full, json_alias=True)
             if (
                 sensitive
+                and safe_key != "***"
                 and _json_structural_alias(full)
                 and (isinstance(v, (int, float, bool)) or v is None)
             ):

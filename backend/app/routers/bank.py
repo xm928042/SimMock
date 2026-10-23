@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
 from app.deps import (
+    _can_write,
     get_current_user,
     require_member,
     require_member_only,
@@ -1561,6 +1562,7 @@ def _interface_scope_clause(api_id: int):
 async def list_variables(
     project: ProjectViewDep,
     session: SessionDep,
+    current_user: Annotated[User, Depends(get_current_user)],
     page: int = Query(1, ge=1, le=MAX_PAGE, description="页码，从 1 开始"),
     page_size: int = Query(_VAR_PAGE_SIZE, ge=1, le=200, description="每页条数"),
     keyword: str | None = Query(None, description="按变量名模糊搜索"),
@@ -1727,10 +1729,15 @@ async def list_variables(
                 .limit(page_size)
             )
         ).scalars().all()
+    # viewer / 公开项目访客只能看掩码值：masked 是客户端参数，服务端必须
+    # 按角色兜底，否则省略 masked 就能读到捕获的上游 token。
+    can_unmask = getattr(current_user, "is_admin", False) or await _can_write(
+        session, project, current_user.id
+    )
     out: list[VariableRead] = []
     for v in rows:
         vr = _variable_read(v, api_name=(api_label or {}).get(v.id))
-        if masked:
+        if masked or not can_unmask:
             vr.value = mask_step_value(v.value)
         out.append(vr)
     return VariablePage(items=out, total=total)

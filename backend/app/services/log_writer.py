@@ -240,7 +240,7 @@ def redact_query(query: dict[str, Any] | None) -> dict[str, Any] | None:
     return {
         redact_key(k): (
             _REDACTED
-            if _sensitive_name(k)
+            if _sensitive_name(k) or redact_key(k) == _REDACTED
             # 泛化容器名（value/body/params）只在值像高熵凭据时掩码：
             # `?value=10` 是正常参数，`?value=SECRET-TOKEN` 才是凭据。
             or (isinstance(v, str) and is_sensitive_value(str(k), v))
@@ -340,7 +340,11 @@ def _redact_text_pairs(text: str) -> str:
 
 
 def _is_binary_file_part(header: str) -> bool:
-    m = re.search(r'filename\*?\s*=\s*(?:"([^"]*)"|([^\s;]+))', header, re.IGNORECASE)
+    m = re.search(
+        r'(?:^|;)\s*filename\*?\s*=\s*(?:"([^"]*)"|([^\s;]+))',
+        header,
+        re.IGNORECASE,
+    )
     if not m or not (m.group(1) or m.group(2) or "").strip():
         return False
     filename = (m.group(1) or m.group(2) or "").strip()
@@ -411,7 +415,7 @@ def _redact_multipart(body: str, ctype: str) -> str:
         sensitive_filename = False
         for attr in ("filename", "filename*"):
             fm = re.search(
-                rf'(?<![-\w]){re.escape(attr)}\s*=\s*(?:"([^"]*)"|([^\s;]+))',
+                rf'(?:^|;)\s*{re.escape(attr)}\s*=\s*(?:"([^"]*)"|([^\s;]+))',
                 header,
                 re.IGNORECASE,
             )
@@ -422,8 +426,8 @@ def _redact_multipart(body: str, ctype: str) -> str:
             if redact_key(fprobe) == "***":
                 sensitive_filename = True
                 header = re.sub(
-                    rf'(?<![-\w]){re.escape(attr)}\s*=\s*(?:"[^"]*"|[^\s;]+)',
-                    f'{attr}="***"',
+                    rf'(?:^|;)\s*{re.escape(attr)}\s*=\s*(?:"[^"]*"|[^\s;]+)',
+                    f'; {attr}="***"',
                     header,
                     count=1,
                     flags=re.IGNORECASE,

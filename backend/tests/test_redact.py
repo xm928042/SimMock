@@ -777,3 +777,21 @@ def test_encoded_key_value_subtree_and_steps_detail_are_masked():
     ):
         assert "hunter2" not in redact_url(url)
         assert "sk-live-abc" not in redact_url(url)
+
+
+def test_json_value_query_key_and_filename_guard():
+    from app.services.log_writer import (
+        _is_binary_file_part,
+        redact_query,
+        redact_text,
+    )
+    from app.utils.redact import redact_url
+
+    for key in ("pwd%3Dhunter2", "sign%3Dabc123", "sig%3Dabc", "auth%3Dabc"):
+        out = redact_text('{"%s":"hunter2"}' % key)
+        assert "hunter2" not in out, out
+    assert redact_query({"key=sk-live": "sk-live"}) == {"***": "***"}
+    assert not _is_binary_file_part(
+        'Content-Disposition: form-data; name="a"; x-filename="a.png"'
+    )
+    assert "hunter2" not in redact_url("https://h/p;pwd%3Dhunter2=x")

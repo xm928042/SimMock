@@ -2848,3 +2848,37 @@ async def test_list_masks_form_values_but_edit_returns_them(session):
     assert item["http_form_data"][1]["value"] == "***"
     assert one.json()["http_urlencoded"][1]["value"] == "s3cret", \
         "编辑接口必须出原文"
+
+
+async def test_viewer_bank_variables_always_masked(session):
+    """R23 P1：viewer 省略 masked 也不能读到变量明文。"""
+    from app.models.bank_variable import BankVariable
+    from app.models.project import ProjectMember
+
+    _, p = await _seed(session, "varviewer")
+    viewer = User(username="varviewer23", password_hash=hash_password("p"))
+    session.add(viewer)
+    await session.flush()
+    session.add(ProjectMember(project_id=p.id, user_id=viewer.id, role="viewer"))
+    await session.commit()
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-variables",
+            headers=_bearer("alice"),
+            json={"name": "tok", "value": "hunter2-secret"},
+        )
+        assert r.status_code == 201, r.text
+        for qs in ("", "?masked=false"):
+            rl = await c.get(
+                f"/api/v1/projects/{p.id}/bank-variables{qs}",
+                headers=_bearer("varviewer23"),
+            )
+            assert rl.status_code == 200, rl.text
+            got = {v["name"]: v["value"] for v in rl.json()["items"]}
+            assert got["tok"] == "hun***", rl.text
+        # owner 仍可看原文
+        ro = await c.get(
+            f"/api/v1/projects/{p.id}/bank-variables",
+            headers=_bearer("alice"),
+        )
+        assert {v["name"]: v["value"] for v in ro.json()["items"]}["tok"] == "hunter2-secret"
