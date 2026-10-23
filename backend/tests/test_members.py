@@ -427,6 +427,21 @@ async def test_project_admin_can_manage_members_not_transfer_or_delete(session):
         r = await c.delete(f"/api/v1/projects/{pid}", headers=_bearer("bob"))
         assert r.status_code == 403, r.text
 
+        # admin 不能改项目设置 / 创建项目令牌（后端 require_owner；
+        # 前端 ProjectSettingsView 的 canManage 必须与之一致）
+        r = await c.put(
+            f"/api/v1/projects/{pid}",
+            headers=_bearer("bob"),
+            json={"name": "hijack"},
+        )
+        assert r.status_code == 403, r.text
+        r = await c.post(
+            f"/api/v1/projects/{pid}/tokens",
+            headers=_bearer("bob"),
+            json={"name": "ci"},
+        )
+        assert r.status_code == 403, r.text
+
 
 @pytest.mark.asyncio
 async def test_viewer_cannot_manage_members(session):

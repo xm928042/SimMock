@@ -252,14 +252,14 @@
 
       <el-tab-pane label="成员" name="members">
         <el-alert
-          v-if="!canManage"
+          v-if="!canManageMembers"
           type="info"
           show-icon
           :closable="false"
-          title="仅项目负责人可管理成员，你当前为只读查看"
+          title="仅项目负责人或项目管理员可管理成员，你当前为只读查看"
           style="margin-bottom: 12px"
         />
-        <div v-if="canManage" class="member-toolbar">
+        <div v-if="canManageMembers" class="member-toolbar">
           <!--
             用户名输入用 el-autocomplete：
               - 聚焦时立即拉一批候选（fetch-suggestions 在空串也会触发）
@@ -322,7 +322,7 @@
               <span class="member-time" :title="utcTitle(row.joined_at)">{{ formatTime(row.joined_at) }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="330" class-name="member-actions" v-if="canManage">
+          <el-table-column label="操作" width="330" class-name="member-actions" v-if="canManageMembers">
             <template #default="{ row }">
               <template v-if="row.role !== 'owner'">
                 <el-button
@@ -1070,16 +1070,21 @@ function onMemberSizeChange() {
 }
 
 /**
- * 是否可编辑项目设置（基本信息 / 成员管理）。
- * 对齐后端 require_project_admin：owner、项目 admin 或系统管理员可编辑，
- * 普通成员 / 公开项目访客只能查看。变更历史的还原走成员权限，
- * 不受此限制（成员本来就能改接口/模板/目录）。
+ * 项目设置（基本信息 / 透传 / 保留期 / API 令牌）仅 owner 与平台管理员可改，
+ * 对齐后端 require_owner；项目 admin 只能管理成员，不能改这些设置。
  */
 const canManage = computed(() => {
   const u = auth.user
   if (!u) return false
   if (u.is_admin) return true
-  if (form.owner_id != null && form.owner_id === u.id) return true
+  return form.owner_id != null && form.owner_id === u.id
+})
+
+/** 成员管理：owner、项目 admin 或平台管理员（后端 require_project_admin）。 */
+const canManageMembers = computed(() => {
+  if (canManage.value) return true
+  const u = auth.user
+  if (!u) return false
   return members.value.some(m => m.user_id === u.id && m.role === 'admin')
 })
 
