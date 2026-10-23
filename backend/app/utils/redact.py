@@ -135,6 +135,13 @@ _NON_CRED_LABELS = {
     "http", "https", "mysql", "postgres", "postgresql", "redis", "sqlite",
     "error", "warning", "detail", "message", "time", "code", "status", "type",
     "file", "line", "host", "port", "url", "path", "select", "where",
+    # JSON Schema / 模板提示里的「键:值」不是凭据；误掩码会把
+    # `required:false`、`default:...` 这类可操作文案变成 ***。
+    "required", "optional", "nullable", "default", "min", "max",
+    "minlength", "maxlength", "pattern", "enum", "const", "example",
+    "description", "title", "additionalproperties", "items", "properties",
+    "ref", "schema", "format", "mode", "kind", "method", "response",
+    "request", "body", "query", "header", "headers", "params", "value",
 }
 
 

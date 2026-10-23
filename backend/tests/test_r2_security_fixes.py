@@ -536,3 +536,12 @@ async def test_private_ai_proxy_rejected(monkeypatch):
     )
     with pytest.raises(AppError):
         await _assert_proxy_outbound("http://10.0.0.5:6379")
+
+
+def test_redact_text_keeps_schema_labels_but_masks_credentials():
+    """R5 全量回归：required:false 不是凭据，不能被 user:pass 规则误掩码。"""
+    from app.utils.redact import redact_text
+
+    msg = redact_text("在步骤上设 required:false + fallback 兜底，connect cbuser:cbpass failed")
+    assert "required:false" in msg
+    assert "cbpass" not in msg
