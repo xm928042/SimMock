@@ -23,7 +23,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_session
 from app.deps import assert_member, assert_member_strict, get_current_user, load_project_or_404
 from app.errors import AppError, ErrorCode
-from app.services.webhooks import emit_event
 from app.utils.datetimes import utc_epoch
 from app.models.api import Api
 from app.models.example import ApiExample
@@ -218,12 +217,6 @@ async def create_example(
         # 灌进去，而「字段漏列」在这条路径上**没有任何报错** —— schema 校验通过、
         # 201 返回成功，只是那一列永远是 NULL。这是本仓库反复吃亏的那类静默丢失。
         asset_delivery=body.asset_delivery,
-        scenario=body.scenario,
-        fault_type=body.fault_type,
-        fault_config=body.fault_config,
-        state_ops=body.state_ops,
-        assertions=body.assertions,
-        test_request=body.test_request,
     )
     # 新 example 排到最后：取当前最大 sort_order + 1
     max_order = (
@@ -267,9 +260,6 @@ async def create_example(
     )
     await session.commit()
     await session.refresh(example)
-    await emit_event(project.id, "example.created", {
-        "example_id": example.id, "api_id": example.api_id, "name": example.name,
-    })
     return example
 
 
@@ -411,10 +401,6 @@ async def update_example(
         )
     ).scalar_one()
     response.headers["ETag"] = f'"{new_rev or 0}"'
-    await emit_event(project.id, "example.updated", {
-        "example_id": example.id, "api_id": example.api_id, "name": example.name,
-        "version_no": new_rev,
-    })
     return example
 
 
@@ -444,9 +430,6 @@ async def delete_example(
     await purge_upstream_snapshots_for_examples(session, [example.id])
     await session.execute(delete(ApiExample).where(ApiExample.id == example.id))
     await session.commit()
-    await emit_event(project.id, "example.deleted", {
-        "example_id": example_id, "api_id": api.id, "name": example.name,
-    })
 
 
 # ---------------------------------------------------------------------------
@@ -622,9 +605,6 @@ async def rollback_example(
     )
     await session.commit()
     await session.refresh(example)
-    await emit_event(api.project_id, "example.rollback", {
-        "example_id": example.id, "api_id": example.api_id, "version_no": version_no,
-    })
     return example
 
 
@@ -701,12 +681,6 @@ async def clone_example(
         # 而档位是用户已经做出的决定。漏掉它 ⇒ 副本静默回落成「跟随资源库」，
         # 而用户看不出「我克隆过来的模板预览方式变了」。
         asset_delivery=source.asset_delivery,
-        scenario=source.scenario,
-        fault_type=source.fault_type,
-        fault_config=source.fault_config,
-        state_ops=source.state_ops,
-        assertions=source.assertions,
-        test_request=source.test_request,
         is_recorded=source.is_recorded,
     )
     # 复制源行引用列：克隆不得在事件循环里同步重扫（第 21/22 轮 P2）
@@ -862,10 +836,8 @@ async def match_test(
         )
 
         # 第 2 层：按真实路由逻辑在同 API 的 examples 里选一遍
-        # 0057：用被测模板自己的场景评估，否则场景专用模板会被当成"未命中"
         selected = select_example(
             examples, headers, query, body.body, path_params,
-            scenario=target.scenario,
         )
 
         # 额外校验 method 是否匹配：如果用户模拟的 method 与本 API 注册的 method

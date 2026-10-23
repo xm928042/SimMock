@@ -251,41 +251,6 @@ def _openapi_command(args: argparse.Namespace) -> int:
     return 2
 
 
-def _verify_command(args: argparse.Namespace) -> int:
-    token = args.token or os.getenv("MOCKAPI_TOKEN", "")
-    base = (args.base_url or os.getenv("MOCKAPI_BASE_URL", "http://localhost:8000")).rstrip("/")
-    payload: dict[str, object] = {"timeout_s": args.timeout}
-    if args.example_id:
-        payload["example_ids"] = args.example_id
-    try:
-        with httpx.Client(timeout=args.timeout + 5) as client:
-            resp = client.post(
-                f"{base}/api/v1/projects/{args.project_id}/verify",
-                json=payload,
-                headers={"Authorization": f"Bearer {token}"} if token else {},
-            )
-        if resp.status_code >= 400:
-            print(f"error: HTTP {resp.status_code}: {resp.text[:300]}", file=sys.stderr)
-            return 2
-        data = resp.json()
-    except Exception as exc:  # noqa: BLE001
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
-    for item in data.get("results") or []:
-        if item.get("passed"):
-            continue
-        print(
-            f"FAIL example={item.get('example_id')} {item.get('method')} {item.get('path')} "
-            f"status={item.get('status')} error={item.get('error') or ''}"
-        )
-        for check in item.get("assertions") or []:
-            if not check.get("passed"):
-                print(f"  - {check.get('source')} {check.get('path')} {check.get('op')}: {check.get('message')}")
-    print(
-        f"passed={data.get('passed', 0)} failed={data.get('failed', 0)} "
-        f"skipped={data.get('skipped', 0)} total={data.get('total', 0)}"
-    )
-    return 0 if not data.get("failed") else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -333,15 +298,6 @@ def build_parser() -> argparse.ArgumentParser:
     diff_parser.add_argument("--old", required=True, help="旧文档")
     diff_parser.add_argument("--new", required=True, help="新文档")
 
-    verify_parser = sub.add_parser("verify", help="跑项目模板断言；有失败返回 1")
-    verify_parser.add_argument("--project-id", type=int, required=True, help="项目 ID")
-    verify_parser.add_argument("--base-url", default="", help="平台地址，默认取 MOCKAPI_BASE_URL")
-    verify_parser.add_argument("--token", default="", help="项目 token，默认取 MOCKAPI_TOKEN")
-    verify_parser.add_argument(
-        "--example-id", type=int, action="append", default=[],
-        help="只校验指定模板，可重复；默认跑项目内全部有断言的模板",
-    )
-    verify_parser.add_argument("--timeout", type=float, default=10.0, help="单请求超时秒数")
 
     return parser
 
@@ -357,8 +313,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         return asyncio.run(init_admin(args.username, args.password))
     if args.command == "openapi":
         return _openapi_command(args)
-    if args.command == "verify":
-        return _verify_command(args)
 
     # argparse 在 required=True 时已经处理过缺失子命令的情况，
     # 这里兜底返回 2，与 POSIX 习惯保持一致

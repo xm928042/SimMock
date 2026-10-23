@@ -4,13 +4,12 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
 from app.deps import get_current_user, load_project_or_404, require_member, require_owner
 from app.errors import AppError, ErrorCode
-from app.models.counter import MockCounter
 from app.models.project import Project, ProjectMember
 from app.models.user import User
 from app.schemas.common import PaginatedResponse
@@ -49,8 +48,6 @@ async def create_project(
         base_path=body.base_path,
         global_headers=body.global_headers,
         cors_origins=body.cors_origins,
-        active_scenario=body.active_scenario,
-        scenario_header=body.scenario_header,
         fallback_upstream=body.fallback_upstream,
         record_misses=body.record_misses,
         is_public=body.is_public,
@@ -311,31 +308,6 @@ async def update_project(
     return project
 
 
-@router.post("/projects/{project_id}/counters/reset")
-async def reset_counters(
-    project: Annotated[Project, Depends(require_owner)],
-    current_user: Annotated[User, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_session)],
-    scenario: str | None = Query(default=None, max_length=50),
-):
-    """清空项目计数器（owner）。可选 scenario 只清某个场景；不传清全部。"""
-    stmt = delete(MockCounter).where(MockCounter.project_id == project.id)
-    if scenario is not None:
-        stmt = stmt.where(MockCounter.scenario == scenario)
-    result = await session.execute(stmt)
-    await write_audit(
-        session,
-        project_id=project.id,
-        user=current_user,
-        action="reset_counters",
-        resource_type="project",
-        resource_id=project.id,
-        resource_name=project.name,
-        snapshot_before={"scenario": scenario},
-        snapshot_after=None,
-    )
-    await session.commit()
-    return {"deleted": int(result.rowcount or 0)}
 
 
 @router.delete("/projects/{project_id}", status_code=204)

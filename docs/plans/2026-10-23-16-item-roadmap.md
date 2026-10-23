@@ -1,5 +1,9 @@
 # 易摹 SimMock 16 项功能/优化实施路线图
 
+> **2026-10-23 范围变更（后补）**：按用户要求，**WP6 场景/故障/有状态、WP9 断言与 verify、WP10 Webhook** 已从产品中移除。
+> 代码、前端入口、手册与 README 均已删除；数据库通过 `0063_drop_scenario_fault_state.py`、`0064_drop_example_assertions.py`、
+> `0065_drop_webhooks.py` 回退。本文档保留 WP6/WP9/WP10 的原始设计记录，仅供追溯，**不再是当前能力**。
+
 - 日期：2026-10-23
 - 基线：`m1-foundation` @ `71ba796`
 - 范围：用户确认的 16 项建议全部实施

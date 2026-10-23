@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 
 from datetime import datetime
 from typing import Any, Literal
@@ -32,160 +31,6 @@ RESPONSE_FORMATS = ("json", "xml", "html", "text", "asset")
 # 'attachment'"），违反规格 §9 的 vendor-neutral。白名单由 `_check_asset_delivery`
 # 手写，**文案由我们自己给**。
 ASSET_DELIVERIES = ("inline", "attachment")
-
-# ---- 场景 / 故障 / 有状态（0057，WP6）------------------------------------
-SCENARIO_MAX_CHARS = 50
-FAULT_TYPES = ("none", "error", "timeout", "abort", "malformed")
-MAX_STATE_OPS = 10
-_STATE_NAME_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,63}$")
-
-# ---- 断言 / 校验请求（WP9）------------------------------------------------
-MAX_ASSERTIONS = 20
-_ASSERTION_SOURCES = ("status", "header", "body")
-_ASSERTION_OPS = ("eq", "contains", "regex", "exists")
-MAX_ASSERTION_PATH = 200
-MAX_TEST_REQUEST_BODY_CHARS = 1_000_000
-
-
-def _check_assertions(items: list[dict[str, Any]] | None) -> None:
-    """断言结构校验：≤20 条，source/op 白名单，path/expected 类型明确。"""
-    if not items:
-        return
-    if not isinstance(items, list):
-        raise ValueError("assertions 必须是数组")
-    if len(items) > MAX_ASSERTIONS:
-        raise ValueError(f"断言最多 {MAX_ASSERTIONS} 条")
-    for idx, item in enumerate(items, 1):
-        if not isinstance(item, dict):
-            raise ValueError(f"第 {idx} 条断言必须是对象")
-        source = item.get("source")
-        if source not in _ASSERTION_SOURCES:
-            raise ValueError(f"第 {idx} 条断言 source 只能是 status/header/body")
-        op = item.get("op")
-        if op not in _ASSERTION_OPS:
-            raise ValueError(f"第 {idx} 条断言 op 只能是 eq/contains/regex/exists")
-        path = item.get("path", "")
-        if path is None:
-            path = ""
-        if not isinstance(path, str) or len(path) > MAX_ASSERTION_PATH:
-            raise ValueError(f"第 {idx} 条断言 path 必须是 ≤{MAX_ASSERTION_PATH} 字符的字符串")
-        if source in ("header", "body") and op != "exists" and not path:
-            raise ValueError(f"第 {idx} 条断言 {source}/{op} 必须给 path")
-        expected = item.get("expected")
-        if op in ("contains", "regex") and not isinstance(expected, str):
-            raise ValueError(f"第 {idx} 条断言 {op} 的 expected 必须是字符串")
-        if op == "regex" and isinstance(expected, str):
-            try:
-                re.compile(expected)
-            except re.error as exc:
-                raise ValueError(f"第 {idx} 条断言正则非法：{exc}") from exc
-
-
-def _check_test_request(req: dict[str, Any] | None) -> None:
-    """校验请求模板：只允许 method/path/headers/query/body，且体积受限。"""
-    if req is None:
-        return
-    if not isinstance(req, dict):
-        raise ValueError("test_request 必须是对象")
-    unknown = set(req) - {"method", "path", "headers", "query", "body"}
-    if unknown:
-        raise ValueError(f"test_request 包含未知键：{', '.join(sorted(unknown))}")
-    method = req.get("method")
-    if method is not None:
-        if not isinstance(method, str) or method.upper() not in {
-            "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS",
-        }:
-            raise ValueError("test_request.method 不是合法 HTTP 方法")
-    path = req.get("path")
-    if path is not None:
-        if not isinstance(path, str) or not path.startswith("/") or len(path) > 500:
-            raise ValueError("test_request.path 必须是以 / 开头且 ≤500 字符")
-    for key in ("headers", "query"):
-        val = req.get(key)
-        if val is not None:
-            if not isinstance(val, dict) or len(val) > 50:
-                raise ValueError(f"test_request.{key} 必须是 ≤50 项的键值对象")
-            for k, v in val.items():
-                if not isinstance(k, str) or not isinstance(v, (str, int, float, bool)):
-                    raise ValueError(f"test_request.{key} 的键值必须是字符串/标量")
-    body = req.get("body")
-    if body is not None:
-        try:
-            size = len(body) if isinstance(body, str) else len(json.dumps(body, ensure_ascii=False))
-        except Exception as exc:  # noqa: BLE001
-            raise ValueError("test_request.body 不可序列化") from exc
-        if size > MAX_TEST_REQUEST_BODY_CHARS:
-            raise ValueError(f"test_request.body 最多 {MAX_TEST_REQUEST_BODY_CHARS} 字符")
-_FAULT_CONFIG_KEYS = {"error_rate", "status_code", "body"}
-MAX_FAULT_BODY_CHARS = 10_000
-
-
-def _normalize_scenario(value: str | None) -> str | None:
-    """场景名去空白；空串等价于「不启用场景」。"""
-    if value is None:
-        return None
-    text = value.strip()
-    if not text:
-        return None
-    if len(text) > SCENARIO_MAX_CHARS:
-        raise ValueError(f"场景名最多 {SCENARIO_MAX_CHARS} 个字符")
-    return text
-
-
-def _check_fault_config(fault_type: str, config: dict[str, Any] | None) -> None:
-    """故障参数白名单与范围校验；非法值一律 422，不静默忽略。"""
-    if fault_type == "none":
-        if config:
-            raise ValueError("故障类型为 none 时不能配置故障参数")
-        return
-    if config is None:
-        return
-    if not isinstance(config, dict):
-        raise ValueError("故障参数必须是对象")
-    unknown = set(config) - _FAULT_CONFIG_KEYS
-    if unknown:
-        raise ValueError(f"故障参数包含未知键：{', '.join(sorted(unknown))}")
-    rate = config.get("error_rate")
-    if rate is not None and (
-        isinstance(rate, bool) or not isinstance(rate, (int, float))
-        or rate < 0 or rate > 100
-    ):
-        raise ValueError("error_rate 必须是 0~100 的数字")
-    if fault_type == "error":
-        code = config.get("status_code")
-        if code is not None and (
-            isinstance(code, bool) or not isinstance(code, int)
-            or code < 100 or code > 599
-        ):
-            raise ValueError("故障状态码必须是 100~599 的整数")
-        body = config.get("body")
-        if body is not None:
-            if not isinstance(body, str):
-                raise ValueError("故障响应体必须是字符串")
-            if len(body) > MAX_FAULT_BODY_CHARS:
-                raise ValueError(f"故障响应体最多 {MAX_FAULT_BODY_CHARS} 个字符")
-
-
-def _check_state_ops(ops: list[dict[str, Any]] | None) -> None:
-    """state_ops 结构校验：≤10 条、名字可作模板变量、op 只有 inc/set。"""
-    if not ops:
-        return
-    if len(ops) > MAX_STATE_OPS:
-        raise ValueError(f"状态操作最多 {MAX_STATE_OPS} 条")
-    for item in ops:
-        if not isinstance(item, dict):
-            raise ValueError("状态操作必须是对象")
-        name = item.get("name")
-        if not isinstance(name, str) or not _STATE_NAME_RE.match(name):
-            raise ValueError("状态变量名必须以字母/下划线开头，且只含字母数字下划线（≤64）")
-        op = item.get("op")
-        if op not in ("inc", "set"):
-            raise ValueError("状态操作只能是 inc 或 set")
-        value = item.get("value")
-        if isinstance(value, bool) or not isinstance(value, int):
-            raise ValueError("状态操作 value 必须是整数")
-        if value < -1_000_000_000 or value > 1_000_000_000:
-            raise ValueError("状态操作 value 超出范围（±10 亿）")
 
 # 保存体积闸的唯一口径。创建侧在 schema 层直接拦；更新侧要兼容「存量 >1MB
 # 行整表单原样回传」（2026-10-22 P3-4），所以 ExampleUpdate 不设 max_length，
@@ -278,36 +123,9 @@ class ExampleBase(BaseModel):
     # 自由 str 而非 Literal，理由见 `_check_asset_delivery`。
     asset_delivery: str | None = None
 
-    # 场景：NULL/空 = 默认场景；非空 = 仅该场景参选（0057）
-    scenario: str | None = Field(None, max_length=SCENARIO_MAX_CHARS)
-    # 故障注入：none/error/timeout/abort/malformed + 参数
-    fault_type: Literal[*FAULT_TYPES] = "none"
-    fault_config: dict[str, Any] | None = None
-    # 有状态：命中后原子更新计数器，并把 state 注入模板上下文
-    state_ops: list[dict[str, Any]] | None = Field(None, max_length=MAX_STATE_OPS)
-    # 契约校验断言 / 校验请求（WP9）
-    assertions: list[dict[str, Any]] | None = Field(None, max_length=MAX_ASSERTIONS)
-    test_request: dict[str, Any] | None = None
-
-    @model_validator(mode="after")
-    def _check_scenario_fault_state(self) -> "ExampleBase":
-        self.scenario = _normalize_scenario(self.scenario)
-        _check_fault_config(self.fault_type, self.fault_config)
-        _check_state_ops(self.state_ops)
-        _check_assertions(self.assertions)
-        _check_test_request(self.test_request)
-        return self
-
     @model_validator(mode="after")
     def _check_asset_delivery_value(self) -> "ExampleBase":
-        """本条**刻意独立**成一个 validator，不并进 `_check_delay_fields`。
-
-        原因与本文件历史里那次修复完全同源：`ExampleUpdate._check_delay_fields`
-        在 `delay_strategy is None`（本次不改延迟）时**提前 return**，把检查
-        写在它后面就等于「不传延迟策略就不查展示方式」—— 而「只改 body」
-        恰恰是最常见的保存请求。两个 after validator 互相独立，
-        任一个提前 return 都不影响另一个跑。
-        """
+        """展示方式白名单 + 响应头体积闸；独立成条，避免被延迟校验提前 return 跳过。"""
         _check_asset_delivery(self.asset_delivery)
         _check_response_headers_size(self.response_headers)
         return self
@@ -318,7 +136,6 @@ class ExampleBase(BaseModel):
         st = self.delay_strategy
         if st == "fixed":
             if self.delay_min is None:
-                # 兼容老调用方：把 response_delay 灌进 delay_min
                 self.delay_min = self.response_delay or 0
             self.delay_max = self.delay_min
         elif st == "random_max":
@@ -331,13 +148,11 @@ class ExampleBase(BaseModel):
             if self.delay_min > self.delay_max:
                 raise ValueError("delay_min 不能大于 delay_max")
         elif st == "weak_network":
-            # 弱网默认 800~3000ms，前端不传也合法
             if self.delay_min is None:
                 self.delay_min = 800
             if self.delay_max is None:
                 self.delay_max = 3000
         elif st == "none":
-            # 清空，避免脏数据
             self.delay_min = None
             self.delay_max = None
         return self
@@ -394,46 +209,16 @@ class ExampleUpdate(BaseModel):
     # 清空地址会造出坏行，这边「null = 恢复默认」是用户唯一能取消覆盖的办法
     # （否则覆盖一旦设上就再也撤不掉，只能删模板）。两条规则各自成立。
     asset_delivery: str | None = None
-    scenario: str | None = Field(None, max_length=SCENARIO_MAX_CHARS)
-    fault_type: Literal[*FAULT_TYPES] | None = None
-    fault_config: dict[str, Any] | None = None
-    state_ops: list[dict[str, Any]] | None = Field(None, max_length=MAX_STATE_OPS)
-    assertions: list[dict[str, Any]] | None = Field(None, max_length=MAX_ASSERTIONS)
-    test_request: dict[str, Any] | None = None
-
-    @model_validator(mode="after")
-    def _check_scenario_fault_state(self) -> "ExampleUpdate":
-        if "fault_type" in self.model_fields_set and self.fault_type is None:
-            raise ValueError("fault_type 不能为 null；关闭故障请用 \"none\"")
-        if self.scenario is not None:
-            self.scenario = _normalize_scenario(self.scenario)
-        # fault_type 为 None = 本次不改；只有显式给了类型才校验参数组合
-        if self.fault_type is not None:
-            _check_fault_config(self.fault_type, self.fault_config)
-        _check_state_ops(self.state_ops)
-        _check_assertions(self.assertions)
-        _check_test_request(self.test_request)
-        return self
 
     @model_validator(mode="after")
     def _check_asset_delivery_value(self) -> "ExampleUpdate":
-        """与创建侧同一条白名单（委托 `_check_asset_delivery`，不抄一遍）。
-
-        **独立成条**的理由见 `ExampleBase._check_asset_delivery_value`：
-        下面的 `_check_delay_fields` 在 `delay_strategy is None` 时会提前
-        return，两者必须互不依赖。
-        """
+        """与创建侧同一条白名单；独立成条，避免被延迟校验提前 return 跳过。"""
         _check_asset_delivery(self.asset_delivery)
-        # 响应头体积闸也移到 examples.py（与 body 同一理由：先拿旧行再比较）。
         return self
 
     @model_validator(mode="after")
     def _check_delay_fields(self) -> "ExampleUpdate":
-        """与创建侧同规则：防止 PUT 写入非法延迟组合（BUG-006）。
-
-        注意更新是部分字段：delay_strategy 为 None 表示"本次不改策略"，
-        此时跳过校验（无法在 schema 层得知库里存的策略）。
-        """
+        """与创建侧同规则：防止 PUT 写入非法延迟组合（BUG-006）。"""
         st = self.delay_strategy
         if st is None:
             return self
@@ -487,12 +272,6 @@ class ExampleRead(BaseModel):
     # 用户改资源库的 delivery 却发现这个接口没变，只能猜。
     # 无默认值 = 缺字段直接报错，避免「漏查时静默当成继承」（假信息）。
     asset_delivery: str | None
-    scenario: str | None = None
-    fault_type: str = "none"
-    fault_config: dict[str, Any] | None = None
-    state_ops: list[dict[str, Any]] | None = None
-    assertions: list[dict[str, Any]] | None = None
-    test_request: dict[str, Any] | None = None
     is_recorded: bool = False
     created_at: datetime
 

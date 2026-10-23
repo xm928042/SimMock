@@ -445,8 +445,8 @@ async def test_list_projects_page_size_upper_limit_is_200(session):
 
 
 @pytest.mark.asyncio
-async def test_create_and_update_scenario_cors_fields(session):
-    """0055/0057 新字段必须能从创建/更新接口落库（防 router 漏传）。"""
+async def test_create_and_update_cors_fallback_fields(session):
+    """0055/0059 新字段必须能从创建/更新接口落库（防 router 漏传）。"""
     await _seed_user(session, "alice")
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
@@ -457,8 +457,6 @@ async def test_create_and_update_scenario_cors_fields(session):
                 "code": "scn-1",
                 "name": "Scn",
                 "cors_origins": ["http://app.test"],
-                "active_scenario": "pay_fail",
-                "scenario_header": "X-Scenario",
                 "fallback_upstream": {
                     "enabled": True,
                     "base_url": "https://1.1.1.1/v1",
@@ -472,8 +470,6 @@ async def test_create_and_update_scenario_cors_fields(session):
         assert r.status_code == 201, r.text
         body = r.json()
         assert body["cors_origins"] == ["http://app.test"]
-        assert body["active_scenario"] == "pay_fail"
-        assert body["scenario_header"] == "X-Scenario"
         assert body["fallback_upstream"]["base_url"] == "https://1.1.1.1/v1"
         assert body["record_misses"] is True
 
@@ -481,14 +477,12 @@ async def test_create_and_update_scenario_cors_fields(session):
             f"/api/v1/projects/{body['id']}",
             headers=_bearer("alice"),
             json={
-                "active_scenario": None,
                 "cors_origins": [],
                 "fallback_upstream": None,
                 "record_misses": False,
             },
         )
         assert r.status_code == 200, r.text
-        assert r.json()["active_scenario"] is None
         assert r.json()["cors_origins"] == []
         assert r.json()["fallback_upstream"] is None
         assert r.json()["record_misses"] is False

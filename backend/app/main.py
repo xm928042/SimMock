@@ -30,7 +30,6 @@ from app.errors import register_handlers
 from app.reserved_paths import ALL_RESERVED_SEGMENTS, first_segment
 from app.routers import (
     comments,
-    webhooks,
     ai_assist,
     ai_providers,
     assets,
@@ -53,7 +52,6 @@ from app.routers import (
     template_tools,
     tree,
     users,
-    verify,
 )
 
 logger = logging.getLogger(__name__)
@@ -168,8 +166,6 @@ def _setup_cors(app: FastAPI) -> None:
         # 请求根本发不出去，会话隔离在跨域下直接不可用（审计实测）。
         allow_headers=[
             "Authorization", "Content-Type", "Accept", "X-Mock-Session",
-            # 0057：场景头；不在白名单会让带场景的跨域请求预检 400
-            "X-Mock-Scenario",
         ],
         expose_headers=[
         "Content-Disposition", "X-Mock-Api-Id", "X-Mock-Example-Id",
@@ -180,8 +176,6 @@ def _setup_cors(app: FastAPI) -> None:
         # 0053：试一试抽屉靠它展示"引用了哪条上游快照"；不暴露则跨域部署
         # 静默不显示（同 X-Shadow-Truncated 的教训）。
         "X-Mock-Upstream",
-        # 0057：场景/故障头，跨域时前端要能读到
-        "X-Mock-Scenario", "X-Mock-Fault", "X-Mock-Fault-Type",
         # 0059：透传/截断诊断头
         "X-Mock-Fallback", "X-Mock-Truncated",
     ],
@@ -413,14 +407,12 @@ async def lifespan(app: FastAPI):
 
     # WP2：日志保留自动清理。启动 task 本身不阻塞；多 worker 由 GET_LOCK 互斥。
     from app.services import scheduler as _scheduler
-    from app.services import webhooks as _webhooks
 
     await _scheduler.start()
     try:
         yield
     finally:
         await _scheduler.stop()
-        await _webhooks.shutdown()
 
 
 class RequestBudgetMiddleware:
@@ -481,7 +473,6 @@ def create_app() -> FastAPI:
     app.include_router(directories.router, prefix="/api/v1")
     app.include_router(apis.router, prefix="/api/v1")
     app.include_router(examples.router, prefix="/api/v1")
-    app.include_router(verify.router, prefix="/api/v1")
     app.include_router(tree.router, prefix="/api/v1")
     app.include_router(logs.router, prefix="/api/v1")
     app.include_router(template_tools.router, prefix="/api/v1")
@@ -493,7 +484,6 @@ def create_app() -> FastAPI:
     app.include_router(ai_assist.router, prefix="/api/v1")
     app.include_router(ai_providers.router, prefix="/api/v1")
     app.include_router(comments.router, prefix="/api/v1")
-    app.include_router(webhooks.router, prefix="/api/v1")
     app.include_router(datasource_presets.router, prefix="/api/v1")
     app.include_router(audit.router, prefix="/api/v1")
     app.include_router(assets.router, prefix="/api/v1")

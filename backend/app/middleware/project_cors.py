@@ -35,7 +35,6 @@ _ALLOWED_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
 _EXPOSE_HEADERS = (
     "X-Mock-Api-Id, X-Mock-Example-Id, X-Mock-Matched-Rule, "
     "X-Mock-Session, X-Mock-Upstream, X-Shadow-Truncated, "
-    "X-Mock-Scenario, X-Mock-Fault, X-Mock-Fault-Type, "
     "X-Mock-Fallback, X-Mock-Truncated"
 )
 _TTL_S = 5.0

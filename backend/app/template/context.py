@@ -259,7 +259,6 @@ def build_default_context(
     vars: dict[str, Any] | None = None,
     faker_locale: str | None = None,
     upstream: dict[str, Any] | None = None,
-    state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """构造一个标准模板上下文。
 
@@ -327,8 +326,6 @@ def build_default_context(
     # 2026-10-13：原 project↔global 镜像逻辑已删——project 命名空间整体移除，
     # 不再有「调用方按老名字只传 project」这回事，留着只会 KeyError。
     ns["vars"] = _vars
-    # 0057：有状态 Mock 的计数器命名空间（默认空映射，模板 `${state.n}` 恒可解析）
-    ns["state"] = dict(state) if isinstance(state, dict) else {}
     # 上游响应引用（0053）：命名空间**恒存在**（空映射也要有），否则模板里
     # `${upstream.api[1].body.x}` 会先在 "upstream" 这一层报未定义，用户没法
     # 用 default() 兜底；语义见 _UpstreamMap / _ChainUndefined。

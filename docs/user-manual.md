@@ -168,76 +168,7 @@
 
 ---
 
-### 4.5 场景、故障注入与有状态 Mock（scenario-fault-state）
-
-Stub 编辑器的「场景/故障」页签提供三类能力，用于把“成功/失败/慢/异常”做成可切换的 Mock，而不必复制多套项目。
-
-**场景（scenario）**
-
-- 场景名留空 = 默认模板，只在不指定场景时参与匹配；填了场景名（≤50 字符）的模板只在对应场景下参与匹配。
-- 场景选择优先级：请求头 `X-Mock-Scenario` > 查询参数 `__scenario` > 项目设置里的「默认场景」。
-- 指定场景后，先找场景名完全相同的模板；没有则回退到未打场景标签的默认模板。未指定场景时，带场景标签的模板一律不参与匹配。
-- 项目设置可改「场景请求头」名称（默认 `X-Mock-Scenario`），适合与现有网关头对齐。
-
-```bash
-# 命中 scenario=pay_fail 的模板；没有则回退默认模板
-curl -H 'X-Mock-Scenario: pay_fail' http://localhost:8000/mock/demo/pay
-curl 'http://localhost:8000/mock/demo/pay?__scenario=pay_fail'
-```
-
-**故障注入（fault）**
-
-在「场景/故障」页签选择故障类型并设置「触发概率」（0–100%，100 表示每次触发）：
-
-| 类型 | 行为 | 默认状态码 |
-|---|---|---|
-| `none` | 不注入，正常渲染 | — |
-| `error` | 返回配置的状态码与响应体（默认 JSON 错误） | 500 |
-| `timeout` | 立即返回 504（**不真正 sleep**，避免公开端点被长配置占住渲染线程） | 504 |
-| `abort` | 返回 502 空 body（HTTP 层无法真正断连，用 502 表达） | 502 |
-| `malformed` | 返回非法 JSON 文本 `{"broken":`，用于测试客户端解析容错 | 200 |
-
-故障响应会带 `X-Mock-Fault: <类型>` 与 `X-Mock-Fault-Type: <类型>`，调用日志里同样能看到；平台会剥离调用方伪造的这三个头。故障触发时不执行后置步骤，也不写上游快照。
-
-**有状态计数器（state_ops）**
-
-每个 Stub 最多 10 条计数器操作，名称须匹配 `^[a-zA-Z_][a-zA-Z0-9_]{0,63}$`：
-
-- `inc`：原子自增（MySQL `ON DUPLICATE KEY UPDATE value = value + ...`），适合访问次数、库存扣减；
-- `set`：原子覆盖为指定值，适合重置或状态机跳转。
-
-操作在渲染前执行，结果注入模板变量 `state`，例如 `${state.visits}`；默认空对象，未配置时不会报“变量未定义”。计数器按「项目 + 场景 + 名称」隔离，同一项目不同场景互不影响。owner 可调用 `POST /api/v1/projects/{id}/counters/reset`（可选 `?scenario=`）清空。
-
-> 注意：计数器是**项目级持久状态**，删除项目会级联删除；它不参与 Stub 版本回滚（回滚只改模板配置，不回滚运行期计数）。并发自增由数据库保证原子性，实测 100 并发结果为 100。
-
-### 4.6 断言与契约校验（verify）
-
-Stub 编辑器的「断言」页签用于把「响应应该长什么样」写成可执行断言，最多 20 条：
-
-| 字段 | 说明 |
-|---|---|
-| `source` | `status`（状态码）/ `header`（响应头）/ `body`（响应体） |
-| `path` | header 名；body 的 JSONPath 子集（`$`、`$.a.b`、`$.a[0].b`、`$['a-b']`）；status 忽略 |
-| `op` | `eq` / `contains` / `regex` / `exists` |
-| `expected` | 期望值；`exists` 不需要 |
-
-`POST /api/v1/projects/{id}/verify`（项目 token 或成员）批量执行：
-
-```bash
-curl -X POST http://localhost:8000/api/v1/projects/1/verify \
-  -H "Authorization: Bearer $MOCKAPI_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"example_ids": [12, 13], "timeout_s": 10}'
-```
-
-- 不传 `example_ids` 时跑项目内所有带断言的模板；显式传了但模板没有断言，计入 `skipped`。
-- 默认请求地址是同源 `/mock/{项目编码}{api.path}`；可用 `base_url` 指向已部署环境（外部地址走 SSRF 白名单校验）。
-- 请求优先用模板的 `test_request`（`method/path/headers/query/body`），没有则用匹配条件里的字面值推导；路径参数 `{id}` 用 `match_path_params` 的值替换。
-- 并发上限 2，单请求默认 10s，总超时 60s；返回 `{passed, failed, skipped, total, results[]}`，每条结果含逐条断言的实际值与失败文案。
-- CLI：`python -m app.cli verify --project-id 1`，有失败返回 1，可直接作为 CI 契约门禁。
-
-> 断言是**契约校验**，不是 Mock 运行时行为：它不会改变 Mock 响应，只在你主动调用 `/verify` 或 CLI 时执行。校验请求会带 `X-Mock-Verify: 1`，Mock 端点看到后跳过 `state_ops`，避免 CI 校验改变计数器。
-
-### 4.7 未命中透传与录制（fallback-upstream）
+### 4.5 未命中透传与录制（fallback-upstream）
 
 项目设置「未命中透传」可把没有命中 Mock 的请求转发到真实服务，适合“先 Mock 一部分、其余透传”的灰度迁移。
 
@@ -254,19 +185,18 @@ curl -X POST http://localhost:8000/api/v1/projects/1/verify \
  "headers":{},"allow_private":false},"record_misses":true}
 ```
 
-### 4.8 AI 用量与成本（ai-usage）
+### 4.6 AI 用量与成本（ai-usage）
 
 - 每次模板助手/SQL 助手成功调用后，平台把上游 `usage` 归一为 prompt/completion/total tokens 记入 `mockplat_ai_usage`，旁路失败不影响生成。
 - AI 配置可填「输入单价 / 输出单价」（美元 / 百万 token，最多 6 位小数）；不填则该次成本为空，用量看板按 0 汇总并提示未配置单价。
 - `GET /api/v1/projects/{id}/ai/usage?days=30` 返回调用次数、tokens、成本与按模型分组；项目设置 AI 队列顶部显示近 30 天摘要。
 - `POST /api/v1/projects/{id}/ai/template-assist/stream` 是 SSE 版本：先建立连接，生成完成后按 80 字符分块下发 `delta`，最后发 `done`（含完整结果）。**注意**：上游协议仍为整段返回，不是 token 级流式；它解决的是长生成期间前端白屏，而非首 token 延迟。
 
-### 4.9 协作：评论、版本 diff、乐观锁与 Webhook（collaboration）
+### 4.7 协作：评论、版本 diff 与乐观锁（collaboration）
 
 - **评论**：`GET/POST /api/v1/projects/{id}/comments?api_id=&example_id=`，评论可挂在接口或模板上；发表要求项目成员（viewer 与公开项目访客不可写），非成员删除统一返回 404 以避免按 id 枚举；`DELETE /api/v1/comments/{id}` 仅作者、项目 owner 或平台管理员可删。正文 1–4000 字符，列表最多返回最近 200 条。前端模板编辑器右上角「评论」按钮打开抽屉，可发表/删除。
 - **版本 diff**：`GET /api/v1/examples/{id}/versions/{base}/diff/{target}` 返回 `changes[]`（field/base/target），只列有差异字段；前端历史版本弹窗每行有「对比」按钮，展示左右字段差异。
 - **乐观锁**：`PUT /api/v1/examples/{id}` 支持 `If-Match: "<版本号>"`（也接受 `W/"..."`）。版本号取最新 `ExampleVersion.version_no`；不匹配返回 409 并提示当前版本。成功响应带 `ETag: "<新版本号>"`。不传 `If-Match` 时保持旧行为（last-write-wins），兼容存量调用。
-- **Webhook**：`GET/POST /api/v1/projects/{id}/webhooks`、`PUT/DELETE .../{webhook_id}`；前端项目设置「高级设置」底部有 Webhook 列表与新建/编辑/删除。仅项目 owner/管理员可写；`secret` 写-only（落库 Fernet 加密，不回显，只返回 `has_secret`）。订阅事件：`example.created/updated/deleted/rollback`。发送为异步任务，5s 超时、不跟随重定向、URL 必须是公网 http(s)；带 `X-Mock-Event`，配置 secret 时带 `X-Mock-Signature: sha256=<HMAC-SHA256(body)>`。发送失败只记日志，不影响保存。
 
 ---
 
@@ -720,7 +650,6 @@ Stub 自己的响应头 value 支持 `${...}` 模板表达式，命中后按请�
 | `request.form.foo` | 表单字段（`application/x-www-form-urlencoded`） |
 | `path_params.id` | 路径参数（接口 path 为 `/orders/{id}` 时） |
 | `request.client_ip` | 调用方 IP |
-| `default(state.foo, 0)` | 有状态计数器当前值（见 §4.5；未配置时为空对象，缺字段用 `default(state.foo, 0)` 兜底） |
 
 **在响应里引用请求体字段**（业务逻辑最常用）：
 
@@ -3351,14 +3280,3 @@ python -m app.cli openapi diff --old openapi-main.json --new openapi-pr.json
 
 需要「只允许非破坏性变更」时，在脚本里对 diff 结果做白名单过滤（例如只允许 `+`），
 再决定是否放行。
-
-### 22.5 契约校验（verify）
-
-```bash
-python -m app.cli verify --project-id 1 --base-url http://localhost:8000
-# 只跑指定模板；有失败返回 1
-python -m app.cli verify --project-id 1 --example-id 12 --example-id 13
-```
-
-`--base-url` / `--token` 默认读 `MOCKAPI_BASE_URL` / `MOCKAPI_TOKEN`；`--timeout` 是单请求秒数。
-输出 `passed/failed/skipped/total`，失败时逐条打印断言的实际值与期望值。

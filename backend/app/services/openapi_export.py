@@ -97,19 +97,6 @@ def _example_object(ex: ApiExample) -> dict[str, Any]:
         obj["x-mock-delay"] = {"strategy": "fixed", "ms": ex.response_delay}
     if isinstance(ex.response_headers, dict) and ex.response_headers:
         obj["x-mock-headers"] = ex.response_headers
-    if getattr(ex, "scenario", None):
-        obj["x-mock-scenario"] = ex.scenario
-    if getattr(ex, "fault_type", "none") not in (None, "none"):
-        obj["x-mock-fault"] = {
-            "type": ex.fault_type,
-            "config": ex.fault_config or {},
-        }
-    if getattr(ex, "state_ops", None):
-        obj["x-mock-state-ops"] = ex.state_ops
-    if getattr(ex, "assertions", None):
-        obj["x-mock-assertions"] = ex.assertions
-    if getattr(ex, "test_request", None):
-        obj["x-mock-test-request"] = ex.test_request
     return obj
 
 

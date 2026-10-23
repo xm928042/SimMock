@@ -28,7 +28,6 @@ DROP TABLE IF EXISTS mockplat_ai_config_user_grants;
 DROP TABLE IF EXISTS mockplat_datasource_preset_grants;
 DROP TABLE IF EXISTS mockplat_datasource_user_grants;
 DROP TABLE IF EXISTS mockplat_datasource_presets;
-DROP TABLE IF EXISTS mockplat_webhooks;
 DROP TABLE IF EXISTS mockplat_comments;
 DROP TABLE IF EXISTS mockplat_ai_usage;
 DROP TABLE IF EXISTS mockplat_ai_configs;
@@ -43,7 +42,6 @@ DROP TABLE IF EXISTS mockplat_request_logs;
 DROP TABLE IF EXISTS mockplat_api_examples;
 DROP TABLE IF EXISTS mockplat_apis;
 DROP TABLE IF EXISTS mockplat_directories;
-DROP TABLE IF EXISTS mockplat_counters;
 DROP TABLE IF EXISTS mockplat_project_members;
 DROP TABLE IF EXISTS mockplat_projects;
 DROP TABLE IF EXISTS mockplat_users;
@@ -93,9 +91,6 @@ CREATE TABLE mockplat_projects (
   default_datasource_id INT NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  -- 0057：场景（默认场景 + 请求头名）
-  active_scenario VARCHAR(50) NULL,
-  scenario_header VARCHAR(64) NOT NULL DEFAULT 'X-Mock-Scenario',
   -- 0059：未命中透传 / 录制
   fallback_upstream JSON NULL,
   record_misses TINYINT(1) NOT NULL DEFAULT 0,
@@ -126,17 +121,6 @@ CREATE TABLE mockplat_project_tokens (
   PRIMARY KEY (id),
   UNIQUE KEY ix_mockplat_project_tokens_token_hash (token_hash),
   KEY ix_mockplat_project_tokens_project_id (project_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
-CREATE TABLE mockplat_counters (
-  project_id INT NOT NULL,
-  scenario VARCHAR(50) NOT NULL DEFAULT '',
-  name VARCHAR(64) NOT NULL,
-  value BIGINT NOT NULL DEFAULT 0,
-  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  PRIMARY KEY (project_id, scenario, name),
-  CONSTRAINT fk_mockplat_counters_project
-    FOREIGN KEY (project_id) REFERENCES mockplat_projects (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE mockplat_directories (
@@ -203,14 +187,6 @@ CREATE TABLE mockplat_api_examples (
   -- 强制下载那条 XSS 防线（mock 端点仍是免认证公开的）。
   asset_delivery VARCHAR(10) NULL,
   upstream_refs JSON NULL,
-  -- 0057：场景 / 故障注入 / 有状态
-  scenario VARCHAR(50) NULL,
-  fault_type VARCHAR(20) NOT NULL DEFAULT 'none',
-  fault_config JSON NULL,
-  state_ops JSON NULL,
-  -- 0058：契约校验断言 / 校验请求模板
-  assertions JSON NULL,
-  test_request JSON NULL,
   is_recorded TINYINT(1) NOT NULL DEFAULT 0,
   PRIMARY KEY (id),
   KEY ix_mockplat_api_examples_api_id (api_id),
@@ -534,21 +510,8 @@ CREATE TABLE mockplat_ai_configs (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ============================================================
--- AI 用量记账（0060）：按项目/用户/模型聚合 token 与成本。
+-- 协作评论（0061）：挂在项目/接口/模板上。
 -- ============================================================
-CREATE TABLE mockplat_webhooks (
-  id INT NOT NULL AUTO_INCREMENT,
-  project_id INT NOT NULL,
-  url VARCHAR(1000) NOT NULL,
-  secret_enc TEXT NULL,
-  events JSON NOT NULL,
-  is_enabled TINYINT(1) NOT NULL DEFAULT 1,
-  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (id),
-  KEY ix_mockplat_webhooks_project_id (project_id),
-  CONSTRAINT mockplat_webhooks_project_fk FOREIGN KEY (project_id) REFERENCES mockplat_projects (id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
 CREATE TABLE mockplat_comments (
   id INT NOT NULL AUTO_INCREMENT,
   project_id INT NOT NULL,
@@ -565,6 +528,9 @@ CREATE TABLE mockplat_comments (
   CONSTRAINT mockplat_comments_user_fk FOREIGN KEY (user_id) REFERENCES mockplat_users (id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- ============================================================
+-- AI 用量记账（0060）：按项目/用户/模型聚合 token 与成本。
+-- ============================================================
 CREATE TABLE mockplat_ai_usage (
   id BIGINT NOT NULL AUTO_INCREMENT,
   project_id INT NOT NULL,

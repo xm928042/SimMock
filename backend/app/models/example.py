@@ -127,24 +127,6 @@ class ApiExample(Base):
     # 同理，它排在 `created_at` **之后**：时间戳列是全仓约定放在末尾的。
     asset_delivery = Column(String(10), nullable=True)
 
-    # ---- 场景 / 故障注入 / 有状态（0057，WP6）--------------------------------
-    # scenario：NULL/空 = 默认场景；非空 = 只在请求场景匹配时参选。
-    # 场景来源优先级见 services/mock_state.resolve_scenario：
-    # 请求头（项目可配）> query __scenario > 项目 active_scenario。
-    scenario = Column(String(50), nullable=True)
-    # fault_type：none/error/timeout/abort/malformed；fault_config 存参数
-    # （error_rate、status_code、body 等），校验在 schemas/example.py。
-    fault_type = Column(String(20), nullable=False, default="none", server_default="none")
-    fault_config = Column(JSON, nullable=True)
-    # state_ops：[{"name": "n", "op": "inc|set", "value": 1}, ...]；
-    # 命中模板后按序原子写 mockplat_counters，再把 state 注入模板上下文。
-    state_ops = Column(JSON, nullable=True)
-
-    # ---- 断言 / 校验请求（0058，WP9）---------------------------------------
-    # assertions：[{source:"status"|"header"|"body", path, op, expected}]，≤20 条。
-    assertions = Column(JSON, nullable=True)
-    # test_request：{method,path,headers,query,body}；为空时 verify 按 match_* 推导。
-    test_request = Column(JSON, nullable=True)
     # 0059：由未命中透传自动录制（前端显示徽标；手工编辑后仍保留标记）
     is_recorded = Column(Boolean, nullable=False, default=False, server_default="0")
 

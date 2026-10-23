@@ -162,35 +162,6 @@
               <div class="form-tip">附加到本项目所有 mock 响应；模板里同名响应头会覆盖它。</div>
             </div>
           </el-form-item>
-          <el-form-item label="默认场景">
-            <div style="width: 100%">
-              <el-input
-                v-model="form.active_scenario"
-                maxlength="50"
-                clearable
-                :disabled="!canManage"
-                placeholder="留空 = 不启用场景"
-                style="max-width: 320px"
-              />
-              <div class="form-tip">
-                请求没有携带场景头或 <code>__scenario</code> 时使用；未打场景标签的模板仍作为默认回退。
-              </div>
-            </div>
-          </el-form-item>
-          <el-form-item label="场景请求头">
-            <div style="width: 100%">
-              <el-input
-                v-model="form.scenario_header"
-                maxlength="64"
-                :disabled="!canManage"
-                placeholder="X-Mock-Scenario"
-                style="max-width: 320px"
-              />
-              <div class="form-tip">
-                请求头名（默认 <code>X-Mock-Scenario</code>）；也可用 query <code>__scenario</code> 指定场景。
-              </div>
-            </div>
-          </el-form-item>
           <el-form-item label="未命中透传">
             <div style="width: 100%">
               <el-switch
@@ -277,7 +248,6 @@
             <el-button type="danger" plain @click="onDeleteProjectAsk">删除</el-button>
           </div>
         </div>
-        <webhook-settings :project-id="projectId" :readonly="!canManage" />
       </el-tab-pane>
 
       <el-tab-pane label="成员" name="members">
@@ -721,7 +691,6 @@ import AppShell from '@/components/AppShell.vue'
 import AuditDiff from '@/components/AuditDiff.vue'
 import ProjectAiDataTab from '@/components/ProjectAiDataTab.vue'
 import KvEditor from '@/components/workbench/KvEditor.vue'
-import WebhookSettings from '@/components/WebhookSettings.vue'
 import { confirmAction } from '@/utils/confirm'
 import { listApis } from '@/api/apis'
 import {
@@ -784,8 +753,6 @@ const form = reactive<Partial<Project>>({
   is_disabled: false,
   global_headers: {},
   cors_origins: [],
-  active_scenario: '',
-  scenario_header: 'X-Mock-Scenario',
   fallback_upstream: null,
   record_misses: false,
   // 30 天：与后端 ProjectCreate.log_retention_days 的默认值一致
@@ -879,8 +846,6 @@ type BasicSnap = {
   log_retention_days: number | null
   global_headers: Record<string, string>
   cors_origins: string[]
-  active_scenario: string
-  scenario_header: string
   fallback_enabled: boolean
   fallback_base_url: string
   fallback_timeout_s: number
@@ -915,8 +880,6 @@ function snapBasic(): BasicSnap {
     log_retention_days: form.log_retention_days ?? null,
     global_headers: normHeaders(form.global_headers),
     cors_origins: [...(form.cors_origins || [])],
-    active_scenario: form.active_scenario || '',
-    scenario_header: form.scenario_header || 'X-Mock-Scenario',
     fallback_enabled: !!form.fallback_upstream?.enabled,
     fallback_base_url: form.fallback_upstream?.base_url || '',
     fallback_timeout_s: form.fallback_upstream?.timeout_s || 10,
@@ -944,8 +907,6 @@ const basicDirtyAdvanced = computed<string[]>(() => {
   if ((form.log_retention_days ?? null) !== s.log_retention_days) out.push('日志保留')
   if (!headersEqual(form.global_headers, s.global_headers)) out.push('全局响应头')
   if ((form.cors_origins || []).join('\n') !== s.cors_origins.join('\n')) out.push('跨域来源')
-  if ((form.active_scenario || '') !== s.active_scenario) out.push('默认场景')
-  if ((form.scenario_header || 'X-Mock-Scenario') !== s.scenario_header) out.push('场景请求头')
   if (!!form.fallback_upstream?.enabled !== s.fallback_enabled) out.push('未命中透传')
   if ((form.fallback_upstream?.base_url || '') !== s.fallback_base_url) out.push('透传地址')
   if ((form.fallback_upstream?.timeout_s || 10) !== s.fallback_timeout_s) out.push('透传超时')
@@ -969,8 +930,6 @@ function onResetAdvanced() {
   // 拷贝而非直接引用：避免 form 与快照共享同一对象，后续编辑相互污染
   form.global_headers = { ...s.global_headers }
   form.cors_origins = [...s.cors_origins]
-  form.active_scenario = s.active_scenario
-  form.scenario_header = s.scenario_header
   form.fallback_upstream = s.fallback_enabled
     ? {
         enabled: true,
@@ -1255,8 +1214,6 @@ async function onSaveAdvanced() {
       // ⚠️ global_headers 传 {} = 清空（用户删空即为意图）；「不传」才保留，这里总传当前值。
       global_headers: form.global_headers || {},
       cors_origins: form.cors_origins || [],
-      active_scenario: (form.active_scenario || '').trim() || null,
-      scenario_header: form.scenario_header || 'X-Mock-Scenario',
       fallback_upstream: form.fallback_upstream?.enabled
         ? {
             enabled: true,

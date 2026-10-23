@@ -2619,6 +2619,16 @@ def test_migration_0056_request_logs_partitioned():
                 "(1, '/old-null', 200, NULL),"
                 "(1, '/old-2026', 200, '2026-10-01 12:00:00')"
             ))
+            # 模拟存量库/历史 schema.sql 已建好三个单列索引（生产升级时真实
+            # 踩过 1061 Duplicate key name）；0056 必须幂等，不能重复建。
+            for name, col in (
+                ("ix_mockplat_request_logs_project_id", "project_id"),
+                ("ix_mockplat_request_logs_api_id", "api_id"),
+                ("ix_mockplat_request_logs_created_at", "created_at"),
+            ):
+                conn.execute(text(
+                    f"CREATE INDEX {name} ON mockplat_request_logs ({col})"
+                ))
 
         command.upgrade(cfg, "head")
 
@@ -2695,6 +2705,13 @@ def test_migration_0056_request_logs_partitioned():
                 "SELECT COUNT(*) FROM mockplat_request_logs"
             )).scalar_one()
             assert total == 2, "downgrade 不应丢数据"
+            kept = conn.execute(text(
+                "SELECT DISTINCT INDEX_NAME FROM information_schema.STATISTICS "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mockplat_request_logs' "
+                "AND INDEX_NAME IN ('ix_mockplat_request_logs_project_id',"
+                "'ix_mockplat_request_logs_api_id','ix_mockplat_request_logs_created_at')"
+            )).scalars().all()
+            assert len(kept) == 3, kept  # 存量索引不能被降级误删
 
         command.upgrade(cfg, "head")
         engine.dispose()
@@ -2729,7 +2746,7 @@ def test_migration_0057_scenario_fault_state():
                 "VALUES (1, 'old', 200)"
             ))
 
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, "0057")
         with engine.begin() as conn:
             header = conn.execute(text(
                 "SELECT COLUMN_DEFAULT, IS_NULLABLE FROM information_schema.COLUMNS "
@@ -2805,7 +2822,7 @@ def test_migration_0058_example_assertions():
                 "INSERT INTO mockplat_api_examples (api_id, name, status_code) "
                 "VALUES (1, 'old', 200)"
             ))
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, "0058")
         with engine.begin() as conn:
             cols = conn.execute(text(
                 "SELECT COLUMN_NAME, IS_NULLABLE FROM information_schema.COLUMNS "
@@ -2967,7 +2984,7 @@ def test_migration_0062_webhooks():
     cfg = _make_alembic_cfg(async_url)
     try:
         command.upgrade(cfg, "0061")
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, "0062")
         engine = create_engine(sync_url)
         with engine.begin() as conn:
             assert conn.execute(text(
@@ -2980,6 +2997,58 @@ def test_migration_0062_webhooks():
                 "SELECT COUNT(*) FROM information_schema.TABLES "
                 "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mockplat_webhooks'"
             )).scalar_one() == 0
+        command.upgrade(cfg, "head")
+        engine.dispose()
+    finally:
+        _set_async_db_url(old_url)
+
+
+def test_migration_0063_to_0065_drop_features_reversible():
+    """0063-0065：场景/故障/断言/Webhook 从最终 schema 移除，降级可恢复。"""
+    db = "mockapi_0065tmp"
+    _run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    _precreate_system_settings_mysql(sync_url)
+    old_url = _set_async_db_url(async_url)
+    cfg = _make_alembic_cfg(async_url)
+    engine = create_engine(sync_url)
+
+    def _feature_columns(conn):
+        rows = conn.execute(text(
+            "SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS "
+            "WHERE TABLE_SCHEMA=DATABASE() AND ("
+            " (TABLE_NAME='mockplat_projects' AND COLUMN_NAME IN ('active_scenario','scenario_header'))"
+            " OR (TABLE_NAME='mockplat_api_examples' AND COLUMN_NAME IN "
+            "     ('scenario','fault_type','fault_config','state_ops','assertions','test_request'))"
+            ") ORDER BY TABLE_NAME, COLUMN_NAME"
+        )).mappings().all()
+        return {(r["TABLE_NAME"], r["COLUMN_NAME"]) for r in rows}
+
+    def _feature_tables(conn):
+        return {
+            r[0] for r in conn.execute(text(
+                "SELECT TABLE_NAME FROM information_schema.TABLES "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN "
+                "('mockplat_counters','mockplat_webhooks')"
+            )).all()
+        }
+
+    try:
+        command.upgrade(cfg, "0062")
+        with engine.begin() as conn:
+            assert len(_feature_columns(conn)) == 8
+            assert _feature_tables(conn) == {"mockplat_counters", "mockplat_webhooks"}
+
+        command.upgrade(cfg, "head")
+        with engine.begin() as conn:
+            assert _feature_columns(conn) == set()
+            assert _feature_tables(conn) == set()
+
+        command.downgrade(cfg, "0062")
+        with engine.begin() as conn:
+            assert len(_feature_columns(conn)) == 8
+            assert _feature_tables(conn) == {"mockplat_counters", "mockplat_webhooks"}
+
         command.upgrade(cfg, "head")
         engine.dispose()
     finally:

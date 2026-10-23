@@ -55,8 +55,6 @@ from app.services.asset_store import (
 )
 from app.services.fallback_proxy import ProxyError, config_of, forward, record_example
 from app.services.log_writer import write_log
-from app.services.mock_fault import maybe_fault
-from app.services.mock_state import apply_state_ops, load_state, state_names
 from app.services.upstream_snapshots import (
     collect_step_refs,
     format_refs_header,
@@ -1492,37 +1490,6 @@ async def mock_entry(
         finally:
             pre_phase_ms = int((time.perf_counter() - t_pre) * 1000)
 
-    # ---- 有状态 Mock（0057）：命中模板后原子更新计数器 --------------------
-    # 放在 pre_steps 之后：前置步骤可能写项目变量，状态更新独立提交。
-    # best-effort：计数器写失败只记 warning，不能让公开端点变 500；
-    # 本次 state 为空映射，模板里的 ${state.x} 仍可解析（Undefined 可兜底）。
-    state_ctx: dict[str, int] = {}
-    if example.state_ops and (headers.get("X-Mock-Verify") or headers.get("x-mock-verify")) != "1":
-        try:
-            await apply_state_ops(
-                session,
-                project_id=project.id,
-                scenario=result.scenario,
-                example=example,
-            )
-            state_ctx = await load_state(
-                session,
-                project_id=project.id,
-                scenario=result.scenario,
-                names=state_names(example),
-            )
-        except Exception as e:  # noqa: BLE001 —— 状态写失败不能打断响应
-            try:
-                await session.rollback()
-            except Exception:  # noqa: BLE001
-                pass
-            logger.warning(
-                "状态计数器更新失败（best-effort，不影响响应）：project=%s "
-                "api=%s example=%s %s: %.300s",
-                project.id, result.api.id, example.id,
-                type(e).__name__, _safe_exc_detail(e),
-            )
-
     # 构造模板上下文：把路径参数 / headers / query / body 透传给表达式
     # ⚠️ 渲染在**子进程**里做（`render_isolated`），所以这里要留一份**原料**：
     # ctx 里是 request/faker 等对象，跨不了进程；原料全是普通数据（见 render_isolated
@@ -1540,7 +1507,6 @@ async def mock_entry(
         # 0053：上游响应快照（模板 `${upstream.api[12].body.x}` 引用用）。
         # 走 `_ctx_payload` 单一真源：父进程 ctx 与渲染子进程重建的 ctx 同时生效。
         upstream=upstream_loaded,
-        state=state_ctx,
     )
     # ⚠️ **从 `_ctx_payload` 派生**，不再重复写一遍 kwarg（2026-10-17 跨会话复核抓到的洞）：
     # 原来这里和上面的 `_ctx_payload` 是**两份手抄**，删掉其中一边的一个字段
@@ -1651,26 +1617,6 @@ async def mock_entry(
             fmt, "application/json"
         )
 
-    # ---- 故障注入（0057）：在渲染前替换响应，跳过模板/资源/后置步骤 ----
-    # 必须在 raw_body 渲染前判定：fault 命中时把 raw_body 置空，asset 分支
-    # 自然不成立，也不会去取资源或执行后置步骤（post_steps 条件加 fault is None）。
-    fault = None
-    try:
-        fault = maybe_fault(example)
-    except Exception as e:  # noqa: BLE001 —— 故障配置异常不能打断正常响应
-        logger.warning(
-            "故障注入判定失败（按正常响应处理）：project=%s api=%s example=%s "
-            "%s: %.300s",
-            project.id, result.api.id, example.id,
-            type(e).__name__, _safe_exc_detail(e),
-        )
-    if fault is not None:
-        # 故障头覆盖同名响应头（大小写不敏感），避免出现两个 Content-Type
-        fault_names = {k.lower() for k in fault.headers}
-        for key in [k for k in final_headers if k.lower() in fault_names]:
-            final_headers.pop(key, None)
-        final_headers.update(fault.headers)
-
     # ---- M3-D：模板渲染 ----------------------------------------------------
     raw_body: str = example.response_body or ""
     content_type = _pick_content_type(final_headers)
@@ -1682,11 +1628,7 @@ async def mock_entry(
     body_out: str
     render_failed: TemplateRenderError | None = None
     t_render = time.perf_counter()
-    if fault is not None:
-        # 故障响应直接下发，不渲染模板、不读取资源
-        body_out = fault.body
-        raw_body = ""
-    elif not raw_body:
+    if not raw_body:
         # 空模板：跳过渲染，直接返回空串
         body_out = ""
     elif fmt == "asset":
@@ -1744,7 +1686,7 @@ async def mock_entry(
 
     # 人工延迟（毫秒），不计入 latency_ms
     # 按 example.delay_strategy 计算实际等待时长；strategy 缺失时回退 response_delay
-    delay_ms = 0 if fault is not None else _resolve_delay_ms(example)
+    delay_ms = _resolve_delay_ms(example)
     if delay_ms > 0:
         await asyncio.sleep(delay_ms / 1000.0)
 
@@ -1754,7 +1696,7 @@ async def mock_entry(
     # 改写响应体的通道——"禁改 body"是结构保证：body_out 在此之后只读，
     # 后置捕获仅进 bank（本次无模板可消费）与 project 写回（持久化）。
     # 仅前置与渲染都成功才跑；独立预算超时按失败走 post_steps_failed。
-    if post_cfg and pre_steps_error is None and render_failed is None and fault is None:
+    if post_cfg and pre_steps_error is None and render_failed is None:
         t_post = time.perf_counter()
         try:
             # 大响应先判长度：超 4KB 直接截断为文本（文本语义），不再
@@ -2143,8 +2085,7 @@ async def mock_entry(
     resp_api_id = result.api.id
     resp_example_id = example.id
     resp_matched_rule = result.matched_rule or ""
-    resp_status = fault.status_code if fault is not None else example.status_code
-    resp_scenario = result.scenario or ""
+    resp_status = example.status_code
     snapshot_project_id = project.id
 
     log_body = body_out
@@ -2161,11 +2102,6 @@ async def mock_entry(
     if upstream_header:
         log_headers["X-Mock-Upstream"] = upstream_header
     log_status = resp_status
-    if resp_scenario:
-        log_headers["X-Mock-Scenario"] = resp_scenario
-    if fault is not None:
-        log_headers["X-Mock-Fault"] = fault.kind
-        log_headers["X-Mock-Fault-Type"] = fault.kind
     if asset_fmt_active:
         # 不变式：`asset_early is None` ⟹ `asset_bytes` 已赋值（上面两个分支
         # 各自只走一条，且失败都 raise 了）。下面写 `or b""` 不是兜底「脏数据」，
@@ -2274,11 +2210,6 @@ async def mock_entry(
         "X-Mock-Example-Id": str(resp_example_id),
         "X-Mock-Matched-Rule": resp_matched_rule,
     }
-    if resp_scenario:
-        resp_headers["X-Mock-Scenario"] = resp_scenario
-    if fault is not None:
-        resp_headers["X-Mock-Fault"] = fault.kind
-        resp_headers["X-Mock-Fault-Type"] = fault.kind
     if upstream_header:
         # 0053：本次实际加载到的上游快照（api:12#5,example:9#5）
         resp_headers["X-Mock-Upstream"] = upstream_header
@@ -2295,7 +2226,7 @@ async def mock_entry(
     snapshot_api_id = resp_api_id
     snapshot_example_id = resp_example_id
     snapshot_status = resp_status
-    if error_payload is None and fmt != "asset" and fault is None:
+    if error_payload is None and fmt != "asset":
         try:
             await record_snapshot(
                 session,
@@ -2354,8 +2285,6 @@ def _merge_asset_headers(*layers: dict[str, str]) -> dict[str, str]:
 _PLATFORM_HEADERS = frozenset({
     "x-mock-api-id", "x-mock-example-id",
     "x-mock-matched-rule", "x-mock-upstream",
-    # 0057：场景与故障头只允许平台写，用户 global_headers 不能冒充
-    "x-mock-scenario", "x-mock-fault", "x-mock-fault-type",
 })
 
 

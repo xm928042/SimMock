@@ -75,8 +75,6 @@ class MatchResult:
     example: ApiExample | None
     path_params: dict[str, str]
     matched_rule: str  # exact / template / regex / contains
-    # 0057：本次请求解析出的场景（None=默认场景），供故障/状态/日志使用
-    scenario: str | None = None
 
 
 def _match_exact(api_path: str, sub_path: str) -> dict[str, str] | None:
@@ -1181,7 +1179,6 @@ def select_example(
     query: dict[str, str],
     body: str | None = None,
     path_params: dict[str, str] | None = None,
-    scenario: str | None = None,
 ) -> ApiExample | None:
     """从 examples 里挑选最合适的样本。
 
@@ -1204,44 +1201,28 @@ def select_example(
             utc_epoch(e.created_at),
         ),
     )
-
-    def _pick(pool: list[ApiExample]) -> ApiExample | None:
-        scored: list[tuple[tuple[int, int, int], int, ApiExample]] = []
-        for ex in pool:
-            # ---- 关键修复 ----
-            # 非 default 且条件全空的是克隆副本：必须跳过，否则它会因为
-            # _example_match_score 对空条件返回 (0,0,0) 而"贪心命中"，把真正的
-            # default 顶掉（前端切了响应格式后 curl 仍拿到副本 json 的旧坑）。
-            # default 的空条件是合法纯兜底，保留参选（(0,0,0) 垫底）。
-            # 「条件全被禁用」等价于空条件（has_enabled_conditions 判生效条件数），
-            # 同口径跳过 —— 否则取消所有勾选会把这个模板变成吞掉兜底的万能模板。
-            if not ex.is_default:
-                if not has_enabled_conditions(ex):
-                    continue
-            score = _example_match_score(ex, headers, query, body, path_params)
-            if score is not None:
-                # 第二维：非 default=1 优先于 default=0（精确度并列时才生效）
-                scored.append((score, 0 if ex.is_default else 1, ex))
-        if scored:
-            # 精确度高的优先；精确度并列则非 default 优先；仍并列保持预排顺序
-            # （sort_order 升序）--稳定排序
-            scored.sort(key=lambda trio: (trio[0], trio[1]), reverse=True)
-            return scored[0][2]
-        return None
-
-    def _scoped(value: str | None) -> str:
-        return (value or "").strip()
-
-    if scenario:
-        # 0057：先只看精确场景；该场景没有可命中模板时，回退默认场景
-        # （未打标签的存量模板仍可用，避免一开场景就全 406）。
-        chosen = _pick([ex for ex in ordered if _scoped(ex.scenario) == scenario])
-        if chosen is not None:
-            return chosen
-        return _pick([ex for ex in ordered if not _scoped(ex.scenario)])
-    # 未请求场景：只参选默认场景模板，场景专用模板不得串到默认请求
-    return _pick([ex for ex in ordered if not _scoped(ex.scenario)])
-
+    scored: list[tuple[tuple[int, int, int], int, ApiExample]] = []
+    for ex in ordered:
+        # ---- 关键修复 ----
+        # 非 default 且条件全空的是克隆副本：必须跳过，否则它会因为
+        # _example_match_score 对空条件返回 (0,0,0) 而"贪心命中"，把真正的
+        # default 顶掉（前端切了响应格式后 curl 仍拿到副本 json 的旧坑）。
+        # default 的空条件是合法纯兜底，保留参选（(0,0,0) 垫底）。
+        # 「条件全被禁用」等价于空条件（has_enabled_conditions 判生效条件数），
+        # 同口径跳过 —— 否则取消所有勾选会把这个模板变成吞掉兜底的万能模板。
+        if not ex.is_default:
+            if not has_enabled_conditions(ex):
+                continue
+        score = _example_match_score(ex, headers, query, body, path_params)
+        if score is not None:
+            # 第二维：非 default=1 优先于 default=0（精确度并列时才生效）
+            scored.append((score, 0 if ex.is_default else 1, ex))
+    if scored:
+        # 精确度高的优先；精确度并列则非 default 优先；仍并列保持预排顺序
+        # （sort_order 升序）--稳定排序
+        scored.sort(key=lambda trio: (trio[0], trio[1]), reverse=True)
+        return scored[0][2]
+    return None
 
 async def match_request(
     session: AsyncSession,
@@ -1266,10 +1247,6 @@ async def match_request(
     project = await mock_cache.get_project(session, project_code)
     if project is None:
         return None
-
-    from app.services.mock_state import resolve_scenario
-
-    scenario = resolve_scenario(project, headers, query)
 
     # 项目下 method 匹配的全部 API（一次查清，避免在循环里 N 次查询）
     # ⚠️ **显式 ORDER BY**（第 26 轮 P2-1）：没有它时"截断到前 200 条"截的是
@@ -1394,7 +1371,7 @@ async def match_request(
         # ⚠️ 丢线程（第 26 轮 P0-1）：`select_example` 会对每个 example 的
         # `matches` 条件求值（子进程，但 `conn.poll` 同步）。
         chosen = await off_loop.run(
-            select_example, examples, headers, query, body, path_params, scenario
+            select_example, examples, headers, query, body, path_params
         )
         if chosen is None:
             # 命中了接口但没有可用 example：返回 example=None 的结果，
@@ -1405,7 +1382,6 @@ async def match_request(
                 example=None,
                 path_params=path_params,
                 matched_rule=best_api.match_type,
-                scenario=scenario,
             )
 
         return MatchResult(
@@ -1414,5 +1390,4 @@ async def match_request(
             example=chosen,
             path_params=path_params,
             matched_rule=best_api.match_type,
-            scenario=scenario,
         )

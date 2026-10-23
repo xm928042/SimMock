@@ -61,6 +61,29 @@ def _partition_clauses() -> str:
     return ",\n".join(clauses)
 
 
+def _existing_indexes() -> set[str]:
+    return {i["name"] for i in sa.inspect(op.get_bind()).get_indexes(_TABLE)}
+
+
+def _pk_columns() -> list[str]:
+    return list(
+        sa.inspect(op.get_bind()).get_pk_constraint(_TABLE).get("constrained_columns") or []
+    )
+
+
+def _is_partitioned() -> bool:
+    return bool(
+        op.get_bind().execute(
+            sa.text(
+                "SELECT COUNT(*) FROM information_schema.partitions "
+                "WHERE table_schema = DATABASE() AND table_name = :t "
+                "AND partition_name IS NOT NULL"
+            ),
+            {"t": _TABLE},
+        ).scalar_one()
+    )
+
+
 def upgrade() -> None:
     _require_mysql()
 
@@ -85,45 +108,50 @@ def upgrade() -> None:
     #    - example_id：WP5 的 never_hit 统计按它过滤；
     #    - project_id/api_id/created_at：模型 index=True，schema.sql 也有，
     #      迁移链此前只有 0005 的两个复合索引。
+    existing = _existing_indexes()
     for name, col in (
         ("ix_mockplat_request_logs_project_id", "project_id"),
         ("ix_mockplat_request_logs_api_id", "api_id"),
         ("ix_mockplat_request_logs_created_at", "created_at"),
         ("ix_mockplat_request_logs_example_id", "example_id"),
     ):
-        op.create_index(name, _TABLE, [col], unique=False)
+        # 存量库可能已有同名索引（schema.sql/历史手工迁移），重复创建会
+        # 报 MySQL 1061；迁移必须可重入。
+        if name not in existing:
+            op.create_index(name, _TABLE, [col], unique=False)
 
-    # 4) 复合主键（分区前置条件）。
-    op.execute(
-        sa.text(f"ALTER TABLE {_TABLE} DROP PRIMARY KEY, "
-                "ADD PRIMARY KEY (id, created_at)")
-    )
+    # 4) 复合主键（分区前置条件）。已复合时跳过，兼容上次失败后重跑。
+    if _pk_columns() != ["id", "created_at"]:
+        op.execute(
+            sa.text(f"ALTER TABLE {_TABLE} DROP PRIMARY KEY, "
+                    "ADD PRIMARY KEY (id, created_at)")
+        )
 
     # 5) 月分区。分区表达式用 TO_DAYS(created_at)，MySQL 可对
     #    `created_at < cutoff` 做分区裁剪。
-    op.execute(
-        sa.text(
-            f"ALTER TABLE {_TABLE} PARTITION BY RANGE (TO_DAYS(created_at)) (\n"
-            f"{_partition_clauses()}\n)"
+    if not _is_partitioned():
+        op.execute(
+            sa.text(
+                f"ALTER TABLE {_TABLE} PARTITION BY RANGE (TO_DAYS(created_at)) (\n"
+                f"{_partition_clauses()}\n)"
+            )
         )
-    )
 
 
 def downgrade() -> None:
     _require_mysql()
 
     # 先去掉分区，再恢复单列主键；顺序反了会因为「主键不含分区列」失败。
-    op.execute(sa.text(f"ALTER TABLE {_TABLE} REMOVE PARTITIONING"))
-    for name in (
-        "ix_mockplat_request_logs_project_id",
-        "ix_mockplat_request_logs_api_id",
-        "ix_mockplat_request_logs_created_at",
-        "ix_mockplat_request_logs_example_id",
-    ):
-        op.drop_index(name, table_name=_TABLE)
-    op.execute(
-        sa.text(f"ALTER TABLE {_TABLE} DROP PRIMARY KEY, ADD PRIMARY KEY (id)")
-    )
+    if _is_partitioned():
+        op.execute(sa.text(f"ALTER TABLE {_TABLE} REMOVE PARTITIONING"))
+    # 只删 0056 新增的 example_id 索引；project/api/created_at 在部分存量库
+    # 的 0055 阶段就已存在（schema.sql 漂移），删掉会改变降级后的基线。
+    if "ix_mockplat_request_logs_example_id" in _existing_indexes():
+        op.drop_index("ix_mockplat_request_logs_example_id", table_name=_TABLE)
+    if _pk_columns() == ["id", "created_at"]:
+        op.execute(
+            sa.text(f"ALTER TABLE {_TABLE} DROP PRIMARY KEY, ADD PRIMARY KEY (id)")
+        )
     # 保留回填后的数据，只恢复可空性；不反向清空 created_at。
     op.execute(
         sa.text(f"ALTER TABLE {_TABLE} MODIFY created_at DATETIME NULL "

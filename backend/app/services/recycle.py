@@ -48,12 +48,6 @@ def example_kwargs(snapshot: dict[str, Any], *, api_id: int, force_non_default: 
         # 与版本回滚“缺键保留当前值”不同是有意的：回收站是重建已删除行，
         # 版本回滚是改现有行；两者对“未知旧值”的安全方向相反。
         "asset_delivery": snapshot.get("asset_delivery"),
-        "scenario": snapshot.get("scenario"),
-        "fault_type": snapshot.get("fault_type") or "none",
-        "fault_config": snapshot.get("fault_config"),
-        "state_ops": snapshot.get("state_ops"),
-        "assertions": snapshot.get("assertions"),
-        "test_request": snapshot.get("test_request"),
         "is_recorded": bool(snapshot.get("is_recorded", False)),
         "sort_order": snapshot.get("sort_order", 0) or 0,
         "is_default": False if force_non_default else bool(snapshot.get("is_default")),
@@ -308,8 +302,6 @@ async def restore_project_from_snapshot(
         base_path=snapshot.get("base_path") or "/",
         global_headers=snapshot.get("global_headers"),
         cors_origins=snapshot.get("cors_origins"),
-        active_scenario=snapshot.get("active_scenario"),
-        scenario_header=snapshot.get("scenario_header") or "X-Mock-Scenario",
         fallback_upstream=snapshot.get("fallback_upstream"),
         record_misses=bool(snapshot.get("record_misses", False)),
         owner_id=owner_id,
