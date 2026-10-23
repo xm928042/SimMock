@@ -73,3 +73,23 @@ def test_redact_url_masks_indexed_and_percent_encoded_matrix_keys():
 
     assert "SECRET" not in redact_url("https://h/p?sign[0]=SECRET&x=1")
     assert "SECRET" not in redact_url("https://h/p%3Bsign=SECRET")
+
+
+def test_redact_text_masks_nested_json_xml_and_array_keys():
+    """R8 P1-1：嵌套首键/XML/数组键/multipart 不能整体逃逸。"""
+    from app.utils.redact import redact_text
+
+    for raw, secret in [
+        ('{"data":{"password":"NEST_PWD_LEAK"}}', "NEST_PWD_LEAK"),
+        ('{"a":{"b":{"c":{"token":"NEST3_LEAK"}}}}', "NEST3_LEAK"),
+        ("<req><sign>XML_LEAK</sign><password>XML_PWD</password></req>", "XML_LEAK"),
+        ("sign[]=BODY_SARR&x_sign[]=BODY_XARR", "BODY_SARR"),
+        ("sign[0]=BODY_IDX_LEAK", "BODY_IDX_LEAK"),
+        ("sign%5B%5D=PCT_LEAK", "PCT_LEAK"),
+        ('{"sign[]":"P5"}', "P5"),
+    ]:
+        out = redact_text(raw)
+        assert secret not in out, (raw, out)
+    # 正常结构不误伤
+    for raw in ["error: failed at line 3", "items[]=1&page=2", "{{:request.query.h}}"]:
+        assert redact_text(raw) == raw

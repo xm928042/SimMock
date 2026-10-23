@@ -28,6 +28,7 @@ from app.deps import (
 )
 from app.errors import AppError, ErrorCode
 from app.models.bank_operation import BankOperation
+from app.services.log_writer import redact_body
 from app.utils.redact import redact_text, redact_url
 from app.models.bank_variable import (
     SOURCE_MANUAL,
@@ -383,6 +384,21 @@ async def get_operation_for_edit(
     return await _get_project_operation(session, project, op_id)
 
 
+def _bank_body_content_type(op: BankOperation) -> str:
+    """列表脱敏要按真实正文格式走结构化解析，不能一律当 text/plain。"""
+    fmt = (op.http_body_format or "raw").lower()
+    if fmt == "urlencoded":
+        return "application/x-www-form-urlencoded"
+    if fmt == "form_data":
+        import re
+
+        m = re.match(r"--([^\r\n]+)", op.http_body or "")
+        return f"multipart/form-data; boundary={m.group(1)}" if m else "multipart/form-data"
+    if fmt == "raw" and (op.http_raw_type or "json").lower() == "xml":
+        return "application/xml"
+    return "application/json"
+
+
 def _operation_for_list(op: BankOperation) -> OperationRead:
     """列表对成员（含 viewer）开放，正文里的口令/签名 query 要同口径掩码。
 
@@ -391,7 +407,9 @@ def _operation_for_list(op: BankOperation) -> OperationRead:
     item = OperationRead.model_validate(op)
     updates: dict[str, Any] = {}
     if item.http_body:
-        updates["http_body"] = redact_text(item.http_body)
+        updates["http_body"] = redact_body(
+            item.http_body, {"content-type": _bank_body_content_type(op)}
+        )
     if item.sql_text:
         updates["sql_text"] = redact_text(item.sql_text)
     if item.http_url:

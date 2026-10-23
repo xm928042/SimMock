@@ -291,7 +291,7 @@ def _redact_xml(text: str) -> str:
     """XML 文本按敏感标签名掩码内容（不引第三方解析器，8KB 上限内安全）。"""
     pattern = re.compile(
         r"(?P<open><(?P<tag>password|passwd|token|secret|apikey|api_key|"
-        r"accesskey|access_key|signature|session|cookie|credential|"
+        r"accesskey|access_key|signature|sign|x_sign|hash|session|cookie|credential|"
         r"密码|口令|密钥|令牌|凭证|签名|会话)[^>]*>)(?P<value>.*?)(?P<close></(?P=tag)>)",
         re.IGNORECASE | re.DOTALL,
     )

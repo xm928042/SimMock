@@ -12,7 +12,7 @@ https://user:pass@host/ 与 ?api_key=... 会明文落库。日志与明细共用
 from __future__ import annotations
 
 import re
-from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode, quote
+from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode, quote, unquote
 
 # query 参数名 → 该参数的值是否算凭据。判定只做「参数名精确匹配（小写）」，
 # 不做子串包含：子串包含会把 keyword/tokenizer/session 这类正常业务参数
@@ -144,11 +144,13 @@ _CRED_TEXT_RE = re.compile(
 _TEXT_PAIR_RE = re.compile(
     # name/sep/value 都允许 JSON 引号：steps_detail 的 error 里常内嵌
     # `{"password":"S1"}`，旧模式只认裸键，导致 JSON 文本整段漏掩码。
-    r'(?P<name>"?[A-Za-z_][A-Za-z0-9_.-]{0,63}"?)'
+    r'(?P<name>"?[A-Za-z_][A-Za-z0-9_.\[\]%\-]{0,63}"?)'
     r'(?P<sep>\s*[=:]\s*)'
     # `:request.query.h` 这类绑定占位不是凭据：掩掉会让前端的
     # mayHaveBindPlaceholder 失配，试运行不再弹上下文框（R8 P2-2）。
-    r"(?P<value>(?!:)(?:\"[^\"]*\"|'[^']*'|[^\s,;&?}]+))"
+    # 值里排除 `{ } [ ]`：否则 `{"data":{"password":"X"}}` 会先被 `data`
+    # 把内层键当值吞掉，re.sub 从内层键之后继续扫，嵌套首键永久逃逸。
+    r"(?P<value>(?!:)(?:\"[^\"]*\"|'[^']*'|[^\s,;&?{}\[\]]+))"
 )
 
 
@@ -182,6 +184,14 @@ _NON_CRED_LABELS = {
 def _normalized_key(name: str) -> str:
     # `sign[]` / `sign%20` 归一后要落回 sign；否则数组/空白变形绕过词表。
     text = name.strip().strip("\"'").lower().replace("-", "_")
+    # 双重编码（sign%255B%255D）要解两轮；`sign.key` 按末段判定。
+    for _ in range(2):
+        decoded = unquote(text)
+        if decoded == text:
+            break
+        text = decoded
+    if "." in text:
+        text = text.rsplit(".", 1)[-1]
     # sign[] / sign[0] / sign%20 都要落回 sign；只去一层数组下标。
     return re.sub(r"\[[^\]]*\]$", "", text).strip()
 
@@ -200,6 +210,15 @@ def is_sensitive_value(name: str, value: str) -> bool:
         and re.search(r"[A-Za-z]", value)
         and (re.search(r"\d", value) or re.search(r"[-_]", value))
     )
+
+
+_XML_SENSITIVE_TAGS = sorted(_SENSITIVE, key=len, reverse=True)
+_XML_TAG_RE = re.compile(
+    r"(?P<open><(?P<tag>"
+    + "|".join(re.escape(t) for t in _XML_SENSITIVE_TAGS)
+    + r")(?:\s[^>]*)?>)(?P<value>.*?)(?P<close></(?P=tag)>)",
+    re.IGNORECASE | re.DOTALL,
+)
 
 
 def redact_text(raw: str | None) -> str | None:
@@ -227,6 +246,13 @@ def redact_text(raw: str | None) -> str | None:
         return f"{m.group('name')}{m.group('sep')}{quote}***{quote}"
 
     text = _CN_PAIR_RE.sub(cn_repl, text)
+
+    def xml_repl(m: re.Match[str]) -> str:
+        if not is_sensitive_value(m.group("tag"), m.group("value")):
+            return m.group(0)
+        return f"{m.group('open')}***{m.group('close')}"
+
+    text = _XML_TAG_RE.sub(xml_repl, text)
 
     def repl(m: re.Match[str]) -> str:
         value = m.group("value")

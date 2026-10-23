@@ -2757,7 +2757,15 @@ async def test_viewer_list_masks_http_body_sql_and_signed_url(session):
     await _mk_http_op(
         session, p,
         http_url="https://93.184.216.34/api?sign=SIGNED_SECRET&x_sign=XS_LEAK&hash=H_LEAK",
-        http_body='{"username":"svc","password":"BODY_SECRET","x_sign":"BODY_XSIGN","hash":"BODY_HASH"}',
+        http_body='{"username":"svc","data":{"password":"BODY_SECRET"},"x_sign":"BODY_XSIGN","hash":"BODY_HASH"}',
+    )
+    await _mk_http_op(
+        session, p, http_body_format="raw", http_raw_type="xml",
+        http_body="<req><sign>XML_LEAK</sign><password>XML_PWD</password></req>",
+    )
+    await _mk_http_op(
+        session, p, http_body_format="form_data",
+        http_body='--b\r\nContent-Disposition: form-data; name="password"\r\n\r\nMP_LEAK\r\n--b--',
     )
     async with _client() as c:
         r = await c.get(
@@ -2770,6 +2778,9 @@ async def test_viewer_list_masks_http_body_sql_and_signed_url(session):
     assert "H_LEAK" not in r.text
     assert "BODY_XSIGN" not in r.text
     assert "BODY_HASH" not in r.text
+    assert "XML_LEAK" not in r.text
+    assert "XML_PWD" not in r.text
+    assert "MP_LEAK" not in r.text
     item = r.json()["items"][0]
     assert item["http_body"] != '{"username":"svc","password":"BODY_SECRET"}'
 

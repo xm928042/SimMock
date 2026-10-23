@@ -19,11 +19,11 @@
  * 跑法：cd frontend && node --experimental-strip-types scripts/bank-op-edit-read.test.mts
  * 预期末行「N 条断言全部通过」，退出码 0。整组跑：cd frontend && npm test
  *
- * ============================= 断言清单（4 组 / 19 条）============================
+ * ============================= 断言清单（4 组 / 24 条）============================
  *   1) api 层：getOperation 存在且打单条路径（5）
  *   2) 弹窗打开时调它、不直接回填列表行（5）
  *   3) 重置表单也走未脱敏那一份（4）
- *   4) 详情拉取失败禁用保存 + 迟到响应不覆盖新表单（5）
+ *   4) 详情拉取失败/加载中禁用保存 + 迟到响应不覆盖新表单（10）
  *
  * 各组条数与下面的 `// ---- N) …（条数）----` 一律对得上，改断言时同步改这两处。
  * ===========================================================================
@@ -101,10 +101,18 @@ console.log('== 4) 详情拉取失败禁用保存 + 迟到响应不覆盖新表�
     '4.2 详情拉取失败置 true')
   yes(/props\.readonly \|\| detailLoadFailed\.value/.test(dlg),
     '4.3 onSaveOp 首行拒绝保存')
-  yes(/:disabled="readonly \|\| detailLoadFailed"/.test(dlg),
-    '4.4 保存按钮同步禁用')
+  yes(/:disabled="readonly \|\| detailLoadFailed/.test(dlg),
+    '4.4 保存按钮 disabled 含 detailLoadFailed')
   yes(/myDetailEpoch !== detailEpoch/.test(dlg),
     '4.5 迟到响应按代次丢弃')
+  yes(/const detailLoading = ref\(false\)/.test(dlg), '4.6 声明 detailLoading')
+  yes(/detailLoading\.value = !!row\?\.id/.test(dlg), '4.7 有 id 时进入加载态')
+  yes(/props\.readonly \|\| detailLoadFailed\.value \|\| detailLoading\.value/.test(dlg),
+    '4.8 onSaveOp 加载中也拒绝保存')
+  yes(/:disabled="readonly \|\| detailLoadFailed \|\| detailLoading"/.test(dlg),
+    '4.9 保存按钮加载中禁用')
+  yes(/myDetailEpoch === detailEpoch\) detailLoading\.value = false/.test(dlg),
+    '4.10 仅同代次收尾 loading')
 }
 
 console.log(fails ? `\n${pass} 条断言：${pass} 通过, ${fails} 失败` : `\n${pass} 条断言全部通过`)
