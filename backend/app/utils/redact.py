@@ -257,13 +257,13 @@ def redact_key(key: Any) -> str:
         if nxt == decoded:
             break
         decoded = nxt
-    if decoded == raw:
+    parts = [p for p in re.split(r"[;&\n\t ]+", decoded) if p]
+    if len(parts) == 1 and not any(sep in parts[0] for sep in ("=", ":", "＝")):
+        # 纯键名（password / public_key）保持原样，只掩 value。
         return raw
-    for part in re.split(r"[;&\n\t ]+", decoded):
-        if not part:
-            continue
+    for part in parts:
         left = part
-        for sep in ("=", ":"):
+        for sep in ("=", ":", "＝"):
             if sep in part:
                 left = part.split(sep, 1)[0]
                 break

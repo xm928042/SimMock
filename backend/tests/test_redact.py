@@ -717,3 +717,16 @@ def test_r20_colon_and_r19_csv_gate_regressions():
         assert "hunter2" not in _redact_text_pairs(raw)
     assert "hunter2" not in redact_csv("user's_email,password\na@b,hunter2\n")
     assert "SECRET" not in _redact_text_pairs("select =1&t.sign=SECRET")
+
+
+def test_literal_encoded_key_is_redacted():
+    """R21 P1：Starlette 已解码的键 `password=hunter2` 也要掩。"""
+    from app.services.log_writer import _redact_multipart, _redact_value, redact_query
+
+    assert redact_query({"password=hunter2": "x"}) == {"***": "***"}
+    assert "hunter2" not in str(_redact_value({"a": {"password=hunter2": "x"}}))
+    mp = (
+        "--B\r\nContent-Disposition: form-data; name*=UTF-8''password=hunter2"
+        "\r\n\r\nx\r\n--B--"
+    )
+    assert "hunter2" not in _redact_multipart(mp, "multipart/form-data; boundary=B")
