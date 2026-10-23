@@ -536,9 +536,9 @@ async def test_check_outbound_url_branches(monkeypatch):
     assert ok is False
     # DNS 失败分支
     def _boom(host):
-        raise OSError("no dns")
+        return []
 
-    monkeypatch.setattr(ai_mod._socket, "gethostbyname", _boom)
+    monkeypatch.setattr(ai_mod, "_resolve_ips", _boom)
     ok, reason = await ai_mod._check_outbound_url("https://no-such-host-xyz.invalid/v1")
     assert ok is False and "无法解析" in reason
     # 私网放行开关
@@ -1367,7 +1367,11 @@ async def test_check_outbound_public_ip_ok(monkeypatch):
         return False
 
     monkeypatch.setattr(_ss, "is_ai_private_allowed", _deny)
-    monkeypatch.setattr(ai_mod._socket, "gethostbyname", lambda host: "8.8.8.8")
+    import ipaddress
+
+    monkeypatch.setattr(
+        ai_mod, "_resolve_ips", lambda host: [ipaddress.ip_address("8.8.8.8")]
+    )
     ok, reason = await ai_mod._check_outbound_url("https://dns.example/v1")
     assert ok is True and reason == ""
 

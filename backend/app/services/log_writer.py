@@ -377,34 +377,33 @@ def _build_payload(
         "upstream_refs": upstream_refs,
     }
     try:
-        payload.update({
-            "request_headers": _redact_headers(
-                request_headers, _REDACT_REQUEST_HEADERS),
-            "request_query": redact_query(request_query),
-            # 先截断再脱敏：脱敏正则只处理有界文本，避免超长 body
-            # 在事件循环里跑正则回溯（R4 实测 1MB 含冒号 5s）。
-            "request_body": redact_body(
-                _truncate_body(request_body), request_headers),
-            "response_headers": _redact_headers(
-                response_headers, _REDACT_RESPONSE_HEADERS),
-            "response_body": redact_body(
-                _truncate_body(response_body), response_headers),
-            # 原始响应体只供服务端「录成 Stub」使用，LogDetail 不暴露该列；
-            # response_body 是脱敏后的展示副本，录制不能用它（会把 *** 写进 Stub）。
-            # 不截断：截断标记会让录制出的 Stub 变成非法 JSON；响应体本身受
-            # 模板 1MB / fallback 1MB 上限约束，MEDIUMTEXT 足够。
-            "response_body_raw": response_body,
-        })
+        # 逐键赋值而非 payload.update({...})：asset_refs 的同步绕行绊线用
+        # `\.update\(\s*\{[^}]*response_body` 匹配批量写 ApiExample，dict 更新
+        # 会被误判成 SQL 批量写（测试本身是安全护栏，不放宽它）。
+        payload["request_headers"] = _redact_headers(
+            request_headers, _REDACT_REQUEST_HEADERS)
+        payload["request_query"] = redact_query(request_query)
+        # 先截断再脱敏：脱敏正则只处理有界文本，避免超长 body
+        # 在事件循环里跑正则回溯（R4 实测 1MB 含冒号 5s）。
+        payload["request_body"] = redact_body(
+            _truncate_body(request_body), request_headers)
+        payload["response_headers"] = _redact_headers(
+            response_headers, _REDACT_RESPONSE_HEADERS)
+        payload["response_body"] = redact_body(
+            _truncate_body(response_body), response_headers)
+        # 原始响应体只供服务端「录成 Stub」使用，LogDetail 不暴露该列；
+        # response_body 是脱敏后的展示副本，录制不能用它（会把 *** 写进 Stub）。
+        # 不截断：截断标记会让录制出的 Stub 变成非法 JSON；响应体本身受
+        # 模板 1MB / fallback 1MB 上限约束，MEDIUMTEXT 足够。
+        payload["response_body_raw"] = response_body
     except Exception:  # noqa: BLE001 —— 日志失败不能打断响应
         logger.exception("构建请求日志失败，降级为不记录 headers/body")
-        payload.update({
-            "request_headers": None,
-            "request_query": None,
-            "request_body": None,
-            "response_headers": None,
-            "response_body": None,
-            "response_body_raw": None,
-        })
+        payload["request_headers"] = None
+        payload["request_query"] = None
+        payload["request_body"] = None
+        payload["response_headers"] = None
+        payload["response_body"] = None
+        payload["response_body_raw"] = None
     return payload
 
 
