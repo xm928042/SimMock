@@ -274,24 +274,26 @@ async def update_example(
     source: str = Query("manual", description="变更来源：manual=手动保存 ai_apply=AI 应用"),
     if_match: Annotated[str | None, Header(alias="If-Match")] = None,
 ) -> ApiExample:
-    example = await _get_example_or_404(session, example_id, for_update=True)
+    example = await _get_example_or_404(
+        session, example_id, for_update=if_match is not None
+    )
     api = await _get_api_or_404(session, example.api_id)
     project = await load_project_or_404(session, api.project_id)
     await assert_member_strict(session, project, current_user)
     # WP10 乐观锁：If-Match 用最新版本号；不传保持旧行为（last-write-wins）。
-    # 注意：不能只用普通 SELECT MAX()。当前事务在鉴权阶段已经建立 REPEATABLE READ
-    # 快照，拿到 example 行锁后普通读仍可能看到旧版本号；这里用锁定读强制读最新
-    # 已提交版本（与上面的行锁配合，串行化 If-Match 比较与版本写入）。
-    latest_rev = (
-        await session.execute(
-            select(ExampleVersion.version_no)
-            .where(ExampleVersion.example_id == example.id)
-            .order_by(ExampleVersion.version_no.desc())
-            .limit(1)
-            .with_for_update()
-        )
-    ).scalar_one_or_none()
     if if_match:
+        # 不能只用普通 SELECT MAX()。当前事务在鉴权阶段已经建立 REPEATABLE READ
+        # 快照，拿到 example 行锁后普通读仍可能看到旧版本号；这里用锁定读强制读
+        # 最新已提交版本（与上面的行锁配合，串行化 If-Match 比较与版本写入）。
+        latest_rev = (
+            await session.execute(
+                select(ExampleVersion.version_no)
+                .where(ExampleVersion.example_id == example.id)
+                .order_by(ExampleVersion.version_no.desc())
+                .limit(1)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
         raw = if_match.strip()
         if raw[:2].upper() == "W/":
             raw = raw[2:].strip()
