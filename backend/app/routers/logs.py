@@ -358,7 +358,7 @@ async def log_to_example(
     await clear_other_defaults(session, api.id, keep_id=None)
     ex = ApiExample(
         api_id=api.id,
-        name=f"录制 {log.request_method or 'GET'} {log.request_path or api.path}"[:100],
+        name=f"录制 {log.request_method or 'GET'} {redact_path(log.request_path) or api.path}"[:100],
         status_code=status,
         response_headers=_recordable_headers(log.response_headers),
         response_body=body[:1_000_000],

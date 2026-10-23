@@ -86,7 +86,7 @@ _GENERIC_CONTAINERS = {
 _MATRIX_RE = re.compile(
     # 矩阵参数不只 ; 分隔：& 在 path 里也合法（R25 P1）；键名放宽到 Unicode，
     # 分隔符兼容 =/:/%3D/%3A，并支持 %253D 等多重编码（调用方先解 3 轮）。
-    r"((?:;|%3B|&|%26))((?:[^\W\d_]|[$%_]|\d)[\w.%\-\[\]$]*?)(?:=|%3D|:|%3A)([^;&#]+)",
+    r"((?:;|%3B|&|%26))([^;&#\s=:%\uFF1D\uFF1A]+?)\s*(?:=|%3D|:|\uFF1A|\uFF1D)([^;&#]+)",
     re.IGNORECASE | re.UNICODE,
 )
 
@@ -253,7 +253,7 @@ def _normalized_key(name: str, flat: bool = False) -> str:
         if stripped == text:
             break
         text = stripped
-    return text.strip()
+    return text.strip().strip("/")
 
 
 def _key_is_sensitive(key: str) -> bool:

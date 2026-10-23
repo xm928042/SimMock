@@ -848,3 +848,22 @@ def test_path_decoded_whitespace_and_deep_encoding_do_not_truncate():
         assert "\n" not in out and "\t" not in out
     assert redact_path("/m;sort=created_at:desc") == "/m;sort=created_at:desc"
     assert redact_path("/m;order=id:desc") == "/m;order=id:desc"
+
+
+def test_path_matrix_key_variants_spaces_slash_nul_fullwidth():
+    from app.utils.redact import redact_path
+
+    for raw in (
+        "/m;pwd[]=hunter2",
+        "/m;pwd[0]=hunter2",
+        "/m;pwd =hunter2",
+        "/m;pwd/=hunter2",
+        "/m;pwd%00=hunter2",
+        "/m;pwd＝hunter2",
+        "/m;密码：hunter2",
+        "/m;token[0]=sk-live",
+    ):
+        out = redact_path(raw)
+        assert "hunter2" not in out and "sk-live" not in out, (raw, out)
+    for raw in ("/m;b:c", "/m;with:colon", "/m;sort=created_at:desc", "/m;a=1&b=2"):
+        assert redact_path(raw) == raw
