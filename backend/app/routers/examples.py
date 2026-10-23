@@ -298,6 +298,8 @@ async def update_example(
         if raw[:2].upper() == "W/":
             raw = raw[2:].strip()
         expected = raw.strip('"').strip()
+        if not expected.isdigit():
+            raise AppError(ErrorCode.BAD_REQUEST, "If-Match 版本号必须是数字")
         current_rev = int(latest_rev or 0)
         if expected != str(current_rev):
             raise AppError(

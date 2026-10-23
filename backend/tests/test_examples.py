@@ -658,6 +658,13 @@ async def test_optimistic_lock_and_version_diff(session):
         )
         assert stale.status_code == 409, stale.text
 
+        bad = await c.put(
+            f"/api/v1/examples/{eid}",
+            headers={**_bearer("alice"), "If-Match": "abc"},
+            json={"response_body": "two"},
+        )
+        assert bad.status_code == 400, bad.text
+
         ok = await c.put(
             f"/api/v1/examples/{eid}",
             headers={**_bearer("alice"), "If-Match": f'w/"{rev}"'},
