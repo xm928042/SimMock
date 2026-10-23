@@ -607,3 +607,24 @@ def test_csv_excel_sep_and_oversized_field_fail_closed():
     assert "pw" not in out
     out = _redact_text_pairs("user,password,blob\nu,hunter2," + "x" * 140000 + "\n")
     assert "hunter2" not in out
+
+
+def test_single_column_and_semicolon_csv_sensitive_headers():
+    """R17 P2：单列 password、分号 CSV/sep=; 都要掩码。"""
+    from app.utils.redact import redact_csv
+
+    for text in (
+        "password\nhunter2\n",
+        "密码\nhunter2\n",
+        "user;password\nalice;hunter2\n",
+        "sep=;\nuser;password\nalice;hunter2\n",
+        "password\thunter2\n",
+    ):
+        out = redact_csv(text)
+        assert "hunter2" not in out, (text, out)
+
+
+def test_percent_encoded_form_pair_is_masked():
+    from app.services.log_writer import _redact_text_pairs
+
+    assert "hunter2" not in _redact_text_pairs("password%3Dhunter2&x=1")

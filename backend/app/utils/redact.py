@@ -33,7 +33,7 @@ from urllib.parse import (
 _SENSITIVE = {
     # —— 简报基线词表（一字不改，全部保留）——
     "api_key", "apikey", "key", "token", "access_token", "password",
-    "passwd", "pass", "pwd", "secret", "signature", "auth",
+    "passwd", "pass", "pass_word", "pwd", "secret", "signature", "auth",
     # —— 在基线之上补充的高危项 ——
     # OAuth / Bearer：口令最常见的直传形态，基线里的 auth 拦不住全称
     "authorization", "auth_token", "bearer",
@@ -357,7 +357,8 @@ def redact_csv(text: str) -> str:
     header_line = next((ln for ln in lines if _effective(ln)), lines[0] if lines else "")
     # 表头可能在前导空行/注释/Excel sep= 之后；分隔符按有效表头行判定，
     # 否则首行空串会把 TSV 误判成逗号表，随后 len(header)<2 直接放行。
-    delim = "," if header_line.count(",") >= header_line.count("\t") else "\t"
+    # 分号/竖线 CSV 在部分 Excel/区域设置里是默认形态，不能只认逗号和制表符。
+    delim = max([",", "\t", ";", "|"], key=lambda d: header_line.count(d))
     if len(normalized) > 200_000:
         # 超限不能原样返回：357KB 的 CSV 会绕过下面的 k=v 早退和长度闸。
         # 但普通大 body 没有分隔符，必须交回调用方走 256KB 截断。
@@ -379,6 +380,15 @@ def redact_csv(text: str) -> str:
         # 单字段超限/引号畸形时不能原样放行：形似表格就 fail-closed。
         return "***" if ("," in text or "\t" in text) else original
     if len(rows) < 2:
+        # 单行 TSV/CSV（password\thunter2）没有独立数据行：首格敏感时
+        # 其余格一律掩码，避免 rows<2 直接放行。
+        if rows and len(rows[0]) >= 2 and is_sensitive_key(
+            rows[0][0].strip(), compact_fallback=True
+        ):
+            rows[0][1:] = ["***"] * (len(rows[0]) - 1)
+            out = io.StringIO()
+            csv.writer(out, delimiter=delim, lineterminator="\n").writerows(rows)
+            return out.getvalue()
         return original
     header_idx = 0
     while header_idx < len(rows) and (
@@ -393,8 +403,19 @@ def redact_csv(text: str) -> str:
     header = rows[header_idx]
     # 只有真正的表格表头才按列脱敏：`password=hunter2` 是 k=v 文本，
     # 不是单列表头，交给 _mask_text_pairs；表头单元格也不该含 =/:。
-    if len(header) < 2 or any(("=" in c or ":" in c) for c in header):
+    if any(("=" in c or ":" in c) for c in header):
         return original
+    if len(header) == 1:
+        # 单列导出（password\nhunter2、密码\nhunter2）没有分隔符，
+        # 只要表头是凭据就按列掩码，不能因为列数不足 2 放行。
+        if not is_sensitive_key(header[0].strip(), compact_fallback=True):
+            return original
+        for row in rows[header_idx + 1:]:
+            if row:
+                row[0] = "***"
+        out = io.StringIO()
+        csv.writer(out, delimiter=delim, lineterminator="\n").writerows(rows)
+        return out.getvalue()
     cols = [
         i
         for i, name in enumerate(header)
@@ -403,6 +424,10 @@ def redact_csv(text: str) -> str:
     if not cols:
         return original
     for row in rows[header_idx + 1:]:
+        # 行错列（少列/多列）时无法确定哪一格是值，整行 fail-closed。
+        if len(row) != len(header):
+            row[:] = ["***"] * len(row)
+            continue
         for i in cols:
             if i < len(row):
                 row[i] = "***"
@@ -603,6 +628,9 @@ def _mask_text_pairs(text: str, depth: int = 0) -> str:
     """掩码 name=value；外层普通键吞掉内层凭据时递归扫 value。"""
     if depth > 8:
         return text
+    if re.search(r"%3[dD]", text):
+        # password%3Dhunter2 的等号被编码，先解码一次再配对。
+        text = unquote(text)
 
     def repl(m: re.Match[str]) -> str:
         value = m.group("value")
