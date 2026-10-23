@@ -685,3 +685,18 @@ def test_redact_query_masks_sign_xsign_hash_but_not_design():
     assert out["hash"] == "***"
     assert out["sig"] == "***"
     assert out["design"] == "ok"
+
+
+def test_redact_url_covers_x_sign_hash_array_and_matrix_params():
+    """R7 P2：x_sign/hash 与 sign[]/;sign= 变体也要掩码。"""
+    from app.utils.redact import redact_url
+
+    out = redact_url(
+        "https://h.example/pay?x_sign=XS_LEAK&hash=H_LEAK&sign[]=ARR_LEAK&design=ok"
+    )
+    assert "XS_LEAK" not in out
+    assert "H_LEAK" not in out
+    assert "ARR_LEAK" not in out
+    assert "design=ok" in out
+    matrix = redact_url("https://h.example/p;sign=MATRIX_LEAK;x=1")
+    assert "MATRIX_LEAK" not in matrix

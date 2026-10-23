@@ -717,7 +717,7 @@
         <el-button v-if="!readonly" size="small" text @click="onResetForm">重置表单</el-button>
         <span class="op-foot-right">
           <el-button size="small" @click="dialogVisible = false">取消</el-button>
-          <el-button size="small" type="primary" :loading="saving" :disabled="readonly" @click="onSaveOp">保存</el-button>
+          <el-button size="small" type="primary" :loading="saving" :disabled="readonly || detailLoadFailed" @click="onSaveOp">保存</el-button>
         </span>
       </div>
     </template>
@@ -1031,6 +1031,8 @@ const opForm = ref<OpForm>(blankForm())
 const editRow = ref<BankOperation | null>(null)
 const datasources = ref<DataSource[]>([])
 const saving = ref(false)
+/** 详情接口失败时列表行含掩码值，禁止保存回填。 */
+const detailLoadFailed = ref(false)
 
 function blankForm(): OpForm {
   return {
@@ -1323,7 +1325,7 @@ function onExpandTab() {
 
 
 async function onSaveOp() {
-  if (props.readonly) return
+  if (props.readonly || detailLoadFailed.value) return
   saving.value = true
   // 这一代弹窗的代号：**在第一个 await 之前**取。在飞响应到达时要靠它把「这次保存
   // 落在了哪条操作上」查回来（见 aiSavedOpByEpoch），取晚了就可能记到下一代名下。
@@ -3152,13 +3154,16 @@ watch(() => props.modelValue, async (open) => {
   // 回填再保存 = 把用户所有密钥头静默写成 "***"（这个 bug 从 2026-08-29 躺到现在）。
   // 拉不到（无写权限 / 网络）就回退到列表行：弹窗不该因此打不开，只读态本来也改不了。
   let row: BankOperation | null = props.op ?? null
+  detailLoadFailed.value = false
   if (row?.id) {
     try {
       const { data } = await getOperation(props.projectId, row.id)
       row = data
     } catch {
-      /* 回退列表行；文案不弹 —— 只读态下用户看不到差别，可写态下一次保存会被
-         后端按原值处理，不会把 "***" 写成新值（保存走的是未脱敏的那份 row） */
+      // 列表行里的 http_url/http_body/sql_text 是掩码值，绝不能当原文回填保存：
+      // 详情拉不到就禁用保存，否则用户改一个字段会把 "***" 静默写进库。
+      detailLoadFailed.value = true
+      ElMessage.warning('操作详情加载失败，已切换为只读；请关闭后重试，避免把掩码值写回')
     }
   }
   editRow.value = row

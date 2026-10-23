@@ -40,8 +40,8 @@ _SENSITIVE = {
     # AK/SK 形态（云厂商签名凭证）
     "access_key", "accesskey", "access_key_id", "accesskeyid",
     "secret_access_key", "secretaccesskey",
-    # 签名简写：部分网关用 sig 而非 signature
-    "sig",
+    # 签名简写：部分网关用 sig 而非 signature；x_sign/hash 是回调签名常见键
+    "sig", "x_sign", "x-sign", "hash",
     # 签名：支付宝/微信 v2 支付的签名参数名就是 sign（本产品对接的支付域内
     # 高频形态），与 signature 同义但拼写不同，漏掉即漏掉支付回调的签名字段
     "sign",
@@ -62,6 +62,15 @@ _SENSITIVE = {
 _GENERIC_CONTAINERS = {
     "value", "body", "params", "request", "response", "items", "properties",
 }
+
+
+_MATRIX_RE = re.compile(r"(;)([A-Za-z_][A-Za-z0-9_.-]*)=([^;&#\s]+)")
+
+
+def _redact_matrix(m: re.Match[str]) -> str:
+    if is_sensitive_value(m.group(2), m.group(3)):
+        return f"{m.group(1)}{m.group(2)}=***"
+    return m.group(0)
 
 
 def redact_url(raw: str | None) -> str:
@@ -89,6 +98,7 @@ def redact_url(raw: str | None) -> str:
         if not parts.scheme or not parts.netloc:
             return raw                      # 不是 URL，原样返回，不加工
         netloc = parts.netloc.rsplit("@", 1)[-1]      # 剥 userinfo
+        path = _MATRIX_RE.sub(_redact_matrix, parts.path)
         pairs = parse_qsl(parts.query, keep_blank_values=True)
         if pairs:
             q = urlencode(
@@ -96,7 +106,7 @@ def redact_url(raw: str | None) -> str:
                 quote_via=_quote_keep_mask)
         else:
             q = parts.query
-        return urlunsplit((parts.scheme, netloc, parts.path, q, parts.fragment))
+        return urlunsplit((parts.scheme, netloc, path, q, parts.fragment))
     except ValueError:
         # 爆炸半径（CPython 3.13 实测，两条独立触发路径，都会让 return raw
         # 把带 userinfo 与 token 的**整条 URL 原样**吐回，即本次脱敏彻底失效）：
@@ -166,7 +176,9 @@ _NON_CRED_LABELS = {
 
 
 def _normalized_key(name: str) -> str:
-    return name.strip("\"'").lower().replace("-", "_")
+    # `sign[]` / `sign%20` 归一后要落回 sign；否则数组/空白变形绕过词表。
+    text = name.strip().strip("\"'").lower().replace("-", "_")
+    return text.removesuffix("[]").strip()
 
 
 def is_sensitive_value(name: str, value: str) -> bool:
