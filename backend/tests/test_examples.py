@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 
@@ -670,3 +672,35 @@ async def test_optimistic_lock_and_version_diff(session):
         assert diff.status_code == 200, diff.text
         fields = {c["field"] for c in diff.json()["changes"]}
         assert "response_body" in fields
+
+
+@pytest.mark.asyncio
+async def test_concurrent_if_match_never_500(session):
+    """12 个并发 PUT 带同一 If-Match：只允许 1 个 200，其余 409，不能 500。"""
+    _, _, api = await _setup(session)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        created = await c.post(
+            f"/api/v1/apis/{api.id}/examples",
+            headers=_bearer("alice"),
+            json={"name": "race", "status_code": 200, "response_body": "v0"},
+        )
+        assert created.status_code == 201, created.text
+        eid = created.json()["id"]
+        versions = (
+            await c.get(f"/api/v1/examples/{eid}/versions", headers=_bearer("alice"))
+        ).json()
+        rev = versions[0]["version_no"]
+
+        async def put(i: int):
+            return await c.put(
+                f"/api/v1/examples/{eid}",
+                headers={**_bearer("alice"), "If-Match": f'"{rev}"'},
+                json={"response_body": f"v{i}"},
+            )
+
+        # 从 1 开始：v0 与创建时正文相同，record_version 会跳过，不算一次成功写入。
+        results = await asyncio.gather(*[put(i) for i in range(1, 13)])
+        codes = [r.status_code for r in results]
+        assert all(code in (200, 409) for code in codes), [r.text for r in results]
+        assert codes.count(200) == 1, codes

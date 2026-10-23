@@ -102,13 +102,14 @@ async def _get_api_or_404(session: AsyncSession, api_id: int) -> Api:
 
 
 async def _get_example_or_404(
-    session: AsyncSession, example_id: int
+    session: AsyncSession, example_id: int, *, for_update: bool = False
 ) -> ApiExample:
-    ex = (
-        await session.execute(
-            select(ApiExample).where(ApiExample.id == example_id)
-        )
-    ).scalar_one_or_none()
+    stmt = select(ApiExample).where(ApiExample.id == example_id)
+    if for_update:
+        # 乐观锁比较与版本号写入必须在同一行锁内完成，否则并发 PUT 会同时
+        # 读到旧版本号，随后撞 uq_example_version_no 变成 500。
+        stmt = stmt.with_for_update()
+    ex = (await session.execute(stmt)).scalar_one_or_none()
     if ex is None:
         raise AppError(ErrorCode.NOT_FOUND, f"响应模板 {example_id} 不存在")
     return ex
@@ -273,18 +274,23 @@ async def update_example(
     source: str = Query("manual", description="变更来源：manual=手动保存 ai_apply=AI 应用"),
     if_match: Annotated[str | None, Header(alias="If-Match")] = None,
 ) -> ApiExample:
-    example = await _get_example_or_404(session, example_id)
+    example = await _get_example_or_404(session, example_id, for_update=True)
     api = await _get_api_or_404(session, example.api_id)
     project = await load_project_or_404(session, api.project_id)
     await assert_member_strict(session, project, current_user)
     # WP10 乐观锁：If-Match 用最新版本号；不传保持旧行为（last-write-wins）。
+    # 注意：不能只用普通 SELECT MAX()。当前事务在鉴权阶段已经建立 REPEATABLE READ
+    # 快照，拿到 example 行锁后普通读仍可能看到旧版本号；这里用锁定读强制读最新
+    # 已提交版本（与上面的行锁配合，串行化 If-Match 比较与版本写入）。
     latest_rev = (
         await session.execute(
-            select(sa_func.max(ExampleVersion.version_no)).where(
-                ExampleVersion.example_id == example.id
-            )
+            select(ExampleVersion.version_no)
+            .where(ExampleVersion.example_id == example.id)
+            .order_by(ExampleVersion.version_no.desc())
+            .limit(1)
+            .with_for_update()
         )
-    ).scalar_one()
+    ).scalar_one_or_none()
     if if_match:
         raw = if_match.strip()
         if raw[:2].upper() == "W/":

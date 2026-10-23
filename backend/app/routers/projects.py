@@ -78,6 +78,40 @@ async def create_project(
     return project
 
 
+async def _writable_project_ids(
+    session: AsyncSession, user: User, projects: list[Project]
+) -> set[int]:
+    """返回当前用户可写（owner / 非 viewer 成员 / 平台管理员）的项目 id。
+
+    用于响应脱敏：未命中透传的 headers 可能含 Authorization，只有能编辑项目
+    配置的人才需要看到；公开项目访客、viewer 只返回空 headers。
+    """
+    if getattr(user, "is_admin", False):
+        return {p.id for p in projects}
+    owned = {p.id for p in projects if p.owner_id == user.id}
+    rest = [p.id for p in projects if p.id not in owned]
+    if not rest:
+        return owned
+    rows = await session.execute(
+        select(ProjectMember.project_id, ProjectMember.role).where(
+            ProjectMember.user_id == user.id,
+            ProjectMember.project_id.in_(rest),
+        )
+    )
+    return owned | {pid for pid, role in rows.all() if role != "viewer"}
+
+
+def _project_read(project: Project, *, can_manage: bool) -> ProjectRead:
+    """项目响应脱敏：无写权限者看不到透传 headers 的值。"""
+    data = ProjectRead.model_validate(project)
+    if not can_manage and data.fallback_upstream:
+        cfg = dict(data.fallback_upstream)
+        if cfg.get("headers"):
+            cfg["headers"] = {}
+        data.fallback_upstream = cfg
+    return data
+
+
 @router.get("/projects", response_model=PaginatedResponse[ProjectRead])
 async def list_projects(
     current_user: Annotated[User, Depends(get_current_user)],
@@ -145,8 +179,9 @@ async def list_projects(
     )
     items = items_result.scalars().all()
 
+    writable = await _writable_project_ids(session, current_user, list(items))
     return PaginatedResponse[ProjectRead](
-        items=[ProjectRead.model_validate(p) for p in items],
+        items=[_project_read(p, can_manage=p.id in writable) for p in items],
         total=total,
         page=page,
         page_size=page_size,
@@ -156,9 +191,12 @@ async def list_projects(
 @router.get("/projects/{project_id}", response_model=ProjectRead)
 async def get_project_detail(
     project: Annotated[Project, Depends(require_member)],
+    current_user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
 ):
-    """获取项目详情。需要是成员（或项目公开）。"""
-    return project
+    """获取项目详情。需要是成员（或项目公开）；透传 headers 只对可写成员可见。"""
+    writable = await _writable_project_ids(session, current_user, [project])
+    return _project_read(project, can_manage=project.id in writable)
 
 
 class MyRole(BaseModel):

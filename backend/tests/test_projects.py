@@ -486,3 +486,43 @@ async def test_create_and_update_cors_fallback_fields(session):
         assert r.json()["cors_origins"] == []
         assert r.json()["fallback_upstream"] is None
         assert r.json()["record_misses"] is False
+
+
+@pytest.mark.asyncio
+async def test_fallback_headers_hidden_from_readonly_viewer(session):
+    """透传 headers 可能含 Authorization：公开项目访客/viewer 不得看到值。"""
+    await _seed_user(session, "alice")
+    await _seed_user(session, "bob")
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(
+            "/api/v1/projects",
+            headers=_bearer("alice"),
+            json={
+                "code": "leak-1",
+                "name": "Leak",
+                "is_public": True,
+                "fallback_upstream": {
+                    "enabled": True,
+                    "base_url": "https://1.1.1.1/v1",
+                    "timeout_s": 8,
+                    "headers": {"Authorization": "Bearer secret"},
+                    "allow_private": False,
+                },
+            },
+        )
+        assert r.status_code == 201, r.text
+        pid = r.json()["id"]
+
+        owner = await c.get(f"/api/v1/projects/{pid}", headers=_bearer("alice"))
+        assert owner.status_code == 200
+        assert owner.json()["fallback_upstream"]["headers"] == {"Authorization": "Bearer secret"}
+
+        guest = await c.get(f"/api/v1/projects/{pid}", headers=_bearer("bob"))
+        assert guest.status_code == 200
+        assert guest.json()["fallback_upstream"]["headers"] == {}
+
+        listed = await c.get("/api/v1/projects?view=public", headers=_bearer("bob"))
+        assert listed.status_code == 200
+        row = next(p for p in listed.json()["items"] if p["id"] == pid)
+        assert row["fallback_upstream"]["headers"] == {}
