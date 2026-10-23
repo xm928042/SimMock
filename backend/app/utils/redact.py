@@ -445,6 +445,15 @@ def redact_csv(text: str) -> str:
     # `{"data":{"password":"X"}` 当表格列名。
     if not all(_simple_header_cell(c) for c in header):
         return "***" if len(normalized) > 200_000 else original
+    if len(rows) == header_idx + 1:
+        # 注释行后只有一行（`#c\npassword\thunter2`）：这行没有独立数据行，
+        # 但表头本身可能就是数据；任一列敏感就整行掩，不能原样放行。
+        if any(_csv_header_is_sensitive(c.strip()) for c in header):
+            rows[header_idx][:] = ["***"] * len(header)
+            out = io.StringIO()
+            csv.writer(out, delimiter=delim, lineterminator="\n").writerows(rows)
+            return out.getvalue()
+        return original
     if len(header) == 1:
         # 单列导出（password\nhunter2、密码\nhunter2）没有分隔符，
         # 只要表头是凭据就按列掩码，不能因为列数不足 2 放行。
@@ -452,7 +461,8 @@ def redact_csv(text: str) -> str:
             return original
         for row in rows[header_idx + 1:]:
             if row:
-                row[0] = "***"
+                # 单列数据行里若因畸形多出逗号（ab,cd），整行掩，别只掩第一格。
+                row[:] = ["***"] * len(row)
         out = io.StringIO()
         csv.writer(out, delimiter=delim, lineterminator="\n").writerows(rows)
         return out.getvalue()
