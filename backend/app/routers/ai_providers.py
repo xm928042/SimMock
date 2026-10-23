@@ -127,10 +127,9 @@ def _read(p: AIConfig) -> AIProviderRead:
 
 
 def _check_url(base_url: str) -> str:
-    v = (base_url or "").strip()
-    if not v:
-        raise AppError(ErrorCode.BAD_REQUEST, "系统配置地址不能为空（或全空白）")
-    return v
+    from app.services.ai_assist import validate_ai_base_url
+
+    return validate_ai_base_url(base_url, "系统配置地址")
 
 
 def _check_proxy(proxy_url: str | None) -> str | None:

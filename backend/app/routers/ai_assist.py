@@ -38,6 +38,7 @@ from app.models.user import User
 from app.schemas.credentials import ApiKeyCipherFields
 from app.services.ai_assist import (
     GenerationCancelled,
+    validate_ai_base_url,
     assist,
     clear_progress,
     get_generation_status,
@@ -451,9 +452,7 @@ async def create_ai_binding(session: SessionDep, project: ProjectWriteDep,
     """新建本项目配置：Key 必填落库加密；地址/模型必填（无继承间接层）。"""
     from app.services.system_settings import parse_proxy_url
 
-    base_url = (payload.base_url or "").strip()
-    if not base_url:
-        raise AppError(ErrorCode.BAD_REQUEST, "AI 服务地址不能为空（或全空白）")
+    base_url = validate_ai_base_url(payload.base_url, "AI 服务地址")
     try:
         proxy = parse_proxy_url(payload.proxy_url, "出口代理") or None
     except ValueError as e:
@@ -537,10 +536,8 @@ async def update_ai_binding(session: SessionDep, project: ProjectWriteDep,
     data.pop("api_key", None)
     data.pop("api_key_cipher", None)
     data.pop("key_id", None)
-    if "base_url" in data and (
-        data["base_url"] is None or not str(data["base_url"]).strip()
-    ):
-        raise AppError(ErrorCode.BAD_REQUEST, "AI 服务地址不能为空（或全空白）")
+    if "base_url" in data:
+        data["base_url"] = validate_ai_base_url(data["base_url"], "AI 服务地址")
     if "proxy_url" in data:
         from app.services.system_settings import parse_proxy_url
 

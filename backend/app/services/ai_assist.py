@@ -2518,6 +2518,26 @@ _ANTHROPIC_DEFAULT_MAX_TOKENS = 128_000
 _MAX_TOKENS_FALLBACK = 8192
 
 
+def validate_ai_base_url(value: str, field: str = "AI 服务地址") -> str:
+    """保存期只做形状校验（scheme/host/凭据），不做 DNS/私网判断。
+
+    私网是否放行取决于运行时的全局开关（ai_allow_private_urls），保存时
+    不能一刀切拒绝本地 Ollama；但 file://、gopher://、带 userinfo 的地址
+    没有合法上游语义，应在落库前拒绝，避免把脏数据留给运行时。
+    """
+    from urllib.parse import urlparse
+
+    v = str(value or "").strip()
+    if not v:
+        raise AppError(ErrorCode.BAD_REQUEST, f"{field}不能为空（或全空白）")
+    parsed = urlparse(v)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        raise AppError(ErrorCode.BAD_REQUEST, f"{field}必须是 http(s) URL")
+    if parsed.username or parsed.password:
+        raise AppError(ErrorCode.BAD_REQUEST, f"{field}不能包含账号密码")
+    return v
+
+
 def _looks_degenerate(text: str) -> bool:
     """检测模型是否陷入**重复死循环**（degenerate repetition）。
 

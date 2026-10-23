@@ -1787,3 +1787,17 @@ async def test_assist_system_prompt_passthrough_mode(session, ai_env, monkeypatc
     seen.clear()
     await ai_mod.assist(session, 1, "做模板", mode="json", max_attempts=1)
     assert "template必须是合法 JSON 模板字符串" in seen[0]
+
+
+def test_validate_ai_base_url_shape():
+    """保存期只校验形状：拒绝 file/gopher/凭据，保留 http(s) 与本地地址。"""
+    from app.errors import AppError
+
+    for bad in ("", "   ", "file:///etc/passwd", "gopher://x/1",
+                "ftp://x/y", "https://user:pass@x/v1", "https:///v1"):
+        with pytest.raises(AppError):
+            ai_mod.validate_ai_base_url(bad)
+    assert ai_mod.validate_ai_base_url(" https://api.example.com/v1 ") == \
+        "https://api.example.com/v1"
+    assert ai_mod.validate_ai_base_url("http://127.0.0.1:11434") == \
+        "http://127.0.0.1:11434"
