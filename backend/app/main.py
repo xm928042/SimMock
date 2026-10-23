@@ -202,6 +202,8 @@ def _setup_cors(app: FastAPI) -> None:
         "X-Mock-Upstream",
         # 0059：透传/截断诊断头
         "X-Mock-Fallback", "X-Mock-Truncated",
+        # render_busy 的 503 重试提示，跨域部署前端要能读到。
+        "Retry-After",
     ],
     )
 

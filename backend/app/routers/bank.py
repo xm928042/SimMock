@@ -394,8 +394,16 @@ def _bank_body_content_type(op: BankOperation) -> str | None:
     if fmt == "urlencoded":
         return "application/x-www-form-urlencoded"
     if fmt == "form_data":
-        m = re.search(r"^--([^\r\n]+)", op.http_body or "", re.MULTILINE)
-        return f"multipart/form-data; boundary={m.group(1)}" if m else None
+        # MIME 允许 boundary 前有 preamble；取正文里出现 >=2 次的候选，
+        # 避免把 preamble 的 "-- note" 当 boundary 导致 part 整段漏掩。
+        body = op.http_body or ""
+        for m in re.finditer(r"^--([^\r\n]+)", body, re.MULTILINE):
+            cand = m.group(1).strip()
+            if not re.fullmatch(r"[A-Za-z0-9'()+_,./:=?-]{1,70}", cand):
+                continue
+            if body.count("--" + cand) >= 2:
+                return f"multipart/form-data; boundary={cand}"
+        return None
     if fmt == "raw" and (op.http_raw_type or "json").lower() == "xml":
         return "application/xml"
     return "application/json"

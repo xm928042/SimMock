@@ -1804,7 +1804,11 @@ async def mock_entry(
         # 对外脱敏：message 通用化（str(e) 会暴露模板引用的命名空间/变量名）
         error_payload = {
             "error": "template_render_failed",
-            "message": "模板渲染失败，详情见调用日志或到试一试抽屉验证",
+            "message": (
+                "渲染服务繁忙，请稍后重试"
+                if render_failed.code == "render_busy"
+                else "模板渲染失败，详情见调用日志或到试一试抽屉验证"
+            ),
             "code": render_failed.code,
             "path": render_failed.path,
         }

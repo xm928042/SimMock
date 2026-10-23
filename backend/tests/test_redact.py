@@ -298,3 +298,55 @@ def test_redact_hash_algorithm_label_only_skips_hex_digest():
 
     assert redact_text("sha256:deadbeef") == "sha256:deadbeef"
     assert "NOT_A_DIGEST" not in redact_text("sha256:NOT_A_DIGEST_SECRET")
+
+
+def test_redact_dotted_form_keys_are_masked_but_sql_alias_is_not():
+    """R11b P1-1：user.password 是凭据；a.key/t.sign 是 SQL 别名。"""
+    from app.services.log_writer import redact_body
+    from app.utils.redact import redact_text
+
+    out = redact_body(
+        "user.password=FORM_LEAK&data.token=TOKEN_LEAK",
+        {"content-type": "application/x-www-form-urlencoded"},
+    )
+    assert "FORM_LEAK" not in out
+    assert "TOKEN_LEAK" not in out
+    assert redact_text("SELECT * FROM t WHERE a.key = 1") == "SELECT * FROM t WHERE a.key = 1"
+    assert redact_text("t.sign = 'x'") == "t.sign = 'x'"
+
+
+def test_redact_64kb_malformed_json_is_bounded():
+    """R11b P1-2：64KB 未闭合嵌套 JSON 不能 O(n²) 卡住事件循环。"""
+    import time
+
+    from app.services.log_writer import redact_body
+
+    body = ('{"a":{"b":' * 6553)[:65530]
+    start = time.perf_counter()
+    redact_body(body, {"content-type": "application/json"})
+    elapsed = time.perf_counter() - start
+    assert elapsed < 0.5, elapsed
+
+
+def test_redact_multipart_file_upload_content_is_verbatim():
+    """R11b P2-2：带 filename 的上传 part 不是表单字段，不能把文件正文打码。"""
+    from app.services.log_writer import redact_body
+
+    body = (
+        "--X\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\n"
+        "Content-Type: text/plain\r\n\r\nAAAA:BBBB\r\n--X--"
+    )
+    out = redact_body(body, {"content-type": "multipart/form-data; boundary=X"})
+    assert "AAAA:BBBB" in out
+
+
+def test_redact_multipart_sensitive_part_keeps_trailing_crlf():
+    """R11b P3-5：敏感 part 替换后保留尾部 CRLF，边界不贴内容。"""
+    from app.services.log_writer import redact_body
+
+    body = (
+        "--X\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\n"
+        "SECRET\r\n--X--"
+    )
+    out = redact_body(body, {"content-type": "multipart/form-data; boundary=X"})
+    assert "***\r\n--X--" in out

@@ -313,11 +313,17 @@ def _redact_multipart(body: str, ctype: str) -> str:
         # RFC 5987：name*=UTF-8''password
         part_name = re.sub(r"^[^']*''", "", part_name)
         if found and part_name and _sensitive_name(part_name):
-            out.append(f"{header}{sep}{_REDACTED}")
+            # 保留 part 尾换行，否则日志里 `***--boundary` 紧贴。
+            suffix = "\r\n" if content.endswith("\r\n") else ("\n" if content.endswith("\n") else "")
+            out.append(f"{header}{sep}{_REDACTED}{suffix}")
         elif found and content.strip()[:1] in ("{", "["):
             # part 名不敏感但内容像 JSON：不管 part 级 Content-Type 有没有
             # 写 application/json，都按 JSON 结构再脱敏（R5 P2-1）。
             out.append(f"{header}{sep}{redact_body(content, {'Content-Type': 'application/json'})}")
+        elif found and re.search(r"filename\s*=", header, re.IGNORECASE):
+            # 文件上传 part 不是表单字段：内容里的 `k:v` 是文件正文，
+            # 不能当凭据掩码，否则排障看不到原件。
+            out.append(f"{header}{sep}{content}")
         elif found:
             # part 名不敏感，但内容仍可能是 `password=...` 的文本/嵌套表单。
             out.append(f"{header}{sep}{_redact_text_pairs(content)}")

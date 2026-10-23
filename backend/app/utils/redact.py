@@ -161,7 +161,7 @@ _TEXT_PAIR_RE = re.compile(
 _JSON_VALUE_PAIR_RE = re.compile(
     r'(?P<name>["\']?(?:[^\W\d_]|[\u4e00-\u9fff])[\w.\[\]%\-]{0,63}["\']?)'
     r'(?P<sep>\s*:\s*)'
-    r'(?P<value>\{.*?\}|\[.*?\])',
+    r'(?P<value>\{[^{}]*\}|\[[^\[\]]*\])',
     re.DOTALL,
 )
 
@@ -226,18 +226,20 @@ def is_sensitive_key(name: str, flat: bool = False) -> bool:
     flat=True 用于 SQL/纯文本：`a.key` 是表别名，不是凭据，不按点号切段。
     JSON 路径（data.password、sign[0].value）按段判定，任一段命中即敏感。
     """
-    if _key_is_sensitive(_normalized_key(name, flat)):
+    if flat:
+        return _key_is_sensitive(_normalized_key(name, True))
+    parts = [p for p in re.split(r"[.\[\]]+", str(name)) if p]
+    for idx, part in enumerate(parts):
+        part_norm = _normalized_key(part, flat=True)
+        if not _key_is_sensitive(part_norm):
+            continue
+        # SQL 表别名 a.key / t.sign 不是凭据；user.password / data.token 是。
+        prev_norm = _normalized_key(parts[idx - 1], flat=True) if idx else ""
+        if part_norm in {"key", "sig", "sign", "hash"} and idx > 0 and (
+            len(prev_norm) <= 2 or prev_norm == "public"
+        ):
+            continue
         return True
-    if flat and ("[" in str(name) or "]" in str(name)):
-        # 文本里的 sign[0].value 带数组下标：去掉下标后按段判定；
-        # 纯 SQL 的 a.key 没有下标，仍按 flat 整体判定，不误伤别名。
-        for part in re.split(r"[.\[\]]+", str(name)):
-            if part and _key_is_sensitive(_normalized_key(part, flat=True)):
-                return True
-    if not flat:
-        for part in re.split(r"[.\[\]]+", str(name)):
-            if part and _key_is_sensitive(_normalized_key(part, flat=True)):
-                return True
     return False
 
 
@@ -259,7 +261,7 @@ _XML_SENSITIVE_TAGS = sorted(_SENSITIVE, key=len, reverse=True)
 _XML_TAG_RE = re.compile(
     r"(?P<open><(?P<tag>(?:[A-Za-z_][\w.-]*:)?(?:"
     + "|".join(re.escape(t) for t in _XML_SENSITIVE_TAGS)
-    + r"))(?:\s[^>]*)?>)(?P<value>.*?)(?P<close></(?P=tag)\s*>)",
+    + r"))(?:\s[^>]*)?>)(?P<value>[^<]*)(?P<close></(?P=tag)\s*>)",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -375,7 +377,7 @@ def _mask_text_pairs(text: str, depth: int = 0) -> str:
 
     def repl(m: re.Match[str]) -> str:
         value = m.group("value")
-        if is_sensitive_value(m.group("name"), value, flat=True):
+        if is_sensitive_value(m.group("name"), value, flat=False):
             quote = value[0] if value and value[0] in "\"'" else ""
             prefix = m.group(0)[: m.start("value") - m.start(0)]
             return f"{prefix}{quote}***{quote}"

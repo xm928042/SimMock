@@ -35,7 +35,7 @@ _ALLOWED_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
 _EXPOSE_HEADERS = (
     "X-Mock-Api-Id, X-Mock-Example-Id, X-Mock-Matched-Rule, "
     "X-Mock-Session, X-Mock-Upstream, X-Shadow-Truncated, "
-    "X-Mock-Fallback, X-Mock-Truncated"
+    "X-Mock-Fallback, X-Mock-Truncated, Retry-After"
 )
 _TTL_S = 5.0
 # 上限防内存线性增长：key 是攻击者可控的 /mock/<随机 code>/，匿名请求
