@@ -84,14 +84,20 @@ _GENERIC_CONTAINERS = {
 
 
 _MATRIX_RE = re.compile(
-    r"((?:;|%3B))([A-Za-z_%][A-Za-z0-9_.%\-]*?)(?:=|%3D)([^;&#\s]+)",
-    re.IGNORECASE,
+    # 矩阵参数不只 ; 分隔：& 在 path 里也合法（R25 P1）；键名放宽到 Unicode，
+    # 分隔符兼容 =/:/%3D/%3A，并支持 %253D 等多重编码（调用方先解 3 轮）。
+    r"((?:;|%3B|&|%26))((?:[^\W\d_]|%|_)[\w.%\-]*?)(?:=|%3D|:|%3A)([^;&#\s]+)",
+    re.IGNORECASE | re.UNICODE,
 )
 
 
 def _redact_matrix(m: re.Match[str]) -> str:
     if redact_key(m.group(2)) == "***" or is_sensitive_value(m.group(2), m.group(3)):
         return f"{m.group(1)}{m.group(2)}=***"
+    # 值里可能再嵌 URL/query 凭据（;next=https://x?token=...），补一层文本掩码。
+    safe = redact_text(m.group(3))
+    if safe != m.group(3):
+        return f"{m.group(1)}{m.group(2)}={safe}"
     return m.group(0)
 
 
@@ -672,7 +678,16 @@ def redact_path(path: str | None) -> str | None:
     """裸路径（无 scheme/netloc）上的矩阵参数脱敏；redact_url 对裸路径早退。"""
     if not isinstance(path, str) or not path:
         return path
-    return _MATRIX_RE.sub(_redact_matrix, path)
+    decoded = path
+    for _ in range(3):
+        nxt = unquote(decoded)
+        if nxt == decoded:
+            break
+        decoded = nxt
+    masked = _MATRIX_RE.sub(_redact_matrix, decoded)
+    if masked != decoded:
+        return masked
+    return path
 
 
 def redact_scalar_text(raw: str, _depth: int = 0) -> str | None:

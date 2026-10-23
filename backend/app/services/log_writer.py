@@ -32,7 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import SessionLocal
 from app.models.request_log import RequestLog
-from app.utils.redact import is_sensitive_value, redact_key, redact_text
+from app.utils.redact import is_sensitive_value, redact_key, redact_path, redact_text
 
 logger = logging.getLogger(__name__)
 
@@ -557,7 +557,7 @@ def _build_payload(
         "example_id": example_id,
         "example_name": _fit(example_name, 100),
         "request_method": _fit(request_method, 10),
-        "request_path": _fit(request_path, 255),
+        "request_path": _fit(redact_path(request_path), 255),
         "response_status": response_status,
         "latency_ms": latency_ms,
         "delay_ms": delay_ms or 0,

@@ -23,6 +23,7 @@ from sqlalchemy import and_, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
+from app.utils.redact import redact_path
 from app.deps import (
     assert_member_only,
     get_current_user,
@@ -227,7 +228,7 @@ async def export_logs(
         # —— 与 mock 响应体/变量值同一口径（2026-10-12「全出口本地」）。
         return [
             r.id, to_local_text(r.created_at) if r.created_at else "",
-            r.request_method, r.request_path, r.api_name or "",
+            r.request_method, redact_path(r.request_path), r.api_name or "",
             r.example_name or "", r.response_status, r.latency_ms,
             r.matched_rule or "", r.client_ip or "",
         ]

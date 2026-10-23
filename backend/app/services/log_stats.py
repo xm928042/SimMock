@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.api import Api
 from app.models.example import ApiExample
 from app.models.request_log import RequestLog
+from app.utils.redact import redact_path
 from app.schemas.log import (
     LogNeverHitStub,
     LogSlowApi,
@@ -226,7 +227,7 @@ async def compute_stats(
         )
     ).all()
     top_unmatched = [
-        LogUnmatchedPath(path=r.path or "(空路径)", count=int(r.count))
+        LogUnmatchedPath(path=redact_path(r.path) or "(空路径)", count=int(r.count))
         for r in unmatched_rows
     ]
 
@@ -261,7 +262,7 @@ async def compute_stats(
             api_id=int(r.api_id),
             api_name=r.api_name,
             method=r.request_method,
-            path=r.request_path,
+            path=redact_path(r.request_path),
             count=int(r.count),
             avg_ms=round(float(r.avg_ms), 1) if r.avg_ms is not None else None,
             max_ms=int(r.max_ms) if r.max_ms is not None else None,

@@ -13,6 +13,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
+from app.utils.redact import redact_path
 from app.deps import get_current_user
 from app.models.api import Api
 from app.models.example import ApiExample
@@ -134,6 +135,6 @@ async def global_search(
                "path": a.path, "name": a.name} for a in apis],
         examples=[{"id": e.id, "api_id": e.api_id,
                    "project_id": api_projects.get(e.api_id), "name": e.name} for e in examples],
-        logs=[{"id": g.id, "project_id": g.project_id, "path": g.request_path,
+        logs=[{"id": g.id, "project_id": g.project_id, "path": redact_path(g.request_path),
                "status": g.response_status} for g in logs],
     )

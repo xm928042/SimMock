@@ -805,3 +805,21 @@ def test_path_matrix_and_header_key_r24():
     assert redact_request_headers({"pwd%3Dhunter2": "hunter2"}) == {"***": "***"}
     out = redact_text('{"filename=password=hunter2":"x"}')
     assert "hunter2" not in out, out
+
+
+def test_path_matrix_amp_colon_multiencode_and_embedded_url():
+    from app.utils.redact import redact_path
+
+    for raw in (
+        "/m;x=1&access_token=sk-live2",
+        "/m;pwd=hunter2&token=sk-live",
+        "/m;pwd:hunter2",
+        "/m;pwd%3Ahunter2",
+        "/m;pwd%25253Dhunter2",
+        "/m;next=https://x/cb?token=hunter2",
+        "/m;url=https://u:hunter2@x/",
+        "/m;密码=hunter2",
+    ):
+        out = redact_path(raw)
+        assert "hunter2" not in out and "sk-live" not in out, (raw, out)
+    assert redact_path("/m;a=1&b=2") == "/m;a=1&b=2"
