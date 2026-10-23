@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import gzip
 import json
+from contextvars import ContextVar
 import logging
 import re
 from typing import Any, Literal
@@ -78,20 +79,22 @@ class ReplyParseError(AppError):
         super().__init__(ErrorCode.BAD_REQUEST, message)
 
 # 最近一次上游调用的 usage（评测执行器采集用；生产路径仅赋值无消费）
-_last_usage: dict = {}
-_last_model: str = ""
+# 用 ContextVar 而不是模块级全局：同一个进程并发处理多个项目/请求时，
+# 全局变量会把 A 项目的 usage/model 记到 B 项目账上（R2 审计 P1）。
+_last_usage: ContextVar[dict] = ContextVar("ai_last_usage", default={})
+_last_model: ContextVar[str] = ContextVar("ai_last_model", default="")
 
 
 def get_last_usage() -> dict:
     """返回最近一次上游调用的 usage 副本（WP8 记账用）。"""
-    return dict(_last_usage)
+    return dict(_last_usage.get())
 
 
 def get_last_model() -> str:
-    return _last_model
+    return _last_model.get()
 # 最近一次上游调用的完整原始输出（content 全文 + 思考 reasoning）——
 # 进度节点"思考过程"展示用
-_last_raw_output: dict = {}
+_last_raw_output: ContextVar[dict] = ContextVar("ai_last_raw_output", default={})
 
 # 生成进度注册表（进程内；key = "project_id:conversation_id"）。
 # 前端轮询 /ai/progress 渲染阶段进度条与卡顿判断（2026-08-31 用户需求）。
@@ -1466,7 +1469,7 @@ async def generate_sql(
             # token_in=0，任何 token 对比都无法做）。与 `prompt_variant` 那个
             # 死参数同一类错——**声明了却没用**。
             if attempt_logger is not None:
-                attempt_logger(attempts, None, _last_usage.copy(), dict(_last_raw_output))
+                attempt_logger(attempts, None, _last_usage.get().copy(), dict(_last_raw_output.get()))
             return {
                 "sql": last_sql,
                 "explain": explain,
@@ -1482,7 +1485,7 @@ async def generate_sql(
             }
         except AppError as e:
             if attempt_logger is not None:
-                attempt_logger(attempts, e.message, _last_usage.copy(), dict(_last_raw_output))
+                attempt_logger(attempts, e.message, _last_usage.get().copy(), dict(_last_raw_output.get()))
             logger.warning(
                 "AI SQL 试运行失败（第 %s/%s 轮）：sql=%s err=%s",
                 attempts, max_attempts, log_safe(last_sql), log_safe(e.message, 300),
@@ -2832,13 +2835,12 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
                         f"无法构成完整 JSON——当前预算：{_cur}。"
                         "可在 AI 配置里调大该配置的 token 预算，或简化需求/分步生成",
                     )
-                global _last_usage, _last_raw_output, _last_model
-                _last_usage = data.get("usage") or {}
-                _last_model = str(data.get("model") or settings.model or "")
+                _last_usage.set(data.get("usage") or {})
+                _last_model.set(str(data.get("model") or settings.model or ""))
                 try:
                     content = _extract_content_for(api_format, data)
                 except AppError:
-                    _last_raw_output = {"content": "", "reasoning": None}
+                    _last_raw_output.set({"content": "", "reasoning": None})
                     raise
                 # 死循环防护（2026-10-13）：模型反复输出同一段内容时，宁可当场报一个
                 # 说得清的错，也别把几万 token 的垃圾往解析器里送。
@@ -2860,10 +2862,10 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
                     msg0 = msg0.get("message") if isinstance(msg0, dict) else None
                     if isinstance(msg0, dict):
                         reasoning = msg0.get("reasoning_content")
-                _last_raw_output = {
+                _last_raw_output.set({
                     "content": content,
                     "reasoning": reasoning,
-                }
+                })
                 logger.info(
                     "AI 上游调用成功：model=%s url=%s elapsed=%.1fs",
                     settings.model, url, _time.time() - t0,
@@ -3253,8 +3255,8 @@ async def assist(
         last_syntax_notes = parsed.get("syntax_notes", [])
         _set_progress(status_key, "validating", attempts, max_attempts,
                       note=f"第 {attempts} 轮生成结果（校验中）",
-                      output=_last_raw_output.get("content"),
-                      reasoning=_last_raw_output.get("reasoning"))
+                      output=_last_raw_output.get().get("content"),
+                      reasoning=_last_raw_output.get().get("reasoning"))
         # 强校验：渲染前 lint 高发语法错误。双点号（request..）为确定性
         # 错误（模板语法中永远非法、27+ 轮实测唯一合理解释是漏写 json），
         # 自动修正后继续渲染——用户批准的 A 方案（2026-09-01）
@@ -3313,7 +3315,7 @@ async def assist(
             )
         if ok:
             if attempt_logger is not None:
-                attempt_logger(attempts, None, _last_usage.copy(), dict(_last_raw_output))
+                attempt_logger(attempts, None, _last_usage.get().copy(), dict(_last_raw_output.get()))
             thinking_nodes = pop_thinking_nodes(status_key)
             return {
                 "thinking_nodes": thinking_nodes,
@@ -3330,7 +3332,7 @@ async def assist(
             attempts, max_attempts, mode, err,
         )
         if attempt_logger is not None:
-            attempt_logger(attempts, err, _last_usage.copy(), dict(_last_raw_output))
+            attempt_logger(attempts, err, _last_usage.get().copy(), dict(_last_raw_output.get()))
         last_error = err
         # 回喂：真实渲染错误交模型修复。enhanced 变体两层策略（2026-08-31
         # 基准分析产出）：①错误签名→知识条目强制映射（关键词检索对错误
@@ -3338,8 +3340,8 @@ async def assist(
         hint_block = ""
         _set_progress(status_key, "repairing", attempts, max_attempts,
                       note=f"第 {attempts} 轮校验失败：{err}",
-                      output=_last_raw_output.get("content"),
-                      reasoning=_last_raw_output.get("reasoning"))
+                      output=_last_raw_output.get().get("content"),
+                      reasoning=_last_raw_output.get().get("reasoning"))
         if prompt_variant == "enhanced":
             same_as_prev = err == prev_err
             hint = knowledge_for_error(err)

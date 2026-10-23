@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 
@@ -11,6 +13,19 @@ from app.models.project import Project
 from app.models.user import User
 from app.security import create_access_token, hash_password
 from app.services.ai_usage import normalize_usage, record_usage, usage_summary
+
+
+@pytest.mark.asyncio
+async def test_last_usage_is_context_isolated():
+    """并发请求的 usage 不能互相串账（R2 P1）。"""
+    from app.services import ai_assist
+
+    async def worker(n: int) -> int:
+        ai_assist._last_usage.set({"prompt_tokens": n})
+        await asyncio.sleep(0)
+        return ai_assist.get_last_usage()["prompt_tokens"]
+
+    assert await asyncio.gather(*(worker(i) for i in range(20))) == list(range(20))
 
 
 def test_normalize_usage_openai_and_anthropic():
