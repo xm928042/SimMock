@@ -673,3 +673,26 @@ def test_percent_encoded_bodies_are_masked_before_early_return():
         "密码%3Dhunter2",
     ):
         assert "hunter2" not in _redact_text_pairs(body), body
+
+
+def test_encoded_credentials_in_keys_and_large_single_column():
+    """R19 P1/P2：键名编码凭据、210KB 单列、form 借 SQL 别名。"""
+    from app.services.log_writer import (
+        _redact_multipart,
+        _redact_text_pairs,
+        _redact_value,
+        redact_query,
+    )
+
+    assert redact_query({"password%3Dhunter2": "x"}) == {"***": "***"}
+    assert "hunter2" not in str(_redact_value({"password%3Dhunter2": "x"}))
+    mp = (
+        '--B\r\nContent-Disposition: form-data; name="password%3Dhunter2"'
+        "\r\n\r\nhunter2\r\n--B--"
+    )
+    out = _redact_multipart(mp, "multipart/form-data; boundary=B")
+    assert "hunter2" not in out and "password%3D" not in out
+    assert "hunter2" not in _redact_text_pairs(
+        "password\n" + "hunter2" + "y" * 210000 + "\n"
+    )
+    assert "LEAK" not in _redact_text_pairs("select 1&t.sign=LEAK")

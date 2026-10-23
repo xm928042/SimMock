@@ -16,6 +16,7 @@ import csv
 import io
 import re
 import unicodedata
+from typing import Any
 from urllib.parse import (
     parse_qsl,
     quote,
@@ -242,6 +243,35 @@ def _key_is_sensitive(key: str) -> bool:
     return key in _SENSITIVE or key in _SENSITIVE_COMPACT
 
 
+def redact_key(key: Any) -> str:
+    """键名本身可能携带编码后的凭据：`password%3Dhunter2`。
+
+    查询串/JSON object key/multipart part name 只掩 value 不够——键里的
+    `password=hunter2` 会原样落库并被 viewer 读到。键名解码后有敏感片段时
+    整键替换为 `***`；纯键名（password）保持原样，只掩其 value。
+    """
+    raw = str(key)
+    decoded = raw
+    for _ in range(3):
+        nxt = unquote_plus(decoded)
+        if nxt == decoded:
+            break
+        decoded = nxt
+    if decoded == raw:
+        return raw
+    for part in re.split(r"[;&\n\t ]+", decoded):
+        if not part:
+            continue
+        left = part
+        for sep in ("=", ":"):
+            if sep in part:
+                left = part.split(sep, 1)[0]
+                break
+        if is_sensitive_key(left.strip()):
+            return "***"
+    return raw
+
+
 def is_sensitive_key(
     name: str,
     flat: bool = False,
@@ -393,7 +423,8 @@ def redact_csv(text: str) -> str:
         # 超限不能原样返回：357KB 的 CSV 会绕过下面的 k=v 早退和长度闸。
         # 但普通大 body 没有分隔符，必须交回调用方走 256KB 截断。
         if delim not in header_line:
-            return original
+            # 单列大导出（password\n<210KB 值>）没有分隔符，不能原样放行。
+            return "***" if _csv_header_is_sensitive(header_line.strip()) else original
         if header_line.count('"') % 2:
             return "***"
         try:
@@ -561,7 +592,8 @@ def _redact_json_value(value, depth: int = 0, path: str = ""):
     if isinstance(value, dict):
         out = {}
         for k, v in value.items():
-            full = f"{path}.{k}" if path else str(k)
+            safe_key = redact_key(k)
+            full = f"{path}.{safe_key}" if path else str(safe_key)
             sensitive = is_sensitive_key(full, json_alias=True)
             if (
                 sensitive
@@ -570,15 +602,15 @@ def _redact_json_value(value, depth: int = 0, path: str = ""):
             ):
                 sensitive = False
             if sensitive:
-                out[k] = "***"
+                out[safe_key] = "***"
             elif isinstance(v, (dict, list)):
                 # 泛化容器名（value/items/properties）只在标量像凭据时掩码；
                 # 对象/数组继续递归，避免把正常结构化数据整段打码。
-                out[k] = _redact_json_value(v, depth + 1, full)
+                out[safe_key] = _redact_json_value(v, depth + 1, full)
             elif is_sensitive_value(full, str(v), json_alias=True):
-                out[k] = "***"
+                out[safe_key] = "***"
             else:
-                out[k] = _redact_json_value(v, depth + 1, full)
+                out[safe_key] = _redact_json_value(v, depth + 1, full)
         return out
     if isinstance(value, list):
         return [_redact_json_value(v, depth + 1, path) for v in value]
@@ -729,7 +761,9 @@ def _mask_text_pairs(text: str, depth: int = 0) -> str:
             m.group("name"),
             value,
             flat=False,
-            sql_alias=_looks_like_sql(text),
+            # form body 以 `select 1&t.sign=...` 开头时不能被 SQL 别名豁免；
+            # 只有不含 & 分隔符的整段 SQL 才启用别名。
+            sql_alias=_looks_like_sql(text) and "&" not in text,
         ):
             quote = value[0] if value and value[0] in "\"'" else ""
             prefix = m.group(0)[: m.start("value") - m.start(0)]

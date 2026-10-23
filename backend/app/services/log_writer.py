@@ -32,7 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import SessionLocal
 from app.models.request_log import RequestLog
-from app.utils.redact import is_sensitive_value, redact_text
+from app.utils.redact import is_sensitive_value, redact_key, redact_text
 
 logger = logging.getLogger(__name__)
 
@@ -187,7 +187,8 @@ def _redact_value(value: Any, _depth: int = 0, _path: str = "") -> Any:
     if isinstance(value, dict):
         out = {}
         for k, v in value.items():
-            full = f"{_path}.{k}" if _path else str(k)
+            safe_key = redact_key(k)
+            full = f"{_path}.{safe_key}" if _path else str(safe_key)
             # 传完整路径：a.key 是表别名不掩，db.key 仍按凭据掩码。
             # 但 a.key/t.sign 的值是字符串时按凭据处理，与 query/form 一致；
             # 数字/布尔/空值才视为表别名结构。
@@ -200,7 +201,7 @@ def _redact_value(value: Any, _depth: int = 0, _path: str = "") -> Any:
                 and (isinstance(v, (int, float, bool)) or v is None)
             ):
                 sensitive = False
-            out[k] = (
+            out[safe_key] = (
                 _REDACTED
                 if sensitive
                 else _redact_value(v, _depth + 1, full)
@@ -225,7 +226,7 @@ def _redact_value(value: Any, _depth: int = 0, _path: str = "") -> Any:
                             return json.dumps(redacted, ensure_ascii=False)
                         except Exception:
                             return _REDACTED
-        if "=" in value or ":" in value:
+        if "=" in value or ":" in value or "%" in value:
             return _redact_text_pairs(value)
     return value
 
@@ -235,7 +236,7 @@ def redact_query(query: dict[str, Any] | None) -> dict[str, Any] | None:
     if not query:
         return query
     return {
-        k: (
+        redact_key(k): (
             _REDACTED
             if _sensitive_name(k)
             # 泛化容器名（value/body/params）只在值像高熵凭据时掩码：
@@ -389,10 +390,20 @@ def _redact_multipart(body: str, ctype: str) -> str:
         sep = "\r\n\r\n" if "\r\n\r\n" in chunk else "\n\n"
         header, found, content = chunk.partition(sep)
         name = re.search(r'name\*?\s*=\s*(?:"([^"]+)"|([^\s;]+))', header, re.IGNORECASE)
-        part_name = (name.group(1) or name.group(2)) if name else ""
+        raw_name = (name.group(1) or name.group(2)) if name else ""
         # RFC 5987：name*=UTF-8''password
-        part_name = re.sub(r"^[^']*''", "", part_name)
-        if found and part_name and _sensitive_name(part_name):
+        raw_name = re.sub(r"^[^']*''", "", raw_name)
+        safe_name = redact_key(raw_name)
+        if safe_name != raw_name:
+            # part 名本身带编码凭据（password%3Dhunter2）：头里也不能留原文。
+            header = re.sub(
+                r'name\*?\s*=\s*(?:"[^"]*"|[^\s;]+)',
+                f'name="{safe_name}"',
+                header,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+        if found and (safe_name == "***" or (raw_name and _sensitive_name(raw_name))):
             # 保留 part 尾换行，否则日志里 `***--boundary` 紧贴。
             suffix = "\r\n" if content.endswith("\r\n") else ("\n" if content.endswith("\n") else "")
             out.append(f"{header}{sep}{_REDACTED}{suffix}")
