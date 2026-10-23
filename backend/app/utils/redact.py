@@ -228,17 +228,29 @@ def is_sensitive_key(name: str, flat: bool = False) -> bool:
     """
     if flat:
         return _key_is_sensitive(_normalized_key(name, True))
-    parts = [p for p in re.split(r"[.\[\]]+", str(name)) if p]
+    # 先解码再切段：urlencoded 的 user%2Epassword / user%5Bpassword%5D
+    # 与 multipart 的 unquote 口径一致，否则编码形式绕过词表。
+    decoded = str(name)
+    for _ in range(3):
+        nxt = unquote(decoded)
+        if nxt == decoded:
+            break
+        decoded = nxt
+    parts = [p for p in re.split(r"[.\[\]]+", decoded) if p]
     for idx, part in enumerate(parts):
         part_norm = _normalized_key(part, flat=True)
         if not _key_is_sensitive(part_norm):
             continue
         # SQL 表别名 a.key / t.sign 不是凭据；user.password / data.token 是。
         prev_norm = _normalized_key(parts[idx - 1], flat=True) if idx else ""
-        if part_norm in {"key", "sig", "sign", "hash"} and idx > 0 and (
-            len(prev_norm) <= 2 or prev_norm == "public"
-        ):
-            continue
+        if part_norm in {"key", "sig", "sign", "hash"} and idx > 0:
+            # 只放过明确的 SQL/对象别名 a.key / t.sign / public.key；
+            # db.key / id.hash / v1.key 是真实凭据字段，不能因短前缀放过。
+            if prev_norm in {"a", "t"} or prev_norm == "public":
+                continue
+            # a[0].key 同样按数组下标别名处理。
+            if prev_norm.isdigit() and idx >= 2 and _normalized_key(parts[idx - 2], flat=True) in {"a", "t"}:
+                continue
         return True
     return False
 
@@ -258,34 +270,69 @@ def is_sensitive_value(name: str, value: str, flat: bool = False) -> bool:
 
 
 _XML_SENSITIVE_TAGS = sorted(_SENSITIVE, key=len, reverse=True)
-_XML_TAG_RE = re.compile(
-    r"(?P<open><(?P<tag>(?:[A-Za-z_][\w.-]*:)?(?:"
+_XML_OPEN_RE = re.compile(
+    r"<(?P<tag>(?:[A-Za-z_][\w.-]*:)?(?:"
     + "|".join(re.escape(t) for t in _XML_SENSITIVE_TAGS)
-    + r"))(?:\s[^>]*)?>)(?P<value>[^<]*)(?P<close></(?P=tag)\s*>)",
-    re.IGNORECASE | re.DOTALL,
+    + r"))(?:\s[^>]*)?>",
+    re.IGNORECASE,
 )
 
 
-def _redact_json_value(value, depth: int = 0):
+def _redact_xml_tags(text: str) -> str:
+    """掩码敏感 XML 标签的整段内容，支持子元素/CDATA/同名嵌套。
+
+    不用 `<tag>.*?</tag>`：未闭合输入会 O(n²) 回溯；这里按同名开/闭标签
+    做深度扫描，单遍线性，找不到闭合就跳过该开标签。
+    """
+    pos = 0
+    while True:
+        m = _XML_OPEN_RE.search(text, pos)
+        if not m:
+            return text
+        tag = m.group("tag")
+        open_re = re.compile(rf"<{re.escape(tag)}(?:\s[^>]*)?>", re.IGNORECASE)
+        close_re = re.compile(rf"</{re.escape(tag)}\s*>", re.IGNORECASE)
+        depth, scan, close_start = 1, m.end(), None
+        while depth:
+            om = open_re.search(text, scan)
+            cm = close_re.search(text, scan)
+            if not cm:
+                break
+            if om and om.start() < cm.start():
+                depth += 1
+                scan = om.end()
+            else:
+                depth -= 1
+                close_start = cm.start()
+                scan = cm.end()
+        if depth or close_start is None:
+            pos = m.end()
+            continue
+        text = text[: m.end()] + "***" + text[close_start:]
+        pos = m.end() + 3
+
+
+def _redact_json_value(value, depth: int = 0, path: str = ""):
     """结构化 JSON 脱敏：敏感键的整棵子树直接换 ***，对象/数组值也不漏。"""
     if depth > 32:
         return "***"
     if isinstance(value, dict):
         out = {}
         for k, v in value.items():
-            if is_sensitive_key(str(k)):
+            full = f"{path}.{k}" if path else str(k)
+            if is_sensitive_key(full):
                 out[k] = "***"
             elif isinstance(v, (dict, list)):
                 # 泛化容器名（value/items/properties）只在标量像凭据时掩码；
                 # 对象/数组继续递归，避免把正常结构化数据整段打码。
-                out[k] = _redact_json_value(v, depth + 1)
-            elif is_sensitive_value(str(k), str(v)):
+                out[k] = _redact_json_value(v, depth + 1, full)
+            elif is_sensitive_value(full, str(v)):
                 out[k] = "***"
             else:
-                out[k] = _redact_json_value(v, depth + 1)
+                out[k] = _redact_json_value(v, depth + 1, full)
         return out
     if isinstance(value, list):
-        return [_redact_json_value(v, depth + 1) for v in value]
+        return [_redact_json_value(v, depth + 1, path) for v in value]
     if isinstance(value, str):
         return redact_scalar_text(value)
     return value
@@ -346,13 +393,7 @@ def redact_scalar_text(raw: str, _depth: int = 0) -> str | None:
 
     text = _CN_PAIR_RE.sub(cn_repl, text)
 
-    def xml_repl(m: re.Match[str]) -> str:
-        tag = m.group("tag").split(":")[-1]
-        if not is_sensitive_value(tag, m.group("value")):
-            return m.group(0)
-        return f"{m.group('open')}***{m.group('close')}"
-
-    text = _XML_TAG_RE.sub(xml_repl, text)
+    text = _redact_xml_tags(text)
 
     def json_repl(m: re.Match[str]) -> str:
         name, sep, value = m.group("name"), m.group("sep"), m.group("value")

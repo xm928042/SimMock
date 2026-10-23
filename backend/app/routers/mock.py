@@ -1319,7 +1319,9 @@ async def mock_entry(
     if body_text:
         try:
             body_json = json.loads(body_text)
-        except (json.JSONDecodeError, TypeError):
+        except (json.JSONDecodeError, TypeError, RecursionError):
+            # 匿名请求可发 50KB 未闭合嵌套 JSON 触发 RecursionError；
+            # 不能让它逃逸成 500（还会跳过调用日志），按非法 JSON 处理。
             body_json = None
 
     def _request_binds() -> dict:
@@ -1708,7 +1710,7 @@ async def mock_entry(
                 else:
                     try:
                         resp_body = json.loads(body_out)
-                    except (json.JSONDecodeError, TypeError):
+                    except (json.JSONDecodeError, TypeError, RecursionError):
                         resp_body = body_out[:POST_RESPONSE_TRUNCATE]
             else:
                 resp_body = None

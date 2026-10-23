@@ -175,7 +175,7 @@ _MAX_REDACT_DEPTH = 64
 _MAX_TEXT_REDACT_CHARS = 65536
 
 
-def _redact_value(value: Any, _depth: int = 0) -> Any:
+def _redact_value(value: Any, _depth: int = 0, _path: str = "") -> Any:
     """递归脱敏 JSON 值：命中敏感键的整棵子树替换为 ***。
 
     深度上限防递归炸弹：匿名请求可以带 ~1000 层嵌套 JSON（约 2KB），
@@ -185,12 +185,14 @@ def _redact_value(value: Any, _depth: int = 0) -> Any:
     if _depth > _MAX_REDACT_DEPTH:
         return _REDACTED
     if isinstance(value, dict):
-        return {
-            k: (_REDACTED if _sensitive_name(k) else _redact_value(v, _depth + 1))
-            for k, v in value.items()
-        }
+        out = {}
+        for k, v in value.items():
+            full = f"{_path}.{k}" if _path else str(k)
+            # 传完整路径：a.key 是表别名不掩，db.key 仍按凭据掩码。
+            out[k] = _REDACTED if _sensitive_name(full) else _redact_value(v, _depth + 1, full)
+        return out
     if isinstance(value, list):
-        return [_redact_value(v, _depth + 1) for v in value]
+        return [_redact_value(v, _depth + 1, _path) for v in value]
     if isinstance(value, str):
         stripped = value.lstrip()
         # JSON 字符串里再嵌一层 JSON（payload/data 字段常见）：解析后递归，
@@ -202,7 +204,7 @@ def _redact_value(value: Any, _depth: int = 0) -> Any:
                 pass
             else:
                 if isinstance(parsed, (dict, list)):
-                    redacted = _redact_value(parsed, _depth + 1)
+                    redacted = _redact_value(parsed, _depth + 1, _path)
                     if redacted != parsed:
                         try:
                             return json.dumps(redacted, ensure_ascii=False)
@@ -296,6 +298,16 @@ def _redact_text_pairs(text: str) -> str:
     return redact_scalar_text(text) or ""
 
 
+def _is_binary_file_part(header: str) -> bool:
+    m = re.search(r'filename\*?\s*=\s*(?:"([^"]*)"|([^\s;]+))', header, re.IGNORECASE)
+    if not m or not (m.group(1) or m.group(2) or "").strip():
+        return False
+    ct = re.search(r"content-type:\s*([^\s;]+)", header, re.IGNORECASE)
+    if not ct:
+        return True
+    return not re.match(r"(?i)(text/|application/(json|xml|x-www-form-urlencoded))", ct.group(1))
+
+
 def _redact_multipart(body: str, ctype: str) -> str:
     """multipart 按 part 名掩码内容；兼容 Boundary=、无引号 name、LF-only。"""
     match = re.search(r"boundary=(?:\"([^\"]+)\"|([^;]+))", ctype, re.IGNORECASE)
@@ -320,9 +332,10 @@ def _redact_multipart(body: str, ctype: str) -> str:
             # part 名不敏感但内容像 JSON：不管 part 级 Content-Type 有没有
             # 写 application/json，都按 JSON 结构再脱敏（R5 P2-1）。
             out.append(f"{header}{sep}{redact_body(content, {'Content-Type': 'application/json'})}")
-        elif found and re.search(r"filename\s*=", header, re.IGNORECASE):
+        elif found and _is_binary_file_part(header):
             # 文件上传 part 不是表单字段：内容里的 `k:v` 是文件正文，
-            # 不能当凭据掩码，否则排障看不到原件。
+            # 不能当凭据掩码，否则排障看不到原件。空 filename 或文本类
+            # 文件仍走脱敏，避免 `filename=""` 成为免检旁路。
             out.append(f"{header}{sep}{content}")
         elif found:
             # part 名不敏感，但内容仍可能是 `password=...` 的文本/嵌套表单。

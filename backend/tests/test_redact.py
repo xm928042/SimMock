@@ -306,11 +306,13 @@ def test_redact_dotted_form_keys_are_masked_but_sql_alias_is_not():
     from app.utils.redact import redact_text
 
     out = redact_body(
-        "user.password=FORM_LEAK&data.token=TOKEN_LEAK",
+        "user.password=FORM_LEAK&data.token=TOKEN_LEAK"
+        "&user%2Epassword=PCT_LEAK&user%5Bpassword%5D=PCT_BR_LEAK",
         {"content-type": "application/x-www-form-urlencoded"},
     )
     assert "FORM_LEAK" not in out
     assert "TOKEN_LEAK" not in out
+    assert "PCT_LEAK" not in out and "PCT_BR_LEAK" not in out
     assert redact_text("SELECT * FROM t WHERE a.key = 1") == "SELECT * FROM t WHERE a.key = 1"
     assert redact_text("t.sign = 'x'") == "t.sign = 'x'"
 
@@ -328,16 +330,55 @@ def test_redact_64kb_malformed_json_is_bounded():
     assert elapsed < 0.5, elapsed
 
 
-def test_redact_multipart_file_upload_content_is_verbatim():
-    """R11b P2-2：带 filename 的上传 part 不是表单字段，不能把文件正文打码。"""
+def test_redact_multipart_binary_file_is_verbatim_but_text_is_masked():
+    """R12 P2-2：仅二进制文件正文原样；空 filename 与文本文件仍脱敏。"""
     from app.services.log_writer import redact_body
 
-    body = (
-        "--X\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\n"
-        "Content-Type: text/plain\r\n\r\nAAAA:BBBB\r\n--X--"
+    binary = (
+        "--X\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\n"
+        "Content-Type: application/octet-stream\r\n\r\nAAAA:BBBB\r\n--X--"
     )
-    out = redact_body(body, {"content-type": "multipart/form-data; boundary=X"})
-    assert "AAAA:BBBB" in out
+    assert "AAAA:BBBB" in redact_body(binary, {"content-type": "multipart/form-data; boundary=X"})
+
+    text = (
+        "--X\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\n"
+        "Content-Type: text/plain\r\n\r\npassword=hunter2\r\n--X--"
+    )
+    assert "hunter2" not in redact_body(text, {"content-type": "multipart/form-data; boundary=X"})
+
+    empty = (
+        "--X\r\nContent-Disposition: form-data; name=\"f\"; filename=\"\"\r\n"
+        "\r\npassword=hunter2\r\n--X--"
+    )
+    assert "hunter2" not in redact_body(empty, {"content-type": "multipart/form-data; boundary=X"})
+
+
+def test_redact_nested_xml_and_short_alias_keys():
+    """R12 P1-1/P2-1：XML 子元素/CDATA 整段掩码；db.key 不因短前缀放过。"""
+    from app.utils.redact import redact_text
+
+    for xml in (
+        "<root><password><x>Y</x></password></root>",
+        "<password><value>NESTED_SECRET</value></password>",
+        "<password>a<![CDATA[SECRET]]></password>",
+    ):
+        out = redact_text(xml)
+        assert "***" in out
+        assert "SECRET" not in out and ">Y<" not in out
+
+    assert redact_text("db.key=LEAK") == "db.key=***"
+    assert redact_text("x.sign=LEAK") == "x.sign=***"
+    assert redact_text("a[0].key=1") == "a[0].key=1"
+    assert redact_text("a.key=1") == "a.key=1"
+    # 结构化 JSON 也按完整路径判定：a.key 保留，db.key 仍掩码。
+    from app.services.log_writer import redact_body
+
+    out = redact_body(
+        '{"a":{"key":1},"db":{"key":"LEAK"}}',
+        {"content-type": "application/json"},
+    )
+    assert '"a": {"key": 1}' in out
+    assert "LEAK" not in out
 
 
 def test_redact_multipart_sensitive_part_keeps_trailing_crlf():
