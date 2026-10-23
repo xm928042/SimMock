@@ -942,3 +942,12 @@ def test_matrix_key_internal_space_and_double_fullwidth():
         assert "hunter2" not in (redact_path(raw) or ""), raw
         assert "hunter2" not in redact_url("https://h" + raw), raw
     assert "hunter2" not in redact_text(";p wd=hunter2")
+
+
+def test_url_path_control_chars_and_encoded_query_keep_fidelity():
+    from app.utils.redact import redact_url
+
+    assert redact_url("https://h/a%0D%0ASet-Cookie:%20a=b") == "https://h/a%0D%0ASet-Cookie:%20a=b"
+    assert "AKIA" not in redact_url("https://h/a%3Fapi_key=AKIA")
+    assert "AKIA" not in redact_url("https://h/a?api_key=AKIA")
+    assert redact_url("https://h/x?sort=created_at:desc") == "https://h/x?sort=created_at:desc"

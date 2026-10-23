@@ -86,7 +86,7 @@ _GENERIC_CONTAINERS = {
 _MATRIX_RE = re.compile(
     # 矩阵参数不只 ; 分隔：& 在 path 里也合法（R25 P1）；键名放宽到 Unicode，
     # 分隔符兼容 =/:/%3D/%3A，并支持 %253D 等多重编码（调用方先解 3 轮）。
-    r"((?:;|%3B|&|%26|\uFF1B|\uFF06|%EF%BC%9B|%EF%BC%86))\s*([^;&#\s=:%\uFF1D\uFF1A]+(?:\s+[^;&#\s=:%\uFF1D\uFF1A]+)*?)\s*(?:=|%3D|:|\uFF1A|\uFF1D)([^;&#]+)",
+    r"((?:;|%3B|&|%26|\?|%3F|\uFF1B|\uFF06|%EF%BC%9B|%EF%BC%86))\s*([^;&#\s=:%\uFF1D\uFF1A]+(?:\s+[^;&#\s=:%\uFF1D\uFF1A]+)*?)\s*(?:=|%3D|:|\uFF1A|\uFF1D)([^;&#]+)",
     re.IGNORECASE | re.UNICODE,
 )
 
@@ -119,7 +119,7 @@ def redact_url(raw: str | None) -> str:
     # 为什么不用「原样输出」的 quote_via：那会让 %0A 变回真换行、裸空格
     # 破坏日志行结构，等于给出 log forging 的口子。只放开 `*` 是最小面。
     def _quote_keep_mask(s, safe="", encoding=None, errors=None):
-        return quote(s, safe=safe + "*",
+        return quote(s, safe=safe + "*:",
                      encoding=encoding or "utf-8", errors=errors or "strict")
 
     if not raw:
@@ -129,7 +129,7 @@ def redact_url(raw: str | None) -> str:
         if not parts.scheme or not parts.netloc:
             return raw                      # 不是 URL，原样返回，不加工
         netloc = parts.netloc.rsplit("@", 1)[-1]      # 剥 userinfo
-        path = _redact_matrix_path(parts.path)
+        path = _escape_control_chars(_redact_matrix_path(parts.path))
         pairs = parse_qsl(parts.query, keep_blank_values=True)
         if pairs:
             q = urlencode(
@@ -713,10 +713,14 @@ def _redact_matrix_path(path: str) -> str:
     working = masked
     if decoded != masked:
         remasked = _MATRIX_RE.sub(_redact_matrix, decoded)
-        working = remasked if remasked != decoded else decoded
-    if re.search(r"\s", working):
-        spaced = _SPACE_PARAM_RE.sub(_redact_space_param, working)
-        if spaced != working:
+        # 只有解码后确实产生新掩码才采用解码串；否则保留原始编码形态，
+        # 避免 %0A 变真换行、%2F 改写路径、%3F 把密钥挪进「query 位」。
+        if remasked != decoded:
+            working = remasked
+    candidate = decoded if decoded != masked else working
+    if re.search(r"\s", candidate):
+        spaced = _SPACE_PARAM_RE.sub(_redact_space_param, candidate)
+        if spaced != candidate:
             working = spaced
     return working
 
