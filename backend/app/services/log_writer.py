@@ -156,6 +156,10 @@ def _sensitive_name(name: Any) -> bool:
 
 
 _MAX_REDACT_DEPTH = 64
+# 文本兜底正则的输入上限：`(?P<name>...)(?P<sep>[:=])...` 在超长文本上会
+# 回溯爆炸（实测 1MB 含一个冒号 5s，足以卡死单 worker）。超过上限整体掩码，
+# 宁可少记日志，也不让匿名 /mock 请求把事件循环占死。
+_MAX_TEXT_REDACT_CHARS = 8192
 
 
 def _redact_value(value: Any, _depth: int = 0) -> Any:
@@ -254,6 +258,8 @@ def _redact_text_pairs(text: str) -> str:
     # 旧实现里会因回溯跑满 CPU（R3 日志用例卡 120s 的根因）。
     if "=" not in text and ":" not in text:
         return text
+    if len(text) > _MAX_TEXT_REDACT_CHARS:
+        return _REDACTED
 
     def repl(match: re.Match[str]) -> str:
         if not _sensitive_name(match.group("name")):
@@ -375,12 +381,14 @@ def _build_payload(
             "request_headers": _redact_headers(
                 request_headers, _REDACT_REQUEST_HEADERS),
             "request_query": redact_query(request_query),
-            "request_body": _truncate_body(
-                redact_body(request_body, request_headers)),
+            # 先截断再脱敏：脱敏正则只处理有界文本，避免超长 body
+            # 在事件循环里跑正则回溯（R4 实测 1MB 含冒号 5s）。
+            "request_body": redact_body(
+                _truncate_body(request_body), request_headers),
             "response_headers": _redact_headers(
                 response_headers, _REDACT_RESPONSE_HEADERS),
-            "response_body": _truncate_body(
-                redact_body(response_body, response_headers)),
+            "response_body": redact_body(
+                _truncate_body(response_body), response_headers),
             # 原始响应体只供服务端「录成 Stub」使用，LogDetail 不暴露该列；
             # response_body 是脱敏后的展示副本，录制不能用它（会把 *** 写进 Stub）。
             # 不截断：截断标记会让录制出的 Stub 变成非法 JSON；响应体本身受

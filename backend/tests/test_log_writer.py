@@ -178,6 +178,18 @@ async def test_batch_failure_is_best_effort(session):
     assert log_writer.queue_stats()["failed"] >= monkeypatch_failed
 
 
+def test_redact_huge_text_is_bounded():
+    """1MB 含冒号的 text/plain 不能触发正则回溯卡死事件循环。"""
+    import time
+
+    from app.services.log_writer import redact_body
+
+    started = time.perf_counter()
+    out = redact_body("x" * 1_048_575 + ":", {"content-type": "text/plain"})
+    assert time.perf_counter() - started < 0.5
+    assert out == "***"
+
+
 async def test_write_log_redacts_auth_headers(session):
     """调用日志对 viewer/公开访客可读，Authorization/Cookie/Set-Cookie 必须掩码。"""
     log = await write_log(
