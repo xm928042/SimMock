@@ -8,6 +8,11 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
+from app.services.log_writer import (
+    redact_request_headers,
+    redact_response_headers,
+)
+
 # steps_detail 只认这两个阶段键：写入侧（mock.py）就是按 pre / post 落的，
 # 其它键一律是脏数据，不外泄给前端。
 _STEP_PHASES = ("pre", "post")
@@ -113,6 +118,18 @@ class LogDetail(BaseModel):
     # "snapshot_id":5,"at":"..."}]。只记引用关系，不存上游响应体、不含会话 key。
     upstream_refs: list[dict[str, Any]] | None = None
     created_at: datetime
+
+    @field_validator("request_headers", mode="before")
+    @classmethod
+    def _mask_request_headers(cls, v: Any) -> Any:
+        # 写入侧从 2026-10-23 起脱敏；读侧再兜一层，防止历史行里的
+        # Authorization/Cookie 继续被 viewer 或公开项目访客读到。
+        return redact_request_headers(v if isinstance(v, dict) else None)
+
+    @field_validator("response_headers", mode="before")
+    @classmethod
+    def _mask_response_headers(cls, v: Any) -> Any:
+        return redact_response_headers(v if isinstance(v, dict) else None)
 
     @field_validator("steps_detail", mode="before")
     @classmethod

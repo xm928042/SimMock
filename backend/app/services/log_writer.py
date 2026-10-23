@@ -132,6 +132,16 @@ def _redact_headers(
     return out
 
 
+def redact_request_headers(headers: dict[str, Any] | None) -> dict[str, Any] | None:
+    """读路径也掩码：历史日志可能是脱敏上线前写入的。"""
+    return _redact_headers(headers, _REDACT_REQUEST_HEADERS)
+
+
+def redact_response_headers(headers: dict[str, Any] | None) -> dict[str, Any] | None:
+    """读路径也掩码响应头（Set-Cookie）。"""
+    return _redact_headers(headers, _REDACT_RESPONSE_HEADERS)
+
+
 def _fit(value: Any, limit: int) -> Any:
     """按**列宽**截断字符串（防 1406 Data too long → commit 失败 → rollback → 500）。
 

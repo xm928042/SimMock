@@ -475,3 +475,29 @@ async def test_log_to_example_rejects_unmatched(session):
             headers=_bearer("alice"),
         )
     assert r.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_detail_masks_legacy_auth_and_cookie_headers(session):
+    """读侧兜底：脱敏上线前写入的历史行也不能把凭证回放给 viewer。"""
+    _, p = await _seed(session)
+    log = RequestLog(
+        project_id=p.id,
+        request_method="GET",
+        request_path="/legacy",
+        response_status=200,
+        request_headers={"Authorization": "Bearer old-token", "X-Trace": "keep"},
+        response_headers={"Set-Cookie": "sid=old", "X-Trace": "keep"},
+    )
+    session.add(log)
+    await session.commit()
+    await session.refresh(log)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.get(f"/api/v1/logs/{log.id}", headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["request_headers"]["Authorization"] == "***"
+    assert body["request_headers"]["X-Trace"] == "keep"
+    assert body["response_headers"]["Set-Cookie"] == "***"
+    assert body["response_headers"]["X-Trace"] == "keep"
