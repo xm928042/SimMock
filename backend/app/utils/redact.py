@@ -33,7 +33,7 @@ from urllib.parse import (
 _SENSITIVE = {
     # —— 简报基线词表（一字不改，全部保留）——
     "api_key", "apikey", "key", "token", "access_token", "password",
-    "passwd", "pwd", "secret", "signature", "auth",
+    "passwd", "pass", "pwd", "secret", "signature", "auth",
     # —— 在基线之上补充的高危项 ——
     # OAuth / Bearer：口令最常见的直传形态，基线里的 auth 拦不住全称
     "authorization", "auth_token", "bearer",
@@ -242,7 +242,13 @@ def _key_is_sensitive(key: str) -> bool:
     return key in _SENSITIVE or key in _SENSITIVE_COMPACT
 
 
-def is_sensitive_key(name: str, flat: bool = False, sql_alias: bool = False) -> bool:
+def is_sensitive_key(
+    name: str,
+    flat: bool = False,
+    sql_alias: bool = False,
+    json_alias: bool = False,
+    compact_fallback: bool = True,
+) -> bool:
     """键名归一后是否命中凭据词表（query/JSON/XML 共用）。
 
     flat=True 用于 SQL/纯文本：`a.key` 是表别名，不是凭据，不按点号切段。
@@ -263,6 +269,14 @@ def is_sensitive_key(name: str, flat: bool = False, sql_alias: bool = False) -> 
     # `user+password` 在表单/query 里是空格分隔；一并当路径分隔符，
     # 避免只掩后半段或整段漏掉。
     parts = [p for p in re.split(r"[.\[\]\s+]+", decoded) if p]
+    # 配置项名不是凭据：password_policy / token_expire / secret_enabled。
+    last_token = re.split(r"[_\-\s]+", parts[-1].lower())[-1] if parts else ""
+    if last_token in {
+        "policy", "enabled", "enable", "expire", "expires", "expiry",
+        "min_length", "max_length", "required", "strength", "hint", "length",
+        "count", "total", "num", "number",
+    }:
+        return False
     for idx, part in enumerate(parts):
         part_norm = _normalized_key(part, flat=True)
         if not _key_is_sensitive(part_norm):
@@ -272,7 +286,12 @@ def is_sensitive_key(name: str, flat: bool = False, sql_alias: bool = False) -> 
         if part_norm in {"key", "sig", "sign", "hash"} and idx > 0:
             # 只放过明确的 SQL/对象别名 a.key / t.sign / public.key；
             # db.key / id.hash / v1.key 是真实凭据字段，不能因短前缀放过。
-            aliases = _SQL_ALIASES if sql_alias else _STRUCTURED_ALIASES
+            if sql_alias:
+                aliases = _SQL_ALIASES
+            elif json_alias:
+                aliases = _STRUCTURED_ALIASES
+            else:
+                aliases = set()
             if prev_norm in aliases or prev_norm == "public":
                 continue
             # a[0].key 同样按数组下标别名处理（仅 SQL 文本上下文）。
@@ -281,22 +300,30 @@ def is_sensitive_key(name: str, flat: bool = False, sql_alias: bool = False) -> 
                 and prev_norm.isdigit()
                 and idx >= 2
                 and _normalized_key(parts[idx - 2], flat=True)
-                in (_SQL_ALIASES if sql_alias else _STRUCTURED_ALIASES)
+                in (
+                    _SQL_ALIASES
+                    if sql_alias
+                    else (_STRUCTURED_ALIASES if json_alias else set())
+                )
             ):
                 continue
         return True
     # 无分隔符拼写（userpassword / pass%00word 归一后）按词根兜底。
     compact = re.sub(r"[^a-z0-9]", "", decoded.lower())
-    if any(word in compact for word in _COMPACT_SUBSTRINGS):
+    if compact_fallback and any(word in compact for word in _COMPACT_SUBSTRINGS):
         return True
     return False
 
 
 def is_sensitive_value(
-    name: str, value: str, flat: bool = False, sql_alias: bool = False
+    name: str,
+    value: str,
+    flat: bool = False,
+    sql_alias: bool = False,
+    json_alias: bool = False,
 ) -> bool:
     """键名 + 值联合判定；泛化容器名只在值像凭据时才算敏感。"""
-    if is_sensitive_key(name, flat, sql_alias):
+    if is_sensitive_key(name, flat, sql_alias, json_alias):
         return True
     key = _normalized_key(name, flat)
     if key not in _GENERIC_CONTAINERS:
@@ -319,20 +346,50 @@ _XML_OPEN_RE = re.compile(
 
 def redact_csv(text: str) -> str:
     """表头含敏感列名的 CSV/TSV 整列掩码（列式数据没有 k=v 可认）。"""
-    if len(text) > 200_000 or "\n" not in text:
-        return text
-    first = text.split("\n", 1)[0]
+    original = text
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    first = normalized.split("\n", 1)[0]
     delim = "," if first.count(",") >= first.count("\t") else "\t"
+    if len(normalized) > 200_000:
+        # 超限不能原样返回：357KB 的 CSV 会绕过下面的 k=v 早退和长度闸。
+        # 但普通大 body 没有分隔符，必须交回调用方走 256KB 截断。
+        if delim not in first:
+            return original
+        header_cells = next(csv.reader([first], delimiter=delim), [])
+        if any(is_sensitive_key(str(c).strip()) for c in header_cells):
+            return "***"
+        return original
+    if "\n" not in normalized:
+        return original
+    text = normalized
     try:
         rows = list(csv.reader(io.StringIO(text), delimiter=delim))
     except csv.Error:
-        return text
-    if len(rows) < 2 or not rows[0]:
-        return text
-    cols = [i for i, name in enumerate(rows[0]) if is_sensitive_key(name.strip())]
+        return original
+    if len(rows) < 2:
+        return original
+    header_idx = 0
+    while header_idx < len(rows) and (
+        not rows[header_idx]
+        or not "".join(rows[header_idx]).strip()
+        or rows[header_idx][0].lstrip().startswith("#")
+    ):
+        header_idx += 1
+    if header_idx >= len(rows):
+        return original
+    header = rows[header_idx]
+    # 只有真正的表格表头才按列脱敏：`password=hunter2` 是 k=v 文本，
+    # 不是单列表头，交给 _mask_text_pairs；表头单元格也不该含 =/:。
+    if len(header) < 2 or any(("=" in c or ":" in c) for c in header):
+        return original
+    cols = [
+        i
+        for i, name in enumerate(header)
+        if is_sensitive_key(name.strip(), compact_fallback=False)
+    ]
     if not cols:
-        return text
-    for row in rows[1:]:
+        return original
+    for row in rows[header_idx + 1:]:
         for i in cols:
             if i < len(row):
                 row[i] = "***"
@@ -367,8 +424,11 @@ def _redact_xml_tags(text: str) -> str:
             real_close = close_re.search(text, cdata_end + 3)
             if not real_close:
                 return text[: m.start()] + "***"
+            close_end_new = m.end() + 3 + len(real_close.group(0))
             text = text[: m.end()] + "***" + text[real_close.start():]
-            pos = real_close.end()
+            # real_close.end() 是旧串坐标；替换后串变短，必须用新串坐标，
+            # 否则 pos 越过后续标签，CDATA 之后的敏感标签全部漏扫。
+            pos = close_end_new
             continue
         depth, scan, close_start = 1, m.end(), None
         while depth:
@@ -400,7 +460,7 @@ def _redact_json_value(value, depth: int = 0, path: str = ""):
         out = {}
         for k, v in value.items():
             full = f"{path}.{k}" if path else str(k)
-            if is_sensitive_key(full):
+            if is_sensitive_key(full, json_alias=True):
                 out[k] = "***"
             elif isinstance(v, (dict, list)):
                 # 泛化容器名（value/items/properties）只在标量像凭据时掩码；
@@ -491,6 +551,15 @@ def redact_scalar_text(raw: str, _depth: int = 0) -> str | None:
     return _mask_text_pairs(text)
 
 
+_SQL_HINT_RE = re.compile(
+    r"\b(select|insert|update|delete|where|join|from|values|set)\b", re.IGNORECASE
+)
+
+
+def _looks_like_sql(text: str) -> bool:
+    return bool(_SQL_HINT_RE.search(text[:300]))
+
+
 def _mask_text_pairs(text: str, depth: int = 0) -> str:
     """掩码 name=value；外层普通键吞掉内层凭据时递归扫 value。"""
     if depth > 8:
@@ -499,7 +568,10 @@ def _mask_text_pairs(text: str, depth: int = 0) -> str:
     def repl(m: re.Match[str]) -> str:
         value = m.group("value")
         if is_sensitive_value(
-            m.group("name"), value, flat=False, sql_alias=True
+            m.group("name"),
+            value,
+            flat=False,
+            sql_alias=_looks_like_sql(text),
         ):
             quote = value[0] if value and value[0] in "\"'" else ""
             prefix = m.group(0)[: m.start("value") - m.start(0)]

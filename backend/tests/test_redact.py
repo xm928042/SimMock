@@ -238,7 +238,10 @@ def test_redact_flat_sql_alias_is_not_masked():
     """R10 P3-4：a.key/t.sign 是表别名，纯文本/SQL 不能当凭据。"""
     from app.utils.redact import redact_text
 
-    for raw in ["SELECT * FROM t WHERE a.key = 1", "t.sign = 'x'"]:
+    for raw in [
+        "SELECT * FROM t WHERE a.key = 1",
+        "SELECT * FROM t WHERE t.sign = 'x'",
+    ]:
         assert redact_text(raw) == raw
 
 
@@ -329,7 +332,9 @@ def test_redact_dotted_form_keys_are_masked_but_sql_alias_is_not():
         out = redact_body(raw, {"content-type": "application/x-www-form-urlencoded"})
         assert "LEAK" not in out, (raw, out)
     assert redact_text("SELECT * FROM t WHERE a.key = 1") == "SELECT * FROM t WHERE a.key = 1"
-    assert redact_text("t.sign = 'x'") == "t.sign = 'x'"
+    assert redact_text("SELECT * FROM t WHERE t.sign = 'x'") == (
+        "SELECT * FROM t WHERE t.sign = 'x'"
+    )
 
 
 def test_redact_64kb_malformed_json_is_bounded():
@@ -350,7 +355,7 @@ def test_redact_multipart_binary_file_is_verbatim_but_text_is_masked():
     from app.services.log_writer import redact_body
 
     binary = (
-        "--X\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\n"
+        "--X\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.png\"\r\n"
         "Content-Type: application/octet-stream\r\n\r\nAAAA:BBBB\r\n--X--"
     )
     assert "AAAA:BBBB" in redact_body(binary, {"content-type": "multipart/form-data; boundary=X"})
@@ -393,12 +398,22 @@ def test_redact_nested_xml_and_short_alias_keys():
 
     assert redact_text("db.key=LEAK") == "db.key=***"
     assert redact_text("x.sign=LEAK") == "x.sign=***"
-    for sql in ("u.key=1", "t1.sign=1", "c.hash=1"):
+    for sql in (
+        "SELECT * FROM t WHERE u.key = 1",
+        "SELECT t1.sign, c.hash FROM t1 JOIN c ON c.id = t1.id",
+    ):
         assert redact_text(sql) == sql
+    # 没有 SQL 关键字的表单/文本不能借用别名豁免。
+    assert redact_text("a.key=LEAK_FORM") == "a.key=***"
+    assert redact_text("t.sign=LEAK_FORM") == "t.sign=***"
     # CDATA 里的闭合字面量不能被当成真闭合，导致 `SECRET]]>` 露出。
     assert "SECRET" not in redact_text("<password><![CDATA[a</password>SECRET]]></password>")
-    assert redact_text("a[0].key=1") == "a[0].key=1"
-    assert redact_text("a.key=1") == "a.key=1"
+    assert redact_text("SELECT * FROM t WHERE a[0].key = 1") == (
+        "SELECT * FROM t WHERE a[0].key = 1"
+    )
+    assert redact_text("SELECT * FROM t WHERE a.key = 1") == (
+        "SELECT * FROM t WHERE a.key = 1"
+    )
     # 结构化 JSON 也按完整路径判定：a.key 保留，db.key 仍掩码。
     from app.services.log_writer import redact_body
 
@@ -473,3 +488,82 @@ def test_csv_header_password_column_is_masked():
     )
     assert "hunter2" not in out
     assert "u,***,ok" in out
+
+
+def test_xml_cdata_then_sensitive_tag_is_still_scanned():
+    """R15 P1：CDATA 分支替换后 pos 必须用新串坐标，否则后续标签漏扫。"""
+    from app.utils.redact import redact_text
+
+    out = redact_text(
+        "<r><password><![CDATA[S1]]></password><token>LEAKSHORT</token>"
+        "<sign>LEAKSIGN</sign></r>"
+    )
+    assert "LEAKSHORT" not in out and "LEAKSIGN" not in out
+    assert out.count("***") >= 3
+
+
+def test_csv_leading_blank_cr_only_and_large_fail_closed():
+    """R15 P2/P3：前导空行/CR-only/超 200KB 不能整段免检。"""
+    from app.services.log_writer import redact_body
+
+    for body in (
+        "\nuser,password\nu,hunter2\n",
+        "user,password\ru,hunter2\r",
+    ):
+        out = redact_body(body, {"content-type": "text/csv"})
+        assert "hunter2" not in out
+    big = "user,password\n" + ("u,hunter2\n" * 30000)
+    out = redact_body(big, {"content-type": "text/csv"})
+    assert "hunter2" not in out
+    assert out == "***"
+
+
+def test_csv_password_policy_and_pass_columns():
+    from app.services.log_writer import redact_body
+
+    policy = redact_body(
+        "user,password_policy\nu,weak\n", {"content-type": "text/csv"}
+    )
+    assert "u,weak" in policy
+    passed = redact_body("user,pass\nu,hunter2\n", {"content-type": "text/csv"})
+    assert "hunter2" not in passed
+
+
+def test_octet_stream_unknown_extension_defaults_to_text():
+    """R15 P2：octet-stream + 无扩展名/.dat/.ps1 也要按文本掩码。"""
+    from app.services.log_writer import redact_body
+
+    for name in ("creds", "a.dat", "a.ps1", "a.env.local"):
+        body = (
+            "--X\r\nContent-Disposition: form-data; name=\"f\"; filename=\""
+            + name
+            + "\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            "password=hunter2\r\n--X--"
+        )
+        out = redact_body(body, {"content-type": "multipart/form-data; boundary=X"})
+        assert "hunter2" not in out, name
+
+
+def test_csv_masking_does_not_short_circuit_kv_secrets():
+    """R15 P1：CSV 列掩码后，同 body 的 api_key=... 仍要掩，且不能绕过长度闸。"""
+    from app.services.log_writer import _redact_text_pairs
+
+    out = _redact_text_pairs(
+        "user,password\nalice,pw1\napi_key=AKIA1234567890ABCDEF\n"
+    )
+    assert "pw1" not in out
+    assert "AKIA1234567890ABCDEF" not in out
+    big = "user,password\n" + ("alice,pw1\n" * 20000) + "api_key=AKIA_TAIL\n"
+    out = _redact_text_pairs(big)
+    assert "AKIA_TAIL" not in out
+
+
+def test_csv_header_tokenizer_is_not_sensitive():
+    """R15 P2：tokenizer/token_count 是统计列，不是凭据列。"""
+    from app.services.log_writer import redact_body
+
+    out = redact_body(
+        "user,tokenizer,token_count\nalice,bpe,42\n",
+        {"content-type": "text/csv"},
+    )
+    assert "alice,bpe,42" in out

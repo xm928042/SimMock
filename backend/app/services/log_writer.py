@@ -143,13 +143,13 @@ _SENSITIVE_SUBSTRINGS = (
 _CN_SENSITIVE = ("密码", "口令", "密钥", "令牌", "凭证", "签名", "会话", "私钥", "秘钥")
 
 
-def _sensitive_name(name: Any) -> bool:
+def _sensitive_name(name: Any, *, json_alias: bool = False) -> bool:
     import unicodedata
 
     text = unicodedata.normalize("NFKC", str(name))
     from app.utils.redact import is_sensitive_key
 
-    if is_sensitive_key(text):
+    if is_sensitive_key(text, json_alias=json_alias):
         return True
     lowered = text.lower()
     if lowered in _REDACT_REQUEST_HEADERS or _SENSITIVE_FIELD_RE.search(lowered):
@@ -189,7 +189,11 @@ def _redact_value(value: Any, _depth: int = 0, _path: str = "") -> Any:
         for k, v in value.items():
             full = f"{_path}.{k}" if _path else str(k)
             # 传完整路径：a.key 是表别名不掩，db.key 仍按凭据掩码。
-            out[k] = _REDACTED if _sensitive_name(full) else _redact_value(v, _depth + 1, full)
+            out[k] = (
+                _REDACTED
+                if _sensitive_name(full, json_alias=True)
+                else _redact_value(v, _depth + 1, full)
+            )
         return out
     if isinstance(value, list):
         return [_redact_value(v, _depth + 1, _path) for v in value]
@@ -293,7 +297,9 @@ def _redact_text_pairs(text: str) -> str:
 
     csv_text = redact_csv(text)
     if csv_text != text:
-        return csv_text
+        # CSV 列脱敏只处理表头命中列；同 body 里的 api_key=... 仍要交给
+        # 下面的 scalar 路径，且超长仍要 fail-closed，不能在这里直接 return。
+        text = csv_text
     if "=" not in text and ":" not in text and "<" not in text:
         return text
     if len(text) > _MAX_TEXT_REDACT_CHARS:
@@ -324,20 +330,29 @@ def _is_binary_file_part(header: str) -> bool:
     # 固定发 application/octet-stream，不能因此把 .txt/.csv 里的口令原样落库。
     if text_ext:
         return False
+    def _binary_ext() -> bool:
+        return bool(
+            re.search(
+                r"(?i)\.(png|jpe?g|gif|bmp|webp|ico|tiff?|pdf|zip|gz|tgz|bz2|xz|7z|rar|"
+                r"tar|mp3|mp4|mov|avi|mkv|wav|flac|woff2?|ttf|otf|eot|docx?|xlsx?|pptx?)$",
+                filename,
+            )
+        )
+
     ct = re.search(r"content-type:\s*([^\s;]+)", header, re.IGNORECASE)
     if not ct:
         # 没有 part 级 Content-Type 时默认按文本掩码，只对明确的二进制
         # 扩展名免检；.env/.ini/.sql/.conf 这些最常放凭据的文本文件不能被
         # 当二进制放行。
-        return bool(
-            re.search(
-                r"(?i)\.(png|jpe?g|gif|bmp|webp|ico|tiff?|pdf|zip|gz|tgz|bz2|xz|7z|rar|"
-                r"tar|exe|dll|so|dylib|bin|class|jar|mp3|mp4|mov|avi|mkv|wav|flac|"
-                r"woff2?|ttf|otf|eot|docx?|xlsx?|pptx?)$",
-                filename,
-            )
-        )
-    return not re.match(r"(?i)(text/|application/(json|xml|x-www-form-urlencoded))", ct.group(1))
+        return _binary_ext()
+    ct_value = ct.group(1).lower()
+    if ct_value == "application/octet-stream":
+        # Go/curl 对文本文件也固定发 octet-stream；未知扩展名默认按文本掩码，
+        # 只有明确二进制扩展名才免检。
+        return _binary_ext()
+    return not re.match(
+        r"(text/|application/(json|xml|x-www-form-urlencoded))", ct_value
+    )
 
 
 def _redact_multipart(body: str, ctype: str) -> str:
