@@ -867,3 +867,19 @@ def test_path_matrix_key_variants_spaces_slash_nul_fullwidth():
         assert "hunter2" not in out and "sk-live" not in out, (raw, out)
     for raw in ("/m;b:c", "/m;with:colon", "/m;sort=created_at:desc", "/m;a=1&b=2"):
         assert redact_path(raw) == raw
+
+
+def test_path_mixed_encoded_keys_and_space_boundary():
+    from app.utils.redact import redact_path
+
+    for raw in (
+        "/m;pwd=x;%70wd=hunter2",
+        "/m;pwd=x;%74oken=sk-live",
+        "/m;%70wd=hunter2;pwd=x",
+        "/m;q=x pwd=hunter2",
+        "/m;q=a%20pwd=hunter2",
+    ):
+        out = redact_path(raw)
+        assert "hunter2" not in out and "sk-live" not in out, (raw, out)
+    assert "%0A" in redact_path("/x%0AFAKE")
+    assert redact_path("/m;sort=created_at:desc") == "/m;sort=created_at:desc"

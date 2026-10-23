@@ -677,6 +677,18 @@ def redact_text(raw: str | None) -> str | None:
     return redact_scalar_text(raw)
 
 
+_SPACE_PARAM_RE = re.compile(
+    r"(\s+)([^;&#\s=:%\uFF1D\uFF1A]+?)(\s*(?:=|%3D|:|\uFF1A|\uFF1D))([^;&#]+)",
+    re.U,
+)
+
+
+def _redact_space_param(m: re.Match[str]) -> str:
+    if not is_sensitive_key(m.group(2)):
+        return m.group(0)
+    return m.group(1) + redact_key(m.group(2)) + m.group(3) + "***"
+
+
 def _escape_control_chars(text: str) -> str:
     """解码后可能带换行/制表等控制字符；日志里回写成 %XX，避免伪造行。"""
     return re.sub(r"[\x00-\x1f\x7f]", lambda m: f"%{ord(m.group()):02X}", text)
@@ -686,21 +698,28 @@ def redact_path(path: str | None) -> str | None:
     """裸路径（无 scheme/netloc）上的矩阵参数脱敏；redact_url 对裸路径早退。"""
     if not isinstance(path, str) or not path:
         return path
-    # 先对原始编码串掩码：命中即保留原编码形态返回，避免解码出的空格/分隔符
-    # 把值切断（R26 P1）。未命中再解码多轮处理 %25253D 等深层编码。
+    # 先掩原始编码串，保留原始形态；再解码检查编码键名（%70wd）等，只有解码后
+    # 出现新命中才覆盖。不能早退：同路径里可能同时有明文键和编码键。
     masked = _MATRIX_RE.sub(_redact_matrix, path)
-    if masked != path:
-        return _escape_control_chars(masked)
-    decoded = path
+    decoded = masked
     for _ in range(6):
         nxt = unquote(decoded)
         if nxt == decoded:
             break
         decoded = nxt
-    masked = _MATRIX_RE.sub(_redact_matrix, decoded)
-    if masked != decoded:
-        return _escape_control_chars(masked)
-    return path
+    working = masked
+    if decoded != masked:
+        remasked = _MATRIX_RE.sub(_redact_matrix, decoded)
+        working = remasked if remasked != decoded else decoded
+    # 空格分隔的敏感参数（Starlette 已把 %20 解成空格）：
+    # `;q=x pwd=hunter2`。只对敏感键生效，避免误伤 `sort=created_at:desc`。
+    if " " in working:
+        spaced = _SPACE_PARAM_RE.sub(_redact_space_param, working)
+        if spaced != working:
+            working = spaced
+    if working != path:
+        return _escape_control_chars(working)
+    return _escape_control_chars(path)
 
 
 def redact_scalar_text(raw: str, _depth: int = 0) -> str | None:

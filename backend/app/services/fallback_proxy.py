@@ -27,6 +27,7 @@ from app.models.api import Api
 from app.models.example import ApiExample
 from app.models.project import Project
 from app.template.functions.http_fns import _is_private, _safe_url
+from app.utils.redact import redact_path
 
 log = logging.getLogger(__name__)
 
@@ -240,7 +241,7 @@ async def record_example(
     await clear_other_defaults(session, api.id, keep_id=None)
     ex = ApiExample(
         api_id=api.id,
-        name=f"录制 {method.upper()} {path}"[:100],
+        name=f"录制 {method.upper()} {redact_path(path) or api.path}"[:100],
         status_code=result.status,
         response_headers=headers,
         response_body=text,
