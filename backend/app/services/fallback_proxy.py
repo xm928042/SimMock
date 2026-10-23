@@ -169,7 +169,11 @@ async def record_example(
         fmt = "text"
     headers = {
         k: v for k, v in result.headers.items()
-        if k.lower() not in ("content-length", "x-mock-fallback", "x-mock-truncated")
+        if k.lower() not in (
+            "content-length", "x-mock-fallback", "x-mock-truncated",
+            # 录制 Stub 会长期对 mock 客户端回放，不能把上游会话 Cookie 一起存下来
+            "set-cookie",
+        )
     }
     ex = ApiExample(
         api_id=api.id,

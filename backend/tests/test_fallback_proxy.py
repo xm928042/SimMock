@@ -108,7 +108,11 @@ async def test_record_miss_creates_default_stub_and_is_idempotent(session, monke
 
     async def fake_forward(*args, **kwargs):
         calls["n"] += 1
-        return ProxyResult(200, {"Content-Type": "application/json"}, b'{"id":1}')
+        return ProxyResult(
+            200,
+            {"Content-Type": "application/json", "Set-Cookie": "sid=upstream"},
+            b'{"id":1}',
+        )
 
     monkeypatch.setattr("app.routers.mock.forward", fake_forward)
     async with _client() as c:
@@ -121,6 +125,7 @@ async def test_record_miss_creates_default_stub_and_is_idempotent(session, monke
         select(ApiExample).where(ApiExample.api_id == api.id, ApiExample.is_recorded.is_(True))
     )).scalars().all()
     assert len(ex) == 1 and ex[0].is_default and ex[0].response_body == '{"id":1}'
+    assert "Set-Cookie" not in (ex[0].response_headers or {})
 
 
 @pytest.mark.asyncio
