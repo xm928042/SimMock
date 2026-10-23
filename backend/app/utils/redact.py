@@ -86,7 +86,7 @@ _GENERIC_CONTAINERS = {
 _MATRIX_RE = re.compile(
     # 矩阵参数不只 ; 分隔：& 在 path 里也合法（R25 P1）；键名放宽到 Unicode，
     # 分隔符兼容 =/:/%3D/%3A，并支持 %253D 等多重编码（调用方先解 3 轮）。
-    r"((?:;|%3B|&|%26))((?:[^\W\d_]|%|_)[\w.%\-]*?)(?:=|%3D|:|%3A)([^;&#\s]+)",
+    r"((?:;|%3B|&|%26))((?:[^\W\d_]|[$%_]|\d)[\w.%\-\[\]$]*?)(?:=|%3D|:|%3A)([^;&#]+)",
     re.IGNORECASE | re.UNICODE,
 )
 
@@ -95,9 +95,12 @@ def _redact_matrix(m: re.Match[str]) -> str:
     if redact_key(m.group(2)) == "***" or is_sensitive_value(m.group(2), m.group(3)):
         return f"{m.group(1)}{m.group(2)}=***"
     # 值里可能再嵌 URL/query 凭据（;next=https://x?token=...），补一层文本掩码。
-    safe = redact_text(m.group(3))
-    if safe != m.group(3):
-        return f"{m.group(1)}{m.group(2)}={safe}"
+    # 只在确实像 URL/query/userinfo 时做，避免把 sort=created_at:desc 误判。
+    value = m.group(3)
+    if "://" in value or "?" in value or "@" in value:
+        safe = redact_text(value)
+        if safe != value:
+            return f"{m.group(1)}{m.group(2)}={safe}"
     return m.group(0)
 
 
@@ -674,19 +677,29 @@ def redact_text(raw: str | None) -> str | None:
     return redact_scalar_text(raw)
 
 
+def _escape_control_chars(text: str) -> str:
+    """解码后可能带换行/制表等控制字符；日志里回写成 %XX，避免伪造行。"""
+    return re.sub(r"[\x00-\x1f\x7f]", lambda m: f"%{ord(m.group()):02X}", text)
+
+
 def redact_path(path: str | None) -> str | None:
     """裸路径（无 scheme/netloc）上的矩阵参数脱敏；redact_url 对裸路径早退。"""
     if not isinstance(path, str) or not path:
         return path
+    # 先对原始编码串掩码：命中即保留原编码形态返回，避免解码出的空格/分隔符
+    # 把值切断（R26 P1）。未命中再解码多轮处理 %25253D 等深层编码。
+    masked = _MATRIX_RE.sub(_redact_matrix, path)
+    if masked != path:
+        return _escape_control_chars(masked)
     decoded = path
-    for _ in range(3):
+    for _ in range(6):
         nxt = unquote(decoded)
         if nxt == decoded:
             break
         decoded = nxt
     masked = _MATRIX_RE.sub(_redact_matrix, decoded)
     if masked != decoded:
-        return masked
+        return _escape_control_chars(masked)
     return path
 
 

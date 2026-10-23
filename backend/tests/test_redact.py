@@ -823,3 +823,28 @@ def test_path_matrix_amp_colon_multiencode_and_embedded_url():
         out = redact_path(raw)
         assert "hunter2" not in out and "sk-live" not in out, (raw, out)
     assert redact_path("/m;a=1&b=2") == "/m;a=1&b=2"
+
+
+def test_path_decoded_whitespace_and_deep_encoding_do_not_truncate():
+    from app.utils.redact import redact_path
+
+    for raw in (
+        "/m;Authorization=Bearer%20sk-live",
+        "/m;authorization=Basic%20dXNlcjpwYXNz",
+        "/m;api_key=AKIA%20LEAK",
+        "/m;pwd=hunter2%20x",
+        "/m;pwd=hunter2%2520x",
+        "/m;pwd=hunter2%09x",
+        "/m;token=sk-live%3Btail",
+        "/m;token=sk-live%26tail",
+        "/m;token=sk-live%23tail",
+        "/m;pwd%252525253Dhunter2",
+        "/m;sign[0]=hunter2",
+        "/m;1token=sk-live",
+        "/m;$token=sk-live",
+    ):
+        out = redact_path(raw)
+        assert "sk-live" not in out and "hunter2" not in out and "LEAK" not in out, (raw, out)
+        assert "\n" not in out and "\t" not in out
+    assert redact_path("/m;sort=created_at:desc") == "/m;sort=created_at:desc"
+    assert redact_path("/m;order=id:desc") == "/m;order=id:desc"

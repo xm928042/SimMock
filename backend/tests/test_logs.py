@@ -164,6 +164,7 @@ async def test_export_logs_csv_and_json(session):
     _, p = await _seed(session)
     await _add_log(session, p, method="GET", path="/a", status=200)
     await _add_log(session, p, method="POST", path="/b", status=404)
+    await _add_log(session, p, method="GET", path="/m;x=1&access_token=sk-live2", status=200)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         r = await c.get(f"/api/v1/projects/{p.id}/logs/export?format=csv",
                         headers=_bearer("alice"))
@@ -171,12 +172,17 @@ async def test_export_logs_csv_and_json(session):
         assert "text/csv" in r.headers["content-type"]
         text = r.text
         assert "request_path" in text and "/a" in text and "/b" in text
+        assert "sk-live" not in text and "access_token=***" in text
         r2 = await c.get(
             f"/api/v1/projects/{p.id}/logs/export?format=json&method=POST",
             headers=_bearer("alice"))
         assert r2.status_code == 200, r2.text
         rows = r2.json()
         assert len(rows) == 1 and rows[0]["request_path"] == "/b"
+        r4 = await c.get(
+            f"/api/v1/projects/{p.id}/logs/export?format=json",
+            headers=_bearer("alice"))
+        assert all("sk-live" not in row["request_path"] for row in r4.json())
         r3 = await c.get(f"/api/v1/projects/{p.id}/logs/export?format=xml",
                          headers=_bearer("alice"))
         assert r3.status_code == 422
