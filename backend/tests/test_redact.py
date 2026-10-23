@@ -93,3 +93,13 @@ def test_redact_text_masks_nested_json_xml_and_array_keys():
     # 正常结构不误伤
     for raw in ["error: failed at line 3", "items[]=1&page=2", "{{:request.query.h}}"]:
         assert redact_text(raw) == raw
+
+
+def test_redact_text_masks_json_object_value_under_sensitive_key():
+    """敏感键的值是对象/数组时，整棵子树都要掩，不能只看到 `{` 就放过。"""
+    from app.utils.redact import redact_text
+
+    out = redact_text('{"password":{"nested":"OBJ_SECRET"}}')
+    assert "OBJ_SECRET" not in out, out
+    out = redact_text('{"data":{"password":["A_SECRET","B_SECRET"]}}')
+    assert "A_SECRET" not in out and "B_SECRET" not in out, out

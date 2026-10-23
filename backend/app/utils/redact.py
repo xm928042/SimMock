@@ -11,6 +11,7 @@ https://user:pass@host/ 与 ?api_key=... 会明文落库。日志与明细共用
 """
 from __future__ import annotations
 
+import json
 import re
 from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode, quote, unquote
 
@@ -221,15 +222,53 @@ _XML_TAG_RE = re.compile(
 )
 
 
+def _redact_json_value(value, depth: int = 0):
+    """结构化 JSON 脱敏：敏感键的整棵子树直接换 ***，对象/数组值也不漏。"""
+    if depth > 32:
+        return "***"
+    if isinstance(value, dict):
+        return {
+            k: ("***" if is_sensitive_value(str(k), json.dumps(v, ensure_ascii=False))
+                else _redact_json_value(v, depth + 1))
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_json_value(v, depth + 1) for v in value]
+    if isinstance(value, str):
+        return _redact_scalar_text(value)
+    return value
+
+
 def redact_text(raw: str | None) -> str | None:
     """自由文本里的凭据掩码：userinfo 与敏感键值对。
 
     只做保守替换，不试图重建结构；输入上限 8KB，超长整体打码，避免正则回溯。
+    整段是 JSON 时先结构化遍历：`{"password":{"nested":"X"}}` 这种对象值
+    用键值正则只能看到 `{`，会把内层明文整段漏掉。
     """
     if not raw:
         return raw
     if len(raw) > 8192:
         return "***"
+    stripped = raw.lstrip()
+    if stripped[:1] in ("{", "["):
+        try:
+            parsed = json.loads(raw)
+        except Exception:
+            parsed = None
+        if parsed is not None:
+            redacted = _redact_json_value(parsed)
+            if redacted != parsed:
+                try:
+                    return json.dumps(redacted, ensure_ascii=False)
+                except Exception:
+                    return "***"
+    return _redact_scalar_text(raw)
+
+
+def _redact_scalar_text(raw: str) -> str | None:
+    if not raw:
+        return raw
     text = _CRED_TEXT_RE.sub("***@", raw)
 
     def cred_pair(m: re.Match[str]) -> str:
