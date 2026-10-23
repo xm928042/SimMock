@@ -31,6 +31,11 @@ logger = logging.getLogger(__name__)
 # - 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24  文档保留段
 # - fe80::/10            IPv6 link-local
 # - 2001:db8::/32        IPv6 文档段
+_NAT64_NETS = (
+    ipaddress.ip_network("64:ff9b::/96"),      # RFC 6052 well-known prefix
+    ipaddress.ip_network("64:ff9b:1::/48"),    # RFC 8215 local-use prefix
+)
+
 _PRIVATE_NETS = [
     ipaddress.ip_network("0.0.0.0/8"),
     ipaddress.ip_network("10.0.0.0/8"),
@@ -64,7 +69,7 @@ def _normalize_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address):
             return ip.sixtofour
         if ip.teredo is not None:
             return ip.teredo[1]
-        if ip in ipaddress.ip_network("64:ff9b::/96"):
+        if any(ip in net for net in _NAT64_NETS):
             return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
         if ip in ipaddress.ip_network("::/96"):
             return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)

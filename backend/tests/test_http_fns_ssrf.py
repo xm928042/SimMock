@@ -36,6 +36,7 @@ PRIVATE_CASES = [
     ("::ffff:192.168.1.1", True),  # IPv4-mapped RFC1918
     ("64:ff9b::7f00:1", True),  # NAT64 → 127.0.0.1
     ("64:ff9b::c0a8:101", True),  # NAT64 → 192.168.1.1
+    ("64:ff9b:1::7f00:1", True),  # NAT64 local-use → 127.0.0.1
     ("2002:7f00:1::1", True),  # 6to4 → 127.0.0.1
     ("2002:c0a8:101::1", True),  # 6to4 → 192.168.1.1
     ("2001:0000:4136:e378:8000:63bf:3fff:fdd2", True),  # Teredo → 192.0.2.45
@@ -47,6 +48,7 @@ PUBLIC_CASES = [
     ("114.114.114.114", False),
     ("::ffff:8.8.8.8", False),  # IPv4-mapped 公网
     ("64:ff9b::808:808", False),  # NAT64 → 8.8.8.8
+    ("64:ff9b:1::808:808", False),  # NAT64 local-use → 8.8.8.8
     ("2002:808:808::1", False),  # 6to4 → 8.8.8.8
 ]
 
