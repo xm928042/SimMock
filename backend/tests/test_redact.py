@@ -290,3 +290,11 @@ def test_redact_preserves_asset_digest_and_chinese_punctuation():
     assert redact_text(body) == body
     msg = "变量「tok」因值过大未写回：值有 65536 个字符、65536 字节"
     assert redact_text(msg) == msg
+
+
+def test_redact_hash_algorithm_label_only_skips_hex_digest():
+    """sha256:<hex> 放行；sha256:<非十六进制> 仍按凭据掩码。"""
+    from app.utils.redact import redact_text
+
+    assert redact_text("sha256:deadbeef") == "sha256:deadbeef"
+    assert "NOT_A_DIGEST" not in redact_text("sha256:NOT_A_DIGEST_SECRET")

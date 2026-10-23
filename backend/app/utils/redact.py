@@ -169,6 +169,7 @@ _SENSITIVE_COMPACT = {k.replace("_", "") for k in _SENSITIVE}
 
 # user:pass（无 @ 的异常文本，如 "connect cbuser:cbpass failed"）。排除常见
 # 标签与 URL scheme，避免把 "error: failed" 之类正常文案整段吃掉。
+_HASH_ALGOS = {"sha1", "sha256", "sha512", "md5", "blake2b", "blake2s"}
 _CRED_PAIR_RE = re.compile(r"""(?<![A-Za-z0-9._%+<])(?<!</)(?=[A-Za-z0-9._%+-]*[A-Za-z])([A-Za-z0-9._%+-]{2,})[：:]([^\s@/&;,'"<>:>]{3,})""")
 _AUTH_SCHEME_RE = re.compile(
     r"(?i)(?:\b(authorization|proxy-authorization)\s*[:=]\s*)?"
@@ -186,8 +187,8 @@ _NON_CRED_LABELS = {
     # JSON Schema / 模板提示里的「键:值」不是凭据；误掩码会把
     # `required:false`、`default:...` 这类可操作文案变成 ***。
     "required", "optional", "nullable", "default", "min", "max",
-    # 摘要/算法标签不是 user:pass：sha256:deadbeef 必须逐字保留。
-    "sha1", "sha256", "sha512", "md5", "blake2b", "blake2s", "algo", "algorithm",
+    # 算法名本身不是凭据；具体摘要值由 _HASH_ALGOS 的十六进制判定放行。
+    "algo", "algorithm",
     "minlength", "maxlength", "pattern", "enum", "const", "example",
     "description", "title", "additionalproperties", "uuid", "urn", "timestamp",
     "ref", "schema", "format", "mode", "kind", "method",
@@ -328,6 +329,9 @@ def redact_scalar_text(raw: str, _depth: int = 0) -> str | None:
     def cred_pair(m: re.Match[str]) -> str:
         name, value = m.group(1), m.group(2)
         if name.lower() in _NON_CRED_LABELS or not re.search(r"[A-Za-z]", value):
+            return m.group(0)
+        # sha256:deadbeef 是摘要不是 user:pass；但 sha256:<非十六进制> 仍按凭据掩码。
+        if name.lower() in _HASH_ALGOS and re.fullmatch(r"[0-9a-fA-F]{8,}", value):
             return m.group(0)
         return "***"
 
