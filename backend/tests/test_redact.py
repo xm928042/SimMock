@@ -933,3 +933,12 @@ def test_url_path_matrix_and_separator_key_parity():
         assert "hunter2" not in redact_url("https://h/cb" + q), q
     assert redact_text("sort=created_at:desc") == "sort=created_at:desc"
     assert "hunter2" not in redact_text("%EF%BC%9Bpwd=hunter2")
+
+
+def test_matrix_key_internal_space_and_double_fullwidth():
+    from app.utils.redact import redact_path, redact_text, redact_url
+
+    for raw in ("/m;p wd=hunter2", "/m;p%20wd=hunter2", "/m；；pwd=hunter2", "/m；x；pwd=hunter2"):
+        assert "hunter2" not in (redact_path(raw) or ""), raw
+        assert "hunter2" not in redact_url("https://h" + raw), raw
+    assert "hunter2" not in redact_text(";p wd=hunter2")

@@ -86,7 +86,7 @@ _GENERIC_CONTAINERS = {
 _MATRIX_RE = re.compile(
     # 矩阵参数不只 ; 分隔：& 在 path 里也合法（R25 P1）；键名放宽到 Unicode，
     # 分隔符兼容 =/:/%3D/%3A，并支持 %253D 等多重编码（调用方先解 3 轮）。
-    r"((?:;|%3B|&|%26|\uFF1B|\uFF06|%EF%BC%9B|%EF%BC%86))\s*([^;&#\s=:%\uFF1D\uFF1A]+?)\s*(?:=|%3D|:|\uFF1A|\uFF1D)([^;&#]+)",
+    r"((?:;|%3B|&|%26|\uFF1B|\uFF06|%EF%BC%9B|%EF%BC%86))\s*([^;&#\s=:%\uFF1D\uFF1A]+(?:\s+[^;&#\s=:%\uFF1D\uFF1A]+)*?)\s*(?:=|%3D|:|\uFF1A|\uFF1D)([^;&#]+)",
     re.IGNORECASE | re.UNICODE,
 )
 
@@ -202,7 +202,7 @@ _JSON_VALUE_PAIR_RE = re.compile(
 
 _SENSITIVE_COMPACT = {k.replace("_", "") for k in _SENSITIVE}
 _COMPACT_SUBSTRINGS = (
-    "password", "passwd", "passphrase", "secret", "token", "apikey",
+    "pwd", "password", "passwd", "passphrase", "secret", "token", "apikey",
     "accesskey", "privatekey", "signature", "credential", "sessionid",
     "csrftoken", "accesstoken", "idtoken", "refreshtoken", "clientsecret",
 )
@@ -678,7 +678,10 @@ def redact_text(raw: str | None) -> str | None:
                     return json.dumps(redacted, ensure_ascii=False)
                 except Exception:
                     return "***"
-    return redact_scalar_text(raw)
+    out = redact_scalar_text(raw)
+    if out and (";" in out or "&" in out):
+        out = _MATRIX_RE.sub(_redact_matrix, out)
+    return out
 
 
 _SPACE_PARAM_RE = re.compile(
