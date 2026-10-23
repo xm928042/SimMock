@@ -48,5 +48,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_index("ix_api_examples_api_id", table_name="mockplat_api_examples")
+    # api_id 上有 FK（0004 upgrade 建表时内联），MySQL 1553 禁止先单独删它
+    # 依赖的索引；直接 drop_table 会连同索引/外键一起清掉。
     op.drop_table("mockplat_api_examples")

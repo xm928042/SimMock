@@ -2724,7 +2724,7 @@ async def test_edit_then_save_preserves_secret_header(session):
 
 
 async def test_edit_endpoint_requires_write_permission(session):
-    """公开项目：陌生人读得了列表，读不到编辑接口（403）。"""
+    """公开项目：陌生人读不到操作列表/详情（列表含 SQL/HTTP 明文）。"""
     u, p = await _seed(session, "bankperm")
     p.is_public = True
     await session.commit()
@@ -2738,7 +2738,7 @@ async def test_edit_endpoint_requires_write_permission(session):
         one = await c.get(
             f"/api/v1/projects/{p.id}/bank-operations/{op_id}",
             headers=_bearer("stranger"))
-    assert listed.status_code == 200, listed.text
+    assert listed.status_code == 403, listed.text
     assert one.status_code == 403, one.text
     assert "s3cret" not in one.text
 

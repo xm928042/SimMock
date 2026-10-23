@@ -41,6 +41,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_index("ix_directories_parent_id", table_name="mockplat_directories")
-    op.drop_index("ix_directories_project_id", table_name="mockplat_directories")
+    # 同上：直接 drop_table，避免先删被 FK 依赖的索引。
     op.drop_table("mockplat_directories")

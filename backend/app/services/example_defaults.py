@@ -15,6 +15,42 @@ from app.models.api import Api
 from app.models.example import ApiExample
 
 
+async def lock_apis_for_delete(
+    session: AsyncSession, api_ids: list[int]
+) -> None:
+    """删除/覆盖接口前先按 id 升序锁父 Api 行。
+
+    `clear_other_defaults` 的锁序是「父 Api → 子 example」；删除路径若仍
+    先删子行再删父行，两个事务会成环（R4 实测 1213）。统一父→子后，
+    保存方与删除方按同一顺序加锁，死锁窗口消失。
+    """
+    if not api_ids:
+        return
+    await session.execute(
+        select(Api.id)
+        .where(Api.id.in_(api_ids))
+        .order_by(Api.id)
+        .with_for_update()
+    )
+
+
+async def lock_api_for_write(session: AsyncSession, api_id: int) -> None:
+    """新建/录制前锁父 API 并确认仍存在。
+
+    锁父行会与删接口串行化；否则删除事务先提交、保存事务再 INSERT，
+    外键 1452 会逃逸成 500（R4 并发删接口 + 建默认实测）。
+    """
+    exists = (
+        await session.execute(
+            select(Api.id).where(Api.id == api_id).with_for_update()
+        )
+    ).scalar_one_or_none()
+    if exists is None:
+        from app.errors import AppError, ErrorCode
+
+        raise AppError(ErrorCode.NOT_FOUND, "接口已被删除，请刷新后重试")
+
+
 async def clear_other_defaults(
     session: AsyncSession, api_id: int, keep_id: int | None
 ) -> None:

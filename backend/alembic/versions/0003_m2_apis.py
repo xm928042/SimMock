@@ -55,7 +55,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_index("idx_project_method_path", table_name="mockplat_apis")
-    op.drop_index("ix_apis_directory_id", table_name="mockplat_apis")
-    op.drop_index("ix_apis_project_id", table_name="mockplat_apis")
+    # 索引被 FK 依赖时 MySQL 1553 禁止先删索引；drop_table 会一并清理。
     op.drop_table("mockplat_apis")

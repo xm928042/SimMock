@@ -120,6 +120,10 @@ async def cascade_delete_apis(session: AsyncSession, api_ids: list[int]) -> None
     if not api_ids:
         return
 
+    from app.services.example_defaults import lock_apis_for_delete
+
+    # 与默认 Stub 保存统一「父 Api → 子 example」锁序，避免 1213。
+    await lock_apis_for_delete(session, api_ids)
     # 上游响应快照（0053）：按 api_id 显式清；否则删接口后成孤儿行，
     # 占用项目 5000 行 cap，id 复用时 TTL 内可能串读（第 13 轮测试 P3-2）。
     await purge_upstream_snapshots_for_apis(session, api_ids)
@@ -157,6 +161,11 @@ async def cascade_delete_projects(
         ).all()
     ]
     # 见 docstring：此顺序仅为阅读一致性，非功能约束
+    from app.services.example_defaults import lock_apis_for_delete
+
+    # 删项目会级联删 Stub；先锁父 API，避免与"保存默认 Stub"的
+    # 父→子加锁顺序相反（R4 P1-4 死锁）。
+    await lock_apis_for_delete(session, api_ids)
     await session.execute(
         delete(Asset).where(Asset.project_id.in_(project_ids))
     )

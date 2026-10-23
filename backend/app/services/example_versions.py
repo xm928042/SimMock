@@ -176,6 +176,12 @@ async def rollback_to_version(
     if version is None:
         raise AppError(ErrorCode.NOT_FOUND, f"版本 {version_no} 不存在")
     snap = version.snapshot or {}
+    # 先锁父 API，再改 example：否则 clear_other_defaults 的 SELECT 会 autoflush
+    # 脏 example（先拿 example 行锁）再锁父 API，与 create/delete 的
+    # parent→example 锁序相反，并发可 1213（R4 P2-8）。
+    from app.services.example_defaults import lock_api_for_write
+
+    await lock_api_for_write(session, example.api_id)
     for field in SNAPSHOT_FIELDS:
         if field in snap:
             setattr(example, field, snap[field])
@@ -186,26 +192,21 @@ async def rollback_to_version(
         refs_for_save_template, refs_to_column,
     )
 
-    _report: list[bool] = []
-    _refs = await asyncio.to_thread(
-        refs_for_save_template, example.response_body, example.response_headers,
-        report=_report,
-    )
-    example.upstream_refs = None if _report else refs_to_column(_refs)
+    try:
+        _refs = await asyncio.to_thread(
+            refs_for_save_template, example.response_body, example.response_headers,
+            strict=True,
+        )
+    except ValueError as e:
+        # 历史快照也可能超过当前模板上限（上限曾调小）；回滚不能绕过保存校验。
+        raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+    example.upstream_refs = refs_to_column(_refs)
     example._upstream_refs_precomputed = True
     if snap.get("is_default") is True:
-        # 与手动保存同语义：default 唯一性（独立实现，避免 service→router 循环导入）
-        from sqlalchemy import update as _update
+        # 与手动保存同语义：先锁父 API 再清其它 default，锁序与保存/删除一致。
+        from app.services.example_defaults import clear_other_defaults
 
-        await session.execute(
-            _update(ApiExample)
-            .where(
-                ApiExample.api_id == example.api_id,
-                ApiExample.id != example.id,
-                ApiExample.is_default.is_(True),
-            )
-            .values(is_default=False)
-        )
+        await clear_other_defaults(session, example.api_id, keep_id=example.id)
     await session.flush()
     await session.refresh(example)
     await record_version(session, example, source="rollback", user_id=user_id)

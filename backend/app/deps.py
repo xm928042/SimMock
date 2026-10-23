@@ -273,6 +273,30 @@ async def assert_member(
     raise AppError(ErrorCode.FORBIDDEN, "你不是该项目成员")
 
 
+async def assert_member_only(
+    session: AsyncSession, project: Project, user: User
+) -> Project:
+    """只认真实项目成员（含 viewer），公开项目访客不放行。
+
+    调用日志、审计快照等含调用方数据的读接口用它：公开项目允许匿名 mock，
+    但不等于把别人的请求头/请求体公开给所有登录用户。
+    """
+    if getattr(user, "is_admin", False):
+        return project
+    if await _is_member(session, project, user.id):
+        return project
+    raise AppError(ErrorCode.FORBIDDEN, "仅项目成员可查看调用日志")
+
+
+async def require_member_only(
+    project: Annotated[Project, Depends(get_project)],
+    current_user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> Project:
+    """依赖版 assert_member_only。"""
+    return await assert_member_only(session, project, current_user)
+
+
 async def assert_owner(
     project: Project, user: User, session: AsyncSession | None = None
 ) -> Project:

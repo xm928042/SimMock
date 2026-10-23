@@ -69,6 +69,13 @@ def _net_ok(monkeypatch, fake):
     monkeypatch.setattr(ai_mod, "_check_outbound_url", _ok_url)
     monkeypatch.setattr(ai_mod, "_client_for", lambda proxy, timeout: fake)
 
+    async def _post(client, url, **kwargs):
+        # 真实 _pinned_post 会再次解析 DNS 并拒绝私网；单测用 fake 客户端，
+        # 这里直接透传，避免环境 DNS（api.example.com → 198.18.x）干扰。
+        return await client.post(url, json=kwargs.get("json"), headers=kwargs.get("headers"))
+
+    monkeypatch.setattr(ai_mod, "_pinned_post", _post)
+
 
 def _settings(**kw):
     base = dict(base_url="https://api.example.com/v1", api_key="k",
@@ -822,7 +829,7 @@ async def test_call_llm_200_non_json_and_extract_app_error(monkeypatch):
     _net_ok(monkeypatch, fake2)
     with pytest.raises(AppError):
         await ai_mod._call_llm(_settings(), [{"role": "user", "content": "hi"}])
-    assert ai_mod._last_raw_output == {"content": "", "reasoning": None}
+    assert ai_mod._last_raw_output.get() == {"content": "", "reasoning": None}
 
 
 async def test_call_llm_no_candidates_and_downgrade_http_error(monkeypatch):

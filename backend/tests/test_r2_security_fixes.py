@@ -48,7 +48,7 @@ def test_redact_form_body_and_query():
 
 def test_redact_body_covers_malformed_json_and_plain_text():
     # 解析不了也要兜底，不能因为多一个尾字符就把密码原样落库。
-    assert redact_body('{"password": ', {"Content-Type": "application/json"}) == '{"password": '
+    assert redact_body('{"password": ', {"Content-Type": "application/json"}) == '{"password":***'
     assert redact_body("password=p&ok=1", {"Content-Type": "text/plain"}) == "password=***&ok=1"
     assert redact_body(
         '{"password":"p"} trailing', {"Content-Type": "application/json"}
@@ -307,3 +307,232 @@ async def test_concurrent_default_example_creation_no_deadlock(session):
         select(ApiExample).where(ApiExample.api_id == api_id)
     )).scalars().all()
     assert len([e for e in rows if e.is_default]) == 1
+
+
+def test_public_key_is_not_over_redacted():
+    """R4 P2-2：public_key 是公钥，不是秘密；author 也不能因含 auth 被误伤。"""
+    from app.services.log_writer import _sensitive_name
+
+    assert _sensitive_name("public_key") is False
+    assert _sensitive_name("author") is False
+    assert _sensitive_name("api_key") is True
+    out = json.loads(redact_body(
+        '{"author":"bob","public_key":"pk-123","api_key":"secret"}',
+        {"content-type": "application/json"},
+    ))
+    assert out["author"] == "bob"
+    assert out["public_key"] == "pk-123"
+    assert out["api_key"] == "***"
+
+
+def test_recordable_headers_drop_masked_and_sensitive():
+    from app.routers.logs import _recordable_headers
+
+    out = _recordable_headers({
+        "Content-Type": "application/json",
+        "Set-Cookie": "sid=1",
+        "X-Trace": "***",
+        "X-Request-Id": "ok",
+    })
+    assert out == {"Content-Type": "application/json", "X-Request-Id": "ok"}
+
+
+@pytest.mark.asyncio
+async def test_public_project_logs_require_real_membership(session):
+    owner = await _user(session, "log-public-owner")
+    await _user(session, "log-public-stranger")
+    project = await _project(session, owner, "log-public", public=True)
+    log = RequestLog(
+        project_id=project.id, request_method="GET", request_path="/x",
+        request_headers={"Authorization": "Bearer secret"}, latency_ms=1,
+    )
+    session.add(log)
+    await session.commit()
+    await session.refresh(log)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r_list = await c.get(
+            f"/api/v1/projects/{project.id}/logs",
+            headers=_bearer("log-public-stranger"),
+        )
+        r_detail = await c.get(
+            f"/api/v1/logs/{log.id}", headers=_bearer("log-public-stranger")
+        )
+    assert r_list.status_code == 403, r_list.text
+    assert r_detail.status_code == 403, r_detail.text
+
+
+@pytest.mark.asyncio
+async def test_ai_config_list_hides_other_projects(session):
+    from app.models.ai_config import AIConfig
+    from app.services.secret_box import encrypt_secret
+
+    owner = await _user(session, "ai-cfg-owner")
+    await _user(session, "ai-cfg-stranger")
+    project = await _project(session, owner, "ai-cfg")
+    cfg = AIConfig(
+        scope="project", project_id=project.id, name="private-cfg",
+        base_url="https://1.1.1.1", api_key_enc=encrypt_secret("k"), model="m",
+    )
+    session.add(cfg)
+    await session.commit()
+    await session.refresh(cfg)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        stranger = await c.get("/api/v1/ai-configs", headers=_bearer("ai-cfg-stranger"))
+        owner_resp = await c.get("/api/v1/ai-configs", headers=_bearer("ai-cfg-owner"))
+    assert stranger.status_code == 200, stranger.text
+    assert cfg.id not in {row["id"] for row in stranger.json()}
+    assert cfg.id in {row["id"] for row in owner_resp.json()}
+
+
+@pytest.mark.asyncio
+async def test_ai_binding_rejects_private_proxy(session):
+    owner = await _user(session, "proxy-owner")
+    project = await _project(session, owner, "proxy-private")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.post(
+            f"/api/v1/projects/{project.id}/ai-bindings",
+            headers=_bearer("proxy-owner"),
+            json={
+                "name": "p", "base_url": "https://1.1.1.1", "api_key": "k",
+                "model": "m", "proxy_url": "http://127.0.0.1:9",
+            },
+        )
+    assert r.status_code == 400, r.text
+    assert "出口代理" in r.text
+
+
+@pytest.mark.asyncio
+async def test_log_to_example_rejects_not_matched(session):
+    owner = await _user(session, "nm-owner")
+    project = await _project(session, owner, "not-matched")
+    api = Api(project_id=project.id, method="GET", path="/x")
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    log = RequestLog(
+        project_id=project.id, api_id=api.id, matched_rule="not_matched",
+        request_method="GET", request_path="/x", response_status=406,
+        response_body="{}", response_body_raw="{}", latency_ms=1,
+    )
+    session.add(log)
+    await session.commit()
+    await session.refresh(log)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.post(
+            f"/api/v1/projects/{project.id}/logs/{log.id}/to-example",
+            headers=_bearer("nm-owner"),
+        )
+    assert r.status_code == 400, r.text
+    assert "未命中" in r.text
+
+
+def test_redact_r4_bypass_matrix():
+    """R4 P1-1：单引号/中文键/XML/multipart 大写 Boundary/无引号 name/LF 全要掩码。"""
+    cases = [
+        ("{'user':'bob','password':'S3CRET'}", "application/json"),
+        ('{"用户名":"bob","密码":"S3CRET"}', "application/json"),
+        ("<login><user>bob</user><password>S3CRET</password></login>", "text/xml"),
+        (
+            '--B\r\nContent-Disposition: form-data; name="password"\r\n\r\n'
+            "S3CRET\r\n--B--",
+            "multipart/form-data; Boundary=B",
+        ),
+        (
+            "--B\r\nContent-Disposition: form-data; name=password\r\n\r\n"
+            "S3CRET\r\n--B--",
+            "multipart/form-data; boundary=B",
+        ),
+        (
+            '--B\nContent-Disposition: form-data; name="password"\n\n'
+            "S3CRET\n--B--",
+            "multipart/form-data; boundary=B",
+        ),
+    ]
+    for body, ctype in cases:
+        out = redact_body(body, {"Content-Type": ctype})
+        assert "S3CRET" not in out, (ctype, out)
+        assert "***" in out, (ctype, out)
+
+
+def test_redact_steps_detail_masks_urls_errors_and_sql():
+    from app.schemas.log import normalize_steps_detail
+    from app.services.log_writer import redact_steps_detail
+
+    raw = {"pre": [{
+        "url": "https://cbuser:cbpass@example.com/x?api_key=AKIA_STEP_LEAK",
+        "error": "connect cbuser:cbpass failed",
+        "sql_trunc": "UPDATE t SET password=STEP_SQL_LEAK WHERE id=1",
+    }]}
+    out = redact_steps_detail(normalize_steps_detail(raw))
+    text = json.dumps(out, ensure_ascii=False)
+    for secret in ("cbpass", "AKIA_STEP_LEAK", "STEP_SQL_LEAK"):
+        assert secret not in text
+    assert "***" in text
+
+
+def test_redact_body_covers_array_nested_json_and_rfc5987_multipart():
+    out = json.loads(redact_body(
+        '["password=ARR", {"payload": "{\\"password\\":\\"DOUBLE\\"}"}]',
+        {"Content-Type": "application/json"},
+    ))
+    assert "ARR" not in json.dumps(out)
+    assert "DOUBLE" not in json.dumps(out)
+    body = (
+        "--B\r\nContent-Disposition: form-data; name*=UTF-8''password\r\n\r\n"
+        "MP_STAR\r\n--B--"
+    )
+    assert "MP_STAR" not in redact_body(body, {"Content-Type": "multipart/form-data; boundary=B"})
+    body2 = (
+        "--B\r\nContent-Disposition: form-data; name=\"data\"\r\n"
+        "Content-Type: application/json\r\n\r\n"
+        '{"password":"MP_JSON"}\r\n--B--'
+    )
+    assert "MP_JSON" not in redact_body(body2, {"Content-Type": "multipart/form-data; boundary=B"})
+
+
+def test_redact_query_code_and_referer_header():
+    from app.services.log_writer import redact_request_headers
+
+    assert redact_query({"code": "ABC123", "code2": "200"}) == {"code": "***", "code2": "200"}
+    out = redact_request_headers({
+        "Referer": "https://x.test/cb?token=REF_SECRET",
+        "X-Trace": "ok",
+    })
+    assert "REF_SECRET" not in str(out)
+    assert out["X-Trace"] == "ok"
+
+
+def test_csv_cell_formula_injection_is_escaped():
+    from app.routers.logs import _csv_cell
+
+    for value in ("=cmd|' /C calc'!A0", "+1+1", "-2+3", "@SUM(A1)", "\t=1"):
+        assert str(_csv_cell(value)).startswith("'")
+    assert _csv_cell("normal") == "normal"
+
+
+def test_redact_url_fails_closed_on_unparsable_url():
+    from app.utils.redact import redact_url
+
+    out = redact_url("https://cbuser:cbpass@exa mple.com/x?api_key=URL_LEAK")
+    assert "cbpass" not in out and "URL_LEAK" not in out
+
+
+@pytest.mark.asyncio
+async def test_private_ai_proxy_rejected(monkeypatch):
+    """R4 P1-4：proxy_url 也过 SSRF 门，不能拿它当内网跳板。"""
+    import ipaddress
+
+    from app.errors import AppError
+    from app.routers.ai_assist import _assert_proxy_outbound
+    from app.services import ai_assist as ai_mod
+    from app.services import system_settings
+
+    async def _deny():
+        return False
+
+    monkeypatch.setattr(system_settings, "is_ai_private_allowed", _deny)
+    monkeypatch.setattr(
+        ai_mod, "_resolve_ips", lambda host: [ipaddress.ip_address("10.0.0.5")]
+    )
+    with pytest.raises(AppError):
+        await _assert_proxy_outbound("http://10.0.0.5:6379")

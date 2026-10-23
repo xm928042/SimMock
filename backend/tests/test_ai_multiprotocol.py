@@ -45,7 +45,12 @@ def _patch_net(monkeypatch, fake):
     async def _ok_url(url):
         return True, ""
 
+    async def _pinned(client, url, **kwargs):
+        kwargs.pop("extensions", None)
+        return await client.post(url, **kwargs)
+
     monkeypatch.setattr(ai_mod, "_check_outbound_url", _ok_url)
+    monkeypatch.setattr(ai_mod, "_pinned_post", _pinned)
     monkeypatch.setattr(ai_mod, "_client_for",
                         lambda proxy, timeout: fake)
 
@@ -165,7 +170,12 @@ async def test_call_llm_proxy_passthrough(monkeypatch):
 
     body = {"choices": [{"finish_reason": "stop", "message": {"content": "ok"}}]}
     fake = _FakeAsyncClient([_FakeResp(200, "", body)])
+    async def _pinned(client, url, **kwargs):
+        kwargs.pop("extensions", None)
+        return await client.post(url, **kwargs)
+
     monkeypatch.setattr(ai_mod, "_check_outbound_url", _ok_url)
+    monkeypatch.setattr(ai_mod, "_pinned_post", _pinned)
     monkeypatch.setattr(ai_mod.httpx, "AsyncHTTPTransport", _T)
     monkeypatch.setattr(ai_mod.httpx, "AsyncClient",
                         lambda transport=None, timeout=None: fake)

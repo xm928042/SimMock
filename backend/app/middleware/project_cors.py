@@ -132,6 +132,19 @@ class ProjectCorsMiddleware:
             return await self.app(scope, receive, send)
         allowed: Iterable[str] = await _origins_for(code)
         if origin not in allowed:
+            # 非白名单 origin 的预检不能透传到上游：否则一个 OPTIONS 就能
+            # 放大 SSRF/资源消耗，还会把上游指纹头（x-powered-by 等）带回来。
+            # 直接 204 且不带 ACAO，浏览器会按 CORS 失败处理。
+            if scope.get("method") == "OPTIONS" and request_headers.get(
+                "access-control-request-method"
+            ):
+                await send({
+                    "type": "http.response.start",
+                    "status": 204,
+                    "headers": [(b"content-length", b"0"), (b"vary", b"Origin")],
+                })
+                await send({"type": "http.response.body", "body": b""})
+                return
             return await self.app(scope, receive, send)
 
         if scope.get("method") == "OPTIONS" and request_headers.get(

@@ -1,7 +1,7 @@
 """数据银行路由：数据源 / 操作资产 / 变量（2026-08-29 数据银行 MVP）。
 
-权限：读接口与既有读路由一致（require_member，公开项目可读）；写接口走
-require_member_strict（公开项目访客不可写）；所有资源都限定在 URL 的项目内，
+权限：数据源/操作/执行结果等含连接信息与 SQL/HTTP 正文的读接口走
+require_member_strict（公开项目访客不可读）；纯统计读接口走 require_member；所有资源都限定在 URL 的项目内，
 跨项目访问按 NOT_FOUND 处理（不泄露存在性）。
 """
 
@@ -20,7 +20,12 @@ from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
-from app.deps import get_current_user, require_member, require_member_strict
+from app.deps import (
+    get_current_user,
+    require_member,
+    require_member_only,
+    require_member_strict,
+)
 from app.errors import AppError, ErrorCode
 from app.models.bank_operation import BankOperation
 from app.models.bank_variable import (
@@ -91,6 +96,7 @@ router = APIRouter()
 
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 ProjectDep = Annotated[Project, Depends(require_member)]
+ProjectViewDep = Annotated[Project, Depends(require_member_only)]
 UserDep = Annotated[User, Depends(get_current_user)]
 # 写操作守卫：公开项目访客不可过（读接口继续用 ProjectDep）
 ProjectWriteDep = Annotated[Project, Depends(require_member_strict)]
@@ -155,7 +161,7 @@ def _is_follow_ds(ds: DataSource) -> bool:
 
 
 @router.get("/projects/{project_id}/datasources", response_model=list[DataSourceRead])
-async def list_datasources(project: ProjectDep, session: SessionDep):
+async def list_datasources(project: ProjectViewDep, session: SessionDep):
     rows = (
         await session.execute(
             select(DataSource)
@@ -377,7 +383,7 @@ async def get_operation_for_edit(
 
 @router.get("/projects/{project_id}/bank-operations", response_model=OperationPage)
 async def list_operations(
-    project: ProjectDep,
+    project: ProjectWriteDep,
     session: SessionDep,
     page: int = Query(1, ge=1, le=MAX_PAGE, description="页码，从 1 开始"),
     page_size: int = Query(_OP_PAGE_SIZE, ge=1, le=200, description="每页条数"),

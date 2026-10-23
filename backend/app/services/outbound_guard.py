@@ -56,7 +56,7 @@ def _is_private_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
 
 def assert_host_allowed(
     host: str, port: int, *, allow_private: bool, allowlist: list[str],
-) -> str:
+) -> str | None:
     """私网默认拒绝；allow_private 只是放它"进入名单判定"，不命中名单仍拒。
 
     port 只为与调用方签名对齐/日志可读，判定不参与（与 HTTP 白名单同口径：
@@ -76,11 +76,23 @@ def assert_host_allowed(
         raise OutboundBlocked(f"数据源地址命中私网/保留网段：{host}")
     # 每一条私网记录都必须被名单命中：只按 host 判定时，攻击者可用
     # "公网 A + 私网 AAAA"让 host 解析到公网条目而放行私网记录。
-    if allow_private and private_ips and not all(
-        _is_allowlisted(str(ip), allowlist) for ip in private_ips
-    ):
-        raise OutboundBlocked(f"数据源地址命中私网且不在数据源白名单：{host}")
-    # 返回第一个解析结果供调用方钉 IP；返回字符串避免驱动再解析一次。
+    if allow_private and private_ips:
+        all_private = len(private_ips) == len(ips)
+        # localhost 常同时解析出 ::1 + 127.0.0.1，而存量白名单往往只写
+        # 127.0.0.1；全私网主机允许用 host 条目整体命中，避免升级后直接
+        # 400。公+私混合仍逐条校验，堵住"公网条目放行私网记录"。
+        if not (all_private and _is_allowlisted(host, allowlist)) and not all(
+            _is_allowlisted(str(ip), allowlist) for ip in private_ips
+        ):
+            raise OutboundBlocked(f"数据源地址命中私网且不在数据源白名单：{host}")
+    # 两个分支都钉 IP：allow_private=True 时优先钉名单命中的那条记录
+    # （localhost 常是 ::1 + 127.0.0.1，名单只写 127.0.0.1 时驱动若拿 ::1
+    # 会连不上），没有命中再回退首个记录。私网域名同样不能在校验后重绑定到
+    # 未放行的内网/metadata（R4 P2-9）。
+    if allow_private:
+        for ip in ips:
+            if _is_allowlisted(str(ip), allowlist):
+                return str(ip)
     return str(ips[0])
 
 

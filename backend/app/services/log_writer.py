@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import SessionLocal
 from app.models.request_log import RequestLog
+from app.utils.redact import redact_text
 
 logger = logging.getLogger(__name__)
 
@@ -127,30 +128,36 @@ _REDACTED = "***"
 # `db_password` 等）。只匹配完整词根，避免把 `monkey`、`keyboard` 误伤。
 _SENSITIVE_FIELD_RE = re.compile(
     r"(?:^|[-_.])(?:authorization|cookie|token|secret|password|passwd|pwd|"
-    r"key|sig|signature|auth|authentication|credential|private[-_]?key|"
-    r"session|session[-_]?id|access[-_]?key)(?:$|[-_.])",
+    r"sig|signature|auth|authentication|credential|private[-_]?key|"
+    r"session|session[-_]?id|access[-_]?key|pass|passphrase|passcode|pin|otp|authcode)(?:$|[-_.])",
     re.IGNORECASE,
 )
 
 
 _SENSITIVE_SUBSTRINGS = (
-    "auth", "secret", "token", "password", "passwd", "pwd", "credential",
-    "signature", "session", "cookie", "apikey", "accesskey", "privatekey",
-    "publickey", "secretkey", "csrftoken", "accesstoken", "idtoken",
-    "refreshtoken",
+    "authorization", "authtoken", "authkey", "xauth", "secret", "token",
+    "password", "passwd", "pwd", "credential", "signature", "session",
+    "cookie", "apikey", "accesskey", "privatekey", "secretkey", "csrftoken",
+    "accesstoken", "idtoken", "refreshtoken", "passphrase", "passcode", "authcode",
 )
+# 中文键无法用英文词根覆盖（JSON/表单都允许中文键），单列一份。
+_CN_SENSITIVE = ("密码", "口令", "密钥", "令牌", "凭证", "签名", "会话", "私钥", "秘钥")
 
 
 def _sensitive_name(name: Any) -> bool:
-    text = str(name)
+    import unicodedata
+
+    text = unicodedata.normalize("NFKC", str(name))
     lowered = text.lower()
     if lowered in _REDACT_REQUEST_HEADERS or _SENSITIVE_FIELD_RE.search(lowered):
         return True
+    if any(word in text for word in _CN_SENSITIVE):
+        return True
     # 无分隔符拼写（x-csrftoken / x-accesstoken / accessKeyId）和
     # camelCase 都按"去掉分隔符后的包含关系"兜底：`monkey`/`keyboard`
-    # 不含上述词根，不会误伤。
+    # 不含上述词根；`author` 也不再因为包含 "auth" 被误伤。
     compact = re.sub(r"[^a-z0-9]", "", lowered)
-    if compact in {"key", "sig"}:
+    if compact in {"key", "sig", "auth", "pass", "pin", "otp", "pwd"}:
         return True
     return any(part in compact for part in _SENSITIVE_SUBSTRINGS)
 
@@ -178,6 +185,25 @@ def _redact_value(value: Any, _depth: int = 0) -> Any:
         }
     if isinstance(value, list):
         return [_redact_value(v, _depth + 1) for v in value]
+    if isinstance(value, str):
+        stripped = value.lstrip()
+        # JSON 字符串里再嵌一层 JSON（payload/data 字段常见）：解析后递归，
+        # 仍以字符串返回，避免改变原字段类型。
+        if stripped[:1] in ("{", "["):
+            try:
+                parsed = json.loads(value)
+            except Exception:
+                pass
+            else:
+                if isinstance(parsed, (dict, list)):
+                    redacted = _redact_value(parsed, _depth + 1)
+                    if redacted != parsed:
+                        try:
+                            return json.dumps(redacted, ensure_ascii=False)
+                        except Exception:
+                            return _REDACTED
+        if "=" in value or ":" in value:
+            return _redact_text_pairs(value)
     return value
 
 
@@ -191,7 +217,11 @@ def redact_query(query: dict[str, Any] | None) -> dict[str, Any] | None:
             if _sensitive_name(k)
             # OAuth 授权码等短参数名 `code` 不在词表里（避免误伤业务码），
             # 查询串里只对足够长的值掩码。
-            or (str(k).lower() == "code" and len(str(v)) >= 16)
+            or (
+                str(k).lower() == "code"
+                and not str(v).isdigit()
+                and len(str(v)) >= 4
+            )
             else v
         )
         for k, v in query.items()
@@ -245,42 +275,64 @@ def redact_body(body: str | None, headers: dict[str, Any] | None) -> str | None:
 
 
 _TEXT_PAIR_RE = re.compile(
-    r'(?P<name>"?[A-Za-z0-9_.\-]{1,64}"?)'
+    r'(?P<quote>["\']?)(?P<name>[\w.\-]{1,64})(?P=quote)'
     r'(?P<sep>\s*[:=]\s*)'
-    r'(?P<quote>"?)'
-    r'(?P<value>[^"&,\s}]+)'
+    r'(?P<value>"[^"]*"|\'[^\']*\'|[^\n&,;}]+)'
 )
+
+
+def _redact_xml(text: str) -> str:
+    """XML 文本按敏感标签名掩码内容（不引第三方解析器，8KB 上限内安全）。"""
+    pattern = re.compile(
+        r"(?P<open><(?P<tag>password|passwd|token|secret|apikey|api_key|"
+        r"accesskey|access_key|signature|session|cookie|credential|"
+        r"密码|口令|密钥|令牌|凭证|签名|会话)[^>]*>)(?P<value>.*?)(?P<close></(?P=tag)>)",
+        re.IGNORECASE | re.DOTALL,
+    )
+    return pattern.sub(lambda m: f"{m.group('open')}{_REDACTED}{m.group('close')}", text)
 
 
 def _redact_text_pairs(text: str) -> str:
     """畸形 JSON / text/plain 的兜底：只替换敏感键后面的值，保留原结构。"""
     # 大段二进制/纯文本没有键值分隔符，直接跳过正则：256KB 全 'y' 在
     # 旧实现里会因回溯跑满 CPU（R3 日志用例卡 120s 的根因）。
-    if "=" not in text and ":" not in text:
+    if "=" not in text and ":" not in text and "<" not in text:
         return text
     if len(text) > _MAX_TEXT_REDACT_CHARS:
         return _REDACTED
+    if "<" in text:
+        text = _redact_xml(text)
 
     def repl(match: re.Match[str]) -> str:
         if not _sensitive_name(match.group("name")):
             return match.group(0)
-        return f"{match.group('name')}{match.group('sep')}{match.group('quote')}{_REDACTED}"
+        value = match.group("value")
+        quote = value[0] if value and value[0] in "\"'" else ""
+        prefix = match.group(0)[: match.start("value") - match.start(0)]
+        return f"{prefix}{quote}{_REDACTED}{quote}"
 
     return _TEXT_PAIR_RE.sub(repl, text)
 
 
 def _redact_multipart(body: str, ctype: str) -> str:
-    """multipart 按 part 名掩码内容；解析不了就退化为文本键值兜底。"""
-    match = re.search(r"boundary=([^;]+)", ctype)
+    """multipart 按 part 名掩码内容；兼容 Boundary=、无引号 name、LF-only。"""
+    match = re.search(r"boundary=(?:\"([^\"]+)\"|([^;]+))", ctype, re.IGNORECASE)
     if not match:
         return _redact_text_pairs(body)
-    boundary = "--" + match.group(1).strip().strip('"')
+    boundary = "--" + (match.group(1) or match.group(2) or "").strip()
     out: list[str] = []
     for chunk in body.split(boundary):
-        header, sep, content = chunk.partition("\r\n\r\n")
-        name = re.search(r'name="([^"]+)"', header)
-        if sep and name and _sensitive_name(name.group(1)):
+        sep = "\r\n\r\n" if "\r\n\r\n" in chunk else "\n\n"
+        header, found, content = chunk.partition(sep)
+        name = re.search(r'name\*?\s*=\s*(?:"([^"]+)"|([^\s;]+))', header, re.IGNORECASE)
+        part_name = (name.group(1) or name.group(2)) if name else ""
+        # RFC 5987：name*=UTF-8''password
+        part_name = re.sub(r"^[^']*''", "", part_name)
+        if found and part_name and _sensitive_name(part_name):
             out.append(f"{header}{sep}{_REDACTED}")
+        elif found and "json" in header.lower() and content.strip()[:1] in ("{", "["):
+            # part 名不敏感但内容是 JSON：按 JSON 结构再脱敏（data={"password":...}）。
+            out.append(f"{header}{sep}{redact_body(content, {'Content-Type': 'application/json'})}")
         else:
             out.append(chunk)
     return boundary.join(out)
@@ -294,9 +346,14 @@ def _redact_headers(
         return headers
     out: dict[str, Any] = {}
     for k, v in headers.items():
-        out[k] = (
-            _REDACTED if str(k).lower() in names or _sensitive_name(k) else v
-        )
+        lowered = str(k).lower()
+        if lowered in names or _sensitive_name(k):
+            out[k] = _REDACTED
+        elif lowered in {"referer", "referrer", "origin", "x-original-url"} and isinstance(v, str):
+            # Referer/Origin 的值本身不是敏感头，但 URL 可能带 ?token=...。
+            out[k] = redact_text(v)
+        else:
+            out[k] = v
     return out
 
 
@@ -377,6 +434,9 @@ def _build_payload(
         "upstream_refs": upstream_refs,
     }
     try:
+        # steps_detail 里的 http_url/error/sql_trunc 同样可能带 userinfo、
+        # query token、SQL 口令；写入侧就掩码，历史行再由读侧兜底。
+        payload["steps_detail"] = redact_steps_detail(steps_detail)
         # 逐键赋值而非 payload.update({...})：asset_refs 的同步绕行绊线用
         # `\.update\(\s*\{[^}]*response_body` 匹配批量写 ApiExample，dict 更新
         # 会被误判成 SQL 批量写（测试本身是安全护栏，不放宽它）。
@@ -618,3 +678,31 @@ async def write_log(
                 _QUEUE_MAX, _dropped,
             )
     return _to_model(payload)
+
+
+def redact_steps_detail(
+    detail: dict[str, list[dict[str, Any]]] | None,
+) -> dict[str, list[dict[str, Any]]] | None:
+    """读侧脱敏 steps_detail（历史行可能写入过明文 URL/SQL/异常）。
+
+    步骤明细是自由结构：url、error、sql_trunc、captured 里都可能带凭据。
+    这里做深度遍历，字符串统一走 redact_text，敏感键整棵子树打码。
+    """
+    if not detail:
+        return detail
+
+    def walk(value: Any, depth: int = 0) -> Any:
+        if depth > _MAX_REDACT_DEPTH:
+            return _REDACTED
+        if isinstance(value, dict):
+            return {
+                k: (_REDACTED if _sensitive_name(k) else walk(v, depth + 1))
+                for k, v in value.items()
+            }
+        if isinstance(value, list):
+            return [walk(v, depth + 1) for v in value]
+        if isinstance(value, str):
+            return redact_text(value)
+        return value
+
+    return walk(detail)

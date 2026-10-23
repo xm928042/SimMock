@@ -13,6 +13,7 @@ from app.services.log_writer import (
     redact_query,
     redact_request_headers,
     redact_response_headers,
+    redact_steps_detail,
 )
 
 # steps_detail 只认这两个阶段键：写入侧（mock.py）就是按 pre / post 落的，
@@ -113,7 +114,8 @@ class LogDetail(BaseModel):
     matched_rule: str | None
     # 步骤执行明细一行合记（0037 写入，任务 7 才补上读路径）：用户手册承诺
     # 「步骤明细里记着每步实际生效的超时毫秒数」「变量值只记掩码」，此前只写
-    # 不读，界面无处可看。变量值后端写入时已掩码，这里原样透传、不二次脱敏。
+    # 不读，界面无处可看。写入侧的变量值已掩码，但历史行/失败异常里的
+    # url/error/sql 仍可能带 userinfo 或 token，读侧必须再过一层。
     # 只加在详情不加在列表：列表每行都挂一坨步骤明细会放大整个列表 payload。
     steps_detail: dict[str, list[dict[str, Any]]] | None = None
     # 本次响应引用到的上游快照（0053）：[{"kind":"api"|"example","id":12,
@@ -158,7 +160,7 @@ class LogDetail(BaseModel):
         但归一规则挂在模型上，才能保证将来谁再写一条读这条列的路径时，
         不会因为漏抄归一而把坏值放出去。
         """
-        return normalize_steps_detail(v)
+        return redact_steps_detail(normalize_steps_detail(v))
 
     @field_validator("upstream_refs", mode="before")
     @classmethod

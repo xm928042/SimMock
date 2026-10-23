@@ -22,7 +22,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
-from app.deps import get_current_user, require_member, require_member_strict
+from app.deps import (
+    get_current_user,
+    require_member,
+    require_member_only,
+    require_member_strict,
+)
 
 if TYPE_CHECKING:  # 仅供注解；运行时各函数内按需局部导入（避循环导入）
     from app.models.ai_conversation import AIConversation
@@ -50,6 +55,7 @@ logger = logging.getLogger(__name__)
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 UserDep = Annotated[User, Depends(get_current_user)]
 ProjectDep = Annotated[Project, Depends(require_member)]
+ProjectViewDep = Annotated[Project, Depends(require_member_only)]
 # 写/花钱守卫：公开项目访客（viewer/匿名）不可创建配置、跑 AI、改会话
 ProjectWriteDep = Annotated[Project, Depends(require_member_strict)]
 
@@ -266,10 +272,31 @@ async def _get_cfg(session: AsyncSession, cfg_id: int) -> AIConfig:
 
 
 @router.get("/ai-configs", response_model=list[AIConfigRead])
-async def list_ai_configs(session: SessionDep, _user: UserDep):
-    """配置列表（key 不回显）；登录即可见——数据银行是共享货架。"""
+async def list_ai_configs(session: SessionDep, user: UserDep):
+    """配置列表（key 不回显）。
+
+    系统预设是共享货架，登录即可见；项目配置只回自己参与的项目，
+    避免任意登录用户枚举别人项目的 base_url/model/备注。
+    """
+    from sqlalchemy import or_
+
+    from app.models.project import Project, ProjectMember
+
+    stmt = select(AIConfig)
+    if not getattr(user, "is_admin", False):
+        member_projects = select(ProjectMember.project_id).where(
+            ProjectMember.user_id == user.id
+        )
+        owned_projects = select(Project.id).where(Project.owner_id == user.id)
+        stmt = stmt.where(
+            or_(
+                AIConfig.scope == "system",
+                AIConfig.project_id.in_(member_projects),
+                AIConfig.project_id.in_(owned_projects),
+            )
+        )
     rows = (
-        await session.execute(select(AIConfig).order_by(AIConfig.scope, AIConfig.id))
+        await session.execute(stmt.order_by(AIConfig.scope, AIConfig.id))
     ).scalars().all()
     return [_read(c, await _effective_has_key(session, c),
                   "system" if c.scope == "system" else "project") for c in rows]
@@ -383,7 +410,7 @@ def _is_system_row(cfg: AIConfig) -> bool:
 
 
 @router.get("/projects/{project_id}/ai-bindings", response_model=list[AIConfigRead])
-async def list_ai_bindings(session: SessionDep, project: ProjectDep):
+async def list_ai_bindings(session: SessionDep, project: ProjectViewDep):
     """项目 AI 统一列表：本项目配置（origin=project）+ 被授系统行（origin=system）。
 
     被授即列出（授权即用，无影子行，含暂停授权）；Key 不回显。
@@ -406,6 +433,17 @@ async def list_ai_bindings(session: SessionDep, project: ProjectDep):
     return out
 
 
+async def _assert_proxy_outbound(proxy: str | None) -> None:
+    """出口代理同样走 SSRF 门：项目写权限者可填任意 URL，不能拿它当内网跳板。"""
+    if not proxy:
+        return
+    from app.services.ai_assist import _check_outbound_url
+
+    ok, reason = await _check_outbound_url(proxy)
+    if not ok:
+        raise AppError(ErrorCode.BAD_REQUEST, f"出口代理不可用：{reason}")
+
+
 @router.post("/projects/{project_id}/ai-bindings", response_model=AIConfigRead,
              status_code=201)
 async def create_ai_binding(session: SessionDep, project: ProjectWriteDep,
@@ -420,6 +458,7 @@ async def create_ai_binding(session: SessionDep, project: ProjectWriteDep,
         proxy = parse_proxy_url(payload.proxy_url, "出口代理") or None
     except ValueError as e:
         raise AppError(ErrorCode.BAD_REQUEST, str(e))
+    await _assert_proxy_outbound(proxy)
     api_key = (payload.api_key or "").strip()
     if not api_key:
         raise AppError(ErrorCode.BAD_REQUEST, "API Key 不能为空（新建本项目配置必填）")
@@ -509,6 +548,7 @@ async def update_ai_binding(session: SessionDep, project: ProjectWriteDep,
             data["proxy_url"] = parse_proxy_url(data["proxy_url"], "出口代理") or None
         except ValueError as e:
             raise AppError(ErrorCode.BAD_REQUEST, str(e))
+        await _assert_proxy_outbound(data["proxy_url"])
     for k, v in data.items():
         setattr(cfg, k, v)
     await session.commit()
@@ -562,6 +602,7 @@ async def test_ai_binding(session: SessionDep, project: ProjectWriteDep,
             f"AI 配置「{cfg.name}」无可用 Key，请复制新建并填写 Key",
         )
     proxy = await _effective_proxy_url(session, getattr(cfg, "proxy_url", None))
+    await _assert_proxy_outbound(proxy)
     return await test_connectivity(
         cfg.base_url, api_key, cfg.model, cfg.probe_mode or "auto",
         getattr(cfg, "api_format", None) or "openai_chat", proxy,

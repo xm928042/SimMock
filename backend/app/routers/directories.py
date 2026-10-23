@@ -37,6 +37,7 @@ from app.models.project import Project
 from app.models.user import User
 from app.schemas.directory import DirectoryCreate, DirectoryRead, DirectoryUpdate
 from app.services.audit_writer import write_audit
+from app.services.example_defaults import lock_apis_for_delete
 from app.services.cascade import purge_interface_variables_for_apis
 from app.services.recycle import dump_directory_tree
 
@@ -295,6 +296,7 @@ async def delete_directory(
     ).all()
     api_ids = [r[0] for r in api_ids]
     if api_ids:
+        await lock_apis_for_delete(session, api_ids)
         await session.execute(
             delete(ApiExample).where(ApiExample.api_id.in_(api_ids))
         )

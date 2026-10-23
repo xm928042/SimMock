@@ -61,6 +61,9 @@ async def test_allowed_origin_simple_request_gets_headers(session):
     assert "X-Mock-Api-Id" in r.headers["access-control-expose-headers"]
     # 不擅自发 credentials
     assert "access-control-allow-credentials" not in r.headers
+    # R4 P1-3：/mock 也是同源页面，必须防脚本执行（存储型 XSS 会偷 localStorage token）
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert "script-src 'none'" in r.headers["content-security-policy"]
 
 
 @pytest.mark.asyncio
@@ -107,7 +110,9 @@ async def test_disallowed_preflight_falls_through_to_mock(session):
                 "Access-Control-Request-Method": "GET",
             },
         )
-    assert r.status_code == 404
+    # R4 P2-3：非白名单预检不再转发上游（旧行为会落到 mock 404），
+    # 直接 204 且不发 ACAO，避免把预检请求变成上游探测/日志噪声。
+    assert r.status_code == 204
     assert "access-control-allow-origin" not in r.headers
 
 

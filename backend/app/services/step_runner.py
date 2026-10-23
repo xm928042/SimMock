@@ -1917,7 +1917,8 @@ async def _assert_datasource_outbound(datasource: DataSource, db_type: str) -> N
                 datasource.host or "127.0.0.1", datasource.port or 0,
                 allow_private=allow_private, allowlist=allowlist,
             )
-            # 钉住守门看到的 IP：驱动建连时不再自行解析，关掉 DNS 重绑定窗口。
+            # 只有公网（allow_private=False）才钉 IP；私网放行时 resolved 为
+            # None，让驱动按系统解析顺序回退（localhost 的 IPv6-first 场景）。
             datasource._outbound_ip = resolved
     except OutboundBlocked as e:
         raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e

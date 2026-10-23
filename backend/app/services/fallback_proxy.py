@@ -57,16 +57,35 @@ def config_of(project: Project) -> dict[str, Any] | None:
     return cfg
 
 
-def _check_url(cfg: dict[str, Any]) -> str:
+def _check_url(cfg: dict[str, Any]) -> tuple[str, str, str | None]:
+    """校验并返回 (pinned_base, Host 头, SNI 主机名)。
+
+    仅校验不钉 IP 会留下 TOCTOU：校验时 DNS 返回公网、httpx 连接时返回
+    127.0.0.1。这里在同一个线程里解析出 IP，并把 URL 主机替换成该 IP；
+    原始域名放进 Host 头（https 再通过 sni_hostname 扩展保留证书校验）。
+    """
     base = str(cfg.get("base_url") or "").strip().rstrip("/")
     if not base:
         raise ProxyError("未配置透传地址")
     if not _safe_url(base):
         raise ProxyError("透传地址未通过出站校验")
-    host = httpx.URL(base).host
+    parsed = httpx.URL(base)
+    host = parsed.host
     if host and _is_private(host) and not cfg.get("allow_private"):
         raise ProxyError("透传地址命中私网且项目未允许")
-    return base
+    from app.template.functions.http_fns import _resolve_ips
+
+    ips = _resolve_ips(host or "")
+    if not ips:
+        raise ProxyError("透传地址无法解析")
+    private = [str(ip) for ip in ips if _is_private(str(ip))]
+    if private and not cfg.get("allow_private"):
+        raise ProxyError("透传地址命中私网且项目未允许")
+    pinned_ip = str(ips[0])
+    pinned = parsed.copy_with(host=pinned_ip)
+    host_header = parsed.netloc
+    sni = host if parsed.scheme == "https" else None
+    return str(pinned), host_header, sni
 
 
 def _forward_headers(headers: dict[str, str], cfg: dict[str, Any]) -> dict[str, str]:
@@ -89,7 +108,7 @@ def _forward_headers(headers: dict[str, str], cfg: dict[str, Any]) -> dict[str, 
 _RESPONSE_HEADER_DENY = frozenset({
     # date/server 由本服务/前置代理生成：上游同名头会造成 Date 多值
     # （RFC 7231 要求单值）并泄漏上游 Server 横幅。
-    "date", "server",
+    "date", "server", "x-powered-by", "x-aspnet-version", "x-aspnetmvc-version",
     "set-cookie", "set-cookie2", "location", "access-control-allow-origin",
     "access-control-allow-credentials", "access-control-expose-headers",
     "access-control-allow-methods", "access-control-allow-headers",
@@ -124,7 +143,7 @@ async def forward(
         return None
     # `_safe_url` 内部可能做同步 DNS 解析；放到线程里，避免公开 mock 端点
     # 被一个慢解析卡住整个事件循环。
-    base = await asyncio.to_thread(_check_url, cfg)
+    base, host_header, sni = await asyncio.to_thread(_check_url, cfg)
     url = f"{base}{path}"
     if query:
         url = str(httpx.URL(url).copy_merge_params(query))
@@ -134,8 +153,12 @@ async def forward(
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(timeout), follow_redirects=False
         ) as client:
+            fwd_headers = _forward_headers(headers, cfg)
+            fwd_headers["Host"] = host_header
+            extensions = {"sni_hostname": sni} if sni else None
             async with client.stream(
-                method.upper(), url, headers=_forward_headers(headers, cfg), content=send_body
+                method.upper(), url, headers=fwd_headers, content=send_body,
+                extensions=extensions,
             ) as resp:
                 chunks: list[bytes] = []
                 total = 0

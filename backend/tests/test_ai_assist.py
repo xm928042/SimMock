@@ -1174,6 +1174,12 @@ async def test_call_llm_json_mode_downgrade_retry():
         return True, ""
 
     ai_mod._check_outbound_url = _ok_url
+    orig_pinned = ai_mod._pinned_post
+
+    async def _pinned(client, url, **kwargs):
+        return await client.post(url, json=kwargs.get("json"), headers=kwargs.get("headers"))
+
+    ai_mod._pinned_post = _pinned
     try:
         settings = ai_mod.AISettings(
             base_url="http://fake-ai.local/v1", api_key="k",
@@ -1185,6 +1191,7 @@ async def test_call_llm_json_mode_downgrade_retry():
     finally:
         ai_mod.httpx.AsyncClient = orig_client
         ai_mod._check_outbound_url = orig_check
+        ai_mod._pinned_post = orig_pinned
     assert content == '{"template": "x"}'
     assert len(fake.posts) == 2
     assert fake.posts[0]["response_format"] == {"type": "json_object"}
@@ -1203,6 +1210,12 @@ async def test_call_llm_unrelated_400_no_downgrade():
         return True, ""
 
     ai_mod._check_outbound_url = _ok_url
+    orig_pinned = ai_mod._pinned_post
+
+    async def _pinned(client, url, **kwargs):
+        return await client.post(url, json=kwargs.get("json"), headers=kwargs.get("headers"))
+
+    ai_mod._pinned_post = _pinned
     try:
         settings = ai_mod.AISettings(
             base_url="http://fake-ai.local/v1", api_key="k",
@@ -1215,6 +1228,7 @@ async def test_call_llm_unrelated_400_no_downgrade():
     finally:
         ai_mod.httpx.AsyncClient = orig_client
         ai_mod._check_outbound_url = orig_check
+        ai_mod._pinned_post = orig_pinned
     assert len(fake.posts) == 1  # 没有触发降级重试
 
 

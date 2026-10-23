@@ -51,6 +51,7 @@ from app.schemas.api import (
 from app.schemas.common import PaginatedResponse
 from app.services import off_loop
 from app.services.audit_writer import write_audit
+from app.services.example_defaults import lock_apis_for_delete
 from app.services.cascade import purge_interface_variables_for_apis
 from app.services.mock_router import (
     _MATCH_TYPE_WEIGHT,
@@ -387,6 +388,7 @@ async def delete_api(
         snapshot_before=snapshot_before,
         snapshot_after=None,
     )
+    await lock_apis_for_delete(session, [api.id])
     await session.execute(delete(ApiExample).where(ApiExample.api_id == api.id))
     # 0051：api_id 无外键（2026-10-13 裁决，见 models/bank_variable.py），
     # 删接口不会带走它的 interface 变量行 —— 不显式清就留孤儿，而孤儿的

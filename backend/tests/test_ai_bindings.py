@@ -117,7 +117,12 @@ async def test_providers_crud_and_test(session, monkeypatch):
             async def post(self, url, json=None, headers=None):
                 return _Resp()
 
+        async def _pinned(client, url, **kwargs):
+            kwargs.pop("extensions", None)
+            return await client.post(url, **kwargs)
+
         monkeypatch.setattr(ai_mod, "_check_outbound_url", _ok_url)
+        monkeypatch.setattr(ai_mod, "_pinned_post", _pinned)
         monkeypatch.setattr(ai_mod, "_client_for", lambda p, t: _Fake())
         r = await c.post(f"/api/v1/ai-providers/{pid}/test",
                          headers=_bearer("root"), json={"api_key": "k"})

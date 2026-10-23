@@ -133,3 +133,20 @@ async def test_stranger_match_test_allowed(session):
             json={"method": "GET", "headers": {}, "query": {}},
         )
         assert r.status_code == 200, r.text
+
+
+@pytest.mark.asyncio
+async def test_stranger_cannot_read_logs_datasources_or_ai_bindings(session):
+    """R4 P1/P2：日志、数据源、AI 绑定含调用凭证/连接信息，公开项目访客不可读。"""
+    await _setup(session)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        pid, _ = await _public_project_with_api(c)
+        s = _bearer("stranger")
+        for path in ("logs", "datasources", "ai-bindings"):
+            r = await c.get(f"/api/v1/projects/{pid}/{path}", headers=s)
+            assert r.status_code == 403, (path, r.status_code, r.text)
+        m = _bearer("member")
+        for path in ("logs", "datasources", "ai-bindings"):
+            r = await c.get(f"/api/v1/projects/{pid}/{path}", headers=m)
+            assert r.status_code == 200, (path, r.status_code, r.text)

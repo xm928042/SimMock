@@ -40,7 +40,7 @@ from app.schemas.example import (
 )
 from app.services import off_loop
 from app.services.audit_writer import write_audit
-from app.services.example_defaults import clear_other_defaults
+from app.services.example_defaults import clear_other_defaults, lock_api_for_write
 from app.services.cascade import purge_upstream_snapshots_for_examples
 from app.services.upstream_snapshots import (
     refs_for_save_template,
@@ -220,6 +220,9 @@ async def create_example(
         raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
     example.upstream_refs = refs_to_column(_refs)
     example._upstream_refs_precomputed = True
+    # 先锁父 API 并确认仍存在：与删接口串行化，避免删除先提交后这里
+    # INSERT 触发外键 1452 变成 500（R4 并发实测）。
+    await lock_api_for_write(session, api.id)
     # 先清旧默认（并锁父 API 行）再插入新行：顺序反过来会形成
     # 「各持自己的新行锁、再互等父行锁」的 1213 死锁（R3 12 并发实测）。
     if body.is_default:

@@ -6,11 +6,12 @@ https://user:pass@host/ 与 ?api_key=... 会明文落库。日志与明细共用
 避免两处口径漂移。
 
 覆盖范围有限，别当通用凭据清洗器用：只处理 userinfo 与「参数名命中
-_SENSITIVE 的 query 值」；`;` 矩阵参数、fragment、以及解析失败时的
-return raw 兜底都不覆盖（后两者见 redact_url 的 except 分支注释）。
+_SENSITIVE 的 query 值」；`;` 矩阵参数与 fragment 不覆盖。解析失败时退化为
+redact_text 的文本级掩码（至少不把 userinfo/token 原样吐回）。
 """
 from __future__ import annotations
 
+import re
 from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode, quote
 
 # query 参数名 → 该参数的值是否算凭据。判定只做「参数名精确匹配（小写）」，
@@ -107,8 +108,62 @@ def redact_url(raw: str | None) -> str:
         # 2) 畸形 IPv6 字面量，如 "https://cbuser:cbpass@[::1/x?api_key=AKIA_LEAK"
         #    -> ValueError: Invalid IPv6 URL -> 原样返回。
         #
-        # 取舍：这条兜底的价值是「不让脱敏失败把 URL 变空、免得排障时凭空多出
-        # 一个 URL 丢失的假象」；代价就是上面这一次脱敏失效。换成空串能堵住
-        # 泄露，但会把「URL 记空了」和「URL 真没了」混为一谈，排障成本更高。
-        # 已知取舍，待办跟进（不在这层改，见任务 2 报告的 L1/L2 与本节）。
+        # 不原样返回：畸形 URL 里的 userinfo/token 会整条落库（R4 实测全角
+        # 冒号即可触发）。退化为文本级掩码，结构可能不再可解析，但凭据不再
+        # 外泄；纯文本/日志展示仍能看出这是哪条 URL。
+        return redact_text(raw)
+
+
+# 文本级凭据兜底（不依赖 URL 可解析）。用于 redact_url 的解析失败分支与
+# steps_detail 的 url/error/sql 等自由文本：畸形 URL、异常消息、SQL 片段里
+# 同样可能出现 user:pass@ 与 password=...。
+_CRED_TEXT_RE = re.compile(
+    r"(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]+[：:][^\s@/]+)@"
+)
+_TEXT_PAIR_RE = re.compile(
+    r"(?P<name>[A-Za-z_][A-Za-z0-9_.-]{0,63})(?P<sep>\s*[=:]\s*)"
+    r"(?P<value>\"[^\"]*\"|'[^']*'|[^\s,;&?}]+)"
+)
+
+
+_SENSITIVE_COMPACT = {k.replace("_", "") for k in _SENSITIVE}
+
+# user:pass（无 @ 的异常文本，如 "connect cbuser:cbpass failed"）。排除常见
+# 标签与 URL scheme，避免把 "error: failed" 之类正常文案整段吃掉。
+_CRED_PAIR_RE = re.compile(r"(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]{2,})[：:]([^\s@/]{3,})")
+_NON_CRED_LABELS = {
+    "http", "https", "mysql", "postgres", "postgresql", "redis", "sqlite",
+    "error", "warning", "detail", "message", "time", "code", "status", "type",
+    "file", "line", "host", "port", "url", "path", "select", "where",
+}
+
+
+def redact_text(raw: str | None) -> str | None:
+    """自由文本里的凭据掩码：userinfo 与敏感键值对。
+
+    只做保守替换，不试图重建结构；输入上限 8KB，超长整体打码，避免正则回溯。
+    """
+    if not raw:
         return raw
+    if len(raw) > 8192:
+        return "***"
+    text = _CRED_TEXT_RE.sub("***@", raw)
+
+    def cred_pair(m: re.Match[str]) -> str:
+        name, value = m.group(1), m.group(2)
+        if name.lower() in _NON_CRED_LABELS or not re.search(r"[A-Za-z]", value):
+            return m.group(0)
+        return "***"
+
+    text = _CRED_PAIR_RE.sub(cred_pair, text)
+
+    def repl(m: re.Match[str]) -> str:
+        name = m.group("name").lower().replace("-", "_")
+        if name not in _SENSITIVE and name.replace("_", "") not in _SENSITIVE_COMPACT:
+            return m.group(0)
+        value = m.group("value")
+        quote = value[0] if value and value[0] in "\"'" else ""
+        prefix = m.group(0)[: m.start("value") - m.start(0)]
+        return f"{prefix}{quote}***{quote}"
+
+    return _TEXT_PAIR_RE.sub(repl, text)

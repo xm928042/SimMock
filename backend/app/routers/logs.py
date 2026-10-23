@@ -6,7 +6,7 @@
 - 清理：DELETE /api/v1/projects/{project_id}/logs        （手动，不自动 TTL）
 
 权限：
-- 列表 / 详情：项目成员（含公开项目）
+- 列表 / 详情：项目真实成员（含 viewer；公开项目访客不放行）
 - 清理：仅 owner（避免误删历史排查数据）
 
 详情接口拿到 log 后还会校验关联项目权限，避免猜测 ID 越权。
@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
@@ -24,11 +24,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
 from app.deps import (
-    assert_member,
+    assert_member_only,
     get_current_user,
     load_project_or_404,
     require_admin,
-    require_member,
+    require_member_only,
     require_member_strict,
     require_owner,
 )
@@ -91,12 +91,28 @@ def _build_filters(
     return conds
 
 
+def _recordable_headers(raw: object) -> dict | None:
+    """录制响应头：丢弃脱敏占位与敏感头，避免把 *** 写进 Stub 永久回放。"""
+    if not isinstance(raw, dict):
+        return None
+    from app.services.log_writer import _sensitive_name
+
+    out = {}
+    for key, value in raw.items():
+        if _sensitive_name(str(key)):
+            continue
+        if isinstance(value, str) and value.strip() == "***":
+            continue
+        out[key] = value
+    return out or None
+
+
 @router.get(
     "/projects/{project_id}/logs/stats",
     response_model=LogStatsResponse,
 )
 async def log_stats(
-    project: Annotated[Project, Depends(require_member)],
+    project: Annotated[Project, Depends(require_member_only)],
     session: Annotated[AsyncSession, Depends(get_session)],
     since: datetime | None = Query(None, description="起始时间（含）"),
     until: datetime | None = Query(None, description="截止时间（含）"),
@@ -113,7 +129,7 @@ async def log_stats(
     response_model=PaginatedResponse[LogBrief],
 )
 async def list_logs(
-    project: Annotated[Project, Depends(require_member)],
+    project: Annotated[Project, Depends(require_member_only)],
     session: Annotated[AsyncSession, Depends(get_session)],
     page: int = Query(1, ge=1, le=MAX_PAGE),
     page_size: int = Query(20, ge=1, le=200),
@@ -160,9 +176,17 @@ async def list_logs(
     )
 
 
+def _csv_cell(value: Any) -> Any:
+    # CSV 公式注入：client_ip 来自可伪造的 X-Forwarded-For，request_path/
+    # api_name 也由用户可控。Excel 会把 = + - @ 开头当公式/DDE 执行。
+    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
+
+
 @router.get("/projects/{project_id}/logs/export")
 async def export_logs(
-    project: Annotated[Project, Depends(require_member)],
+    project: Annotated[Project, Depends(require_member_only)],
     session: Annotated[AsyncSession, Depends(get_session)],
     method: str | None = Query(None),
     status: int | None = Query(None, ge=100, le=599),
@@ -201,10 +225,12 @@ async def export_logs(
         # created_at 转本机时区文本：库里是 UTC，直接 isoformat() 导出的是
         # UTC 墙钟，用户在本机（UTC+8）打开 Excel 看到的时间比界面少 8 小时
         # —— 与 mock 响应体/变量值同一口径（2026-10-12「全出口本地」）。
-        return [r.id, to_local_text(r.created_at) if r.created_at else "",
-                r.request_method, r.request_path, r.api_name or "",
-                r.example_name or "", r.response_status, r.latency_ms,
-                r.matched_rule or "", r.client_ip or ""]
+        return [_csv_cell(v) for v in (
+            r.id, to_local_text(r.created_at) if r.created_at else "",
+            r.request_method, r.request_path, r.api_name or "",
+            r.example_name or "", r.response_status, r.latency_ms,
+            r.matched_rule or "", r.client_ip or "",
+        )]
 
     if format == "json":
         buf = io.StringIO()
@@ -243,7 +269,7 @@ async def get_log_detail(
 
     if log.project_id is not None:
         project = await load_project_or_404(session, log.project_id)
-        await assert_member(session, project, current_user)
+        await assert_member_only(session, project, current_user)
     elif not getattr(current_user, "is_admin", False):
         # project_id 为 NULL 的未命中日志不属于任何项目，无法用项目成员
         # 关系判定归属；若只校验"已登录"，任意账号可枚举 id 读取他人
@@ -275,6 +301,11 @@ async def log_to_example(
         raise AppError(ErrorCode.NOT_FOUND, f"日志 {log_id} 不存在")
     if log.api_id is None:
         raise AppError(ErrorCode.BAD_REQUEST, "该日志未命中接口，请先创建接口再录制")
+    if (log.matched_rule or "") == "not_matched":
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "该日志是未命中任何 Stub 的兜底响应，录制会变成永久错误默认值；请先补全匹配条件",
+        )
     api = (
         await session.execute(
             select(Api).where(Api.id == log.api_id, Api.project_id == project.id)
@@ -295,13 +326,19 @@ async def log_to_example(
             "该日志的响应体已脱敏，无法还原为 Stub；请重新发起一次调用后再录制",
         )
     status = int(log.response_status or 200)
+    from app.services.example_defaults import lock_api_for_write
+
+    # 先锁父 API 串行化同一接口的录制；再用 locking read 查重（普通 SELECT
+    # 在 REPEATABLE READ 下用的是等锁前的旧快照，会看不到并发方刚插入的行，
+    # 12 并发实测会生成 12 条同 body 的 Stub）。
+    await lock_api_for_write(session, api.id)
     existing = (
         await session.execute(
             select(ApiExample).where(
                 ApiExample.api_id == api.id,
                 ApiExample.status_code == status,
                 ApiExample.response_body == body,
-            ).limit(1)
+            ).limit(1).with_for_update()
         )
     ).scalar_one_or_none()
     if existing is not None:
@@ -321,7 +358,7 @@ async def log_to_example(
         api_id=api.id,
         name=f"录制 {log.request_method or 'GET'} {log.request_path or api.path}"[:100],
         status_code=status,
-        response_headers=log.response_headers if isinstance(log.response_headers, dict) else None,
+        response_headers=_recordable_headers(log.response_headers),
         response_body=body[:1_000_000],
         response_format=fmt,
         is_default=True,

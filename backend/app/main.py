@@ -61,7 +61,9 @@ class SecurityHeadersMiddleware:
     """纯 ASGI 安全响应头中间件（不缓冲响应体，兼容流式 / 大响应）。
 
     HSTS 仅在 HTTPS（uvicorn 直连 TLS 或反代透传 https scheme）时下发。
-    /mock/* 路径不加平台安全头，保证 Mock 引擎响应保真。
+    /mock/* 路径不加平台业务头（保持 Mock 响应保真），但必须加防执行头：
+    Stub 可返回 text/html，而前端 token 在 localStorage、/mock 同源，
+    不禁止脚本执行就是可窃取登录态的存储型 XSS（R4 P1-3）。
     """
 
     _BASE_HEADERS = [
@@ -81,7 +83,29 @@ class SecurityHeadersMiddleware:
             await self.app(scope, receive, send)
             return
         if scope.get("path", "").startswith("/mock/"):
-            await self.app(scope, receive, send)
+            # 只加防执行头，不覆盖 Content-Type / 用户自定义响应头。
+            mock_headers = [
+                (b"x-content-type-options", b"nosniff"),
+                (b"x-frame-options", b"DENY"),
+                (b"referrer-policy", b"no-referrer"),
+                (b"content-security-policy",
+                 b"default-src 'none'; img-src * data: blob:; style-src 'unsafe-inline' *; "
+                 b"font-src * data:; script-src 'none'; frame-ancestors 'none'; "
+                 b"base-uri 'none'; form-action 'none'"),
+            ]
+
+            async def mock_send(message):
+                if message["type"] == "http.response.start":
+                    existing = list(message.get("headers", []))
+                    names = {k.lower() for k, _ in existing}
+                    for name, val in mock_headers:
+                        if name in names:
+                            existing = [(k, v) for (k, v) in existing if k.lower() != name]
+                        existing.append((name, val))
+                    message = {**message, "headers": existing}
+                await send(message)
+
+            await self.app(scope, receive, mock_send)
             return
         scheme = scope.get("scheme", "http")
         headers = list(self._BASE_HEADERS)

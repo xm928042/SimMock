@@ -187,6 +187,39 @@ def pop_thinking_nodes(key: str | None) -> list:
     return nodes
 
 
+async def _pinned_post(client: "httpx.AsyncClient", url: str, **kwargs: Any):
+    """把出站 POST 钉到已校验 IP，消除校验与连接之间的 DNS 重绑定窗口。
+
+    这里重新解析并**在连接前再判一次私网**：即使上一次 _check_outbound_url
+    通过后 DNS 变了，第二次解析到私网仍会被拒；连接用的是这次解析出的 IP，
+    Host 头与 TLS SNI 保留原域名，证书校验不受影响。
+    """
+    from urllib.parse import urlsplit, urlunsplit
+
+    parsed = urlsplit(url)
+    host = parsed.hostname or ""
+    ips = await _asyncio.to_thread(_resolve_ips, host)
+    if not ips:
+        raise AppError(ErrorCode.BAD_REQUEST, f"域名无法解析：{host}")
+    private = [str(ip) for ip in ips if _ip_is_private(ip)]
+    from app.services.system_settings import is_ai_private_allowed
+
+    if private and not await is_ai_private_allowed():
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"{host} 解析到 {private[0]}（私网/环回地址，SSRF 防护）",
+        )
+    ip = str(ips[0])
+    netloc = f"[{ip}]" if ":" in ip else ip
+    if parsed.port:
+        netloc = f"{netloc}:{parsed.port}"
+    pinned = urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
+    headers = dict(kwargs.pop("headers", None) or {})
+    headers["Host"] = parsed.netloc
+    extensions = {"sni_hostname": host} if parsed.scheme == "https" else None
+    return await client.post(pinned, headers=headers, extensions=extensions, **kwargs)
+
+
 async def _check_outbound_url(url: str) -> tuple[bool, str]:
     """AI 出站地址检查（async，不阻塞事件循环）。
 
@@ -2760,7 +2793,7 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
             tried.append(url)
             t0 = _time.time()
             try:
-                resp = await client.post(url, json=payload, headers=headers)
+                resp = await _pinned_post(client, url, json=payload, headers=headers)
             except httpx.HTTPError as e:
                 last_status, last_text = 0, f"{type(e).__name__}: {e}"
                 logger.warning(
@@ -2781,7 +2814,7 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
                 )
                 payload.pop("response_format")
                 try:
-                    resp = await client.post(url, json=payload, headers=headers)
+                    resp = await _pinned_post(client, url, json=payload, headers=headers)
                 except httpx.HTTPError as e:
                     last_status, last_text = 0, f"{type(e).__name__}: {e}"
                     continue
@@ -2802,7 +2835,7 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
                     _k, _MAX_TOKENS_FALLBACK, url, resp.text,
                 )
                 try:
-                    resp = await client.post(url, json=payload, headers=headers)
+                    resp = await _pinned_post(client, url, json=payload, headers=headers)
                 except httpx.HTTPError as e:
                     last_status, last_text = 0, f"{type(e).__name__}: {e}"
                     continue
@@ -2947,7 +2980,7 @@ async def test_connectivity(
             }
         async with _client_for(proxy_url, 20) as client:
             try:
-                resp = await client.post(endpoint, json=payload, headers=headers)
+                resp = await _pinned_post(client, endpoint, json=payload, headers=headers)
             except httpx.HTTPError as e:
                 return {
                     "ok": False, "url": "", "models": [], "tried": tried,
@@ -3052,7 +3085,7 @@ async def test_connectivity(
         tried.append(chat_url)
         async with _client_for(proxy_url, 20) as client:
             try:
-                resp = await client.post(chat_url, json=payload, headers=headers)
+                resp = await _pinned_post(client, chat_url, json=payload, headers=headers)
             except httpx.HTTPError as e:
                 return {
                     "ok": False, "url": "", "models": [], "tried": tried,

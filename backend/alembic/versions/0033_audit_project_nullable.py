@@ -89,3 +89,16 @@ def downgrade() -> None:
             existing_type=sa.Integer(),
             nullable=False,
         )
+    # 回到 0032 的结构：project_id 非空且带普通 FK。不重建的话，0010
+    # downgrade 会按名字 DROP 一个不存在的约束（MySQL 1091），`downgrade base`
+    # 直接断在 0010→0009（R2 测试 D2）。
+    try:
+        op.create_foreign_key(
+            "fk_audit_logs_project_setnull",
+            "mockplat_audit_logs",
+            "mockplat_projects",
+            ["project_id"],
+            ["id"],
+        )
+    except Exception:
+        pass
