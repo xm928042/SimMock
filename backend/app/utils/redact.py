@@ -348,15 +348,26 @@ def redact_csv(text: str) -> str:
     """表头含敏感列名的 CSV/TSV 整列掩码（列式数据没有 k=v 可认）。"""
     original = text
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    first = normalized.split("\n", 1)[0]
-    delim = "," if first.count(",") >= first.count("\t") else "\t"
+    lines = normalized.split("\n")
+
+    def _effective(line: str) -> bool:
+        stripped = line.strip()
+        return bool(stripped) and not stripped.startswith("#") and not stripped.lower().startswith("sep=")
+
+    header_line = next((ln for ln in lines if _effective(ln)), lines[0] if lines else "")
+    # 表头可能在前导空行/注释/Excel sep= 之后；分隔符按有效表头行判定，
+    # 否则首行空串会把 TSV 误判成逗号表，随后 len(header)<2 直接放行。
+    delim = "," if header_line.count(",") >= header_line.count("\t") else "\t"
     if len(normalized) > 200_000:
         # 超限不能原样返回：357KB 的 CSV 会绕过下面的 k=v 早退和长度闸。
         # 但普通大 body 没有分隔符，必须交回调用方走 256KB 截断。
-        if delim not in first:
+        if delim not in header_line:
             return original
-        header_cells = next(csv.reader([first], delimiter=delim), [])
-        if any(is_sensitive_key(str(c).strip()) for c in header_cells):
+        header_cells = next(csv.reader([header_line], delimiter=delim), [])
+        if any(
+            is_sensitive_key(str(c).strip(), compact_fallback=False)
+            for c in header_cells
+        ):
             return "***"
         return original
     if "\n" not in normalized:

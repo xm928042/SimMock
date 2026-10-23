@@ -577,3 +577,23 @@ def test_json_a_key_string_masks_like_query_form():
     assert "LEAKJA" not in out
     out = redact_body('{"a":{"key":1}}', {"content-type": "application/json"})
     assert '"key": 1' in out or '"key":1' in out
+
+
+def test_csv_large_with_leading_blank_or_comment_fails_closed():
+    """R16 P1：>200KB CSV 前导空行/注释不能让表头探测 fail-open。"""
+    from app.services.log_writer import _redact_text_pairs
+
+    for prefix in ("\n", "# export\n"):
+        body = prefix + "user,password\n" + "u,hunter2\n" * 22000
+        out = _redact_text_pairs(body)
+        assert "hunter2" not in out
+        assert len(out) <= 3
+
+
+def test_tsv_with_leading_blank_or_comment_masks_password():
+    """R16 P2：TSV 首行空/注释时仍按 \t 识别表头。"""
+    from app.services.log_writer import _redact_text_pairs
+
+    for prefix in ("\n", "# c\n"):
+        out = _redact_text_pairs(prefix + "user\tpassword\nu\thunter2\n")
+        assert "hunter2" not in out

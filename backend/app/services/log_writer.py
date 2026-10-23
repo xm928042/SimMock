@@ -307,10 +307,10 @@ def _redact_text_pairs(text: str) -> str:
         # CSV 列脱敏只处理表头命中列；同 body 里的 api_key=... 仍要交给
         # 下面的 scalar 路径，且超长仍要 fail-closed，不能在这里直接 return。
         text = csv_text
-    if "=" not in text and ":" not in text and "<" not in text:
-        return text
     if len(text) > _MAX_TEXT_REDACT_CHARS:
         return _REDACTED
+    if "=" not in text and ":" not in text and "<" not in text:
+        return text
     from app.utils.redact import redact_scalar_text
 
     return redact_scalar_text(text) or ""
