@@ -42,13 +42,13 @@ def test_redact_json_body_nested_and_camel_case():
 def test_redact_form_body_and_query():
     assert redact_body("username=u&password=p&ok=1",
                        {"content-type": "application/x-www-form-urlencoded"}) == \
-        "username=u&password=%2A%2A%2A&ok=1"
+        "username=u&password=***&ok=1"
     assert redact_query({"token": "t", "page": "1"}) == {"token": "***", "page": "1"}
 
 
 def test_redact_body_covers_malformed_json_and_plain_text():
     # 解析不了也要兜底，不能因为多一个尾字符就把密码原样落库。
-    assert redact_body('{"password": ', {"Content-Type": "application/json"}) == '{"password":***'
+    assert redact_body('{"password": ', {"Content-Type": "application/json"}) == '{"password": ***'
     assert redact_body("password=p&ok=1", {"Content-Type": "text/plain"}) == "password=***&ok=1"
     assert redact_body(
         '{"password":"p"} trailing', {"Content-Type": "application/json"}
@@ -147,8 +147,8 @@ def test_redact_body_json_and_form():
         "username=u&password=p&api_key=k",
         {"content-type": "application/x-www-form-urlencoded"},
     )
-    assert "password=%2A%2A%2A" in form
-    assert "api_key=%2A%2A%2A" in form
+    assert "password=***" in form
+    assert "api_key=***" in form
 
 
 @pytest.mark.asyncio

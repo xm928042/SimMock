@@ -27,7 +27,6 @@ import logging
 import os
 import re
 from typing import Any
-from urllib.parse import parse_qsl, urlencode
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -148,6 +147,10 @@ def _sensitive_name(name: Any) -> bool:
     import unicodedata
 
     text = unicodedata.normalize("NFKC", str(name))
+    from app.utils.redact import is_sensitive_key
+
+    if is_sensitive_key(text):
+        return True
     lowered = text.lower()
     if lowered in _REDACT_REQUEST_HEADERS or _SENSITIVE_FIELD_RE.search(lowered):
         return True
@@ -265,13 +268,9 @@ def redact_body(body: str | None, headers: dict[str, Any] | None) -> str | None:
         except Exception:
             return body
     if "application/x-www-form-urlencoded" in ctype:
-        try:
-            pairs = parse_qsl(body, keep_blank_values=True)
-        except Exception:
-            return _redact_text_pairs(body)
-        return urlencode([
-            (k, _REDACTED if _sensitive_name(k) else v) for k, v in pairs
-        ])
+        # 就地按 name=value 掩码，不 parse→urlencode：`;`/换行分隔的旧式
+        # 表单会被 parse_qsl 当成上一个值的一部分，密钥反而漏出来。
+        return _redact_text_pairs(body)
     if "multipart/form-data" in ctype:
         # boundary 大小写敏感，必须用原始 Content-Type，不能拿 lower 后的值
         return _redact_multipart(body, ctype_raw)
@@ -280,44 +279,21 @@ def redact_body(body: str | None, headers: dict[str, Any] | None) -> str | None:
     return _redact_text_pairs(body)
 
 
-_TEXT_PAIR_RE = re.compile(
-    r'(?P<quote>["\']?)(?P<name>[\w.\-]{1,64})(?P=quote)'
-    r'(?P<sep>\s*[:=]\s*)'
-    r'(?P<value>"[^"]*"|\'[^\']*\'|[^\n&,;}]+)'
-)
-
-
-def _redact_xml(text: str) -> str:
-    """XML 文本按敏感标签名掩码内容（不引第三方解析器，8KB 上限内安全）。"""
-    pattern = re.compile(
-        r"(?P<open><(?P<tag>password|passwd|token|secret|apikey|api_key|"
-        r"accesskey|access_key|signature|sign|x_sign|hash|session|cookie|credential|"
-        r"密码|口令|密钥|令牌|凭证|签名|会话)[^>]*>)(?P<value>.*?)(?P<close></(?P=tag)>)",
-        re.IGNORECASE | re.DOTALL,
-    )
-    return pattern.sub(lambda m: f"{m.group('open')}{_REDACTED}{m.group('close')}", text)
-
-
 def _redact_text_pairs(text: str) -> str:
-    """畸形 JSON / text/plain 的兜底：只替换敏感键后面的值，保留原结构。"""
-    # 大段二进制/纯文本没有键值分隔符，直接跳过正则：256KB 全 'y' 在
-    # 旧实现里会因回溯跑满 CPU（R3 日志用例卡 120s 的根因）。
+    """畸形 JSON / text/plain / urlencoded 的兜底：委托给 redact.py 单点实现。
+
+    这里曾维护第二套 `_TEXT_PAIR_RE`，与 redact.py 的修法分叉：嵌套 JSON
+    首键（`{"data":{"password":...}}`）在本文件里仍会漏。统一后 XML/数组键/
+    嵌套对象只修一处。
+    """
+    # 大段无键值分隔符的正文直接跳过：256KB 全 'y' 走正则会回溯跑满 CPU。
     if "=" not in text and ":" not in text and "<" not in text:
         return text
     if len(text) > _MAX_TEXT_REDACT_CHARS:
         return _REDACTED
-    if "<" in text:
-        text = _redact_xml(text)
+    from app.utils.redact import redact_scalar_text
 
-    def repl(match: re.Match[str]) -> str:
-        if not _sensitive_name(match.group("name")):
-            return match.group(0)
-        value = match.group("value")
-        quote = value[0] if value and value[0] in "\"'" else ""
-        prefix = match.group(0)[: match.start("value") - match.start(0)]
-        return f"{prefix}{quote}{_REDACTED}{quote}"
-
-    return _TEXT_PAIR_RE.sub(repl, text)
+    return redact_scalar_text(text) or ""
 
 
 def _redact_multipart(body: str, ctype: str) -> str:

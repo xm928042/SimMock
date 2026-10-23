@@ -384,16 +384,18 @@ async def get_operation_for_edit(
     return await _get_project_operation(session, project, op_id)
 
 
-def _bank_body_content_type(op: BankOperation) -> str:
-    """列表脱敏要按真实正文格式走结构化解析，不能一律当 text/plain。"""
+def _bank_body_content_type(op: BankOperation) -> str | None:
+    """列表脱敏要按真实正文格式走结构化解析，不能一律当 text/plain。
+
+    form_data 拿不到 boundary 时返回 None，由调用方整段掩码：MIME 允许
+    boundary 前有 preamble，锚死行首会退回文本兜底，part 里的口令就漏了。
+    """
     fmt = (op.http_body_format or "raw").lower()
     if fmt == "urlencoded":
         return "application/x-www-form-urlencoded"
     if fmt == "form_data":
-        import re
-
-        m = re.match(r"--([^\r\n]+)", op.http_body or "")
-        return f"multipart/form-data; boundary={m.group(1)}" if m else "multipart/form-data"
+        m = re.search(r"^--([^\r\n]+)", op.http_body or "", re.MULTILINE)
+        return f"multipart/form-data; boundary={m.group(1)}" if m else None
     if fmt == "raw" and (op.http_raw_type or "json").lower() == "xml":
         return "application/xml"
     return "application/json"
@@ -407,8 +409,10 @@ def _operation_for_list(op: BankOperation) -> OperationRead:
     item = OperationRead.model_validate(op)
     updates: dict[str, Any] = {}
     if item.http_body:
-        updates["http_body"] = redact_body(
-            item.http_body, {"content-type": _bank_body_content_type(op)}
+        ctype = _bank_body_content_type(op)
+        updates["http_body"] = (
+            "***" if ctype is None
+            else redact_body(item.http_body, {"content-type": ctype})
         )
     if item.sql_text:
         updates["sql_text"] = redact_text(item.sql_text)

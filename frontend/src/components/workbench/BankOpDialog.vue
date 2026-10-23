@@ -3164,8 +3164,8 @@ watch(() => props.modelValue, async (open) => {
   let row: BankOperation | null = props.op ?? null
   const myDetailEpoch = ++detailEpoch
   detailLoadFailed.value = false
-  detailLoading.value = !!row?.id
-  if (row?.id) {
+  detailLoading.value = !!row?.id && !props.readonly
+  if (row?.id && !props.readonly) {
     try {
       const { data } = await getOperation(props.projectId, row.id)
       if (myDetailEpoch !== detailEpoch || !props.modelValue) return

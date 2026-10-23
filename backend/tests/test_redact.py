@@ -103,3 +103,52 @@ def test_redact_text_masks_json_object_value_under_sensitive_key():
     assert "OBJ_SECRET" not in out, out
     out = redact_text('{"data":{"password":["A_SECRET","B_SECRET"]}}')
     assert "A_SECRET" not in out and "B_SECRET" not in out, out
+
+
+def test_redact_body_malformed_json_xml_and_semicolon_forms():
+    """R9 P1/P2：畸形 JSON、XML 宽词表、`;` 分隔表单、preamble multipart 都不漏。"""
+    from app.services.log_writer import redact_body
+
+    json_cases = [
+        '{"data":{"password":"X1"},}',
+        "{'data':{'password':'X2'}}",
+        '{"data":{"password":"X4"}} // trailing comment',
+        'payload={"data":{"password":"MAL2"}}',
+    ]
+    for raw in json_cases:
+        out = redact_body(raw, {"content-type": "application/json"})
+        assert "X1" not in out and "X2" not in out and "X4" not in out and "MAL2" not in out, out
+
+    xml = "<req><key>TAG_KEY</key><sig>TAG_SIG</sig><pwd>TAG_PWD</pwd></req>"
+    out = redact_body(xml, {"content-type": "application/xml"})
+    for marker in ("TAG_KEY", "TAG_SIG", "TAG_PWD"):
+        assert marker not in out, out
+
+    out = redact_body("user=a;password=SEMI_SECRET", {
+        "content-type": "application/x-www-form-urlencoded"})
+    assert "SEMI_SECRET" not in out, out
+
+    body = ('preamble\r\n--b\r\nContent-Disposition: form-data; name="password"'
+            '\r\n\r\nPRE_SECRET\r\n--b--')
+    out = redact_body(body, {"content-type": "multipart/form-data; boundary=b"})
+    assert "PRE_SECRET" not in out, out
+
+
+def test_redact_text_namespaced_xml_and_nested_embedded_vectors():
+    """R9 P1/P2：命名空间 XML、外层键吞内层、SQL 引号包裹、query 内矩阵参数。"""
+    from app.utils.redact import redact_text, redact_url
+
+    xml = "<ns:req><ns:sign>NS_LEAK</ns:sign><ns:password>NS_PWD</ns:password></ns:req>"
+    out = redact_text(xml)
+    assert "NS_LEAK" not in out and "NS_PWD" not in out, out
+
+    for raw, marker in [
+        ('x=1 {"password":{"v":"ERR_OBJ"}}', "ERR_OBJ"),
+        ("invalid param: sign%255B%255D=Q_SWALLOW", "Q_SWALLOW"),
+        ("WHERE s='?sign%255B%255D=SQL_DBL'", "SQL_DBL"),
+    ]:
+        out = redact_text(raw)
+        assert marker not in out, (raw, out)
+
+    out = redact_url("https://x.com/p?a=1%3Bsign=U_SEMI")
+    assert "U_SEMI" not in out, out

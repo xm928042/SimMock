@@ -105,7 +105,8 @@ def redact_url(raw: str | None) -> str:
         pairs = parse_qsl(parts.query, keep_blank_values=True)
         if pairs:
             q = urlencode(
-                [(k, "***" if is_sensitive_value(k, v) else v) for k, v in pairs],
+                [(k, "***" if is_sensitive_value(k, v) else (redact_text(v) or v))
+                 for k, v in pairs],
                 quote_via=_quote_keep_mask)
         else:
             q = parts.query
@@ -145,21 +146,28 @@ _CRED_TEXT_RE = re.compile(
 _TEXT_PAIR_RE = re.compile(
     # name/sep/value 都允许 JSON 引号：steps_detail 的 error 里常内嵌
     # `{"password":"S1"}`，旧模式只认裸键，导致 JSON 文本整段漏掩码。
-    r'(?P<name>"?[A-Za-z_][A-Za-z0-9_.\[\]%\-]{0,63}"?)'
+    r'(?P<name>["\']?[A-Za-z_][A-Za-z0-9_.\[\]%\-]{0,63}["\']?)'
     r'(?P<sep>\s*[=:]\s*)'
     # `:request.query.h` 这类绑定占位不是凭据：掩掉会让前端的
     # mayHaveBindPlaceholder 失配，试运行不再弹上下文框（R8 P2-2）。
     # 值里排除 `{ } [ ]`：否则 `{"data":{"password":"X"}}` 会先被 `data`
     # 把内层键当值吞掉，re.sub 从内层键之后继续扫，嵌套首键永久逃逸。
-    r"(?P<value>(?!:)(?:\"[^\"]*\"|'[^']*'|[^\s,;&?{}\[\]]+))"
+    r"(?P<value>(?!:)(?:\"[^\"]*\"|'[^']*'|[^\s,;&?{}\[\]]*))"
 )
 
+
+_JSON_VALUE_PAIR_RE = re.compile(
+    r'(?P<name>["\']?[A-Za-z_][A-Za-z0-9_.\[\]%\-]{0,63}["\']?)'
+    r'(?P<sep>\s*:\s*)'
+    r'(?P<value>\{.*?\}|\[.*?\])',
+    re.DOTALL,
+)
 
 _SENSITIVE_COMPACT = {k.replace("_", "") for k in _SENSITIVE}
 
 # user:pass（无 @ 的异常文本，如 "connect cbuser:cbpass failed"）。排除常见
 # 标签与 URL scheme，避免把 "error: failed" 之类正常文案整段吃掉。
-_CRED_PAIR_RE = re.compile(r"(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]{2,})[：:]([^\s@/]{3,})")
+_CRED_PAIR_RE = re.compile(r"(?<![A-Za-z0-9._%+</-])([A-Za-z0-9._%+-]{2,})[：:]([^\s@/]{3,})")
 _AUTH_SCHEME_RE = re.compile(
     r"(?i)(?:\b(authorization|proxy-authorization)\s*[:=]\s*)?"
     r"\b(bearer|basic|token|digest)\s+[A-Za-z0-9._~+/=-]{8,}"
@@ -197,11 +205,17 @@ def _normalized_key(name: str) -> str:
     return re.sub(r"\[[^\]]*\]$", "", text).strip()
 
 
+def is_sensitive_key(name: str) -> bool:
+    """键名归一后是否命中凭据词表（query/JSON/XML 共用）。"""
+    key = _normalized_key(name)
+    return key in _SENSITIVE or key.replace("_", "") in _SENSITIVE_COMPACT
+
+
 def is_sensitive_value(name: str, value: str) -> bool:
     """键名 + 值联合判定；泛化容器名只在值像凭据时才算敏感。"""
-    key = _normalized_key(name)
-    if key in _SENSITIVE or key.replace("_", "") in _SENSITIVE_COMPACT:
+    if is_sensitive_key(name):
         return True
+    key = _normalized_key(name)
     if key not in _GENERIC_CONTAINERS:
         return False
     # 高熵粗判：长度 >= 12 且字母/数字混合；不追求熵计算，只排除
@@ -215,9 +229,9 @@ def is_sensitive_value(name: str, value: str) -> bool:
 
 _XML_SENSITIVE_TAGS = sorted(_SENSITIVE, key=len, reverse=True)
 _XML_TAG_RE = re.compile(
-    r"(?P<open><(?P<tag>"
+    r"(?P<open><(?P<tag>(?:[A-Za-z_][\w.-]*:)?(?:"
     + "|".join(re.escape(t) for t in _XML_SENSITIVE_TAGS)
-    + r")(?:\s[^>]*)?>)(?P<value>.*?)(?P<close></(?P=tag)>)",
+    + r"))(?:\s[^>]*)?>)(?P<value>.*?)(?P<close></(?P=tag)>)",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -235,7 +249,7 @@ def _redact_json_value(value, depth: int = 0):
     if isinstance(value, list):
         return [_redact_json_value(v, depth + 1) for v in value]
     if isinstance(value, str):
-        return _redact_scalar_text(value)
+        return redact_scalar_text(value)
     return value
 
 
@@ -263,10 +277,10 @@ def redact_text(raw: str | None) -> str | None:
                     return json.dumps(redacted, ensure_ascii=False)
                 except Exception:
                     return "***"
-    return _redact_scalar_text(raw)
+    return redact_scalar_text(raw)
 
 
-def _redact_scalar_text(raw: str) -> str | None:
+def redact_scalar_text(raw: str) -> str | None:
     if not raw:
         return raw
     text = _CRED_TEXT_RE.sub("***@", raw)
@@ -287,18 +301,38 @@ def _redact_scalar_text(raw: str) -> str | None:
     text = _CN_PAIR_RE.sub(cn_repl, text)
 
     def xml_repl(m: re.Match[str]) -> str:
-        if not is_sensitive_value(m.group("tag"), m.group("value")):
+        tag = m.group("tag").split(":")[-1]
+        if not is_sensitive_value(tag, m.group("value")):
             return m.group(0)
         return f"{m.group('open')}***{m.group('close')}"
 
     text = _XML_TAG_RE.sub(xml_repl, text)
 
+    def json_repl(m: re.Match[str]) -> str:
+        if not is_sensitive_key(m.group("name")):
+            return m.group(0)
+        return f"{m.group('name')}{m.group('sep')}***"
+
+    text = _JSON_VALUE_PAIR_RE.sub(json_repl, text)
+    return _mask_text_pairs(text)
+
+
+def _mask_text_pairs(text: str, depth: int = 0) -> str:
+    """掩码 name=value；外层普通键吞掉内层凭据时递归扫 value。"""
+    if depth > 8:
+        return text
+
     def repl(m: re.Match[str]) -> str:
         value = m.group("value")
-        if not is_sensitive_value(m.group("name"), value):
-            return m.group(0)
-        quote = value[0] if value and value[0] in "\"'" else ""
-        prefix = m.group(0)[: m.start("value") - m.start(0)]
-        return f"{prefix}{quote}***{quote}"
+        if is_sensitive_value(m.group("name"), value):
+            quote = value[0] if value and value[0] in "\"'" else ""
+            prefix = m.group(0)[: m.start("value") - m.start(0)]
+            return f"{prefix}{quote}***{quote}"
+        if "=" in value or ":" in value:
+            inner = _mask_text_pairs(value, depth + 1)
+            if inner != value:
+                prefix = m.group(0)[: m.start("value") - m.start(0)]
+                return f"{prefix}{inner}"
+        return m.group(0)
 
     return _TEXT_PAIR_RE.sub(repl, text)
