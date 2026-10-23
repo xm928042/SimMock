@@ -949,11 +949,15 @@ async def test_write_mysql_real_table(session):
         _, p = await _seed(session, "wmysql")
         async with _client() as c:
             H = _bearer("alice")
+            # 必须指向测试实际使用的库：写死 mockapi_test 时，隔离库
+            # （mockapi_test_xxx）里建的表在另一库，UPDATE 会 1146。
+            _u = _engine.url
             r = await c.post(
                 f"/api/v1/projects/{p.id}/datasources", headers=H, json={
-                    "name": "自建测库", "host": "127.0.0.1", "port": 13306,
-                    "database_name": "mockapi_test", "username": "mockuser",
-                    "password": "mockpass"})
+                    "name": "自建测库", "host": _u.host or "127.0.0.1",
+                    "port": _u.port or 3306,
+                    "database_name": _u.database, "username": _u.username,
+                    "password": _u.password or ""})
             assert r.status_code == 201, r.text
             ds_id = r.json()["id"]
             r = await c.post(
@@ -978,8 +982,9 @@ async def test_write_mysql_real_table(session):
         from app.services.secret_box import encrypt_secret as _enc
 
         _ds = _DS(project_id=p.id, name="直写", db_type="mysql",
-                  host="127.0.0.1", port=13306, database_name="mockapi_test",
-                  username="mockuser", password_enc=_enc("mockpass"))
+                  host=_u.host or "127.0.0.1", port=_u.port or 3306,
+                  database_name=_u.database, username=_u.username,
+                  password_enc=_enc(_u.password or ""))
         _ds.id = ds_id
         r2 = await _sr.run_db_write(
             _ds, f"UPDATE `{tbl}` SET name=:request.query.n WHERE id=2", 5000,

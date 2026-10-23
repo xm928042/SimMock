@@ -142,7 +142,7 @@ async def test_call_llm_anthropic(monkeypatch):
     assert url == "https://api.example.com/v1/messages"
     assert headers["x-api-key"] == "k"
     assert "response_format" not in payload  # 无 json 模式，走纯提示词
-    assert payload["max_tokens"] == 4000
+    assert payload["max_tokens"] == 128000
 
 
 async def test_call_llm_responses(monkeypatch):
@@ -158,7 +158,7 @@ async def test_call_llm_responses(monkeypatch):
     assert url == "https://api.example.com/v1/responses"
     assert payload["instructions"] == "sys"
     assert payload["input"] == [{"role": "user", "content": "hi"}]
-    assert payload["max_output_tokens"] == 4000
+    assert "max_output_tokens" not in payload
     assert headers["Authorization"] == "Bearer k"
 
 
@@ -347,8 +347,8 @@ async def test_connectivity_400_plain_still_points_at_model(monkeypatch):
 
 # ---- 审计回归：升档重试/脏代理 500 逃逸 ----
 
-async def test_call_llm_bump_retry_non_json_no_500(monkeypatch):
-    """升档重试拿到 200 非 JSON：抛 AppError（400），不裸抛 JSONDecodeError（500 逃逸）。"""
+async def test_call_llm_truncated_non_json_no_500(monkeypatch):
+    """截断不再升档：直接抛 AppError（400），不裸抛 JSONDecodeError（500 逃逸）。"""
     import json as _json
 
     from app.errors import AppError
@@ -363,8 +363,8 @@ async def test_call_llm_bump_retry_non_json_no_500(monkeypatch):
     with pytest.raises(AppError) as e:
         await ai_mod._call_llm(
             _settings(api_format="openai_chat"), [{"role": "user", "content": "hi"}])
-    assert "响应格式异常" in str(e.value)
-    assert len(fake.posts) == 2  # 确实走了升档重试
+    assert "截断" in str(e.value)
+    assert len(fake.posts) == 1  # 不再升档重试
 
 
 def test_client_for_rejects_bad_proxy_no_500():

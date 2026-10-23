@@ -528,6 +528,12 @@ def create_app() -> FastAPI:
     # 其内部注册的兜底 HTTP 中间件需处于中间件栈最外层，才能捕获所有未处理异常。
     register_handlers(app)
 
+    # R37 P2：CR/LF 路径会让 Starlette 路由不匹配、绕过 mock 的 write_log；
+    # 在路由前拒绝并记 route_reject。放在 metrics 内层，400 仍计入指标。
+    from app.middleware.path_guard import PathGuardMiddleware
+
+    app.add_middleware(PathGuardMiddleware)
+
     # WP5：指标中间件放最外层，确保异常处理器返回的 500 也被计入
     from app.middleware.metrics import MetricsMiddleware
 

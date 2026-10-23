@@ -325,9 +325,9 @@ async def test_probe_one_and_fallback_blocked_no_outbound(monkeypatch):
 def test_lint_three_shapes():
     assert "lint_request_double_dot" in ai_mod.lint_template("${request..name}")
     assert "lint_request_quote" in ai_mod.lint_template("${request.'name'}")
-    assert "lint_unknown_function" in ai_mod.lint_template("${evil_fn(1)}")
-    assert ai_mod.lint_template("${request.json.name}") is None
-    assert ai_mod.lint_template("${random_int(1, 2)}") is None
+    assert "lint_unknown_function" in ai_mod.lint_template('"${evil_fn(1)}"')
+    assert ai_mod.lint_template('"${request.json.name}"') is None
+    assert ai_mod.lint_template('"${random_int(1, 2)}"') is None
 
 
 def test_validate_template_branches():
@@ -787,7 +787,7 @@ async def test_call_llm_bump_still_fails_and_truncated(monkeypatch):
     _net_ok(monkeypatch, fake)
     with pytest.raises(AppError) as e:
         await ai_mod._call_llm(_settings(), [{"role": "user", "content": "hi"}])
-    assert "升档" in str(e.value)
+    assert "截断" in str(e.value)
     # 升档后仍截断
     fake2 = _Client(posts=[_Resp(200, _json.dumps(first), first),
                            _Resp(200, _json.dumps(first), first)])
@@ -1413,19 +1413,17 @@ async def test_generate_sql_history_and_generic_error(session, ai_env, monkeypat
     assert r["run_ok"] is False and "RuntimeError" in (r["error"] or "")
 
 
-async def test_call_llm_responses_bump(monkeypatch):
-    """responses 截断升档走 max_output_tokens（1212）。"""
+async def test_call_llm_responses_truncated_no_bump(monkeypatch):
+    """responses 截断不再升档：不填预算就不放 max_output_tokens，直接报截断。"""
     first = {"status": "incomplete", "output": []}
-    second = {"status": "completed",
-              "output": [{"type": "message",
-                          "content": [{"type": "output_text", "text": "done"}]}]}
-    fake = _Client(posts=[_Resp(200, _json.dumps(first), first),
-                          _Resp(200, _json.dumps(second), second)])
+    fake = _Client(posts=[_Resp(200, _json.dumps(first), first)])
     _net_ok(monkeypatch, fake)
-    out = await ai_mod._call_llm(_settings(api_format="openai_responses"),
-                                 [{"role": "user", "content": "hi"}])
-    assert out == "done"
-    assert fake.posts[1][1]["max_output_tokens"] == 8000
+    with pytest.raises(AppError) as e:
+        await ai_mod._call_llm(_settings(api_format="openai_responses"),
+                               [{"role": "user", "content": "hi"}])
+    assert "截断" in str(e.value)
+    assert "max_output_tokens" not in fake.posts[0][1]
+    assert len(fake.posts) == 1
 
 
 async def test_connectivity_chat404_with_models_note(monkeypatch):

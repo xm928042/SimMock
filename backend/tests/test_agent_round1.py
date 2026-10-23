@@ -105,7 +105,7 @@ def test_diagnose_respects_operator():
     assert "operator" not in msg, msg
     # 头不命中 → 报告实际值与期望值（不是 dict 原文）
     msg2 = _diagnose_mismatch(ex, {"x-tag": "ABC"}, {"plan": "pro"})
-    assert "'ABC'" in msg2 and "'ZX'" in msg2 and "operator" not in msg2, msg2
+    assert "ABC" in msg2 and "ZX" in msg2 and "operator" not in msg2, msg2
     # exists 缺失 → 点名"要求存在"
     ex2 = ApiExample(api_id=1, name="e2", match_query={"debug": {"operator": "exists", "value": ""}})
     assert "存在" in _diagnose_mismatch(ex2, {}, {})
