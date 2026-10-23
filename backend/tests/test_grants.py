@@ -626,6 +626,9 @@ async def test_provider_test_stored_or_supplied_key(session, monkeypatch):
 
     monkeypatch.setattr(ai_mod, "_check_outbound_url", _ok_url)
     monkeypatch.setattr(ai_mod, "_client_for", lambda p, t: _Fake())
+    async def _fake_pinned_get(client, url, **kwargs):
+        return await client.get(url, **kwargs)
+    monkeypatch.setattr(ai_mod, "_pinned_get", _fake_pinned_get)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         H = _bearer("root")
         hosted = await _mk_hosted_system(c, key="stored-k")
