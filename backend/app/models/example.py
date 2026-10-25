@@ -28,6 +28,7 @@ from sqlalchemy import (
     JSON,
     String,
     Text,
+    text,
 )
 from app.models.types import UTCDateTime
 from sqlalchemy.dialects.mysql import MEDIUMTEXT
@@ -51,7 +52,13 @@ class ApiExample(Base):
         nullable=False,
         index=True,
     )
-    name = Column(String(100), nullable=False, default="默认响应")
+    # DB 侧有默认值，模型也声明：create_all 建的测试库才带同一套默认
+    name = Column(
+        String(100),
+        nullable=False,
+        default="默认响应",
+        server_default=text("'默认响应'"),
+    )
     # 匹配条件；字典存储，比较时大小写处理在路由引擎里做
     match_headers = Column(JSON, nullable=True)
     match_query = Column(JSON, nullable=True)
@@ -71,7 +78,7 @@ class ApiExample(Base):
     # ${vars.global.*}；失败返回 pre_steps_failed 错误。内联步骤后续扩展。
     pre_steps = Column(JSON, nullable=True)
 
-    status_code = Column(Integer, nullable=False, default=200)
+    status_code = Column(Integer, nullable=False, default=200, server_default=text("200"))
     response_headers = Column(JSON, nullable=True)
     response_body = Column(Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=True)
     # M18：响应格式（json/xml/html/text），与"响应模板"上方的格式标签直接对应。
@@ -92,15 +99,24 @@ class ApiExample(Base):
     # 它是 bind 处理标志，**不影响 DDL**（编译出来仍是 `asset_refs JSON`），
     # 所以 0042 迁移与 mockapi_schema.sql 不需要跟着改。
     asset_refs = Column(JSON(none_as_null=True), nullable=True)
-    response_delay = Column(Integer, nullable=False, default=0)
+    response_delay = Column(Integer, nullable=False, default=0, server_default=text("0"))
     # M17：延迟策略字段。delay_strategy 非空且默认 'none'
-    delay_strategy = Column(String(20), nullable=False, default="none")
+    delay_strategy = Column(
+        String(20),
+        nullable=False,
+        default="none",
+        server_default=text("'none'"),
+    )
     delay_min = Column(Integer, nullable=True)
     delay_max = Column(Integer, nullable=True)
-    is_default = Column(Boolean, nullable=False, default=False)
-    sort_order = Column(Integer, nullable=False, default=0, index=True)
+    is_default = Column(Boolean, nullable=False, default=False, server_default=text("0"))
+    sort_order = Column(Integer, nullable=False, default=0, server_default=text("0"), index=True)
 
-    created_at = Column(UTCDateTime, default=_utcnow)
+    # DB 侧 NOT NULL DEFAULT CURRENT_TIMESTAMP；模型也声明，create_all 建的测试库才一致
+    created_at = Column(
+        UTCDateTime, nullable=False, default=_utcnow,
+        server_default=text("CURRENT_TIMESTAMP"),
+    )
 
     # 模板级资源展示方式（2026-10-09）：让**同一个响应模板**覆盖资源库里的
     # delivery 设置 —— 资源库里「直接显示」，某个只想拿它当下载附件的接口，

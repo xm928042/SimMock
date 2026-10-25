@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import BigInteger, Column, ForeignKey, Integer, Numeric, String
+from sqlalchemy import BigInteger, Column, ForeignKey, Integer, Numeric, String, text
 
 from datetime import datetime, timezone
 
@@ -33,9 +33,13 @@ class AIUsage(Base):
         nullable=True,
     )
     model = Column(String(100), nullable=False, default="")
-    prompt_tokens = Column(Integer, nullable=False, default=0)
-    completion_tokens = Column(Integer, nullable=False, default=0)
-    total_tokens = Column(Integer, nullable=False, default=0)
+    prompt_tokens = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    completion_tokens = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    total_tokens = Column(Integer, nullable=False, default=0, server_default=text("0"))
     # 单价按「每百万 token」配置，成本保留 6 位小数；未配置单价时为空。
     cost_usd = Column(Numeric(12, 6), nullable=True)
-    created_at = Column(UTCDateTime, default=_utcnow, nullable=False, index=True)
+    # DB 侧 NOT NULL DEFAULT CURRENT_TIMESTAMP；模型也声明，create_all 建的测试库才一致
+    created_at = Column(
+        UTCDateTime, default=_utcnow, nullable=False, index=True,
+        server_default=text("CURRENT_TIMESTAMP"),
+    )

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import Column, ForeignKey, Integer, Text
+from sqlalchemy import Column, ForeignKey, Integer, Text, text
 
 from app.db import Base
 from app.models.types import UTCDateTime
@@ -34,4 +34,8 @@ class Comment(Base):
         Integer, ForeignKey("mockplat_users.id", ondelete="SET NULL"), nullable=True
     )
     body = Column(Text, nullable=False)
-    created_at = Column(UTCDateTime, default=_utcnow, nullable=False)
+    # DB 侧 NOT NULL DEFAULT CURRENT_TIMESTAMP；模型也声明，create_all 建的测试库才一致
+    created_at = Column(
+        UTCDateTime, default=_utcnow, nullable=False,
+        server_default=text("CURRENT_TIMESTAMP"),
+    )

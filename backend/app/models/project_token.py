@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, Column, ForeignKey, Integer, String
+from sqlalchemy import Boolean, Column, ForeignKey, Integer, String, text
 from app.models.types import UTCDateTime
 
 from app.db import Base
@@ -31,7 +31,8 @@ class ProjectApiToken(Base):
     )
     name = Column(String(100), nullable=False)
     token_hash = Column(String(64), nullable=False, unique=True, index=True)
-    scopes = Column(String(16), nullable=False, default="read")
+    # DB 侧有默认值，模型也声明：create_all 建的测试库才带同一套默认
+    scopes = Column(String(16), nullable=False, default="read", server_default=text("'read'"))
     expires_at = Column(UTCDateTime, nullable=True)
     revoked = Column(Boolean, nullable=False, default=False, server_default="0")
     created_at = Column(UTCDateTime, default=_utcnow)

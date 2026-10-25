@@ -17,6 +17,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from app.models.types import UTCDateTime
 
@@ -49,7 +50,8 @@ class Project(Base):
     code = Column(String(50), nullable=False, unique=True, index=True)
     name = Column(String(100), nullable=False)
     description = Column(Text, nullable=True)
-    base_path = Column(String(100), default="/", nullable=False)
+    # DB 侧有默认值，模型也声明：create_all 建的测试库才带同一套默认
+    base_path = Column(String(100), default="/", nullable=False, server_default=text("'/'"))
     # JSON 列存键值对，比如 {"X-Mock-By": "Mock API Platform"}
     global_headers = Column(JSON, nullable=True)
     # 项目级跨域来源白名单（0055，WP3）：list[str] | NULL。
@@ -60,7 +62,7 @@ class Project(Base):
     owner_id = Column(
         Integer, ForeignKey("mockplat_users.id", ondelete="CASCADE"), nullable=False
     )
-    is_public = Column(Boolean, default=False, nullable=False)
+    is_public = Column(Boolean, default=False, nullable=False, server_default=text("0"))
     is_disabled = Column(Boolean, nullable=False, default=False, server_default="0")
     # 调用日志保留天数（REQ-023）：NULL=永久保留；否则 clean-expired 清理早于此的日志
     log_retention_days = Column(Integer, nullable=True)
@@ -83,8 +85,15 @@ class Project(Base):
     # DDL 脚本惯例同样不建外键；alembic 0032 保留 MySQL FK（失败不挡迁移）。
     default_ai_binding_id = Column(Integer, nullable=True)
     default_datasource_id = Column(Integer, nullable=True)
-    created_at = Column(UTCDateTime, default=_utcnow)
-    updated_at = Column(UTCDateTime, default=_utcnow, onupdate=_utcnow)
+    # DB 侧 NOT NULL DEFAULT CURRENT_TIMESTAMP；模型也声明，create_all 建的测试库才一致
+    created_at = Column(
+        UTCDateTime, nullable=False, default=_utcnow,
+        server_default=text("CURRENT_TIMESTAMP"),
+    )
+    updated_at = Column(
+        UTCDateTime, nullable=False, default=_utcnow, onupdate=_utcnow,
+        server_default=text("CURRENT_TIMESTAMP"),
+    )
 
     # ---- 未命中透传 / 录制（0059，WP7）-------------------------------------
     # {enabled, base_url, timeout_s, headers, allow_private}；NULL = 未启用。
@@ -113,5 +122,9 @@ class ProjectMember(Base):
     user_id = Column(
         Integer, ForeignKey("mockplat_users.id", ondelete="CASCADE"), nullable=False
     )
-    role = Column(String(20), default="member", nullable=False)
-    joined_at = Column(UTCDateTime, default=_utcnow)
+    role = Column(String(20), default="member", nullable=False, server_default=text("'member'"))
+    # DB 侧 NOT NULL DEFAULT CURRENT_TIMESTAMP；模型也声明，create_all 建的测试库才一致
+    joined_at = Column(
+        UTCDateTime, nullable=False, default=_utcnow,
+        server_default=text("CURRENT_TIMESTAMP"),
+    )

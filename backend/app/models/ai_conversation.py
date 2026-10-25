@@ -14,6 +14,7 @@ from sqlalchemy import (
     JSON,
     String,
     Text,
+    text,
 )
 from app.models.types import UTCDateTime
 
@@ -39,7 +40,13 @@ class AIConversation(Base):
         index=True,
     )
     # template | sql
-    kind = Column(String(20), nullable=False, default="template")
+    # DB 侧有默认值，模型也声明：create_all 建的测试库才带同一套默认
+    kind = Column(
+        String(20),
+        nullable=False,
+        default="template",
+        server_default=text("'template'"),
+    )
     # 默认取首条意图前 50 字，便于历史列表辨认
     title = Column(String(200), nullable=False)
     # 2026-09-29：关联到操作资产，让「该操作的上一次执行记录」可查。
@@ -51,9 +58,14 @@ class AIConversation(Base):
         nullable=True,
         index=True,
     )
-    created_at = Column(UTCDateTime, default=_utcnow)
+    # DB 侧 NOT NULL DEFAULT CURRENT_TIMESTAMP；模型也声明，create_all 建的测试库才一致
+    created_at = Column(
+        UTCDateTime, nullable=False, default=_utcnow,
+        server_default=text("CURRENT_TIMESTAMP"),
+    )
     updated_at = Column(
-        UTCDateTime, default=_utcnow, onupdate=_utcnow
+        UTCDateTime, nullable=False, default=_utcnow, onupdate=_utcnow,
+        server_default=text("CURRENT_TIMESTAMP"),
     )
 
     def __repr__(self) -> str:  # pragma: no cover
@@ -78,7 +90,10 @@ class AIMessage(Base):
     content = Column(Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=False)
     # assistant 消息附带的校验结果：render_ok / error / sample_output / attempts
     meta = Column(JSON, nullable=True)
-    created_at = Column(UTCDateTime, default=_utcnow)
+    created_at = Column(
+        UTCDateTime, nullable=False, default=_utcnow,
+        server_default=text("CURRENT_TIMESTAMP"),
+    )
 
     def __repr__(self) -> str:  # pragma: no cover
         return f"<AIMessage({self.id}, {self.role})>"

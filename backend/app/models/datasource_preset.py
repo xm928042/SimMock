@@ -12,6 +12,7 @@ from sqlalchemy import (
     Column,
     Integer,
     String,
+    text,
 )
 from app.models.types import UTCDateTime
 
@@ -29,20 +30,29 @@ class DataSourcePreset(Base):
 
     id = Column(Integer, primary_key=True)
     name = Column(String(100), nullable=False)
-    db_type = Column(String(20), nullable=False, default="mysql")
-    host = Column(String(255), nullable=False, default="127.0.0.1")
+    # DB 侧有默认值，模型也声明：create_all 建的测试库才带同一套默认
+    db_type = Column(String(20), nullable=False, default="mysql", server_default=text("'mysql'"))
+    host = Column(
+        String(255), nullable=False, default="127.0.0.1",
+        server_default=text("'127.0.0.1'"),
+    )
     port = Column(Integer, nullable=True, default=None)
     database_name = Column(String(100), nullable=False, default="")
     username = Column(String(100), nullable=False, default="")
-    is_enabled = Column(Boolean, nullable=False, default=True)
-    sort_order = Column(Integer, nullable=False, default=0)
+    is_enabled = Column(Boolean, nullable=False, default=True, server_default=text("1"))
+    sort_order = Column(Integer, nullable=False, default=0, server_default=text("0"))
     remark = Column(String(500), nullable=True)
     # 预设联通测试标记（0037）：grant 时要求 last_test_ok=True
-    last_test_ok = Column(Boolean, nullable=False, default=False)
+    last_test_ok = Column(Boolean, nullable=False, default=False, server_default=text("0"))
     last_test_at = Column(UTCDateTime, nullable=True)
-    created_at = Column(UTCDateTime, default=_utcnow)
+    # DB 侧 NOT NULL DEFAULT CURRENT_TIMESTAMP；模型也声明，create_all 建的测试库才一致
+    created_at = Column(
+        UTCDateTime, nullable=False, default=_utcnow,
+        server_default=text("CURRENT_TIMESTAMP"),
+    )
     updated_at = Column(
-        UTCDateTime, default=_utcnow, onupdate=_utcnow
+        UTCDateTime, nullable=False, default=_utcnow, onupdate=_utcnow,
+        server_default=text("CURRENT_TIMESTAMP"),
     )
 
     def __repr__(self) -> str:  # pragma: no cover

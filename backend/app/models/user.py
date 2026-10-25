@@ -7,7 +7,7 @@ Mock API Platform V1 用户体系：
 """
 
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, Column, Integer, String
+from sqlalchemy import Boolean, Column, Integer, String, text
 from app.models.types import UTCDateTime
 
 from app.db import Base
@@ -54,14 +54,17 @@ class User(Base):
     # 与本列默认值 0 相等，向前兼容。
     session_version = Column(Integer, nullable=False, default=0, server_default="0")
 
-    # 用 lambda 确保 default 在每次插入时取当前时间，而不是模块加载时
+    # 用 lambda 确保 default 在每次插入时取当前时间，而不是模块加载时。
+    # server_default 与迁移/schema.sql 的 DDL 对齐：裸 SQL 插入也有时间戳。
     created_at = Column(
-        UTCDateTime, default=lambda: datetime.now(timezone.utc)
+        UTCDateTime, default=lambda: datetime.now(timezone.utc),
+        nullable=False, server_default=text("CURRENT_TIMESTAMP"),
     )
     updated_at = Column(
         UTCDateTime,
         default=lambda: datetime.now(timezone.utc),
         onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False, server_default=text("CURRENT_TIMESTAMP"),
     )
 
     def __repr__(self) -> str:

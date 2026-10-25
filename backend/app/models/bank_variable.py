@@ -24,6 +24,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from app.models.types import UTCDateTime
 
@@ -152,7 +153,8 @@ class BankVariable(Base):
     value = Column(Text, nullable=True)
     # 作用域：global=项目级（手工建的变量默认这个）/ interface=接口级。
     # 环境分组（dev/test/staging）留待 R2+。
-    scope = Column(String(20), nullable=False, default="global")
+    # DB 侧有默认值，模型也声明：create_all 建的测试库才带同一套默认
+    scope = Column(String(20), nullable=False, default="global", server_default=text("'global'"))
     # interface 作用域时指向所属接口；global 行为 NULL。
     # ⚠️ 声明顺序：api_id 必须先于 api_key（生成列按名字引用它）。
     # ⚠️ **故意不声明 ForeignKey**（2026-10-13 裁决，原 `ForeignKey("mockplat_apis.id",
@@ -178,11 +180,19 @@ class BankVariable(Base):
     )
     # 变量来源：**受控枚举**，只有 SOURCE_MANUAL / SOURCE_AUTO 两个值。
     # 2026-10-12 从「写入来源（操作名）」收窄为「分类」，理由见模块顶部常量处。
-    source = Column(String(20), nullable=False, default=SOURCE_MANUAL)
+    source = Column(
+        String(20), nullable=False, default=SOURCE_MANUAL,
+        server_default=text("'手动'"),
+    )
     description = Column(String(500), nullable=True)
-    created_at = Column(UTCDateTime, default=_utcnow)
+    # DB 侧 NOT NULL DEFAULT CURRENT_TIMESTAMP；模型也声明，create_all 建的测试库才一致
+    created_at = Column(
+        UTCDateTime, nullable=False, default=_utcnow,
+        server_default=text("CURRENT_TIMESTAMP"),
+    )
     updated_at = Column(
-        UTCDateTime, default=_utcnow, onupdate=_utcnow
+        UTCDateTime, nullable=False, default=_utcnow, onupdate=_utcnow,
+        server_default=text("CURRENT_TIMESTAMP"),
     )
 
     __table_args__ = (

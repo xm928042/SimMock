@@ -17,6 +17,7 @@ from sqlalchemy import (
     JSON,
     String,
     Text,
+    text,
 )
 from app.models.types import UTCDateTime
 
@@ -87,14 +88,20 @@ class BankOperation(Base):
     # 公共
     # JSONPath 捕获规则：[{"var": "token", "path": "$.data.token"}, ...]
     capture_rules = Column(JSON, nullable=True)
-    timeout_ms = Column(Integer, nullable=False, default=5000)
-    max_rows = Column(Integer, nullable=False, default=100)
+    # DB 侧有默认值，模型也声明：create_all 建的测试库才带同一套默认
+    timeout_ms = Column(Integer, nullable=False, default=5000, server_default=text("5000"))
+    max_rows = Column(Integer, nullable=False, default=100, server_default=text("100"))
     # 写入标志（0037）：False=只读 SELECT；True=允许写入但仅自建源
-    is_write = Column(Boolean, nullable=False, default=False)
+    is_write = Column(Boolean, nullable=False, default=False, server_default=text("0"))
     description = Column(String(500), nullable=True)
-    created_at = Column(UTCDateTime, default=_utcnow)
+    # DB 侧 NOT NULL DEFAULT CURRENT_TIMESTAMP；模型也声明，create_all 建的测试库才一致
+    created_at = Column(
+        UTCDateTime, nullable=False, default=_utcnow,
+        server_default=text("CURRENT_TIMESTAMP"),
+    )
     updated_at = Column(
-        UTCDateTime, default=_utcnow, onupdate=_utcnow
+        UTCDateTime, nullable=False, default=_utcnow, onupdate=_utcnow,
+        server_default=text("CURRENT_TIMESTAMP"),
     )
 
     def __repr__(self) -> str:  # pragma: no cover

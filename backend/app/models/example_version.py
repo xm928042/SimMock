@@ -17,6 +17,7 @@ from sqlalchemy import (
     JSON,
     String,
     UniqueConstraint,
+    text,
 )
 from app.models.types import UTCDateTime
 
@@ -44,13 +45,18 @@ class ExampleVersion(Base):
     # 可回滚字段快照（name/status_code/response_body/headers/match_*/delay/...）
     snapshot = Column(JSON, nullable=False)
     # 版本来源：create=初始创建 / manual=手动保存 / ai_apply=AI 应用 / rollback=版本回滚
-    source = Column(String(20), nullable=False, default="manual")
+    # DB 侧有默认值，模型也声明：create_all 建的测试库才带同一套默认
+    source = Column(String(20), nullable=False, default="manual", server_default=text("'manual'"))
     created_by = Column(
         Integer,
         ForeignKey("mockplat_users.id", ondelete="SET NULL"),
         nullable=True,
     )
-    created_at = Column(UTCDateTime, default=_utcnow)
+    # DB 侧 NOT NULL DEFAULT CURRENT_TIMESTAMP；模型也声明，create_all 建的测试库才一致
+    created_at = Column(
+        UTCDateTime, nullable=False, default=_utcnow,
+        server_default=text("CURRENT_TIMESTAMP"),
+    )
 
     __table_args__ = (
         UniqueConstraint("example_id", "version_no", name="uq_example_version_no"),

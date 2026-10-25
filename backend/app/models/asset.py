@@ -17,6 +17,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from app.models.types import UTCDateTime
 from sqlalchemy.dialects.mysql import MEDIUMTEXT
@@ -38,23 +39,32 @@ class Asset(Base):
     # 删项目时由 app/services/cascade.py 显式级联删本表
     project_id = Column(Integer, nullable=False, index=True)
     # upload = 存字节；url = 只存地址，运行时 302 跳转（不代抓）
-    kind = Column(String(8), nullable=False, default="upload")
+    # DB 侧有默认值，模型也声明：create_all 建的测试库才带同一套默认
+    kind = Column(String(8), nullable=False, default="upload", server_default=text("'upload'"))
     name = Column(String(100), nullable=False)
     # 由 magic number 嗅探得出，不采信扩展名与客户端 Content-Type
     mime = Column(String(100), nullable=False)
     # 进 Content-Disposition，保存前必须净化（引号/CRLF 即响应头注入）
     filename = Column(String(255), nullable=False)
-    size_bytes = Column(BigInteger, nullable=False, default=0)
+    size_bytes = Column(BigInteger, nullable=False, default=0, server_default=text("0"))
     content_b64 = Column(Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=True)
     url = Column(String(2048), nullable=True)
     # inline = 浏览器直接渲染；attachment = 强制下载（安全默认）
-    delivery = Column(String(10), nullable=False, default="attachment")
+    delivery = Column(
+        String(10), nullable=False, default="attachment",
+        server_default=text("'attachment'"),
+    )
     width = Column(Integer, nullable=True)
     height = Column(Integer, nullable=True)
     created_by = Column(Integer, nullable=True)
-    created_at = Column(UTCDateTime, default=_utcnow)
+    # DB 侧 NOT NULL DEFAULT CURRENT_TIMESTAMP；模型也声明，create_all 建的测试库才一致
+    created_at = Column(
+        UTCDateTime, nullable=False, default=_utcnow,
+        server_default=text("CURRENT_TIMESTAMP"),
+    )
     updated_at = Column(
-        UTCDateTime, default=_utcnow, onupdate=_utcnow
+        UTCDateTime, nullable=False, default=_utcnow, onupdate=_utcnow,
+        server_default=text("CURRENT_TIMESTAMP"),
     )
 
     # 项目内名字唯一：撞名给 409 而不是静默覆盖。

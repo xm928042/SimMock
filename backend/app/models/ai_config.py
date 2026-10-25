@@ -22,6 +22,7 @@ from sqlalchemy import (
     String,
     Text,
     JSON,
+    text,
 )
 from app.models.types import UTCDateTime
 
@@ -39,7 +40,14 @@ class AIConfig(Base):
 
     id = Column(Integer, primary_key=True)
     # system | project（历史 public 行由 0035 转为 system）
-    scope = Column(String(20), nullable=False, default="project", index=True)
+    # 默认值按目标值 'project' 声明（DB 侧由 0068 迁移同步）
+    scope = Column(
+        String(20),
+        nullable=False,
+        default="project",
+        server_default=text("'project'"),
+        index=True,
+    )
     # scope=project 时必填；system 为 NULL
     project_id = Column(
         Integer,
@@ -52,7 +60,7 @@ class AIConfig(Base):
     # 系统域可空（NULL=纯模板）；项目域必填（接口层校验）
     api_key_enc = Column(Text, nullable=True)
     model = Column(String(100), nullable=False)
-    timeout_s = Column(Integer, nullable=False, default=180)
+    timeout_s = Column(Integer, nullable=False, default=180, server_default=text("180"))
     # AI 生成的 token 预算上限（2026-10-13 新增，0049 迁移）。
     # NULL = 用后端默认 4000（保持存量行为不变）；非空 = 用户自设基准，
     # 截断时仍会按 8000 → 16000 逐级升档（见 services/ai_assist.py）。
@@ -68,11 +76,11 @@ class AIConfig(Base):
     proxy_url = Column(String(500), nullable=True)
     # 旧单行激活时代残留（public 兼容）；拍平后解析走 is_enabled + priority，
     # 本列保留防旧库 NOT NULL 冲突，新行默认 False
-    is_active = Column(Boolean, nullable=False, default=False)
+    is_active = Column(Boolean, nullable=False, default=False, server_default=text("0"))
     # 启用行队列排序（故障转移顺序，越小越优先）；NULL=未参与队列（排最后）
     priority = Column(Integer, nullable=True)
     # 行开关；False=禁用（解析跳过，不参与故障转移）
-    is_enabled = Column(Boolean, nullable=False, default=True)
+    is_enabled = Column(Boolean, nullable=False, default=True, server_default=text("1"))
     remark = Column(String(500), nullable=True)
     # 思考模式探测结果（0016，2026-08-31）：
     # {"supported": bool, "format": "zhipu"|"qwen"|..., "preferred": "off"|"on"|null}
@@ -81,9 +89,14 @@ class AIConfig(Base):
     # WP8：成本记账单价（美元 / 百万 token）；NULL=不计算成本。
     input_price_per_1m = Column(Numeric(12, 6), nullable=True)
     output_price_per_1m = Column(Numeric(12, 6), nullable=True)
-    created_at = Column(UTCDateTime, default=_utcnow)
+    # DB 侧 NOT NULL DEFAULT CURRENT_TIMESTAMP；模型也声明，create_all 建的测试库才一致
+    created_at = Column(
+        UTCDateTime, nullable=False, default=_utcnow,
+        server_default=text("CURRENT_TIMESTAMP"),
+    )
     updated_at = Column(
-        UTCDateTime, default=_utcnow, onupdate=_utcnow
+        UTCDateTime, nullable=False, default=_utcnow, onupdate=_utcnow,
+        server_default=text("CURRENT_TIMESTAMP"),
     )
 
     def __repr__(self) -> str:  # pragma: no cover

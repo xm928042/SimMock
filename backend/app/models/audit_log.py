@@ -13,6 +13,7 @@ from sqlalchemy import (
     Integer,
     JSON,
     String,
+    text,
 )
 from app.models.types import UTCDateTime
 
@@ -55,7 +56,16 @@ class AuditLog(Base):
     resource_name = Column(String(200), nullable=True)
     snapshot_before = Column(JSON, nullable=True)
     snapshot_after = Column(JSON, nullable=True)
-    created_at = Column(UTCDateTime, default=_utcnow, index=True)
+    # 2026-10-25：DB 侧原本是 NOT NULL 但无默认值，与 mockapi_schema.sql
+    # （NOT NULL DEFAULT CURRENT_TIMESTAMP）不一致。0068 迁移已把默认值补上，
+    # 这里同步声明 server_default，否则 autogenerate 会反复生成 alter。
+    created_at = Column(
+        UTCDateTime,
+        nullable=False,
+        default=_utcnow,
+        server_default=text("CURRENT_TIMESTAMP"),
+        index=True,
+    )
 
     def __repr__(self) -> str:
         return (

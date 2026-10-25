@@ -11,10 +11,12 @@ from datetime import datetime, timezone
 from sqlalchemy import (
     BigInteger,
     Column,
+    Index,
     Integer,
     JSON,
     String,
     Text,
+    text,
 )
 from app.models.types import UTCDateTime6
 from sqlalchemy.dialects.mysql import MEDIUMTEXT
@@ -35,6 +37,16 @@ class RequestLog(Base):
     """
 
     __tablename__ = "mockplat_request_logs"
+    # 6 个索引必须全在这里声明，否则 `alembic revision --autogenerate` 会认为
+    # 它们多余并 DROP —— 这是全库最大的一张表（按月分区、只增不减），把
+    # (project_id, created_at) / (api_id, created_at) 两个覆盖索引删掉，
+    # 「按项目看最近日志」就从 range 扫描退化成全分区扫描。
+    # 单列 3 个由列上的 index=True 生成（ix_mockplat_* 命名），复合 2 个在这里；
+    # example_id 的单列索引在 0056 迁移里随分区重建一起建出，命名同 ix_mockplat_*。
+    __table_args__ = (
+        Index("idx_project_created", "project_id", "created_at"),
+        Index("idx_api_created", "api_id", "created_at"),
+    )
 
     # 日志量可能很大，用 BIGINT AUTO_INCREMENT。应用自身存储只支持 MySQL
     # （2026-10-13），原先给 SQLite 退回 INTEGER（rowid 自增）的类型变体已删。
@@ -44,7 +56,7 @@ class RequestLog(Base):
 
     project_id = Column(Integer, nullable=True, index=True)
     api_id = Column(Integer, nullable=True, index=True)
-    example_id = Column(Integer, nullable=True)
+    example_id = Column(Integer, nullable=True, index=True)
     # 命中时该 stub（example）的名称快照。example 被删除后日志仍可回溯命中的是哪个 stub，
     # 因此写入时即落库，不依赖运行时 join example 表。
     example_name = Column(String(100), nullable=True)
@@ -85,8 +97,15 @@ class RequestLog(Base):
     # DATETIME(6)：created_at 现在是复合主键的一部分，必须保留微秒精度。
     # 若用 DATETIME（秒级），Python 默认值带微秒、INSERT 被截断，ORM 的
     # identity key 仍是微秒值 → `session.refresh(log)` 找不到行。
+    # server_default 与 DB 一致（CURRENT_TIMESTAMP(6)）：分区键必须有值，
+    # 裸 SQL 插入（补数脚本、运维手写 INSERT）漏写 created_at 时不能落 NULL。
     created_at = Column(
-        UTCDateTime6, default=_utcnow, primary_key=True, nullable=False, index=True
+        UTCDateTime6,
+        default=_utcnow,
+        primary_key=True,
+        nullable=False,
+        index=True,
+        server_default=text("CURRENT_TIMESTAMP(6)"),
     )
 
     def __repr__(self) -> str:  # pragma: no cover

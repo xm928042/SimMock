@@ -11,7 +11,7 @@ V1 暂不引入 sort_order；同层目录按 created_at 升序排列。
 
 from datetime import datetime, timezone
 
-from sqlalchemy import Column, ForeignKey, Integer, String
+from sqlalchemy import Column, ForeignKey, Integer, String, text
 from app.models.types import UTCDateTime
 
 from app.db import Base
@@ -42,10 +42,15 @@ class Directory(Base):
         index=True,
     )
     # 父目录 ID；不做外键约束以便用 0 表示"根目录直属"
-    parent_id = Column(Integer, nullable=False, default=0, index=True)
-    sort_order = Column(Integer, nullable=False, default=0)
+    # DB 侧有默认值，模型也声明：create_all 建的测试库才带同一套默认
+    parent_id = Column(Integer, nullable=False, default=0, server_default=text("0"), index=True)
+    sort_order = Column(Integer, nullable=False, default=0, server_default=text("0"))
     name = Column(String(100), nullable=False)
-    created_at = Column(UTCDateTime, default=_utcnow)
+    # DB 侧 NOT NULL DEFAULT CURRENT_TIMESTAMP；模型也声明，create_all 建的测试库才一致
+    created_at = Column(
+        UTCDateTime, nullable=False, default=_utcnow,
+        server_default=text("CURRENT_TIMESTAMP"),
+    )
 
     def __repr__(self) -> str:
         return f"<Directory({self.id}, project={self.project_id}, name={self.name!r})>"

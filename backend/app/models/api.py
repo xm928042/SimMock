@@ -21,6 +21,7 @@ from sqlalchemy import (
     JSON,
     String,
     Text,
+    text,
 )
 from app.models.types import UTCDateTime
 from sqlalchemy.dialects.mysql import MEDIUMTEXT
@@ -48,19 +49,30 @@ class Api(Base):
         index=True,
     )
     # directory_id=0 表示挂在项目根目录下；正数指向 directories.id
-    directory_id = Column(Integer, nullable=False, default=0, index=True)
+    directory_id = Column(
+        Integer, nullable=False, default=0,
+        server_default=text("0"),
+        index=True,
+    )
     method = Column(String(10), nullable=False)
     path = Column(String(255), nullable=False)
-    match_type = Column(String(20), nullable=False, default="exact")
-    priority = Column(Integer, nullable=False, default=0)
-    sort_order = Column(Integer, nullable=False, default=0)
+    match_type = Column(String(20), nullable=False, default="exact", server_default=text("'exact'"))
+    priority = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    sort_order = Column(Integer, nullable=False, default=0, server_default=text("0"))
     name = Column(String(100), nullable=True)
     description = Column(Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=True)
     # 前后置上移 Api（0037）：[{op_id, ...}]，上限 10 由执行层保证；NULL=未配置
     pre_steps = Column(JSON, nullable=True)
     post_steps = Column(JSON, nullable=True)
-    created_at = Column(UTCDateTime, default=_utcnow)
-    updated_at = Column(UTCDateTime, default=_utcnow, onupdate=_utcnow)
+    # DB 侧 NOT NULL DEFAULT CURRENT_TIMESTAMP；模型也声明，create_all 建的测试库才一致
+    created_at = Column(
+        UTCDateTime, nullable=False, default=_utcnow,
+        server_default=text("CURRENT_TIMESTAMP"),
+    )
+    updated_at = Column(
+        UTCDateTime, nullable=False, default=_utcnow, onupdate=_utcnow,
+        server_default=text("CURRENT_TIMESTAMP"),
+    )
 
     def __repr__(self) -> str:  # pragma: no cover
         return f"<Api({self.id}, {self.method} {self.path})>"

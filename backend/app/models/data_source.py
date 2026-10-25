@@ -15,6 +15,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    text,
 )
 from app.models.types import UTCDateTime
 
@@ -41,7 +42,8 @@ class DataSource(Base):
     )
     name = Column(String(100), nullable=False)
     # 多类型（任务 B）：mysql/postgres/sqlite 白名单由 schema 层校验
-    db_type = Column(String(20), nullable=False, default="mysql")
+    # DB 侧有默认值，模型也声明：create_all 建的测试库才带同一套默认
+    db_type = Column(String(20), nullable=False, default="mysql", server_default=text("'mysql'"))
     host = Column(String(255), nullable=False)
     # sqlite 无端口（None）；mysql 3306 / postgres 5432
     port = Column(Integer, nullable=True, default=None)
@@ -58,12 +60,17 @@ class DataSource(Base):
         nullable=True,
         index=True,
     )
-    follow_preset = Column(Boolean, nullable=False, default=False)
-    is_enabled = Column(Boolean, nullable=False, default=True)
+    follow_preset = Column(Boolean, nullable=False, default=False, server_default=text("0"))
+    is_enabled = Column(Boolean, nullable=False, default=True, server_default=text("1"))
     description = Column(String(500), nullable=True)
-    created_at = Column(UTCDateTime, default=_utcnow)
+    # DB 侧 NOT NULL DEFAULT CURRENT_TIMESTAMP；模型也声明，create_all 建的测试库才一致
+    created_at = Column(
+        UTCDateTime, nullable=False, default=_utcnow,
+        server_default=text("CURRENT_TIMESTAMP"),
+    )
     updated_at = Column(
-        UTCDateTime, default=_utcnow, onupdate=_utcnow
+        UTCDateTime, nullable=False, default=_utcnow, onupdate=_utcnow,
+        server_default=text("CURRENT_TIMESTAMP"),
     )
 
     def __repr__(self) -> str:  # pragma: no cover

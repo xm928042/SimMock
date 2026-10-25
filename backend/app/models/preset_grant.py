@@ -14,6 +14,7 @@ from sqlalchemy import (
     ForeignKey,
     Integer,
     UniqueConstraint,
+    text,
 )
 from app.models.types import UTCDateTime
 
@@ -49,7 +50,8 @@ class AIConfigGrant(Base):
         index=True,
     )
     # False=暂停该项目授权（不断关系）：项目侧不可见/不可用
-    is_enabled = Column(Boolean, nullable=False, default=True)
+    # DB 侧有默认值，模型也声明：create_all 建的测试库才带同一套默认
+    is_enabled = Column(Boolean, nullable=False, default=True, server_default=text("1"))
     # 审计人非空：谁授的必须可查。0036 把存量 NULL 用项目 owner_id 回填后
     # 收紧；新授权由 grant_provider 写入 admin.id。
     granted_by = Column(Integer, nullable=False)
@@ -83,7 +85,7 @@ class DataSourcePresetGrant(Base):
         nullable=False,
         index=True,
     )
-    is_enabled = Column(Boolean, nullable=False, default=True)
+    is_enabled = Column(Boolean, nullable=False, default=True, server_default=text("1"))
     granted_by = Column(Integer, nullable=True)
     created_at = Column(UTCDateTime, default=_utcnow)
 
