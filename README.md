@@ -98,7 +98,7 @@
 | 路径 | 内容 |
 |------|------|
 | `README.md` / `DEPLOY.md` | 本文档 / 生产部署指南 |
-| `backend/` | FastAPI 服务：`app/`（routers / models / services / template）、`alembic/` 迁移（至 0016）|
+| `backend/` | FastAPI 服务：`app/`（routers / models / services / template）、`alembic/` 迁移（至 0067）|
 | `frontend/` | Vue 3 工作台 + `components/workbench/`（DataBank / AiAssist / TemplateEditor …）|
 | `docs/` | 设计规范、里程碑计划、用户手册 |
 | `mockapi_schema.sql` | 完整建表脚本（与 alembic 对齐，含数据银行 / AI 全部新表）|
@@ -222,7 +222,7 @@ cd frontend && npm install && npm run dev
 - **敏感字段落库**：数据源密码 / AI api_key 用 `secret_box`（Fernet）加密，接口不回显明文；登录密码走 RSA 瞬时加密过线
 - **SSRF 防护**：`http_get/http_post` 仅允许 http/https + 公网 host；阻断私网/回环/保留/CGNAT/文档段；明文 http 直连已解析 IP 防 DNS 重绑
 - **模板渲染护栏**：`repeat` / 递归深度 / 全局超时，防资源耗尽
-- **响应保真**：`/mock/*` 不加平台安全头，保证 Mock 响应原样
+- **响应保真**：`/mock/*` 不套用平台那套安全头（CSP frame-ancestors / Permissions-Policy / HSTS 等），但**强制注入 4 个防执行头**（`nosniff` / `X-Frame-Options: DENY` / `Referrer-Policy: no-referrer` / 禁脚本的 CSP），响应体原样返回；这 4 个头由平台**强制覆盖**（Mock 里配了同名头也会被替换）
 
 ---
 
@@ -234,7 +234,7 @@ cd frontend && npm install && npm run dev
 
 ```bash
 docker build -t mockapi-platform .
-docker run -d --name mockapi \
+docker run -d --name mockapi-app \
   -p 80:80 \
   -e MOCKAPI_DB_URL_FILE=/opt/mockapi/secrets/db_url \
   -v /opt/mockapi/secrets:/opt/mockapi/secrets:ro \

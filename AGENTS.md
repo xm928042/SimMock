@@ -27,7 +27,7 @@ See [.codex/AGENTS.md](.codex/AGENTS.md) for the full guide.
 | Backend (dev) | 8000 |
 | Frontend (dev) | **5173（唯一前端入口）** |
 | MySQL | 13306 |
-| Docker app | 8080 |
+| Docker app | 80（`Dockerfile` `EXPOSE 80` / `--port 80`，entrypoint `${MOCKAPI_PORT:-80}`；对外映射如 `-p 80:80`）|
 
 ## 前端只认 5173（2026-09-27 强制执行）
 
