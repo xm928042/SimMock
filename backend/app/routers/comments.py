@@ -126,8 +126,18 @@ async def delete_comment(
     c = (await session.execute(select(Comment).where(Comment.id == comment_id))).scalar_one_or_none()
     if c is None:
         raise AppError(ErrorCode.NOT_FOUND, "评论不存在")
-    project = (await session.execute(select(Project).where(Project.id == c.project_id))).scalar_one()
-    if not getattr(user, "is_admin", False):
+    project = (await session.execute(
+        select(Project).where(Project.id == c.project_id)
+    )).scalar_one_or_none()
+    if project is None:
+        # 孤儿评论：所属项目已不存在（生产库零外键，删项目时若有历史遗漏，
+        # 或有人直连库删了项目，都会留下这种行）。此时没有 owner 可作权限
+        # 依据 —— 只允许管理员清理，普通用户一律 404（与下面"非成员与不存在
+        # 统一 404"同一口径，避免按 id 枚举）。
+        # 早先这里用 scalar_one()，孤儿行会让 DELETE /comments/{id} 直接 500。
+        if not getattr(user, "is_admin", False):
+            raise AppError(ErrorCode.NOT_FOUND, "评论不存在")
+    elif not getattr(user, "is_admin", False):
         member = (await session.execute(
             select(ProjectMember.id).where(
                 ProjectMember.project_id == c.project_id,

@@ -17,9 +17,11 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.api import Api
+from app.models.ai_usage import AIUsage
 from app.models.asset import Asset
 from app.models.audit_log import AuditLog  # noqa: F401  (0010 起审计不随项目删除；保留 import 供类型参考)
 from app.models.bank_variable import BankVariable
+from app.models.comment import Comment
 from app.models.directory import Directory
 from app.models.example import ApiExample
 from app.models.project import Project, ProjectMember
@@ -94,6 +96,54 @@ async def purge_upstream_snapshots_for_examples(
     )
 
 
+async def purge_comments_for_apis(
+    session: AsyncSession, api_ids: list[int]
+) -> None:
+    """删除一组接口及其模板名下的评论（comments）。
+
+    **必须在 `delete(ApiExample)` 之前调用**：评论可能挂在模板上
+    （``example_id``），模板随接口一起删；等模板删完再查 ``api_examples``
+    就找不到这些 id 了，这些评论会成孤儿。所以本函数**不是**塞进
+    :func:`purge_interface_variables_for_apis` 里，而是各调用点显式前置
+    （6 个删接口路径的接线位置见 tests/test_comment_cascade.py）。
+
+    为什么每条删接口路径都必须调它：``comments.api_id`` /
+    ``comments.example_id`` 在模型里声明的是 ``ON DELETE CASCADE``，但
+    ``mockapi_schema.sql`` 建的生产库**零外键**（无 REFERENCES 权限的共享库
+    场景），那条 CASCADE 在生产库上是死参数；模型也没有 relationship 兜底。
+
+    不调的后果不止「垃圾行」：``app/routers/comments.py`` 删评论时要
+    ``select(Project)`` 取 ``owner_id`` 做权限判定，项目已删 → 模型里的
+    ``project_id`` 外键在库上不存在 → 评论成孤儿 → ``NoResultFound`` →
+    **DELETE /comments/{id} 直接 500**。孤儿评论还会污染评论列表与统计口径。
+    """
+    if not api_ids:
+        return
+    await session.execute(delete(Comment).where(Comment.api_id.in_(api_ids)))
+    await session.execute(
+        delete(Comment).where(
+            Comment.example_id.in_(
+                select(ApiExample.id).where(ApiExample.api_id.in_(api_ids))
+            )
+        )
+    )
+
+
+async def purge_comments_for_examples(
+    session: AsyncSession, example_ids: list[int]
+) -> None:
+    """删除一组模板名下的评论（删单个 / 批量模板时用）。
+
+    同样必须在 ``delete(ApiExample)`` **之前**调用：删完模板就查不到
+    ``example_id`` 与模板的对应关系，只能按 id 精确删。
+    """
+    if not example_ids:
+        return
+    await session.execute(
+        delete(Comment).where(Comment.example_id.in_(example_ids))
+    )
+
+
 async def cascade_delete_apis(session: AsyncSession, api_ids: list[int]) -> None:
     """级联删除一组接口及其 interface 级变量行。
 
@@ -127,6 +177,10 @@ async def cascade_delete_apis(session: AsyncSession, api_ids: list[int]) -> None
     # 上游响应快照（0053）：按 api_id 显式清；否则删接口后成孤儿行，
     # 占用项目 5000 行 cap，id 复用时 TTL 内可能串读（第 13 轮测试 P3-2）。
     await purge_upstream_snapshots_for_apis(session, api_ids)
+    # 评论（comments）：模型声明 api/example 两个 CASCADE，生产库零外键，
+    # 必须显式清；且必须在 delete(ApiExample) 之前（模板行还在才查得到
+    # 挂在模板上的评论）。
+    await purge_comments_for_apis(session, api_ids)
     await session.execute(
         delete(ApiExample).where(ApiExample.api_id.in_(api_ids))
     )
@@ -142,7 +196,8 @@ async def cascade_delete_projects(
 
     删除顺序（子表在前，避免残留引用）：
     assets → api_examples → bank_variables(interface) → apis → directories
-    → bank_variables(global) → project_members → audit_logs → projects
+    → bank_variables(global) → comments → ai_usage → project_members
+    → audit_logs → projects
     其中 assets 与 api_examples 两段彼此独立：无外键互引、谓词互不引用，
     最终行集与先后无关，此处顺序只是阅读一致性（父表排在被引用子表之后），
     不承载功能约束。若将来引入跨表校验（如删除前检查是否仍被引用），
@@ -181,6 +236,16 @@ async def cascade_delete_projects(
     # 存在理由，无论 scope 叫什么。
     await session.execute(
         delete(BankVariable).where(BankVariable.project_id.in_(project_ids))
+    )
+    # 评论（comments）与 AI 用量（ai_usage）：模型声明 project_id 上 ON DELETE
+    # CASCADE，生产库（mockapi_schema.sql 零外键）没有兜底，漏了就是孤儿行。
+    # 这里按 project_id 一把删：cascade_delete_apis 只带走了挂在接口/模板上的
+    # 评论（api_id / example_id 非空），项目级评论（两者皆 NULL）不在它的谓词里。
+    await session.execute(
+        delete(Comment).where(Comment.project_id.in_(project_ids))
+    )
+    await session.execute(
+        delete(AIUsage).where(AIUsage.project_id.in_(project_ids))
     )
     await session.execute(
         delete(ProjectMember).where(ProjectMember.project_id.in_(project_ids))

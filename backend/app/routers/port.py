@@ -34,7 +34,10 @@ from app.schemas.api import validate_regex_path, validate_template_path
 from app.schemas.example import ExampleImportBase
 from app.services.audit_writer import write_audit
 from app.services.example_defaults import lock_apis_for_delete
-from app.services.cascade import purge_interface_variables_for_apis
+from app.services.cascade import (
+    purge_comments_for_apis,
+    purge_interface_variables_for_apis,
+)
 from app.services.mock_router import validate_match_regexes
 from app.services.openapi_export import build_openapi
 
@@ -688,6 +691,8 @@ async def _execute_import(
                     },
                 )
                 await lock_apis_for_delete(session, [old.id])
+                # 评论要在模板删掉之前清（见 apis.py 同名注释：生产库零外键）
+                await purge_comments_for_apis(session, [old.id])
                 await session.execute(
                     delete(ApiExample).where(ApiExample.api_id == old.id)
                 )

@@ -28,7 +28,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,6 +36,7 @@ from app.db import get_session
 from app.deps import get_current_user, require_admin, require_member
 from app.errors import AppError, ErrorCode
 from app.models.ai_config import AIConfig
+from app.models.ai_usage import AIUsage
 from app.models.project import Project
 from app.models.user import User
 
@@ -253,6 +254,14 @@ async def delete_provider(session: SessionDep, _: AdminDep, provider_id: int
             select(Project).where(Project.default_ai_binding_id == provider_id)
     )).scalars().all():
         proj.default_ai_binding_id = None
+    # AI 用量行的 ai_config_id 是 ON DELETE SET NULL（models/ai_usage.py:32）：
+    # 生产库零外键（mockapi_schema.sql 不建 FK），DB 不兜底，必须显式置空，
+    # 否则删掉系统 provider 后用量记录仍指向已不存在的配置。
+    await session.execute(
+        update(AIUsage)
+        .where(AIUsage.ai_config_id == provider_id)
+        .values(ai_config_id=None)
+    )
     await session.delete(p)
     await session.commit()
     return {"deleted": True, "revoked_projects": len(set(grant_pids)),

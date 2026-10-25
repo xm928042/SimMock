@@ -10,7 +10,9 @@ from app.db import get_session
 from app.deps import get_current_user, require_admin
 from app.errors import AppError, ErrorCode
 from app.models.user import User
+from app.models.ai_usage import AIUsage
 from app.models.audit_log import AuditLog
+from app.models.comment import Comment
 from app.models.project import Project, ProjectMember
 from app.schemas.user import (
     UserRead,
@@ -258,6 +260,15 @@ async def delete_user(
     await session.execute(
         update(AuditLog).where(AuditLog.user_id == user_id).values(user_id=None)
     )
+    # 评论 / AI 用量：模型声明 user_id 上 ON DELETE SET NULL，生产库
+    # （mockapi_schema.sql 零外键）没有兜底，必须显式置空 —— 否则删用户后
+    # 这些行指向一个不存在的 user_id，列表里会渲染成"未知用户"。
+    await session.execute(
+        update(Comment).where(Comment.user_id == user_id).values(user_id=None)
+    )
+    await session.execute(
+        update(AIUsage).where(AIUsage.user_id == user_id).values(user_id=None)
+    )
     await session.execute(delete(User).where(User.id == user_id))
     await session.commit()
 
@@ -357,6 +368,17 @@ async def batch_operate_users(
                 await session.execute(
                     update(AuditLog)
                     .where(AuditLog.user_id == target.id)
+                    .values(user_id=None)
+                )
+                # 见单删路径同名注释：评论 / AI 用量要显式置空（生产库零外键）
+                await session.execute(
+                    update(Comment)
+                    .where(Comment.user_id == target.id)
+                    .values(user_id=None)
+                )
+                await session.execute(
+                    update(AIUsage)
+                    .where(AIUsage.user_id == target.id)
                     .values(user_id=None)
                 )
                 await session.execute(delete(User).where(User.id == target.id))

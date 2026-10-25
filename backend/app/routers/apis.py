@@ -52,7 +52,10 @@ from app.schemas.common import PaginatedResponse
 from app.services import off_loop
 from app.services.audit_writer import write_audit
 from app.services.example_defaults import lock_apis_for_delete
-from app.services.cascade import purge_interface_variables_for_apis
+from app.services.cascade import (
+    purge_comments_for_apis,
+    purge_interface_variables_for_apis,
+)
 from app.services.mock_router import (
     _MATCH_TYPE_WEIGHT,
     _match_contains,
@@ -389,6 +392,9 @@ async def delete_api(
         snapshot_after=None,
     )
     await lock_apis_for_delete(session, [api.id])
+    # 评论要在模板删掉之前清：挂在模板上的评论靠 example_id 反查，模板行没了
+    # 就查不到（生产库零外键，DB 级 CASCADE 不生效）。
+    await purge_comments_for_apis(session, [api.id])
     await session.execute(delete(ApiExample).where(ApiExample.api_id == api.id))
     # 0051：api_id 无外键（2026-10-13 裁决，见 models/bank_variable.py），
     # 删接口不会带走它的 interface 变量行 —— 不显式清就留孤儿，而孤儿的

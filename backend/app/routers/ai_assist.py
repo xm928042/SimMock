@@ -18,7 +18,7 @@ from typing import Annotated, Any, Literal, TYPE_CHECKING
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
@@ -33,6 +33,7 @@ if TYPE_CHECKING:  # 仅供注解；运行时各函数内按需局部导入（�
     from app.models.ai_conversation import AIConversation
 from app.errors import AppError, ErrorCode
 from app.models.ai_config import AIConfig
+from app.models.ai_usage import AIUsage
 from app.models.project import Project, ProjectMember
 from app.models.user import User
 from app.schemas.credentials import ApiKeyCipherFields
@@ -565,6 +566,11 @@ async def delete_ai_binding(session: SessionDep, project: ProjectWriteDep, bindi
             select(_Project).where(_Project.default_ai_binding_id == cfg.id)
     )).scalars().all():
         proj.default_ai_binding_id = None
+    # AI 用量行的 ai_config_id 是 ON DELETE SET NULL（见 models/ai_usage.py）：
+    # 生产库零外键，DB 不兜底，必须显式置空，否则用量记录指向已删配置。
+    await session.execute(
+        update(AIUsage).where(AIUsage.ai_config_id == cfg.id).values(ai_config_id=None)
+    )
     await session.delete(cfg)
     await session.commit()
 

@@ -41,7 +41,10 @@ from app.schemas.example import (
 from app.services import off_loop
 from app.services.audit_writer import write_audit
 from app.services.example_defaults import clear_other_defaults, lock_api_for_write
-from app.services.cascade import purge_upstream_snapshots_for_examples
+from app.services.cascade import (
+    purge_comments_for_examples,
+    purge_upstream_snapshots_for_examples,
+)
 from app.services.upstream_snapshots import (
     refs_for_save_template,
     refs_to_column,
@@ -440,6 +443,9 @@ async def delete_example(
         snapshot_after=None,
     )
     await purge_upstream_snapshots_for_examples(session, [example.id])
+    # 评论：模型声明 example_id 上 ON DELETE CASCADE，生产库零外键（无 REFERENCES
+    # 权限的共享库），必须显式清，否则删模板后评论成孤儿。
+    await purge_comments_for_examples(session, [example.id])
     await session.execute(delete(ApiExample).where(ApiExample.id == example.id))
     await session.commit()
 
@@ -1125,6 +1131,8 @@ async def batch_delete_examples(
         )
     ).scalars().all()
     await purge_upstream_snapshots_for_examples(session, list(owned_example_ids))
+    # 评论：同上，必须在 delete(ApiExample) 之前按 example_id 清
+    await purge_comments_for_examples(session, list(owned_example_ids))
     await session.execute(
         delete(ApiExample).where(
             ApiExample.id.in_(body.ids),
