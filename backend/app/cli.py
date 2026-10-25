@@ -24,11 +24,9 @@ import sys
 from pathlib import Path
 from typing import Any, Sequence
 
-import httpx
-
 from sqlalchemy import select
 
-from app.db import SessionLocal
+from app.db import SessionLocal, engine
 from app.models.user import User
 from app.security import hash_password
 
@@ -54,23 +52,30 @@ async def init_admin(username: str, password: str) -> int:
         print("error: password must not be empty", file=sys.stderr)
         return 2
 
-    async with SessionLocal() as session:
-        # 先查重，避免命中数据库唯一索引时报出难懂的 IntegrityError
-        existing = await session.execute(
-            select(User).where(User.username == username)
-        )
-        if existing.scalar_one_or_none() is not None:
-            print(f"error: user {username!r} already exists", file=sys.stderr)
-            return 1
+    try:
+        async with SessionLocal() as session:
+            # 先查重，避免命中数据库唯一索引时报出难懂的 IntegrityError
+            existing = await session.execute(
+                select(User).where(User.username == username)
+            )
+            if existing.scalar_one_or_none() is not None:
+                print(f"error: user {username!r} already exists", file=sys.stderr)
+                return 1
 
-        # bcrypt 哈希在 hash_password 内部完成，这里只关心数据落库
-        user = User(username=username, password_hash=hash_password(password), is_admin=True)
-        session.add(user)
-        await session.commit()
-        await session.refresh(user)
+            # bcrypt 哈希在 hash_password 内部完成，这里只关心数据落库
+            user = User(username=username, password_hash=hash_password(password), is_admin=True)
+            session.add(user)
+            await session.commit()
+            await session.refresh(user)
 
-        print(f"created admin user: id={user.id} username={user.username}")
-        return 0
+            print(f"created admin user: id={user.id} username={user.username}")
+            return 0
+    finally:
+        # 连接池里的连接如果留到 asyncio.run 关闭事件循环之后才被 GC，
+        # aiomysql 的 Connection.__del__ 会往已关闭的 loop 上 call_soon，打印
+        #   RuntimeError: Event loop is closed
+        # 退出码仍是 0，但运维看到会以为命令失败了。这里在 loop 还活着时显式关掉。
+        await engine.dispose()
 
 
 def _read_json(path: str) -> Any:

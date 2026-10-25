@@ -63,9 +63,22 @@ ENV PATH="/venv/bin:$PATH" \
 
 EXPOSE 80
 
-# 健康检查兼容 HTTP / HTTPS（TLS 开启时走 https，自签名证书用 -k 忽略）
-HEALTHCHECK --interval=15s --timeout=5s --retries=3 \
-  CMD curl -kf https://localhost:80/api/v1/health || curl -kf http://localhost:80/api/v1/health || exit 1
+# 健康检查。
+#
+# ⚠️ 必须探 /health/ready，不能探 /health：后者只是 liveness（app/routers/health.py
+#    注释明写"不碰 DB"），DB 连不上时照样 200 —— 于是 `docker ps` 一直显示 healthy，
+#    用户却每个请求都 500。这正是审计里那条"假绿灯"。
+#    start-period 给足 40s：容器刚起来时 DB 连接池 / 日志队列还在预热，
+#    太早判死会让 --restart 策略把容器反复重启。
+#    协议按 MOCKAPI_TLS_ENABLED 选择：不要写成"先试 https 再试 http"——那样每 15 秒
+#    都会往容器日志里丢一条 `WARNING: Invalid HTTP request received.`（明文端口收到
+#    TLS 握手），日志被淹掉。自签名证书用 -k 忽略校验。
+HEALTHCHECK --interval=15s --timeout=5s --retries=3 --start-period=40s \
+  CMD if [ "${MOCKAPI_TLS_ENABLED:-false}" = "true" ]; then \
+        curl -kf "https://localhost:${MOCKAPI_PORT:-80}/api/v1/health/ready"; \
+      else \
+        curl -f "http://localhost:${MOCKAPI_PORT:-80}/api/v1/health/ready"; \
+      fi || exit 1
 
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "80"]
