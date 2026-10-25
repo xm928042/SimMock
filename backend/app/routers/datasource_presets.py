@@ -13,7 +13,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -144,14 +144,34 @@ async def delete_preset(session: SessionDep, _: AdminDep, preset_id: int):
     if p is None:
         raise AppError(ErrorCode.NOT_FOUND, f"数据源预设 {preset_id} 不存在")
     # 删预设时生成快照：引用行先冻结预设现行参数并脱离跟随，再删预设；
-    # 外键 SET NULL 后各行成为独立自建源（不断服务）。
+    # 各行成为独立自建源（不断服务）。
+    #
+    # preset_id 必须**显式**置空：模型上是 ON DELETE SET NULL，但生产库
+    # （mockapi_schema.sql 零外键）没有 DB 兜底 —— 只 freeze 不置空的话，
+    # 行里会留一个指向已删预设的 preset_id（resolve_datasource 会去查预设、
+    # 查不到再回落，等于每次取连接都白跑一趟 + 语义上"跟随一个不存在的预设"）。
     from app.models.data_source import DataSource
+    from app.models.datasource_user_grant import DataSourceUserGrant
+    from app.models.preset_grant import DataSourcePresetGrant
 
     linked = (await session.execute(
         select(DataSource).where(DataSource.preset_id == preset_id)
     )).scalars().all()
     for row in linked:
         _freeze_row_to_preset(row, p)
+        row.preset_id = None
+    # 授权行（项目授权 + 个人授权）对 preset_id 是 ON DELETE CASCADE：
+    # 生产库零外键，同样要显式删，否则删预设后授权表里留着指向不存在预设的行。
+    await session.execute(
+        delete(DataSourcePresetGrant).where(
+            DataSourcePresetGrant.preset_id == preset_id
+        )
+    )
+    await session.execute(
+        delete(DataSourceUserGrant).where(
+            DataSourceUserGrant.preset_id == preset_id
+        )
+    )
     await session.delete(p)
     await session.commit()
 

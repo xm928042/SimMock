@@ -20,6 +20,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import SessionLocal
 from app.models.ai_config import AIConfig
 from app.models.ai_usage import AIUsage
+from app.models.project import Project
+from app.models.user import User
 
 logger = logging.getLogger(__name__)
 
@@ -70,8 +72,36 @@ async def record_usage(
     )
     # 独立 session：记账不能 commit/rollback 调用方业务事务（否则会把调用方
     # 其它未提交变更一起提交，失败时又一起回滚）。用量是旁路，失败只告警。
+    #
+    # 代价是这条 INSERT 与调用方的业务事务不原子：AI 生成跑到一半时项目/用户/
+    # 配置被删掉，我们仍会写出悬空引用。生产库零外键（见 mockapi_schema.sql
+    # 文件头）没人兜底，所以这里在写入前用**这个 session 自己**再确认一次父行：
+    #   - 项目没了 → 整条记账丢掉（用量离开项目没有意义）；
+    #   - 用户/配置没了 → 按模型声明的 ON DELETE SET NULL 语义置空，保住 token
+    #     数与成本这两列真正有价值的数字。
+    # 窗口没有被完全关闭（确认与 INSERT 之间仍有微秒级间隙），这是刻意的取舍：
+    # 给项目行加 FOR SHARE 会与调用方自己可能持有的写锁互等（自死锁），代价远
+    # 大于一条用量行的价值。
     try:
         async with SessionLocal() as usage_session:
+            alive = (await usage_session.execute(
+                select(Project.id).where(Project.id == row.project_id)
+            )).scalar_one_or_none()
+            if alive is None:
+                logger.info(
+                    "AI 用量丢弃：项目 %s 已不存在（生成期间被删）", row.project_id
+                )
+                return None
+            if row.user_id is not None:
+                if (await usage_session.execute(
+                    select(User.id).where(User.id == row.user_id)
+                )).scalar_one_or_none() is None:
+                    row.user_id = None
+            if row.ai_config_id is not None:
+                if (await usage_session.execute(
+                    select(AIConfig.id).where(AIConfig.id == row.ai_config_id)
+                )).scalar_one_or_none() is None:
+                    row.ai_config_id = None
             usage_session.add(row)
             await usage_session.commit()
             await usage_session.refresh(row)

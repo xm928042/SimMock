@@ -16,15 +16,24 @@ from __future__ import annotations
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.api import Api
+from app.models.ai_config import AIConfig
+from app.models.ai_config_user_grant import AIConfigUserGrant
+from app.models.ai_conversation import AIConversation, AIMessage
 from app.models.ai_usage import AIUsage
+from app.models.api import Api
 from app.models.asset import Asset
 from app.models.audit_log import AuditLog  # noqa: F401  (0010 起审计不随项目删除；保留 import 供类型参考)
+from app.models.bank_operation import BankOperation
 from app.models.bank_variable import BankVariable
 from app.models.comment import Comment
+from app.models.data_source import DataSource
+from app.models.datasource_user_grant import DataSourceUserGrant
 from app.models.directory import Directory
 from app.models.example import ApiExample
+from app.models.example_version import ExampleVersion
+from app.models.preset_grant import AIConfigGrant, DataSourcePresetGrant
 from app.models.project import Project, ProjectMember
+from app.models.project_token import ProjectApiToken
 from app.models.upstream_snapshot import UpstreamSnapshot
 
 
@@ -144,10 +153,45 @@ async def purge_comments_for_examples(
     )
 
 
+async def purge_example_versions_for_examples(
+    session: AsyncSession, example_ids: list[int]
+) -> None:
+    """删除一组模板的**历史版本行**（``example_versions.example_id`` CASCADE）。
+
+    生产库零外键，DB 不兜底：删模板不清版本，版本行就永久残留（每条含一份
+    完整响应体快照，是这套表里最占空间的孤儿）。
+    """
+    if not example_ids:
+        return
+    await session.execute(
+        delete(ExampleVersion).where(ExampleVersion.example_id.in_(example_ids))
+    )
+
+
+async def purge_example_versions_for_apis(
+    session: AsyncSession, api_ids: list[int]
+) -> None:
+    """删除一组接口名下**全部模板的历史版本行**。
+
+    **必须在 ``delete(ApiExample)`` 之前调用** —— 版本行只能靠
+    ``example_id in (select id from api_examples where api_id in ...)`` 反查，
+    模板行删掉之后就再也定位不到它们了。
+    """
+    if not api_ids:
+        return
+    await session.execute(
+        delete(ExampleVersion).where(
+            ExampleVersion.example_id.in_(
+                select(ApiExample.id).where(ApiExample.api_id.in_(api_ids))
+            )
+        )
+    )
+
+
 async def cascade_delete_apis(session: AsyncSession, api_ids: list[int]) -> None:
     """级联删除一组接口及其 interface 级变量行。
 
-    删除顺序（子表在前）：api_examples → bank_variables → apis。
+    删除顺序（子表在前）：example_versions → api_examples → bank_variables → apis。
 
     两张子表分两种情况，但结论一样——**本函数是它们唯一的清理路径**：
 
@@ -181,12 +225,76 @@ async def cascade_delete_apis(session: AsyncSession, api_ids: list[int]) -> None
     # 必须显式清；且必须在 delete(ApiExample) 之前（模板行还在才查得到
     # 挂在模板上的评论）。
     await purge_comments_for_apis(session, api_ids)
+    # 模板历史版本（example_versions）：同理，必须在 delete(ApiExample) 之前。
+    await purge_example_versions_for_apis(session, api_ids)
     await session.execute(
         delete(ApiExample).where(ApiExample.api_id.in_(api_ids))
     )
     # 谓词只此一处（见 purge_interface_variables_for_apis 的 docstring）
     await purge_interface_variables_for_apis(session, api_ids)
     await session.execute(delete(Api).where(Api.id.in_(api_ids)))
+
+
+async def purge_ai_chain_for_projects(
+    session: AsyncSession, project_ids: list[int]
+) -> None:
+    """删项目时清掉 AI 侧**整条链**（会话/消息/授权/项目域配置）。
+
+    这 5 张表在模型上都对 projects 声明了 ``ON DELETE CASCADE``，但生产库
+    （``mockapi_schema.sql`` 零外键）没有 DB 兜底，漏掉就是孤儿行。顺序按
+    引用关系自下而上：消息 → 会话 → 授权 → 配置。
+
+    ``ai_configs`` 只删 ``project_id`` 非空的（项目自建配置）；系统域配置
+    （``scope='system'``，``project_id IS NULL``）是全局共享的，绝不能被某个
+    项目删掉带走 —— 授权行由上面两趟按 ``project_id`` 清掉即可。
+    """
+    conv_ids = select(AIConversation.id).where(
+        AIConversation.project_id.in_(project_ids)
+    )
+    await session.execute(
+        delete(AIMessage).where(AIMessage.conversation_id.in_(conv_ids))
+    )
+    await session.execute(
+        delete(AIConversation).where(AIConversation.project_id.in_(project_ids))
+    )
+    await session.execute(
+        delete(AIConfigUserGrant).where(
+            AIConfigUserGrant.project_id.in_(project_ids)
+        )
+    )
+    await session.execute(
+        delete(AIConfigGrant).where(AIConfigGrant.project_id.in_(project_ids))
+    )
+    await session.execute(
+        delete(AIConfig).where(
+            AIConfig.project_id.in_(project_ids),
+            AIConfig.project_id.is_not(None),
+        )
+    )
+
+
+async def purge_datasource_chain_for_projects(
+    session: AsyncSession, project_ids: list[int]
+) -> None:
+    """删项目时清掉数据银行侧的行（个人授权 → 项目授权 → 数据源）。
+
+    ``data_sources`` / ``datasource_user_grants`` / ``datasource_preset_grants``
+    对 projects 都是 ``ON DELETE CASCADE``，生产库零外键，必须显式清。
+    **不动 ``datasource_presets``** —— 预设是系统级共享资源，不随项目删除。
+    """
+    await session.execute(
+        delete(DataSourceUserGrant).where(
+            DataSourceUserGrant.project_id.in_(project_ids)
+        )
+    )
+    await session.execute(
+        delete(DataSourcePresetGrant).where(
+            DataSourcePresetGrant.project_id.in_(project_ids)
+        )
+    )
+    await session.execute(
+        delete(DataSource).where(DataSource.project_id.in_(project_ids))
+    )
 
 
 async def cascade_delete_projects(
@@ -197,7 +305,9 @@ async def cascade_delete_projects(
     删除顺序（子表在前，避免残留引用）：
     assets → api_examples → bank_variables(interface) → apis → directories
     → bank_variables(global) → comments → ai_usage → project_members
-    → audit_logs → projects
+    → audit_logs → upstream_snapshots → bank_operations
+    → ai(消息→会话→用户授权→项目授权→项目域配置)
+    → datasource(个人授权→项目授权→数据源) → project_tokens → projects
     其中 assets 与 api_examples 两段彼此独立：无外键互引、谓词互不引用，
     最终行集与先后无关，此处顺序只是阅读一致性（父表排在被引用子表之后），
     不承载功能约束。若将来引入跨表校验（如删除前检查是否仍被引用），
@@ -264,5 +374,17 @@ async def cascade_delete_projects(
         delete(UpstreamSnapshot).where(
             UpstreamSnapshot.project_id.in_(project_ids)
         )
+    )
+    # 操作资产（bank_operations）与 AI 会话：操作行对 projects 是 CASCADE，
+    # AI 会话对 bank_operations.op_id 也是 CASCADE —— 生产库零外键，两趟都得显式删。
+    # 先删操作、再清 AI 链（会话/消息在 purge_ai_chain_for_projects 里按 project_id 走）。
+    await session.execute(
+        delete(BankOperation).where(BankOperation.project_id.in_(project_ids))
+    )
+    await purge_ai_chain_for_projects(session, project_ids)
+    await purge_datasource_chain_for_projects(session, project_ids)
+    # 项目 API Token：随项目失效，模型是 CASCADE，生产库零外键需显式删。
+    await session.execute(
+        delete(ProjectApiToken).where(ProjectApiToken.project_id.in_(project_ids))
     )
     await session.execute(delete(Project).where(Project.id.in_(project_ids)))

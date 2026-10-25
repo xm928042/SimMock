@@ -18,7 +18,7 @@ from typing import Annotated, Any, Literal, TYPE_CHECKING
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
@@ -889,8 +889,13 @@ async def get_ai_conversation_messages(
 async def delete_ai_conversation(
     session: SessionDep, project: ProjectWriteDep, conversation_id: int
 ):
-    """删除会话（项目级路径 + 归属校验，防跨项目越权删除）。"""
-    from app.models.ai_conversation import AIConversation
+    """删除会话（项目级路径 + 归属校验，防跨项目越权删除）。
+
+    消息（ai_messages）对 conversation_id 声明了 ON DELETE CASCADE，但生产库
+    （mockapi_schema.sql 零外键）没有 DB 兜底 —— 必须显式先删消息，否则删会话
+    后整段对话正文永久残留在库里（同一处理见 bank.py 删操作资产那段）。
+    """
+    from app.models.ai_conversation import AIConversation, AIMessage
 
     conv = (
         await session.execute(
@@ -902,6 +907,9 @@ async def delete_ai_conversation(
     ).scalar_one_or_none()
     if conv is None:
         raise AppError(ErrorCode.NOT_FOUND, "AI 会话不存在")
+    await session.execute(
+        delete(AIMessage).where(AIMessage.conversation_id == conv.id)
+    )
     await session.delete(conv)
     await session.commit()
 

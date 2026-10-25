@@ -83,13 +83,33 @@ async def create_comment(
         raise AppError(ErrorCode.BAD_REQUEST, "评论正文不能为空")
     if body.api_id is None and body.example_id is None:
         raise AppError(ErrorCode.BAD_REQUEST, "评论必须挂在 api_id 或 example_id 上")
+    # 校验父行存在的同时**锁住它们**（FOR UPDATE）：否则「校验通过 → 别人删掉
+    # 这个接口/模板 → 我们插入评论」这个窗口里，评论会挂到一个已经不存在的父行
+    # 上。生产库零外键（见 mockapi_schema.sql 文件头），没人会来兜底，这条评论
+    # 就是永久孤儿。
+    #
+    # 锁序固定「先 Api 后 ApiExample」，与删除路径 lock_apis_for_delete
+    # （按 id 升序锁 Api，再删 example）一致，避免 1213。
     if body.api_id is not None:
-        ok = (await session.execute(
-            select(Api.id).where(Api.id == body.api_id, Api.project_id == project.id)
+        locked = (await session.execute(
+            select(Api.id)
+            .where(Api.id == body.api_id, Api.project_id == project.id)
+            .with_for_update()
         )).scalar_one_or_none()
-        if ok is None:
+        if locked is None:
             raise AppError(ErrorCode.BAD_REQUEST, "api_id 不属于当前项目")
     if body.example_id is not None:
+        # 单表锁模板行：删模板走 examples.py 的 delete(ApiExample)，会撞同一行。
+        owner_api = (await session.execute(
+            select(ApiExample.api_id)
+            .where(ApiExample.id == body.example_id)
+            .with_for_update()
+        )).scalar_one_or_none()
+        if owner_api is None:
+            raise AppError(ErrorCode.BAD_REQUEST, "example_id 不属于当前项目")
+        if body.api_id is not None and owner_api != body.api_id:
+            raise AppError(ErrorCode.BAD_REQUEST, "example_id 不属于 api_id")
+        # 项目归属另查一次（不加锁，锁已经拿在上一条语句上）
         ok = (await session.execute(
             select(ApiExample.id).join(Api, Api.id == ApiExample.api_id).where(
                 ApiExample.id == body.example_id, Api.project_id == project.id
@@ -97,12 +117,6 @@ async def create_comment(
         )).scalar_one_or_none()
         if ok is None:
             raise AppError(ErrorCode.BAD_REQUEST, "example_id 不属于当前项目")
-    if body.api_id is not None and body.example_id is not None:
-        owner_api = (await session.execute(
-            select(ApiExample.api_id).where(ApiExample.id == body.example_id)
-        )).scalar_one()
-        if owner_api != body.api_id:
-            raise AppError(ErrorCode.BAD_REQUEST, "example_id 不属于 api_id")
     c = Comment(
         project_id=project.id, api_id=body.api_id, example_id=body.example_id,
         user_id=user.id, body=text,

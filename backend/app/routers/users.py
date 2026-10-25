@@ -9,11 +9,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_session
 from app.deps import get_current_user, require_admin
 from app.errors import AppError, ErrorCode
-from app.models.user import User
+from app.models.ai_config_user_grant import AIConfigUserGrant
 from app.models.ai_usage import AIUsage
 from app.models.audit_log import AuditLog
 from app.models.comment import Comment
+from app.models.datasource_user_grant import DataSourceUserGrant
+from app.models.example_version import ExampleVersion
 from app.models.project import Project, ProjectMember
+from app.models.user import User
 from app.schemas.user import (
     UserRead,
     UserCreate,
@@ -219,6 +222,64 @@ async def admin_update_user(
     return target
 
 
+async def _purge_user_references(
+    session: AsyncSession, user_id: int, *, transfer_owner_to: int
+) -> None:
+    """把待删用户名下的引用全部处理掉（单删与批删共用，避免两条路径漂移）。
+
+    生产库（``mockapi_schema.sql``）零外键，DB 不会替我们做 CASCADE / SET NULL，
+    所以这里按模型上的 ``ondelete=`` 逐条显式执行，语义与有外键时一致：
+
+    - 项目**保留**并转给 ``transfer_owner_to``（删人不删项目）
+    - ``project_members`` / ``ai_config_user_grants``（user_id 与 granted_by 两条）/
+      ``datasource_user_grants``：CASCADE → 删行
+    - ``audit_logs`` / ``comments`` / ``ai_usage`` / ``example_versions.created_by``：
+      SET NULL → 置空（审计与版本历史必须比用户活得久）
+    """
+    owned_ids = [
+        pid
+        for (pid,) in (
+            await session.execute(select(Project.id).where(Project.owner_id == user_id))
+        ).all()
+    ]
+    if owned_ids:
+        await session.execute(
+            update(Project)
+            .where(Project.id.in_(owned_ids))
+            .values(owner_id=transfer_owner_to)
+        )
+    await session.execute(delete(ProjectMember).where(ProjectMember.user_id == user_id))
+    await session.execute(
+        delete(AIConfigUserGrant).where(
+            or_(
+                AIConfigUserGrant.user_id == user_id,
+                AIConfigUserGrant.granted_by == user_id,
+            )
+        )
+    )
+    await session.execute(
+        delete(DataSourceUserGrant).where(DataSourceUserGrant.user_id == user_id)
+    )
+    await session.execute(
+        update(AuditLog).where(AuditLog.user_id == user_id).values(user_id=None)
+    )
+    # 评论 / AI 用量：模型声明 user_id 上 ON DELETE SET NULL，生产库零外键
+    # 没有兜底，必须显式置空 —— 否则删用户后这些行指向一个不存在的 user_id，
+    # 列表里会渲染成"未知用户"。
+    await session.execute(
+        update(Comment).where(Comment.user_id == user_id).values(user_id=None)
+    )
+    await session.execute(
+        update(AIUsage).where(AIUsage.user_id == user_id).values(user_id=None)
+    )
+    # 模板版本历史：created_by 是 SET NULL（版本要比创建者活得久）
+    await session.execute(
+        update(ExampleVersion)
+        .where(ExampleVersion.created_by == user_id)
+        .values(created_by=None)
+    )
+
+
 @router.delete("/users/{user_id}", status_code=204)
 async def delete_user(
     user_id: int,
@@ -243,31 +304,9 @@ async def delete_user(
     if target.is_admin:
         raise AppError(ErrorCode.BAD_REQUEST, "不能直接删除管理员，请先将其设为普通用户")
 
-    # 名下项目保留：转给执行删除的管理员，保证项目始终有负责人，
-    # 成员/接口/目录/日志原样不动
-    owned_ids = [
-        pid for (pid,) in (
-            await session.execute(select(Project.id).where(Project.owner_id == user_id))
-        ).all()
-    ]
-    if owned_ids:
-        await session.execute(
-            update(Project)
-            .where(Project.id.in_(owned_ids))
-            .values(owner_id=current_user.id)
-        )
-    await session.execute(delete(ProjectMember).where(ProjectMember.user_id == user_id))
-    await session.execute(
-        update(AuditLog).where(AuditLog.user_id == user_id).values(user_id=None)
-    )
-    # 评论 / AI 用量：模型声明 user_id 上 ON DELETE SET NULL，生产库
-    # （mockapi_schema.sql 零外键）没有兜底，必须显式置空 —— 否则删用户后
-    # 这些行指向一个不存在的 user_id，列表里会渲染成"未知用户"。
-    await session.execute(
-        update(Comment).where(Comment.user_id == user_id).values(user_id=None)
-    )
-    await session.execute(
-        update(AIUsage).where(AIUsage.user_id == user_id).values(user_id=None)
+    # 名下项目保留并转给执行删除的管理员，其余引用按 ondelete= 语义逐条清理
+    await _purge_user_references(
+        session, user_id, transfer_owner_to=current_user.id
     )
     await session.execute(delete(User).where(User.id == user_id))
     await session.commit()
@@ -348,38 +387,9 @@ async def batch_operate_users(
                     )
                 )
             else:
-                owned_ids = [
-                    pid
-                    for (pid,) in (
-                        await session.execute(
-                            select(Project.id).where(Project.owner_id == target.id)
-                        )
-                    ).all()
-                ]
-                if owned_ids:
-                    await session.execute(
-                        update(Project)
-                        .where(Project.id.in_(owned_ids))
-                        .values(owner_id=current_user.id)
-                    )
-                await session.execute(
-                    delete(ProjectMember).where(ProjectMember.user_id == target.id)
-                )
-                await session.execute(
-                    update(AuditLog)
-                    .where(AuditLog.user_id == target.id)
-                    .values(user_id=None)
-                )
-                # 见单删路径同名注释：评论 / AI 用量要显式置空（生产库零外键）
-                await session.execute(
-                    update(Comment)
-                    .where(Comment.user_id == target.id)
-                    .values(user_id=None)
-                )
-                await session.execute(
-                    update(AIUsage)
-                    .where(AIUsage.user_id == target.id)
-                    .values(user_id=None)
+                # 与单删路径共用同一套引用清理（见 _purge_user_references）
+                await _purge_user_references(
+                    session, target.id, transfer_owner_to=current_user.id
                 )
                 await session.execute(delete(User).where(User.id == target.id))
                 success += 1

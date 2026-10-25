@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, Query
 from jsonpath_ng import parse as jsonpath_parse
 from jsonpath_ng.exceptions import JsonPathLexerError, JsonPathParserError
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -285,6 +285,15 @@ async def delete_datasource(
         # 任务 4 自锁修复：放行跟随行删除——先转快照（follow_preset=False，
         # 复用 revoke_ds_grant 的 detach 语义）再删；删除本身即完成 detach。
         ds.follow_preset = False
+    # 操作资产（bank_operations）的 datasource_id 是 ON DELETE SET NULL：
+    # 生产库零外键（mockapi_schema.sql 不建 FK），DB 不兜底，必须显式置空 ——
+    # 否则删数据源后操作行仍指向不存在的 ds_id，试运行会报"数据源不存在"
+    # 这种看似数据坏了、实则是孤儿引用的错误。
+    await session.execute(
+        update(BankOperation)
+        .where(BankOperation.datasource_id == ds.id)
+        .values(datasource_id=None)
+    )
     await session.delete(ds)
     await session.commit()
 
