@@ -16,6 +16,14 @@ GRANT ALL PRIVILEGES ON mockapi.* TO 'mockuser'@'%';
 FLUSH PRIVILEGES;
 ```
 
+> **建议把 MySQL 的 `time_zone` 设为 UTC**（`--default-time-zone='+00:00'` 或配置文件里
+> `default-time-zone = '+00:00'`）。应用侧写入的时间戳是 **UTC**（`app/models/types.py` 的
+> `UTCDateTime` + 各模型里的 `_utcnow()`），而 DDL 里 `DEFAULT CURRENT_TIMESTAMP` /
+> `ON UPDATE CURRENT_TIMESTAMP` 取的是**服务器本地时间**。正常走 ORM 不受影响（SQLAlchemy
+> 总会显式写值），但只要有人用裸 SQL 插入/更新、或某些行回落到 DB 默认值，时间就会比
+> 应用写的差一个时区偏移——这类混排事后很难查。容器版 MySQL 默认就是 UTC，裸机安装
+> 常见是 `SYSTEM`（跟随系统时区），部署时顺手确认一下。
+
 > 也可部署到已有的共享库（如 `pwms_dev`），表名统一带 `mockplat_` 前缀不会与其它应用冲突。账号只要有该库的 CREATE / ALTER / INDEX / INSERT / SELECT / UPDATE / DELETE 权限即可——**不需要 REFERENCES 权限**，DDL 不创建外键（2026-10-25 复核：`mockapi_schema.sql` 全文 `FOREIGN KEY` 计数为 **0**，这一条现在是名副其实的）。
 
 ---
@@ -520,6 +528,66 @@ curl -s -o /dev/null -w '%{http_code}\n' http://localhost/metrics
 >   改了要**重建容器**（`docker rm` + 重新 `docker run`）——`docker restart` 沿用容器的旧配置，不会生效。
 > - 指标本身不含项目 / 路径等业务标签，不会泄露业务数据；端点会顺带探一次 DB（2s 超时）用于 `db_up`，
 >   DB 挂了也不影响抓取本身。
+
+### 请求日志分区滚动维护（`request_logs`，建议每月跑一次）
+
+`mockplat_request_logs` 按 `RANGE (TO_DAYS(created_at))` 做**月分区**，但 DDL 只预建到
+**2028-12**（`p202812 VALUES LESS THAN (TO_DAYS('2029-01-01'))`），之后是一个
+`pmax MAXVALUE`。2029-01-01 起新日志全部落进 `pmax`：
+
+- **不报错**，所以没人会注意到；
+- 但**分区裁剪失效** —— 按 `created_at` 查最近一天也要扫 `pmax` 里的全部历史行。
+  这是平台写入量最大的表（每个 mock 请求一行，含响应体），攒到几亿行再
+  `REORGANIZE` 就是一次长时间锁表重建。
+
+所以这是一个**周期性运维动作**，不是一次性迁移。脚本：
+`backend/scripts/maintain_request_log_partitions.py`
+
+```bash
+# 1) 先看会做什么（不落库）
+MOCKAPI_DB_URL='mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi' \
+  backend/.venv/bin/python backend/scripts/maintain_request_log_partitions.py --dry-run
+
+# 2) 实际执行：向后补足 12 个月
+MOCKAPI_DB_URL='...' backend/.venv/bin/python backend/scripts/maintain_request_log_partitions.py
+
+# 3) 顺带删 24 个月前的分区（**永久删除那些日志**，默认不做）
+MOCKAPI_DB_URL='...' backend/.venv/bin/python backend/scripts/maintain_request_log_partitions.py \
+  --retention-months 24
+```
+
+它会做两件事：
+
+| 动作 | 实际 SQL | 说明 |
+|---|---|---|
+| 补未来 | `ALTER TABLE mockplat_request_logs REORGANIZE PARTITION pmax INTO (PARTITION p202901 VALUES LESS THAN (TO_DAYS('2029-02-01')), ..., PARTITION pmax VALUES LESS THAN MAXVALUE)` | 从「最后一个显式分区」的下一个月补到 `今天+12 个月`；`pmax` 保留在末尾兜底 |
+| 删过期 | `ALTER TABLE mockplat_request_logs DROP PARTITION p202501, ...` | 只在显式给 `--retention-months N`（N>0）时执行 |
+
+**幂等**：已经存在的月份不会重复创建；没有待办时输出「无需变更。」并 `exit 0`，可以放心挂 cron。
+
+> 现在就（2026 年）跑一次大概率是「无需变更」—— 因为 DDL 已经建到 2028-12。
+> 真正开始需要执行的时间点是 **2028-01**（最后显式分区是 `p202812`，而脚本保证「未来 12 个月
+> 都有分区」，所以要到 2028-01 才第一次出现待补的月份），
+> 所以建议**一开始就挂上月度 cron**，而不是等 2029 年发现慢了再补。
+
+安全护栏（脚本内已实现）：
+
+- 只碰 `mockplat_request_logs` 这一张表，表名不接受外部输入；
+- 表**不是分区表**时拒绝执行（提示走 alembic 迁移），绝不对普通表发 DDL；
+- `--retention-months` 不给或给 0 = 保留全部，删数据必须显式传值；
+- 用 MySQL `GET_LOCK` 保证同一时刻只有一个实例在跑（cron 撞车时后来者直接跳过）。
+
+```bash
+# 运维自查：看当前分区与每片行数
+docker exec mockapi-mysql mysql -uroot -p -e "
+  SELECT PARTITION_NAME, PARTITION_DESCRIPTION, TABLE_ROWS
+  FROM information_schema.PARTITIONS
+  WHERE TABLE_SCHEMA='mockapi' AND TABLE_NAME='mockplat_request_logs'
+  ORDER BY PARTITION_ORDINAL_POSITION"
+```
+
+> `pmax` 的 `TABLE_ROWS` 长期不为 0 就说明分区已经跟不上了（正常情况它应该恒为 0 或极小）。
+> 该列是 InnoDB 的**估算值**，只用于看趋势，别当精确计数。
 
 ### 资源库（图片/资源响应）部署项
 
