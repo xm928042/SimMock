@@ -48,7 +48,7 @@ ALEMBIC_INI = BACKEND_DIR / "alembic.ini"
 # 删了会把 alembic 的版本记录一起清掉），断言时单独放行。
 _SYSTEM_TABLES = {"alembic_version"}
 
-# 27 张 mockplat_* 业务表（alembic head 0067）。低于这个数说明**解析器**没跟上
+# 27 张 mockplat_* 业务表（alembic head 0068）。低于这个数说明**解析器**没跟上
 # 建表语句的写法，不是"脚本里表变少了"——护栏必须为此报错而不是空集 PASS。
 _MIN_BUSINESS_TABLES = 27
 

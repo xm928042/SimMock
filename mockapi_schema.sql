@@ -13,31 +13,20 @@
 --    的「存量升级」一节），禁止对生产存量库执行本脚本。
 --
 -- ⚠️ 版本戳写进 alembic 的**默认表** alembic_version。本脚本只清掉 4 位数字形式
---    的版本戳（0001…0067、0007a），不动其它行；但若同库还有别的应用也用 alembic
+--    的版本戳（0001…0068、0007a），不动其它行；但若同库还有别的应用也用 alembic
 --    默认 version_table，多个版本戳会让 alembic 报「多 head」——这种库请勿共库。
 --
--- 建完即写入 alembic_version 版本戳（当前 0067），因此本脚本建的库可直接用
+-- 建完即写入 alembic_version 版本戳（当前 0068），因此本脚本建的库可直接用
 -- `alembic upgrade head` 接管后续升级（否则 upgrade 会从 0001 重放并报 1050）。
 -- 初始管理员：admin / admin123（登录后请立即修改密码）
 --
--- 与 alembic head（0067）的**已知**结构差异（不影响建库，但别把它当逐字节等价）：
---   * 14 列 created_at / updated_at（ai_configs、ai_conversations、ai_messages、
---     bank_operations、bank_variables、data_sources、datasource_presets、
---     example_versions）在本脚本里是 NOT NULL DEFAULT CURRENT_TIMESTAMP，而模型
---     （唯一真源）声明为 nullable=True、alembic 侧也建成可空。本脚本更严：显式
---     插 NULL 会报 1364；应用代码一律依赖默认值、不显式插 NULL，故无行为差异。
---   * 反向 1 处：audit_logs.created_at 本脚本可空（与模型一致），alembic 侧 NOT NULL。
+-- 与 alembic head（0068）的**已知**结构差异（不影响建库，但别把它当逐字节等价）：
 --   * 外键：本脚本 0 条；alembic 建的开发库有 40 条（见 DEPLOY.md 两条建库路径说明）。
---   * 默认值：ai_configs.scope 本脚本 'project'（正确域值），alembic 侧是废弃域值
---     'public'（0012 引入，无后续迁移修正；应用总是显式写 scope，故无实际影响）；
---     project_tokens.scopes 本脚本无默认值，alembic 侧 DEFAULT 'read'。
---   * 10 处 updated_at 本脚本带 ON UPDATE CURRENT_TIMESTAMP（users、projects、apis、
---     data_sources、datasource_presets、bank_operations、assets、bank_variables、
---     ai_configs、ai_conversations），alembic 侧没有；ORM 侧有 onupdate=_utcnow，
---     走 ORM 更新时等效，直连库改行才会看出差别。
 --   * 索引：除命名外还有**存在性**差异 —— 本脚本独有 api_examples(sort_order)、
 --     datasource_user_grants(preset_id)；alembic 独有 projects(code) 非唯一索引。
 --     另：idx_project_method_path 沿用迁移里的名字，是本脚本里唯一不带 ix_mockplat_ 前缀的索引。
+--   列级属性（默认值、可空性、ON UPDATE CURRENT_TIMESTAMP）已由 0068 迁移对齐，
+--   两条建库路径的列定义一致 —— 上面这两条是仅剩的差异。
 -- ============================================================
 -- ⚠️ 必须留在文件最前面：本文件含中文注释与中文数据（初始管理员的 display_name
 --    '管理员'）。若不先 SET NAMES utf8mb4，连接字符集用的是客户端默认值，
@@ -151,7 +140,7 @@ CREATE TABLE mockplat_project_tokens (
   project_id INT NOT NULL,
   name VARCHAR(100) NOT NULL,
   token_hash VARCHAR(64) NOT NULL,
-  scopes VARCHAR(16) NOT NULL,
+  scopes VARCHAR(16) NOT NULL DEFAULT 'read',
   expires_at DATETIME NULL,
   revoked TINYINT(1) NOT NULL DEFAULT 0,
   created_at DATETIME NULL,
@@ -367,7 +356,7 @@ CREATE TABLE mockplat_audit_logs (
   resource_name VARCHAR(200) NULL,
   snapshot_before JSON NULL,
   snapshot_after JSON NULL,
-  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY ix_mockplat_audit_logs_project_id (project_id),
   KEY ix_mockplat_audit_logs_created_at (created_at),
@@ -732,13 +721,13 @@ VALUES ('admin', '$2b$12$aDkyrLgDt9MzFTQDdu2OSecl/I9Fs/4Qt4QEmSmClBP/bMtvbwXYi',
 
 -- ============================================================
 -- alembic 版本戳（P0-3）
--- 本脚本建出的结构与 alembic head（0067）等价（文件头列出的已知差异除外），
--- 故直接标记为已升级到 0067。没有这段时，用本脚本建的库跑 `alembic upgrade head`
+-- 本脚本建出的结构与 alembic head（0068）等价（文件头列出的已知差异除外），
+-- 故直接标记为已升级到 0068。没有这段时，用本脚本建的库跑 `alembic upgrade head`
 -- 会从 0001 重放，立刻因 mockplat_users 已存在报 1050，运维只能手工 stamp。
 -- ⚠️ 新增迁移时同步改这里的版本号（与 alembic head 保持一致）。
 -- ⚠️ 下面的 DELETE 只清「本应用形态」的版本戳（4 位数字 / 0007a），刻意不写成
 --    无条件 DELETE：共享库里若还有别的应用用 alembic 默认 version_table，无条件
---    删除会把对方的版本记录一起抹掉（实测会被静默改成 0067，对方下次 upgrade
+--    删除会把对方的版本记录一起抹掉（实测会被静默改成 0068，对方下次 upgrade
 --    从 base 重放）。真要共库，请给对方应用配独立的 version_table。
 -- ============================================================
 CREATE TABLE IF NOT EXISTS alembic_version (
@@ -746,4 +735,4 @@ CREATE TABLE IF NOT EXISTS alembic_version (
   PRIMARY KEY (version_num)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 DELETE FROM alembic_version WHERE version_num REGEXP '^[0-9]{4}a?$';
-INSERT INTO alembic_version (version_num) VALUES ('0067');
+INSERT INTO alembic_version (version_num) VALUES ('0068');

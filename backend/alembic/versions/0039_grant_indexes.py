@@ -11,7 +11,7 @@ MySQL 自动命名为 `preset_id`，于是**三处 DDL 的约束名分叉**：
 |---|---|
 | ORM datasource_user_grant.py:28-32 | uk_datasource_user_grants_triple |
 | 迁移 0037 | 无名（MySQL 自动生成 `preset_id`） |
-| mockapi_schema.sql:377 | uk_datasource_user_grants_triple |
+| mockapi_schema.sql:640 | uk_datasource_user_grants_triple |
 
 后果：任何"按 ORM 补约束/改名"的迁移都会找不到预期名字；而
 `alembic revision --autogenerate` 拿 DB 实际名和 ORM 声明名比对，会永远
