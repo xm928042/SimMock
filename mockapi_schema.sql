@@ -5,8 +5,39 @@
 -- 删除项目 / 删除用户的级联清理由应用层保证（见 app/services/cascade.py）。
 -- 注意：AI 配置拍平（0035）后无预设表，系统/项目配置同表
 -- （mockplat_ai_configs，scope=system/project），授权即用无影子行。
--- 用法：连接到目标库（如 pwms_dev）后整段执行；可重复执行（先 DROP IF EXISTS）。
+-- 用法：连接到目标库（如 pwms_dev）后整段执行。
+--
+-- ⚠️ 本脚本是【重建】语义，**不是幂等升级**：开头即 DROP 全部 mockplat_* 表，
+--    已有业务数据会全部丢失，且退出码 0、无任何报错（事后日志也看不出来）。
+--    只用于「首次建库」或「空库重建」；存量库升级一律走 alembic（见 DEPLOY.md
+--    的「存量升级」一节），禁止对生产存量库执行本脚本。
+--
+-- ⚠️ 版本戳写进 alembic 的**默认表** alembic_version。本脚本只清掉 4 位数字形式
+--    的版本戳（0001…0067、0007a），不动其它行；但若同库还有别的应用也用 alembic
+--    默认 version_table，多个版本戳会让 alembic 报「多 head」——这种库请勿共库。
+--
+-- 建完即写入 alembic_version 版本戳（当前 0067），因此本脚本建的库可直接用
+-- `alembic upgrade head` 接管后续升级（否则 upgrade 会从 0001 重放并报 1050）。
 -- 初始管理员：admin / admin123（登录后请立即修改密码）
+--
+-- 与 alembic head（0067）的**已知**结构差异（不影响建库，但别把它当逐字节等价）：
+--   * 14 列 created_at / updated_at（ai_configs、ai_conversations、ai_messages、
+--     bank_operations、bank_variables、data_sources、datasource_presets、
+--     example_versions）在本脚本里是 NOT NULL DEFAULT CURRENT_TIMESTAMP，而模型
+--     （唯一真源）声明为 nullable=True、alembic 侧也建成可空。本脚本更严：显式
+--     插 NULL 会报 1364；应用代码一律依赖默认值、不显式插 NULL，故无行为差异。
+--   * 反向 1 处：audit_logs.created_at 本脚本可空（与模型一致），alembic 侧 NOT NULL。
+--   * 外键：本脚本 0 条；alembic 建的开发库有 40 条（见 DEPLOY.md 两条建库路径说明）。
+--   * 默认值：ai_configs.scope 本脚本 'project'（正确域值），alembic 侧是废弃域值
+--     'public'（0012 引入，无后续迁移修正；应用总是显式写 scope，故无实际影响）；
+--     project_tokens.scopes 本脚本无默认值，alembic 侧 DEFAULT 'read'。
+--   * 10 处 updated_at 本脚本带 ON UPDATE CURRENT_TIMESTAMP（users、projects、apis、
+--     data_sources、datasource_presets、bank_operations、assets、bank_variables、
+--     ai_configs、ai_conversations），alembic 侧没有；ORM 侧有 onupdate=_utcnow，
+--     走 ORM 更新时等效，直连库改行才会看出差别。
+--   * 索引：除命名外还有**存在性**差异 —— 本脚本独有 api_examples(sort_order)、
+--     datasource_user_grants(preset_id)；alembic 独有 projects(code) 非唯一索引。
+--     另：idx_project_method_path 沿用迁移里的名字，是本脚本里唯一不带 ix_mockplat_ 前缀的索引。
 -- ============================================================
 -- ⚠️ 必须留在文件最前面：本文件含中文注释与中文数据（初始管理员的 display_name
 --    '管理员'）。若不先 SET NAMES utf8mb4，连接字符集用的是客户端默认值，
@@ -42,6 +73,7 @@ DROP TABLE IF EXISTS mockplat_request_logs;
 DROP TABLE IF EXISTS mockplat_api_examples;
 DROP TABLE IF EXISTS mockplat_apis;
 DROP TABLE IF EXISTS mockplat_directories;
+DROP TABLE IF EXISTS mockplat_project_tokens;
 DROP TABLE IF EXISTS mockplat_project_members;
 DROP TABLE IF EXISTS mockplat_projects;
 DROP TABLE IF EXISTS mockplat_users;
@@ -95,7 +127,11 @@ CREATE TABLE mockplat_projects (
   fallback_upstream JSON NULL,
   record_misses TINYINT(1) NOT NULL DEFAULT 0,
   PRIMARY KEY (id),
-  UNIQUE KEY uk_mockplat_projects_code (code)
+  UNIQUE KEY uk_mockplat_projects_code (code),
+  -- FK 支撑索引（alembic 建库时由 FK 自动生成，本脚本无 FK 故显式声明）
+  KEY ix_mockplat_projects_owner_id (owner_id),
+  KEY ix_mockplat_projects_default_ai_binding_id (default_ai_binding_id),
+  KEY ix_mockplat_projects_default_datasource_id (default_datasource_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE mockplat_project_members (
@@ -105,7 +141,8 @@ CREATE TABLE mockplat_project_members (
   role VARCHAR(20) NOT NULL DEFAULT 'member',
   joined_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
-  UNIQUE KEY uk_mockplat_project_user (project_id, user_id)
+  UNIQUE KEY uk_mockplat_project_user (project_id, user_id),
+  KEY ix_mockplat_project_members_user_id (user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 项目 API 令牌（CI 服务账号；token_hash 唯一，明文只显示一次）
@@ -153,7 +190,9 @@ CREATE TABLE mockplat_apis (
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY ix_mockplat_apis_project_id (project_id),
-  KEY ix_mockplat_apis_directory_id (directory_id)
+  KEY ix_mockplat_apis_directory_id (directory_id),
+  -- mock 路由匹配热路径（0003_m2_apis.py:53 建，本脚本此前漏抄）
+  KEY idx_project_method_path (project_id, method, path)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE mockplat_api_examples (
@@ -331,7 +370,8 @@ CREATE TABLE mockplat_audit_logs (
   created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY ix_mockplat_audit_logs_project_id (project_id),
-  KEY ix_mockplat_audit_logs_created_at (created_at)
+  KEY ix_mockplat_audit_logs_created_at (created_at),
+  KEY ix_mockplat_audit_logs_user_id (user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ============================================================
@@ -524,10 +564,9 @@ CREATE TABLE mockplat_comments (
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY ix_mockplat_comments_project_id (project_id),
-  CONSTRAINT mockplat_comments_project_fk FOREIGN KEY (project_id) REFERENCES mockplat_projects (id) ON DELETE CASCADE,
-  CONSTRAINT mockplat_comments_api_fk FOREIGN KEY (api_id) REFERENCES mockplat_apis (id) ON DELETE CASCADE,
-  CONSTRAINT mockplat_comments_example_fk FOREIGN KEY (example_id) REFERENCES mockplat_api_examples (id) ON DELETE CASCADE,
-  CONSTRAINT mockplat_comments_user_fk FOREIGN KEY (user_id) REFERENCES mockplat_users (id) ON DELETE SET NULL
+  KEY ix_mockplat_comments_api_id (api_id),
+  KEY ix_mockplat_comments_example_id (example_id),
+  KEY ix_mockplat_comments_user_id (user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ============================================================
@@ -547,9 +586,8 @@ CREATE TABLE mockplat_ai_usage (
   PRIMARY KEY (id),
   KEY ix_mockplat_ai_usage_project_id (project_id),
   KEY ix_mockplat_ai_usage_created_at (created_at),
-  CONSTRAINT mockplat_ai_usage_project_fk FOREIGN KEY (project_id) REFERENCES mockplat_projects (id) ON DELETE CASCADE,
-  CONSTRAINT mockplat_ai_usage_user_fk FOREIGN KEY (user_id) REFERENCES mockplat_users (id) ON DELETE SET NULL,
-  CONSTRAINT mockplat_ai_usage_config_fk FOREIGN KEY (ai_config_id) REFERENCES mockplat_ai_configs (id) ON DELETE SET NULL
+  KEY ix_mockplat_ai_usage_user_id (user_id),
+  KEY ix_mockplat_ai_usage_ai_config_id (ai_config_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ============================================================
@@ -584,7 +622,8 @@ CREATE TABLE mockplat_ai_config_user_grants (
   UNIQUE KEY uk_ai_config_user_grants_triple (system_config_id, project_id, user_id),
   KEY ix_mockplat_ai_config_user_grants_system_config_id (system_config_id),
   KEY ix_mockplat_ai_config_user_grants_project_id (project_id),
-  KEY ix_mockplat_ai_config_user_grants_user_id (user_id)
+  KEY ix_mockplat_ai_config_user_grants_user_id (user_id),
+  KEY ix_mockplat_ai_config_user_grants_granted_by (granted_by)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE mockplat_datasource_preset_grants (
@@ -621,7 +660,7 @@ CREATE TABLE mockplat_system_settings (
   `updated_by` int DEFAULT NULL,
   `updated_at` datetime DEFAULT NULL,
   PRIMARY KEY (`key`)
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 CREATE TABLE mockplat_ai_conversations (
@@ -666,7 +705,8 @@ CREATE TABLE mockplat_example_versions (
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   UNIQUE KEY uq_example_version_no (example_id, version_no),
-  KEY ix_mockplat_example_versions_example_id (example_id)
+  KEY ix_mockplat_example_versions_example_id (example_id),
+  KEY ix_mockplat_example_versions_created_by (created_by)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ============================================================
@@ -689,3 +729,21 @@ CREATE TABLE mockplat_confirm_token_uses (
 -- 初始管理员：admin / admin123（登录后请立即修改密码）
 INSERT INTO mockplat_users (username, password_hash, display_name, is_admin)
 VALUES ('admin', '$2b$12$aDkyrLgDt9MzFTQDdu2OSecl/I9Fs/4Qt4QEmSmClBP/bMtvbwXYi', '管理员', 1);
+
+-- ============================================================
+-- alembic 版本戳（P0-3）
+-- 本脚本建出的结构与 alembic head（0067）等价（文件头列出的已知差异除外），
+-- 故直接标记为已升级到 0067。没有这段时，用本脚本建的库跑 `alembic upgrade head`
+-- 会从 0001 重放，立刻因 mockplat_users 已存在报 1050，运维只能手工 stamp。
+-- ⚠️ 新增迁移时同步改这里的版本号（与 alembic head 保持一致）。
+-- ⚠️ 下面的 DELETE 只清「本应用形态」的版本戳（4 位数字 / 0007a），刻意不写成
+--    无条件 DELETE：共享库里若还有别的应用用 alembic 默认 version_table，无条件
+--    删除会把对方的版本记录一起抹掉（实测会被静默改成 0067，对方下次 upgrade
+--    从 base 重放）。真要共库，请给对方应用配独立的 version_table。
+-- ============================================================
+CREATE TABLE IF NOT EXISTS alembic_version (
+  version_num VARCHAR(32) NOT NULL,
+  PRIMARY KEY (version_num)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+DELETE FROM alembic_version WHERE version_num REGEXP '^[0-9]{4}a?$';
+INSERT INTO alembic_version (version_num) VALUES ('0067');

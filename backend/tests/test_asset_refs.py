@@ -268,7 +268,7 @@ class TestExtractAssetRefs:
 
         ⚠️ 为什么「10 位」这个判据是**独立**的：它来自 MySQL **INT** 的十进制
         上限 `2**31-1 = 2147483647`（10 位）—— 而 `Asset.id` 就是
-        `Column(Integer)`（`models/asset.py:36`，`mockapi_schema.sql:279`
+        `Column(Integer)`（`models/asset.py:36`，`mockapi_schema.sql:432`
         同为 INT）。**不是**从被测模块 import 一个常量再拿它和自己比；这里用
         字面量写死 10/11，并另外断言那个真值，让判据的来源可被独立复核。
 

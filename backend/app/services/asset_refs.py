@@ -118,7 +118,7 @@ ASSET_REF_ERROR_MSG = "资源格式下模板应为 asset:<资源ID>"
 # 要改这个正则，先看 TestExtractAssetRefs 与 TestOverlongDigitRuns。
 #
 # **位数上界取 10，对齐真实列宽**：`Asset.id` 是 `Column(Integer)`，
-# MySQL INT 最大 2147483647 = **10 位**（模型与 `mockapi_schema.sql:279`
+# MySQL INT 最大 2147483647 = **10 位**（模型与 `mockapi_schema.sql:432`
 # 都是 INT，两处一致）。所以 11 位以上的 id 在库里**不可能存在**，
 # 判「不是引用」是精确的而非保守近似。
 # 曾用 19 位（BIGINT 语义）—— 那是把一个更宽的整数类型套在了 INT 列上，
