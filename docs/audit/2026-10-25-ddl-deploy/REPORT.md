@@ -188,11 +188,160 @@ P0-4 补 `-v` 挂载、P0-5 删"secrets 可安全删除"、P1-3 改 `curl -f /ap
 
 **未纳入本批的既有问题（记录在案）**：`create_comment` 不锁父行（并发删接口时评论可能落在 purge 之后 → 零外键库成孤儿）；`record_usage` 用独立 `SessionLocal` 旁路提交，删项目后仍可能写入悬空 `project_id`。
 
-### 仍未修（留档）
+## 第二轮修复（2026-10-25 晚）：上面 7 条「仍未修」全部处理
 
-- **批次 D**：模型未声明 `request_logs` 的 3 个索引（`schema.sql` 有、模型无 → `autogenerate` 会 DROP 覆盖索引）；60~74 处 DB 默认值 ORM 未声明。
-- **批次 E**：`0012_ai_configs_data_market.py:30` 的 `server_default="public"` 是废弃域值。
-- 40 条 FK 里**另外 33 条**的 DB 级语义应用层仍未覆盖（本次只覆盖被删的 7 条，二轮又补上系统级 provider 这个入口，合计 8 个入口全覆盖）。
-- `0039_grant_indexes.py:14` 的 `mockapi_schema.sql:377` 行号注释已失效（未改迁移文件）。
-- `request_logs` 分区只到 `p202812`，无滚动维护脚本。
-- MySQL 5.7 / arm64 / 真容器启动仍未实测（同第六节）。
+上一版结尾列了 7 条遗留项。本轮逐条落地，全部有实测证据。
+
+### 1. 批次 D：模型补声明（`autogenerate` 不再误判）
+
+| 文件 | 改动 |
+|---|---|
+| `backend/app/models/request_log.py` | 补 `__table_args__` 里的 `idx_project_created(project_id, created_at)` / `idx_api_created(api_id, created_at)`；`example_id` 加 `index=True`；`created_at` 加 `server_default=text("CURRENT_TIMESTAMP(6)")` |
+| 其余 18 个 `backend/app/models/*.py` | +70 处 `server_default=text(...)`（43 条字面默认值 + 27 个时间戳列）、+26 处 `nullable=False` |
+
+改前：`autogenerate` 会对 58 条默认值、12 条可空性、3 个索引发出 DROP/ALTER（包括把
+`request_logs` 的覆盖索引删掉）。改后与 `0068` head 逐列比对：
+
+| 项 | 改前 | 改后 |
+|---|---|---|
+| 默认值差异 | 58 条 | **1 条**（`mockplat_bank_variables.api_key` 是 `GENERATED ALWAYS AS ... STORED` 生成列，ORM 用 `FetchedValue()`，永久豁免） |
+| 可空性差异 | 12 条 | **0 条** |
+| 列集合差异 | 0 | 0（27 表 / 292 列不变） |
+
+### 2. 批次 E：`ai_configs.scope` 默认值（新迁移 `0068`）
+
+`backend/alembic/versions/0068_align_column_attributes.py`（`revision="0068"`，`down_revision="0067"`）
+一次把四件事做完：
+
+1. `ai_configs.scope` 的 DB 默认值 `'public'` → `'project'`；存量 `scope='public'` 的行
+   **转成 `'system'`**（跟 `0035_ai_data_market.py:175-179` 处理历史数据的先例一致——那是
+   迁移时的既有约定，不是本轮新决定）。
+2. 14 列先 `UPDATE ... SET col=CURRENT_TIMESTAMP WHERE col IS NULL` 回填，再 `nullable=False`
+   + `DEFAULT CURRENT_TIMESTAMP`（`ai_configs`/`ai_conversations`/`bank_operations`/
+   `bank_variables`/`data_sources`/`datasource_presets` 的 `created_at`+`updated_at`、
+   `ai_messages.created_at`、`example_versions.created_at`）。
+3. 10 张表的 `updated_at` 补 `ON UPDATE CURRENT_TIMESTAMP`（`users`/`projects`/`apis`/
+   `data_sources`/`datasource_presets`/`bank_operations`/`assets`/`bank_variables`/
+   `ai_configs`/`ai_conversations`）。
+4. `audit_logs.created_at` 补 `NOT NULL DEFAULT CURRENT_TIMESTAMP`。
+
+实测（临时库 `fix_0068`）：`upgrade 0067` → 手工造脏数据（`ai_messages.created_at=NULL`、
+`ai_configs` 一行 `scope='public'` 且两个时间戳为 NULL）→ `upgrade head` **exit 0**，
+回填后 `NULL` 计数 0、`scope` 变 `system`、默认值变 `project`、`ON UPDATE` 计数 10；
+`downgrade 0067` **exit 0**（可空性回 `YES`、`ON UPDATE` 归 0、默认值回 `public`）；
+再 `upgrade head` 仍 exit 0。
+
+> `downgrade` 里回填过的 `NULL` 无法还原成 `NULL`（docstring 已写明）。这是单向操作，
+> 和任何"补 NOT NULL"的迁移一样。
+
+`mockapi_schema.sql` 同步：版本戳 `0067`→`0068`、`audit_logs.created_at` 改 `NOT NULL`、
+`project_tokens.scopes` 补 `DEFAULT 'read'`、文件头「已知差异」整段重写（现在只剩外键与索引两条）。
+
+### 3. 40 条 FK 里另外 33 条：应用层全覆盖
+
+零外键生产库上，DB 不会帮你级联，**所有 38 条 FK 语义都必须由应用层自己兑现**。本轮补齐：
+
+| 父表 | 子表.列 | 语义 | 处理位置 |
+|---|---|---|---|
+| projects | `ai_configs.project_id` | CASCADE | `cascade.py: purge_ai_chain_for_projects`（**只删 `project_id` 非空的**，系统域 `scope='system'`/`project_id IS NULL` 绝不碰） |
+| projects | `ai_config_grants.project_id` / `ai_config_user_grants.project_id` | CASCADE | 同上 |
+| projects | `ai_conversations.project_id` → `ai_messages` | CASCADE | 同上（先消息后会话） |
+| projects | `data_sources.project_id` | CASCADE | `cascade.py: purge_datasource_chain_for_projects`（**不动 `datasource_presets`**，预设是跨项目共享资产） |
+| projects | `datasource_preset_grants.project_id` / `datasource_user_grants.project_id` | CASCADE | 同上 |
+| projects | `bank_operations.project_id` | CASCADE | `cascade_delete_projects` 内 `delete(BankOperation)` |
+| projects | `project_tokens.project_id` | CASCADE | `cascade_delete_projects` 内 `delete(ProjectApiToken)` |
+| users | `ai_config_user_grants.user_id` / `.granted_by` | CASCADE | `users.py: _purge_user_references`（`or_(user_id==uid, granted_by==uid)`） |
+| users | `datasource_user_grants.user_id` | CASCADE | 同上 |
+| users | `example_versions.created_by` | SET NULL | 同上（`update(...).values(created_by=None)`） |
+| datasource_presets | `data_sources.preset_id` | SET NULL | `datasource_presets.py: delete_preset`（`_freeze_row_to_preset` 之后显式 `row.preset_id = None`） |
+| datasource_presets | `datasource_preset_grants.preset_id` / `datasource_user_grants.preset_id` | CASCADE | 同上 `delete(...)` |
+| data_sources | `bank_operations.datasource_id` | SET NULL | `bank.py: delete_datasource` 前 `update(BankOperation).values(datasource_id=None)` |
+| ai_configs | `ai_usage.ai_config_id` | SET NULL | `ai_assist.py` / `ai_providers.py`（上轮已修） |
+| bank_operations | `ai_conversations.op_id` | CASCADE | `bank.py: delete_operation` 已显式删会话+消息 |
+| ai_conversations | `ai_messages.conversation_id` | CASCADE | `ai_assist.py: delete_ai_conversation` 前 `delete(AIMessage)` |
+| api_examples | `example_versions.example_id` | CASCADE | `cascade.py: purge_example_versions_for_examples` / `_for_apis`（**必须在 `delete(ApiExample)` 之前**，否则按 example_id 反查的 `select` 已经查不到行） |
+
+覆盖率：**38 / 38**（projects 16、users 9、datasource_presets 3、ai_configs 3、apis 2、
+api_examples 2、data_sources 1、bank_operations 1、ai_conversations 1）。
+
+> 其中 `example_versions` 是最要紧的一条：每个版本行是一份**完整响应体快照**，
+> 是这类库里最占空间的表。删模板/删接口不清它，等于把存储泄漏伪装成"没删干净"。
+
+### 4. `0039_grant_indexes.py:14` 的失效行号
+
+`mockapi_schema.sql:377` → `mockapi_schema.sql:640`（`grep -n uk_datasource_user_grants_triple`
+实测该唯一键在第 640 行）。
+
+### 5. `request_logs` 分区滚动维护（新脚本 + 新文档章节）
+
+新增 `backend/scripts/maintain_request_log_partitions.py`：补未来分区（`REORGANIZE PARTITION pmax INTO (...)`
+把 `pmax` 拆出新的月分区）与按保留期删旧分区（`DROP PARTITION`）。
+
+- 纯函数 12 例 + 真 DDL 6 例，`tests/test_partition_maintenance.py` **18 passed**；
+- 在**真 `mockapi_schema.sql` 建出来的库**上实测：导入后 48 个显式分区 + `pmax`；脚本判定
+  「无需变更」；手工 `DROP` 掉 `p202701..p202812` 后再跑，补出 `p202701..p202710`（10 个）、
+  `pmax` 仍在；插入 `2027-05-15` 的行落在 **`p202705`**、`2028-03-01` 与 `2030-01-01` 落 `pmax`；
+  重跑「无需变更」；`--retention-months 12` 删掉 `p202501..p202509`、首分区变 `p202510`、数据行数不变。
+- `DEPLOY.md` 新增「### 请求日志分区滚动维护」（含 SQL 对照表、cron 建议、四条安全护栏、自查 SQL）。
+
+关键点：**现在跑是「无需变更」**（DDL 已建到 2028-12），真正开始需要执行是 **2028-01**
+（脚本保证「未来 12 个月都有分区」，`p202812` 之后要等到 2028-01 才第一次出现待补月份——
+这条最初写成 2027-11 是错的，用 `plan_additions` 逐月实跑纠正：2027-10/11/12 都返回空，
+2028-01 返回 `[(2029, 1)]`）。
+所以文档明确建议一开始就挂月度 cron，而不是等 2029 年发现裁剪失效再补。
+
+### 6. MySQL 5.7 / arm64 / 真容器：全部实测
+
+| 项 | 结果 |
+|---|---|
+| **MySQL 5.7.44**（`mysql:5.7` amd64 镜像 + Rosetta） | `mockapi_schema.sql` 灌入 **exit 0、28 表**、49 分区、**0 外键**、admin 种子 1 行、`alembic_version=0068`、`idx_project_method_path` 存在、全表 `utf8mb4_unicode_ci`。另外**整条 alembic 链 68 步在 5.7 上 `upgrade head` exit 0**（`current`=0068、28 表、40 外键、49 分区、10 处 `ON UPDATE`）。两条建库路径在 5.7 上都能跑通。 |
+| **arm64 离线包** | 真跑 `./pack-for-offline.sh arm64` → exit 0，产物 `mockapi-platform-arm64.tar.gz`（95 MB），**文件名无 `.bak`**，与 `DEPLOY.md` 一致。 |
+| **真容器启动** | `docker build` exit 0；`mockapi_schema.sql` 建库后容器 `Up (healthy)`；`/api/v1/health/ready` **200**、`/api/v1/health` 200；`admin/admin123` 登录拿到 token。 |
+| **P0-4 复现** | 只给 `-e MOCKAPI_DB_URL_FILE=/app/secrets/db_url` 不挂 `-v` → `Exited (1)`，日志 `[entrypoint] ERROR: provide MOCKAPI_DB_URL or MOCKAPI_DB_URL_FILE`。文档已改成必须挂载。 |
+| **P0-5 复现** | secrets 文件挂载正常启动后 `rm` 掉文件再 `docker restart` → `Exited (1)`，同一句报错。文档已改成「secret 文件必须常驻，不能删」。 |
+| **`init-admin` 两种写法** | 裸 `python -m app.cli init-admin` → `ValidationError: jwt_secret Field required`；`sh -c 'MOCKAPI_JWT_SECRET=$(cat /app/data/jwt_secret) ...'` → `created admin user: id=3`、exit 0。文档已是后者。 |
+
+### 7. `create_comment` 不锁父行 / `record_usage` 旁路悬空
+
+- `backend/app/routers/comments.py`：发评论前按 `api_id` → `select(Api.id).with_for_update()`、
+  按 `example_id` → `select(ApiExample.api_id).with_for_update()` 锁父行，锁序固定「先 Api 后
+  example」，与 `lock_apis_for_delete`（按 id 升序锁 Api 再删 example）**同序**以避免 1213。
+  `scalar_one()` 改 `scalar_one_or_none()`，模板在锁等待期间被删 → **400** 而不是 500。
+- `backend/app/services/ai_usage.py`：旁路 session 里先确认项目还在，不在就丢弃并
+  `logger.info` 记一条；`user_id`/`ai_config_id` 父行没了置 `None`（对齐模型声明的 SET NULL 语义，
+  保住 token 数与成本）。docstring 写明**残余窗口是刻意保留的**：给项目行加 `FOR SHARE` 会与
+  调用方自己可能持有的写锁互等（自死锁），代价大于漏记一条用量。
+
+### 8. 顺带修的两处
+
+- `Dockerfile` 的 `HEALTHCHECK` 原来探 `/api/v1/health`（**liveness**，`app/routers/health.py`
+  注释明写"不碰 DB"）—— DB 挂了 `docker ps` 仍显示 `healthy`，正是本轮审计反复强调的那条假绿灯。
+  改为 `/api/v1/health/ready`，加 `--start-period=40s`（防预热期被 `--restart` 反复重启），
+  协议按 `MOCKAPI_TLS_ENABLED` 选择（原来"先试 https 再试 http"每 15 秒往日志丢一条
+  `WARNING: Invalid HTTP request received.`，实测改成按开关选协议后为 0 条）。
+- `backend/app/cli.py`：`init-admin` 外层包 `try/finally: await engine.dispose()`。原来连接池里的
+  连接要等 `asyncio.run` 关掉 loop 之后才被 GC，`aiomysql` 的 `Connection.__del__` 会打印
+  `RuntimeError: Event loop is closed`——退出码是 0，但运维看到会以为命令失败。顺带删掉顶层
+  重复的 `import httpx`（`_api_request` 里已有局部导入，ruff 报 F401/F811）。
+
+### 本轮测试与验证
+
+| 项 | 结果 |
+|---|---|
+| 全量 `pytest` | **5157 passed**, 11 skipped, 1 xfailed, 9 failed（与上一轮**完全相同**的 9 个 `benchmark/tests/` 既有失败，已在干净 HEAD 复现，与本批无关）；passed 从 5124 → **5157**（+33 = 新增 `test_fk_orphans.py` 16 + `test_partition_maintenance.py` 17） |
+| 新增孤儿检测 | `tests/test_fk_orphans.py` 16 passed：把测试库的外键**逐条 DROP**（先断言 ≥38 条存在，防查询退化后空转），降级成与生产库一致的零外键形态，然后遍历 `Base.metadata` 每条 FK 跑反连接计数断言零孤儿；10 个删除入口各一例 + 锁等待 + 400 + `record_usage` 三例 + 反向验证（手工造孤儿必须被抓到） |
+| 变异验证 | 6/6 如期变红：删 `purge_example_versions_for_examples`、删 `datasource_id` 置空、删 `purge_ai_chain_for_projects`、删 `.with_for_update()`、删项目存活检查、删 user/ai_config 置空 → 每处 `1 failed` |
+| 迁移可逆 | `0068` upgrade/downgrade/upgrade 三段全 exit 0（含脏数据回填） |
+| 结构一致性 | 全新 alembic head 库 vs 新 `schema.sql` 库：**列属性差异 0**、索引项各 102（仅剩命名/存在性差异，已在 `schema.sql` 文件头列明） |
+
+### 仍未做（诚实留档）
+
+- **两条建库路径的外键仍不等价**（生产 0 条 / alembic 40 条）。这是刻意设计：共享库账号常常
+  没有 `REFERENCES` 权限，`mockapi_schema.sql` 必须零外键。应用层现在**两边都能跑**（38 条
+  FK 语义全覆盖），但拿 alembic 库的 `SHOW CREATE TABLE` 去反推生产库仍然是错的。
+- **分区滚动需要运维真的挂 cron**。脚本与文档都给了，但仓库里没有调度器，也不会自动跑。
+- `0032` 那两条陈旧 FK（`0032:37,51` 建、`models/project.py` 已删、无迁移删除）仍在 alembic 链里，
+  alembic 建出来的库比模型多 2 条外键。不影响生产路径。
+- 索引差异（`users.username` 重复唯一索引、`projects(code)` 非唯一索引、脚本独有
+  `api_examples(sort_order)` 与 `datasource_user_grants(preset_id)`）已列在 `schema.sql` 文件头，
+  不影响正确性，未强行抹平。
