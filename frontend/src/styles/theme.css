@@ -1728,3 +1728,35 @@ body.mp-col-resizing .el-table__header th { cursor: col-resize; }
 .el-message--warning .el-message__icon { color: var(--mp-chip-template); }
 .el-message--success .el-message__icon { color: var(--mp-chip-get); }
 .el-message--info .el-message__icon { color: var(--mp-color-primary); }
+
+/* =========================================================================
+ * danger 语义色（2026-10-28，与 el-alert / ElMessage 同一轮审核，用户批准）
+ *
+ * 站内 20 个 danger 按钮 + 9 个 danger tag 用的是 EP 出厂 #f56c6c：
+ *   白字配这个底        2.90:1  ← FAIL（AA 需 4.5:1）
+ *   #f56c6c 字配浅红底  2.61:1  ← FAIL
+ *   #f56c6c 字配白底    2.90:1  ← FAIL
+ *
+ * 改 --el-color-danger 为 #dc2626（白字 4.83:1，与 --mp-color-danger 同一个值）。
+ *
+ * ⚠️ 必须连 light-3/5/8/9 派生档一起改：EP 的这些档位是**写死的常量**
+ *    （--el-color-danger-light-9:#fef0f0 等），不随 base 变。只改 base 的话
+ *    按钮 hover 仍落到浅红 #f89898 上，白字对比度反而比改之前更差；
+ *    is-plain 的边框/底色也会停在旧色系，和新 base 不协调。
+ *
+ * ⚠️ danger 与 error 在 EP 里是**两个独立变量**（值恰好相同，都是 #f56c6c），
+ *    所以这里只影响 danger 语义（按钮/tag），不会碰到 error 语义的组件。
+ *    这与上一节「不动 --el-color-error」不矛盾：error 牵连 62–67 个组件，
+ *    danger 只牵连本站的 20 按钮 + 9 tag。
+ * ========================================================================= */
+:root {
+  --el-color-danger: #dc2626;          /* 白字 4.83:1 */
+  --el-color-danger-light-3: #cc3b3b;  /* hover 底，白字 4.93:1 —— 不能停在 EP 的浅红，
+                                          那会让 hover 态比常态更难读 */
+  --el-color-danger-light-5: #f0a3a3;  /* 边框/描边档，非文字，够 3:1 即可 */
+  --el-color-danger-light-7: #f8cfcf;
+  --el-color-danger-light-8: #fbe4e4;
+  --el-color-danger-light-9: #fffaf9;  /* plain 底：近白但保留一丝红调，
+                                          #dc2626 字 4.67:1（纯白则 4.83:1） */
+  --el-color-danger-dark-2: #b91c1c;   /* active 底，白字 6.47:1 */
+}

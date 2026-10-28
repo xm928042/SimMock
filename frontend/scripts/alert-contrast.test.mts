@@ -113,6 +113,38 @@ console.log('\n== 5) ElMessage（239 处命令式调用）同一套口径 ==')
      '.el-message 用 --mp-radius-md（8px）')
 }
 
+console.log('\n== 6) danger 语义色（20 按钮 + 9 tag，用户批准一并修）==')
+{
+  /* EP 出厂 #f56c6c：白字配这个底只有 2.90:1，plain/text/link 也只有 2.61–2.90:1。
+     改成 #dc2626（白字 4.83:1）。danger 与 error 是 EP 里两个独立变量（值恰好
+     相同），所以这里不碰 error 语义的组件。 */
+  yes(/--el-color-danger:\s*#dc2626/.test(theme), '--el-color-danger 改为 #dc2626（白字 4.83:1）')
+  /* ⚠️ light-3/5/8/9 必须一起改：EP 的这些档位是写死的常量，不随 base 变。
+     只改 base 的话，hover 仍落到浅红 #f89898 上，白字 3.01:1 —— 比改之前更差；
+     is-plain 的边框/底色也会停在旧色系，与新 base 不协调。
+     实测踩过：第一版只改 base，hover 与 plain 两态仍 FAIL。 */
+  const shades: [string, string, string][] = [
+    ['light-3', '#cc3b3b', 'hover 底（白字 4.93:1）'],
+    ['light-5', '#f0a3a3', '描边档（非文字，3:1 即可）'],
+    ['light-8', '#fbe4e4', '浅底'],
+    ['light-9', '#fffaf9', 'plain 底（#dc2626 字 4.67:1）'],
+    ['dark-2',  '#b91c1c', 'active 底（白字 6.47:1）'],
+  ]
+  /* ⚠️ 不能全文件搜：上一节注释里为了说明 EP 的出厂值，也写了
+     `--el-color-danger-light-9:#fef0f0` 这个字符串，全文件搜会命中注释而不是
+     真定义（第一版就这么假绿了）。也不能用 /:root\{([\s\S]*?)\n\}/ 切块 ——
+     theme.css 有多个 :root 且内部嵌套，那个正则一条都切不出来（第二版踩的）。
+     做法：从 `--el-color-danger:` 这条**定义行**出发，向后取 8 行，
+     这个范围里只可能有同一组派生档。 */
+  const anchor = /\n  --el-color-danger:/.exec(theme)
+  yes(!!anchor, '找到 --el-color-danger 定义行（下面几条才有意义）')
+  const block = anchor ? theme.slice(anchor.index, anchor.index + 700) : ''
+  for (const [shade, want, why] of shades) {
+    const got = new RegExp(`--el-color-danger-${shade}:\\s*([^;]+);`).exec(block)?.[1]?.trim()
+    yes(got === want, `--el-color-danger-${shade} = ${want}（${why}）`)
+  }
+}
+
 console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)
 if (fails > 0) { console.log('有断言失败'); process.exit(1) }
 console.log('全部通过')
