@@ -1,0 +1,41 @@
+/**
+ * 守卫注册守卫：scripts/ 下每个 .test.mts 都必须出现在 package.json 的 test 脚本里。
+ *
+ * 2026-10-28 发现 scripts/asset-id-filter.test.mts 写了 41 条断言、单独跑全过，
+ * 却从没进 npm test —— 守卫写好了却不在门禁上跑，等于没写。
+ * 这是唯一一个漏网的，但没有任何机制防止第二次发生，于是有了本文件。
+ */
+import { readFileSync, readdirSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+
+let pass = 0
+let fails = 0
+function yes(cond: boolean, label: string) {
+  if (cond) { pass++; console.log(`✓ ${label}`) }
+  else { console.error(`✗ ${label}`); fails++ }
+}
+
+const root = fileURLToPath(new URL('..', import.meta.url))
+const pkg = JSON.parse(readFileSync(`${root}package.json`, 'utf8'))
+/* 判据要扫**所有** script，不只是 test：canonical-fixed-point 与
+   pick-rule-dom-roundtrip 有独立的 test:canonical-gate / test:dom-roundtrip
+   （刻意分开跑，可能更慢或有特殊依赖），只扫 test 会把它们误报成漏网。 */
+const allScripts: string = Object.values(pkg.scripts ?? {}).join(' && ')
+const files = readdirSync(`${root}scripts`).filter((f) => f.endsWith('.test.mts')).sort()
+
+console.log(`\n== ${files.length} 个守卫文件是否都注册进某个 npm script ==`)
+const missing = files.filter((f) => !allScripts.includes(`scripts/${f}`))
+yes(missing.length === 0, missing.length === 0
+  ? `${files.length} 个守卫全部已注册`
+  : `有 ${missing.length} 个守卫没注册：${missing.join(', ')}`)
+
+console.log('\n== 注册表里是否指向不存在的文件（反向）==')
+const referenced = [...allScripts.matchAll(/scripts\/([a-z0-9.-]+\.test\.mts)/g)].map((m) => m[1])
+const ghost = referenced.filter((f) => !files.includes(f))
+yes(ghost.length === 0, ghost.length === 0
+  ? `注册表 ${referenced.length} 项全部有对应文件`
+  : `注册表指向不存在的文件：${ghost.join(', ')}`)
+
+console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)
+if (fails > 0) { console.log('有断言失败'); process.exit(1) }
+console.log('全部通过')
