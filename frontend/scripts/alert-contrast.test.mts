@@ -26,6 +26,19 @@ function yes(cond: boolean, label: string) {
   if (cond) { pass++; console.log(`✓ ${label}`) }
   else { console.error(`✗ ${label}`); fails++ }
 }
+/* WCAG 相对亮度与对比度（与 chip-contrast.test.mts 同一套算法，勿各写一份口径） */
+function luminance(hex: string): number {
+  const h = hex.replace('#', '')
+  const channels = [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16) / 255)
+  const lin = channels.map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
+  return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+}
+function contrast(a: string, b: string): number {
+  const la = luminance(a)
+  const lb = luminance(b)
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
+}
+
 function eq(actual: unknown, expected: unknown, label: string) {
   if (actual === expected) { pass++; console.log(`✓ ${label}`) }
   else { console.error(`✗ ${label}`); console.error(`  期望 "${expected}"，实得 "${actual}"`); fails++ }
@@ -187,6 +200,33 @@ console.log('\n== 6) danger 语义色（20 按钮 + 9 tag，用户批准一并�
   yes(alertBlock.length > 0, '切得出 sl-no-default 这个 el-alert 的完整块（下面那条才有意义）')
   yes(/<el-button[^>]*\bs?size="small"/.test(alertBlock) || /<el-button[^>]*size="small"/.test(alertBlock),
      '「新建兜底响应」按钮在 alert 块内且声明了 size="small"')
+}
+
+/* ========= 8) danger 变量的连带影响：表单校验红字 ========= */
+{
+  /* EP 编译产物里有 36 条规则引用 --el-color-danger，其中包含
+     .el-form-item__error（表单校验红字）。改 danger 变量会一并改掉它。
+     这条钉住"连带生效"这个事实：注释里必须写明，且值必须达标。
+     否则将来有人"顺手"把 danger 改回浅红，本站 107 处校验红字会静默退回 2.90:1。 */
+  const m = /--el-color-danger\s*:\s*([^;]+);/.exec(theme)
+  const danger = m?.[1]?.trim() ?? ''
+  yes(danger !== '', '取得到 --el-color-danger 的值')
+
+  /* 注释必须记录这个连带影响（结论强度要与事实匹配） */
+  yes(/el-form-item__error/.test(theme),
+     'theme.css 注释写明了 danger 会连带影响 .el-form-item__error')
+  yes(!/只影响[^。]*danger 语义（按钮\/tag）/.test(theme),
+     '注释里没有"只影响按钮/tag"这种低估表述')
+
+  /* 校验红字在白底上必须达标（EP 的 .el-form-item__error 文字色就是这个变量） */
+  if (danger) {
+    const ratio = contrast(danger, '#ffffff')
+    yes(ratio >= 4.5, `--el-color-danger = ${danger} 配白底 ${ratio.toFixed(2)}:1（表单校验红字同吃这个值，需 ≥4.5:1）`)
+  }
+  /* 反向：不许把 error 也一起改（那是上一节的明确决策）。
+     theme.css 里没有 --el-color-error 定义才算守住；一旦有人加了这个定义就红。 */
+  yes(!/--el-color-error\s*:/.test(theme),
+     '--el-color-error 仍未被 theme.css 定义（保持 EP 出厂值，守住"不动 error"的决策）')
 }
 
 console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)

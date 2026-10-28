@@ -1749,9 +1749,18 @@ body.mp-col-resizing .el-table__header th { cursor: col-resize; }
  *    is-plain 的边框/底色也会停在旧色系，和新 base 不协调。
  *
  * ⚠️ danger 与 error 在 EP 里是**两个独立变量**（值恰好相同，都是 #f56c6c），
- *    所以这里只影响 danger 语义（按钮/tag），不会碰到 error 语义的组件。
- *    这与上一节「不动 --el-color-error」不矛盾：error 牵连 62–67 个组件，
- *    danger 只牵连本站的 20 按钮 + 9 tag。
+ *    所以本改动不会碰到 error 语义的组件 —— 这与上一节「不动 --el-color-error」
+ *    不矛盾：error 牵连 62–67 个组件，danger 只牵连本站的 20 按钮 + 9 tag。
+ *
+ * ⚠️ 但「只影响 20 按钮 + 9 tag」这句话是**低估**（2026-10-28 第三轮审计纠正）：
+ *    EP 编译产物里有 36 条规则引用 --el-color-danger，其中包含
+ *    `.el-form-item__error`（本站 107 处表单校验红字）与
+ *    `.el-form-item.is-error …validateIcon`（必填星号/校验图标）。
+ *    也就是说表单校验红字被一并从 2.90:1 带到 4.83:1。
+ *    实测（/users 页留空提交，读 .el-form-item__error 的计算色）：
+ *      rgb(220, 38, 38)  ← #dc2626，确认连带生效
+ *    方向是**改善**（FAIL → PASS），不是回归；但结论强度必须与事实匹配：
+ *    受影响的是「所有消费 danger 变量的 EP 组件」，不只是我们主动点名的那些。
  * ========================================================================= */
 :root {
   --el-color-danger: #dc2626;          /* 白字 4.83:1 */
