@@ -20,7 +20,14 @@
       </div>
     </div>
 
-    <div class="mp-sec stats-body" v-loading="loading">
+    <!-- ⚠️ stats-scroll 是必须的：.mp-page 锁了 max-height + overflow:hidden
+         （见 theme.css .mp-page 注释「卡片最高一屏，超出由表格内部滚」）。
+         统计页内容天然比日志页高（5 卡片 + 趋势图 + 两张并排表 + 一张全宽表），
+         1440×900 下实测超出 873px。不给它本地滚动的话，那 873px 是被 hidden
+         **直接切掉**的 —— 趋势图下半、状态码分布、未命中路径、最慢接口表
+         全部不可达，且页面自身不出现任何滚动条（documentElement.scrollHeight
+         被祖先的 hidden 掩盖，读数是 900，看不出问题）。 -->
+    <div class="mp-sec stats-body stats-scroll" v-loading="loading">
       <el-alert
         v-if="error"
         :title="error"
@@ -224,6 +231,19 @@ onMounted(load)
 </script>
 
 <style scoped>
+/* ⚠️ stats-scroll 与 .mp-tbl-scroll 同一套口径（flex:1 1 auto + min-height:0
+   + overflow:auto），不是新发明：.mp-page 已锁 max-height + overflow:hidden，
+   统计页必须自己成为那个滚动区，否则超出部分被 hidden 直接切掉、不可达。
+   2026-10-28 实测：不加这条，1440×900 下 .stats-body 高 1633px、.mp-page
+   scrollHeight 1721 vs 高 848 —— 873px 内容用户没有任何办法看到，
+   而 documentElement.scrollHeight 仍是 900（被祖先 hidden 掩盖），看不出异常。
+   shrink 必须是 1 而不是 0：0 表示"内容再高也不压缩"，会把整张卡片顶出视口。 */
+.stats-body.stats-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-x: contain;
+}
 .stats-body { padding: 16px; }
 .stats-alert { margin-bottom: 12px; }
 .stats-grid {

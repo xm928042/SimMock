@@ -646,6 +646,62 @@ console.log('\n== 7) 设置页共享类 / 开关勾选文字 ==')
  *     要改只能连参照物一起改，然后这两条会一起红（那正是我们要的行为）。
  *   运行时兜底仍是 `npm run vue-tsc` + 浏览器实测。
  * ------------------------------------------------------------------------- */
+/* ===========================================================================
+ * 7) ★ 2026-10-28：接入 .mp-page 的页面，其「会溢出的一屏」必须自己成为滚动区
+ *
+ * 背景（用户提问「使用统计是否应该和调用日志等页面一样保持一屏兼容」引出的真缺陷）：
+ *   .mp-page 锁了 `max-height: calc(100vh - 52px)` + `overflow: hidden`，
+ *   注释写明「卡片最高一屏，超出由表格内部滚」。调用日志靠 .mp-tbl-scroll 做到了；
+ *   而 LogStatsView 的内容天然更高（5 卡片 + 趋势图 + 两张并排表 + 一张全宽表
+ *   + 僵尸 Stub 表），它的 .stats-body 是 overflow:visible，于是超出部分被
+ *   **hidden 直接切掉**——1440×900 实测超出 873px：趋势图下半、状态码分布、
+ *   未命中路径、最慢接口表、僵尸 Stub 全部不可达，页面自身也不出滚动条。
+ *
+ *   ⚠️ 这个缺陷**量不出来**：documentElement.scrollHeight 被祖先的 hidden 掩盖，
+ *     读数是 900（== 视口），看着像"一屏兼容、很健康"。必须逐层量
+ *     `.mp-page.scrollHeight vs clientHeight` 与每个子段的 overflow-y 才发现。
+ *     所以这条判据守的是「结构上必须是滚动区」，不是守某个像素值。
+ *
+ * 本组能守的：.mp-page 直接子段里，overflow-y 不是 visible 的那一段必须存在，
+ *   且必须是 flex:1 1 auto + min-height:0 + overflow-y:auto 三件套
+ *   （照 .mp-tbl-scroll 口径；缺 min-height:0 时 flex 子项不会被压缩，
+ *   卡片照样被顶出视口）。
+ * 本组守不住的（同文件末段说明）：CSS 优先级、实际滚动量、内容是否真的可达 ——
+ *   那些靠浏览器实测（本次已实测 scrollTop 0→873、末行完整可见）。
+ * --------------------------------------------------------------------------- */
+{
+  const stats = read('src/views/LogStatsView.vue')
+  const statCss = styleOf(stats)
+
+  /* ① .stats-body 必须同时是滚动区（类是拼接上去的，不是另起一个类） */
+  yes(/class="mp-sec stats-body stats-scroll"/.test(stats),
+     'LogStatsView 的 stats-body 同时挂 stats-scroll（不新起类名，沿用 .mp-sec 结构）')
+
+  /* ② 三件套逐条钉：flex 收缩 + min-height:0 + overflow-y:auto。
+     ⚠️ 必须切出规则体再查：全文件搜会命中 .mp-tbl-scroll 或别处的同名声明
+        （同族假绿踩过 5 次，其中一次就是 CSS 正则贪吃抓到别的规则）。 */
+  const m = /\.stats-body\.stats-scroll\s*\{([^}]*)\}/.exec(statCss)
+  yes(!!m, 'theme/vue 里有 .stats-body.stats-scroll 规则体（切不出=假绿，必须红）')
+  const body = m?.[1] ?? ''
+  yes(/flex:\s*1 1 auto/.test(body), 'stats-scroll 用 flex:1 1 auto（让出剩余高度）')
+  yes(/min-height:\s*0/.test(body),
+     'stats-scroll 有 min-height:0（缺它 flex 子项不被压缩，卡片会被顶出视口）')
+  yes(/overflow-y:\s*auto/.test(body), 'stats-scroll overflow-y:auto（超出部分本地滚，不被 hidden 切死）')
+
+  /* ③ 反向：不许退回 overflow:visible —— 那正是缺陷本体 */
+  const visibleRule = /\.stats-body\s*\{[^}]*overflow[^}]*\}/.exec(statCss)
+  yes(!visibleRule, '.stats-body 没有再写 overflow（退回 visible 就是退回缺陷）')
+
+  /* ④ 元断言：.mp-page 的 max-height 锁必须还在。
+     有人若把 max-height 去掉来"修"这个页，五页等高就没了 —— 那是拿一个缺陷
+     换另一个缺陷，这里要红。 */
+  const themeCss = read('src/styles/theme.css')
+  yes(/max-height:\s*calc\(100vh - 52px\)/.test(themeCss),
+     '.mp-page 的 max-height 仍在（不许靠去掉它来"修"溢出）')
+  yes(/\.mp-page\s*\{[^}]*overflow:\s*hidden/.test(themeCss.replace(/\/\*[\s\S]*?\*\//g, '')),
+     '.mp-page 仍是 overflow:hidden（它与 max-height 配套，见 theme.css 注释）')
+}
+
 console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)
 if (fails > 0) {
   console.log('有断言失败')
