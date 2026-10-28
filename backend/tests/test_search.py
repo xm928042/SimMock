@@ -102,3 +102,57 @@ async def test_global_search_returns_project_names(session):
 
     # 键必须是字符串（JSON object 的 key 类型）
     assert all(isinstance(k, str) for k in body["project_names"])
+
+
+@pytest.mark.asyncio
+async def test_global_search_examples_do_not_share_api_keyspace(session):
+    """模板行的 project_id 不能被 api/example 的 id 交错串掉。
+
+    api_projects 曾经被两种实体共用键空间：写入用 Api.id，examples 分支又用
+    ApiExample.id 往里 update，而响应读的是 api_id。同名 dict 混两种 id 不会
+    报错，只会静默串值 —— 实测 api id {1,2} × example id {1,2} 交叉时 2/2 行
+    挂到错误项目上，用户点进一个看不到该接口的项目页。
+
+    api 与 api_example 是两张独立自增表，删旧接口再新建、或导入历史数据时
+    两个 id 空间必然交错。所以这条不是理论缺陷，必须钉住。
+    """
+    session.add(User(username="dave", password_hash=hash_password("p"), is_admin=True))
+    await session.commit()
+    dave = (await session.execute(select(User).where(User.username == "dave"))).scalars().one()
+    pa = Project(code="kx1", name="项目甲", owner_id=dave.id)
+    pb = Project(code="kx2", name="项目乙", owner_id=dave.id)
+    session.add_all([pa, pb])
+    await session.commit()
+    await session.refresh(pa)
+    await session.refresh(pb)
+    # 刻意让两个 id 空间交错：example 1 属于 api 2（乙），example 2 属于 api 1（甲）
+    a1 = Api(project_id=pa.id, method="GET", path="/a1", name="模板接口一")
+    a2 = Api(project_id=pb.id, method="GET", path="/a2", name="模板接口二")
+    session.add_all([a1, a2])
+    await session.commit()
+    await session.refresh(a1)
+    await session.refresh(a2)
+    # 交叉：模板甲挂在接口二（乙）下，模板乙挂在接口一（甲）下。
+    # ⚠️ 关键词必须同时命中**接口**（否则 api_ids 为空，examples 分支整段跳过，
+    # 这条测试会空跑而全绿 —— 第一版就踩了这个，examples 返回 []）。
+    session.add_all([
+        ApiExample(api_id=a2.id, name="模板甲"),
+        ApiExample(api_id=a1.id, name="模板乙"),
+    ])
+    await session.commit()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.get("/api/v1/search", params={"q": "模板"}, headers=_bearer("dave"))
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert len(body["examples"]) == 2, body["examples"]
+        # 每条模板的 project_id 必须等于它所属接口的真实项目
+        truth = {a1.id: pa.id, a2.id: pb.id}
+        names = body["project_names"]
+        for ex in body["examples"]:
+            want = truth[ex["api_id"]]
+            assert ex["project_id"] == want, (
+                f"模板 {ex['id']}（api_id={ex['api_id']}）的 project_id={ex['project_id']}，"
+                f"应为 {want} —— api/example id 空间串了"
+            )
+            assert names[str(want)] in {"项目甲", "项目乙"}

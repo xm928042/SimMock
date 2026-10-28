@@ -120,9 +120,12 @@ async def global_search(
             )
             .all()
         )
+        # ⚠️ 不要把这个映射并进上面的 api_projects：那个 dict 的键是 **Api.id**，
+        # 这里是 **ApiExample.id**。两种实体的自增 id 空间会交错（删旧接口再新建、
+        # 或导入历史数据时必然交错），同名 dict 混两种键不会报错，只会静默串值 ——
+        # 实测 api id {1,2} × example id {1,2} 交叉时 2/2 行挂到错误项目上，
+        # 前端点进一个看不到该接口的项目页。所以这里单独存配对。
         examples = [(row[0], row[1]) for row in ex_rows]
-        api_projects.update({e.id: pid for e, pid in examples})
-        examples = [e for e, _pid in examples]
     logs: list = []
     if q.strip().isdigit():
         log = (
@@ -138,7 +141,7 @@ async def global_search(
     # 把四类命中涉及到的 project_id 一次性查回名字（单次 IN 查询，不是 N+1）。
     # 只查**命中的** id：全表拉一遍在项目多的部署上会白扫。
     needed = {a.project_id for a in apis}
-    needed |= {api_projects.get(e.api_id) for e in examples}
+    needed |= {pid for _e, pid in examples}
     needed |= {g.project_id for g in logs}
     needed.discard(None)
     names: dict[str, str] = {}
@@ -155,7 +158,7 @@ async def global_search(
         apis=[{"id": a.id, "project_id": a.project_id, "method": a.method,
                "path": a.path, "name": a.name} for a in apis],
         examples=[{"id": e.id, "api_id": e.api_id,
-                   "project_id": api_projects.get(e.api_id), "name": e.name} for e in examples],
+                   "project_id": pid, "name": e.name} for e, pid in examples],
         logs=[{"id": g.id, "project_id": g.project_id, "path": redact_path(g.request_path),
                "status": g.response_status} for g in logs],
         project_names=names,
