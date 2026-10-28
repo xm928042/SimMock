@@ -1,0 +1,249 @@
+# 2026-10-28 页面审核修复 + 搜索项目名：实测记录
+
+分支 `m1-foundation`。本文件是**证据归档**，所有结论附命令与输出。
+
+## 提交
+
+| commit | 内容 |
+|---|---|
+| `dc33628` | fix(ui): 页面审核五项修复（搜索可达性/芯片对比度/页头遮挡/端点可见） |
+| `1551c30` | fix(search): 全局搜索结果补 project_names，接口行能显示所属项目名 |
+| `b7afdf6` | test(ui): 补两个守卫（搜索项目名回退链 / 侧栏 Mock 端点按钮） |
+
+## 1. 页面审核五项修复的状态
+
+| 项 | 状态 | 守卫 |
+|---|---|---|
+| P0 #1 搜索可达性 + 接口行项目名 | 完成 | `chip-contrast.test.mts` 第 5 组（9 条） |
+| P0 #2 方法/匹配芯片对比度 | 完成 | `chip-contrast.test.mts` 第 1–2 组 |
+| P1 #3 ApiDetailView 页头遮挡 | 完成 | `header-grid-overflow.test.mts`（17 条） |
+| P2 #4 Mock 端点地址可见 + 一键复制 | 完成 | `mock-endpoint-button.test.mts`（14 条，本轮补） |
+| P2 #5 11px 以下功能性文字 | 完成 | `chip-contrast.test.mts` 第 3 组 |
+
+### 浏览器实测（非静态推断）
+
+- 搜索 `order`：接口行渲染为 `IoT 设备 · /orders/{id}/cancel`、`开放平台 · /orders/{id}`（此前是裸 id 或 `· /path` 残行）。
+- 真实按键：`aria-activedescendant` 始终指向与 `.gs-item.is-active` 同一 DOM 节点；首项按 ArrowUp 不回环；Enter 跳到 `/projects/11/workbench/apis/82`；鼠标点 `#gs-opt-1` 跳到 `/projects/10/workbench/apis/76`。
+
+## 2. 后端 project_names 的正确性
+
+### 可见性（最优先）
+
+`names` 查询复用 `_scope`，两层 `.where()` 在 SQLAlchemy 里是 AND。编译层证据：
+
+```
+SELECT mockplat_projects.id, mockplat_projects.name FROM mockplat_projects
+WHERE mockplat_projects.id IN (1, 2, 3) AND mockplat_projects.id IN (2, 5, 7)
+```
+
+不可见项目的名字不会泄漏。但**它不是唯一防线**：`apis`/`examples` 已被 `_scope` 过滤，`logs` 分支有 `log.project_id in pids`，所以 `needed` 里本来就只剩可见 id。`_scope` 是纵深防御。
+
+### 边界（7 条实测，脚本复刻 `projName`/`apiSub`）
+
+| 输入 | 渲染 |
+|---|---|
+| 正常命中 | `IoT 设备 · /orders` |
+| 键缺失但 `projects` 有 | `老项目 · /orders` |
+| 两处都缺 | `#11 · /orders` |
+| 孤儿接口 `project_id: null` | `/orders` |
+| 旧响应（无 `project_names` 字段） | `老项目 · /orders` |
+| 后端给了空项目名 `""` | `/orders` |
+| `project_id: undefined` | `/orders` |
+
+7/7 无残留分隔符、无 `undefined`。
+
+## 3. 变异验证（逐条列「变异 → 哪个测试红」）
+
+### 前端守卫
+
+| 变异 | 结果 |
+|---|---|
+| `id == null` → `=== null` | 104→**103 失败** |
+| `??` → `\|\|` | 104→**103 失败** |
+| 回退链顺序调换 | 104→**103 失败** |
+| apiSub 三元 → 直接拼接 | 104→**103 失败** |
+| 按钮塞进 `el-tooltip` | 14→**13 失败** |
+| `.proj-endpoint` width 写死 300px | 14→**12 失败** |
+| 裸调 `navigator.clipboard` | 14→**13 失败** |
+
+### 后端
+
+| 变异 | 结果 |
+|---|---|
+| 删掉 `project_names=names` | `test_global_search_returns_project_names` 红 |
+| 键从 `str(pid)` 改成 `pid` | 同一条红 |
+| 去掉 `names` 查询的 `_scope` | **不红**（见下） |
+
+## 4. 诚实记录：三个假绿与一个"测不到的变异"
+
+### 假绿 1：顺序判据的锚点命中注释
+
+判据 `gs.indexOf('project_names') < gs.indexOf('projects.find')`。变异把函数体里顺序整个调换，断言依然全绿——因为 `indexOf('project_names')` 命中的是函数**上方注释**里的同名字符串（比任何代码都靠前）。
+
+修法：先 `gs.indexOf('const projName =')` 切出函数体，再在切片内比下标。改后变异真实变红。
+
+### 假绿 2：CSS 正则抓到别的规则
+
+判据 `/\.proj-endpoint\s*\{[^}]*width:\s*([^;}]+)/` 报出 `实得 "0"`——`[^}]*` 一路贪吃，抓到的是别处的 `width: 0`。于是「width 写死 300px」这种坏变异也测不出来。
+
+修法：先 `s.indexOf('.proj-endpoint {')` 切出规则体，再在体内取 width。改后抓到真的 `calc(100% - 24px)`。
+
+### 假绿 3：perl 替换改错了地方
+
+变异脚本用 `perl -0pi -e 's/width: calc\(100% - 24px\)/width: 300px/'`，命中的是 `.proj-card`（两条规则宽度写法完全一样）。`grep -n` 显示改在 760 行而非 817 行。改用 Python + `assert s.count(old) == 1` + 打印变异行号。
+
+同理 `await copyToClipboard(...)` 的缩进写成 6 空格（实际 4），perl 匹配不上，什么都没改。
+
+### "测不到的变异"：去掉 `_scope` 不红
+
+最初我以为这是测试缺口，加了非 admin 安全断言，变异**仍然不红**。查清原因：alice 搜不到 bob 的接口时 `apis` 为空 → `needed` 为空集 → `if needed:` 直接跳过，names 查询根本不执行，去不去 `_scope` 无差别。
+
+进一步推理确认：`needed` 里的 id 已被上游三类查询过滤，本来就只剩可见 id。**`_scope` 是纵深防御，不是唯一防线**，所以对它做变异本来就测不出差异。这是测试设计的正确结论，已在测试注释里写明，避免后人误当一条防线写断言。
+
+## 5. 后端全量测试归因
+
+`11 failed, 5161 passed, 7 skipped, 1 xfailed in 749.75s`
+
+| 失败 | 归因 |
+|---|---|
+| `benchmark/tests/test_variants.py` 7 条 | 既有。AI prompt 快照漂移，与 search 无关（该文件 0 处引用 search，只测 `app.services.ai_assist.build_system_prompt`） |
+| `benchmark/tests/test_body_field_priority.py` 1 条 | 既有。`git stash` 撤掉本改动后同样失败 |
+| `benchmark/tests/test_false_negatives.py` 1 条 | 既有。同上 |
+| `tests/test_ai_assist.py::test_sql_assist_repairs_write_sql_with_real_run` | 既有。同上（需真实 MySQL） |
+| `tests/test_bank.py::test_pre_steps_real_mysql_injects_bank_vars` | 既有。同上 |
+
+方法：`git stash push -- backend/app/routers/search.py backend/tests/test_search.py` → 重跑 5 条代表 → 5/5 同样失败 → `git stash pop`。search 相关失败 0 条。
+
+前端 `npm test`：`EXIT=0`，0 个 `✗`。日志中 62 处「失败」字样全部是 `PASS`/`✓` 行的用例描述（如「JSON 解析失败」）或 `0 失败` 汇总，无真失败。
+
+## 6. defer 项
+
+| 项 | 原因 |
+|---|---|
+| ⌘K 命令面板 | 用户已同意推迟到单独一轮；已确认当前代码无命令面板实现（`meta+k` 命中均为 Monaco 编辑器快捷键），15 条路由可供下轮直接使用 |
+| i18n 实施 | 用户明确「先留着设计，先把页面审核完成后一起设计实施」。设计文档 `docs/superpowers/specs/2026-10-28-i18n-design.md` §10.1 已列本轮新增文案 |
+| subagent 对抗审计 | 见下 |
+
+### subagent 审计状态
+
+- 第一轮派出的两个审计 agent 跑 40+ 分钟无任何输出，已 `TaskStop`，**该轮审计未完成**，相关验证由我本人执行（见上文各节）。
+- 随后重新派了一个只读 agent（明确禁止跑 pytest / 连 MySQL / 改文件，避免与正在跑的后端全量抢 `mockapi_test`）。结论回来后在此补记。
+
+### 后续提交（首轮报告之后的追加）
+
+| commit | 内容 |
+|---|---|
+| `5f6d999` | 把漏注册的 `asset-id-filter` 守卫接进 `npm test`（41 条断言，单独跑全过，却从没在门禁上跑） |
+| `d66ee8a` | 加「守卫注册」元守卫 `guards-registered.test.mts`：扫 `scripts/` 下所有 `.test.mts` 是否都注册进某个 npm script，反向查幽灵引用 |
+
+元守卫的判据必须扫**所有** script 而不只是 `test`：`canonical-fixed-point` 与 `pick-rule-dom-roundtrip` 有独立的 `test:canonical-gate` / `test:dom-roundtrip`，只扫 `test` 会误报（第一版就这么错的）。
+
+变异验证：
+- 从 `test` 摘掉一个守卫 → 1/2 失败（漏注册被抓）
+- 注册项改成不存在的文件 → 0/2 失败（幽灵引用被抓）
+
+最终状态：50 个守卫文件 ↔ 50 个注册项，双向对齐；`npm test` EXIT=0；四个新守卫单独跑 104+14+17+2 = 137 条全过。
+
+---
+
+## 7. subagent 审计结论与独立复核（第二轮）
+
+第一轮派出的两个 agent 40+ 分钟无输出，已 TaskStop。第二轮派了一个只读 agent
+（禁跑 pytest / 禁连 MySQL / 禁改文件），25 分钟后返回报告。
+
+**它确认无问题的点**（我抽最重要的三条独立复核过）：
+- `_scope` 被正确复用，编译出的 SQL 两个 IN 条件 AND 在一起 —— 与我 §2 的编译层证据一致。
+- 键的字符串转换前后端一致，无精度丢失。
+- `needed.discard(None)` 覆盖全部 None 来源（含 `RequestLog.project_id` 确可空）。
+- 无 N+1：`global_search` 内 `session.execute` 共 5 次，新增的只占 1 次。
+
+**它报的 2 个问题，我的独立复核结果：**
+
+### 问题 1（P1）：`api_projects` 被两种实体的 id 空间共用 → 已修，commit `c207c73` 前的后端修复
+
+它的分析：`search.py` 第 103 行写入的键是 `Api.id`，第 124 行 `api_projects.update({e.id: pid ...})`
+写入的键是 **`ApiExample.id`**，而第 158 行读的是 `api_projects.get(e.api_id)`。
+写用模板 id、读用接口 id，键类型相同所以不报错，只会静默串值。
+
+我的独立复现（内存 SQLite，刻意让两个 id 空间交错，不依赖它的脚本）：
+
+```
+api_projects 合并后: {2: 1, 1: 2}
+  ex_id=2 api_id=1  响应 project_id=2  正确=1  <<< 串了
+  ex_id=1 api_id=2  响应 project_id=1  正确=2  <<< 串了
+串项目行数 = 2/2
+```
+
+缺陷真实存在。`git blame` 确认 124 行来自 `f7a188d`（9 月的 P1 修复），
+我的 diff 只新增了对它的**读取** —— 也就是说：缺陷是既有的，但我的
+`project_names` 改动**扩大了它的影响面**（原本只有模板行的 `project_id` 字段串值，
+现在连项目名也跟着串）。
+
+修法：examples 分支单独存 `[(e, pid), ...]` 配对，不再并入 `api_projects`；
+`needed` 与响应都读配对里的 pid。改后 `api_projects` 只剩 `Api.id` 一种键。
+
+新测试 `test_global_search_examples_do_not_share_api_keyspace`，变异验证：
+把 `api_projects.update(...)` 加回去 → 该测试精确变红，另 2 条不受影响。
+
+**我修测试时自己踩的一个坑**：第一版关键词只命中模板名，没命中接口 path/name，
+于是 `api_ids` 为空、examples 分支整段跳过，测试**空跑却全绿**（`examples` 返回 `[]`）。
+改成关键词同时命中接口后才真正跑到目标分支。
+
+### 问题 2（低危）：日志行空项目名时渲染前导孤点 → 已修，commit `c207c73`
+
+我的复现：正常 `"IoT · /o · 200"`、空串 `" · /o · 200"`、null `"/o · 200"`。
+
+可达性我独立查了：`Project.name` nullable=False、`ProjectCreate`/`ProjectUpdate`
+都有 `min_length=1`、`recycle.py:300` 用 `snapshot.get("name") or code`、
+`audit.py` 两处同样有兜底。**代码路径上写不进去空串**，所以这是纵深防御缺口，
+不是当前可触发的 bug。修法成本一行且让三行判据统一，故一并修（日志行抽出
+`apiLogSub()`，与 `apiSub` 同构；模板行改 `projName(...) || '模板 #'+id`）。
+
+变异验证：两行分别改回判 `project_id` → `chip-contrast` 各 107/108。
+
+### 我没能验证的部分（诚实记录）
+
+- 生产库历史数据里是否存在空项目名（本地 `mockapi.db` 是空文件，`sqlite_master` 无表）。
+- 真实库中 api/example id 空间是否已交错（无真实数据取样，只有蒙特卡洛估算：
+  按 dev 种子规模 14 项目 / 115 api / 221 example 跑 5000 次错误率 0.0%，
+  因为 top10 的 id 集合不相交；小库场景错误率 32.5%）。
+
+## 8. EP 默认皮肤排查（用户问「还有没有类似问题」）
+
+同一轮里系统扫了全站 EP 组件，发现三处同一个病（用了 EP 出厂语义色、
+从未被主题覆盖、浅底上对比度全部低于 AA），已全部修完：
+
+| 位置 | 处数 | 原状 | 现状 | commit |
+|---|---|---|---|---|
+| `el-alert` | 29 | 四色 2.04–2.61:1、标题 16px、无边框 | 四色 4.65–6.09:1、13px、8px 圆角 + 1px 淡边 | `42ce92d` |
+| `ElMessage` | 239 | 四色 2.04–2.61:1、14px、**无投影** | 同一套 token、13px、8px、有投影 | `e30acbb` |
+| danger 按钮/tag | 20+9 | 白字配 `#f56c6c` 底 2.90:1 | `#dc2626` 底 4.83:1，五态全 PASS | `f2201d4` |
+
+用户通过 AskUserQuestion 批准修 danger（会影响全站删除按钮外观，会变深一档）。
+
+**没动的**：`--el-color-error`（EP 里与 danger 是两个独立变量，值恰好相同）。
+它被 62–67 个 EP 组件引用，改了会把 42 个 danger 按钮以外的语义色组件一起染色，
+超出「提示样式」范围。error 语义在 alert/message 里已用定向覆盖解决。
+
+### 三个踩坑（都已写进 theme.css 与测试注释）
+
+1. **EP 对「有 default 插槽」的 alert 用 `.el-alert__title.with-description`**
+   （特异度 (0,2,0)）。只写 `.el-alert__title`（(0,1,0)）会被静默压住 ——
+   第一版颜色全生效、唯独字号停在 16px，查祖先链才发现整条链都是 body 继承的 16px。
+
+2. **EP 的 message 文字色由 content 节点从 `--el-message-text-color` 取**。
+   把 color 写在外层 `.el-message--success` 会被它盖掉 —— 第一版字号/圆角/投影/
+   图标全生效，唯独文字色仍是 `#67c23a`。必须改那个中间变量。
+
+3. **EP 的 `--el-color-danger-light-3/5/8/9` 是写死的常量，不随 base 变**。
+   只改 base 的话 hover 仍落到浅红 `#f89898`（白字 3.01:1，比改前更差），
+   is-plain 的边框/底色也停在旧色系。派生档必须一起改。
+
+### 守卫踩坑（第四、五次假绿，同族）
+
+- 派生档取值**全文件搜**，命中的是上一节注释里为说明 EP 出厂值而写的
+  `--el-color-danger-light-9:#fef0f0` —— 假绿。
+- 改用 `/:root\{([\s\S]*?)\n\}/` 切块，一条都切不出（theme.css 有多个 `:root`
+  且内部嵌套）—— 6 条全红。
+- 最终做法：从 `--el-color-danger:` **定义行**出发向后取 700 字符，
+  该范围内只可能有同组派生档。
