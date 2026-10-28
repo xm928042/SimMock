@@ -99,19 +99,29 @@ console.log('\n== 2) 四个 .vue 都不再手写旧色值（单一真源）==')
      这些十六进制色在这些文件里还有合法用途（.hl 高亮、.log-asset-changed、
      .lg-stub-id 等文字色），整段 <style> 一刀切会误伤（本轮第一版就这么写错，
      自己把自己扫红了）。所以要逐条 chip 规则查，而不是全文 grep。 */
-  const BANNED = ['#67c23a', '#409eff', '#e6a23c', '#f56c6c', '#909399', '#606266']
+  const BANNED = ['#67c23a', '#409eff', '#e6a23c', '#f56c6c', '#909399', '#606266',
+                 /* #c0c4cc：EP 旧文字色，白底 1.75:1。LogListView 的 .lg-stub-empty
+                    占位破折号曾用它，2026-10-28 换成 --mp-color-text-secondary（4.76:1）。
+                    纳入 BANNED 是为了让"换回去"立刻红 —— 上一版我改了代码却没加守卫，
+                    变异验证时 T4 全绿才发现（改没守的东西等于没改）。 */
+                 '#c0c4cc']
   const CHIP_RULES: Array<[string, string[]]> = [
     ['src/components/workbench/DirectoryTree.vue',
      ['.method-get', '.method-post', '.method-put', '.method-delete', '.method-patch',
       '.method-head', '.method-options', '.match-exact', '.match-template', '.match-contains', '.match-regex']],
     ['src/views/LogListView.vue',
-     ['.m-get', '.m-post', '.m-put', '.m-delete', '.m-patch', '.m-head', '.m-options']],
+     ['.m-get', '.m-post', '.m-put', '.m-delete', '.m-patch', '.m-head', '.m-options',
+      '.lg-stub-empty']],
     ['src/components/workbench/LogDetailDrawer.vue',
      ['.m-get', '.m-post', '.m-put', '.m-delete', '.m-patch', '.m-head', '.m-options']],
   ]
   for (const [f, sels] of CHIP_RULES) {
     const css = stripCssComments(styleOf(read(f)))
     let allToken = true
+    /* .lg-stub-empty 是**文字**色占位（不是 chip 背景），走 --mp-color-text-secondary。
+       不能拿 --mp-chip-* 去要求它 —— 那是另一个 token 族，混在一个判据里会误伤。
+       2026-10-28 实测踩到：把它加进 CHIP_RULES 后 allToken 立刻假红。 */
+    const TEXT_ONLY = new Set(['.lg-stub-empty'])
     for (const sel of sels) {
       /* ⚠️ 转义必须写成 \\{ / \\s（模板字符串里两层转义）。写成单层反斜杠时
          经 Python/编辑器中转会退化成字面量，正则匹配不到 → body 取到 '' →
@@ -122,9 +132,11 @@ console.log('\n== 2) 四个 .vue 都不再手写旧色值（单一真源）==')
       yes(body !== undefined, `${f} 里解析得出 ${sel} 规则（解析不到就是假绿，必须红）`)
       const hits = BANNED.filter((c) => (body ?? '').includes(c))
       eq(hits.join(','), '', `${f} ${sel} 的背景不再手写旧色值`)
-      if (!(body ?? '').includes('var(--mp-chip-')) allToken = false
+      if (TEXT_ONLY.has(sel)) {
+        if (!(body ?? '').includes('var(--mp-color-text-')) allToken = false
+      } else if (!(body ?? '').includes('var(--mp-chip-')) allToken = false
     }
-    yes(allToken, `${f} 全部 chip 背景都引用 --mp-chip-* 真源`)
+    yes(allToken, `${f} 全部 chip 背景都引用 --mp-chip-* 真源（文字色占位走 --mp-color-text-*）`)
   }
 
   /* .node-id 是浅底文字，走另一个 token */
@@ -229,6 +241,77 @@ console.log('\n== 5) 搜索结果显示所属项目名走 project_names，不靠
      'apiLogSub() 签名显式接受 project_id 可为 null')
   yes(/return `\$\{p \? p \+ ' · ' : ''\}\$\{l\.path\} · \$\{l\.status\}`/.test(gs),
      'apiLogSub 用三元：无项目名时不留下前导孤点')
+}
+
+/* ========= 6) el-tag 语义色文字：浅底上必须达标 ========= */
+{
+  /* EP 的 `.el-tag.el-tag--success{--el-tag-text-color:var(--el-color-success)}`
+     让 tag 文字吃出厂语义色，浅底上只有 2.0~2.2:1。这是同一类缺陷的第三次出现
+     （前两次：el-alert、ElMessage），本站 79 个 el-tag 全中。
+     修法：定向覆盖 --el-tag-text-color，**不碰** --el-color-success/warning/info
+     （那三个被 62–67 个 EP 组件引用，改了会溢出到按钮/表单/进度条）。 */
+  const MAP: Array<[string, string, string]> = [
+    ['success', '--mp-chip-get', '#f0f9eb'],
+    ['warning', '--mp-chip-template', '#fdf6ec'],
+    ['info', '--mp-on-soft-info', '#ecf5ff'],
+  ]
+  for (const [type, token, lightBg] of MAP) {
+    /* ① 规则必须存在，且吃的是既有 token（不引入新色） */
+    const re = new RegExp(`\\.el-tag\\.el-tag--${type}\\s*\\{([^}]*)\\}`)
+    const body = re.exec(theme)?.[1] ?? ''
+    yes(body !== '', `theme.css 里有 .el-tag--${type} 的 --el-tag-text-color 覆盖（切不出=假绿，必须红）`)
+    yes(body.includes(`var(${token})`), `.el-tag--${type} 用 ${token}（复用站内既有达标 token）`)
+
+    /* ② 该 token 在浅底与白底（plain 变体的底）上都必须 ≥4.5:1 */
+    const m = new RegExp(`${token}\\s*:\\s*([^;]+);`).exec(theme)
+    const hex = m?.[1]?.trim() ?? ''
+    yes(hex !== '', `取得到 ${token} 的值（下面两条才有意义）`)
+    if (hex) {
+      const onLight = contrast(hex, lightBg)
+      const onWhite = contrast(hex, '#ffffff')
+      yes(onLight >= 4.5, `${token}=${hex} 配 light 底 ${lightBg} = ${onLight.toFixed(2)}:1（≥4.5:1，原出厂色 2.0~2.2:1）`)
+      yes(onWhite >= 4.5, `${token}=${hex} 配 plain 白底 = ${onWhite.toFixed(2)}:1（≥4.5:1，effect=plain 的 8 处）`)
+    }
+  }
+
+  /* ③ 反向：不许改全局 --el-color-success/warning/info 来"修" tag */
+  for (const v of ['success', 'warning', 'info']) {
+    yes(!new RegExp(`--el-color-${v}\\s*:`).test(theme.replace(/\/\*[\s\S]*?\*\//g, '')),
+       `没有定义 --el-color-${v}（不靠改全局变量修 tag，那会溢出到 62–67 个组件）`)
+  }
+
+  /* ④ danger 不必在这里修：它已随 --el-color-danger 达标。这条钉住那个事实，
+     否则将来有人"顺手"给 danger 也加一条覆盖，两处就会漂移。 */
+  yes(/--el-color-danger\s*:\s*#dc2626/.test(theme),
+     'danger tag 仍靠 --el-color-danger 达标（4.67:1），不在此重复覆盖')
+}
+
+/* ========= 7) .lg-stub-empty 的占位破折号：白底上必须看得见 ========= */
+{
+  /* 2026-10-28 audit 发现：LogListView 的「无模板名」占位符用 #c0c4cc，
+     白底 1.75:1 —— 低到连"这里有个占位符"都看不出来。
+     已换成 --mp-color-text-secondary（4.76:1）。
+
+     ⚠️ 第 6 组的 BANNED 只挡"手写旧色值"，挡不住"换成另一个**不达标的 token**"：
+     实测把 --mp-color-text-placeholder（#94a3b8，白底 2.56:1）换上去，
+     129 条断言全绿。所以这里必须**按值算对比度**，不能只查 token 名。
+     这正是"断言跟着实现烂掉"：换了个 token 名，语义上还是那个不合格的颜色。 */
+  const llv = stripCssComments(styleOf(read('src/views/LogListView.vue')))
+  const m = /\.lg-stub-empty\s*\{([^}]*)\}/.exec(llv)
+  yes(!!m, 'LogListView 里有 .lg-stub-empty 规则（切不出=假绿，必须红）')
+  const body = m?.[1] ?? ''
+  const token = /var\((--[\w-]+)\)/.exec(body)?.[1] ?? ''
+  yes(token !== '', `.lg-stub-empty 用 token 而不是手写色值（实得 "${token || '手写色'}")`)
+
+  if (token) {
+    const hex = new RegExp(`${token}\\s*:\\s*([^;]+);`).exec(theme)?.[1]?.trim() ?? ''
+    yes(hex !== '', `取得到 ${token} 的值（下面那条才有意义）`)
+    if (hex) {
+      const r = contrast(hex, '#ffffff')
+      yes(r >= 4.5,
+         `${token}=${hex} 配白底 ${r.toFixed(2)}:1（≥4.5:1；占位符也要看得见，#94a3b8 那档 2.56:1 不行）`)
+    }
+  }
 }
 
 console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)

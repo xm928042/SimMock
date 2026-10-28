@@ -751,8 +751,12 @@ async function onClearCommand(cmd: 'filtered' | 'all' | 'expired') {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 「无模板名/无接口名」的占位破折号。
+   原来是 #c0c4cc（EP 旧文字色，chip-contrast 的 BANNED 表成员），白底 1.75:1 ——
+   低到连"这里有个占位符"都看不出来。改用 --mp-color-text-secondary
+   （#64748b，4.76:1）：仍是辅助色不会抢注意力，但看得见。 */
 .lg-stub-empty {
-  color: #c0c4cc;
+  color: var(--mp-color-text-secondary);
 }
 .lg-api-name {
   font-size: 12px;

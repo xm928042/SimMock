@@ -1846,3 +1846,32 @@ a:not([class]),
 .prose a {
   text-underline-offset: 3px;
 }
+
+/* =========================================================================
+ * el-tag 语义色文字（2026-10-28，/impeccable audit）
+ *
+ * 同一类缺陷的第三次出现。前两次修了 el-alert 与 ElMessage 的文字色，这次是
+ * el-tag —— EP 的 `.el-tag.el-tag--success{--el-tag-text-color:var(--el-color-success)}`
+ * 让 tag 文字吃**出厂**语义色，浅底上只有 2.0~2.2:1。
+ *
+ * ⚠️ 只定向覆盖 `--el-tag-text-color`，**不碰** `--el-color-success/warning/info`：
+ *    那三个变量被 62–67 个 EP 组件引用，改了会把按钮/表单/进度条等一起染色，
+ *    超出「提示样式」范围（这是 el-alert 那一轮就定下的边界）。
+ *    danger 不必在这里修：它已在上一轮随 `--el-color-danger` 一起达标（4.67:1）。
+ *
+ * 三个值全部复用站内**既有**达标 token，不引入新色：
+ *   success #15803d = --mp-chip-get        浅底 4.65:1 / 白底 5.02:1
+ *   warning #b45309 = --mp-chip-template   浅底 4.68:1 / 白底 5.02:1
+ *   info    #1d4ed8 = --mp-on-soft-info    浅底 6.09:1 / 白底 6.70:1
+ * 覆盖 light 与 plain 两种 effect：plain 的底是白（--el-fill-color-blank），
+ * 上面白底那一列就是它的读数。
+ * ========================================================================= */
+.el-tag.el-tag--success {
+  --el-tag-text-color: var(--mp-chip-get);
+}
+.el-tag.el-tag--warning {
+  --el-tag-text-color: var(--mp-chip-template);
+}
+.el-tag.el-tag--info {
+  --el-tag-text-color: var(--mp-on-soft-info);
+}
