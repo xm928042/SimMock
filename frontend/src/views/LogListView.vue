@@ -321,6 +321,10 @@
 </template>
 
 <script setup lang="ts">
+// 同 ProjectVarsView / AssetLibraryView：声明只为吃掉 WorkbenchView 经 router-view
+// 透传的 @api-basic-saved，避免 fragment 根节点下的 extraneous non-emits listener 告警。
+// 本页不会 emit 该事件。
+defineEmits<{ (e: 'api-basic-saved'): void }>()
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useTableColumnResize } from '@/utils/useContainerNarrow'
 import { useRoute, useRouter } from 'vue-router'
@@ -704,19 +708,21 @@ async function onClearCommand(cmd: 'filtered' | 'all' | 'expired') {
 }
 
 
+/* 方法 tag 配色取 theme.css 的 --mp-chip-*：白字压 EP 默认饱和色只有 2.2~3.1:1，
+   这里全部 ≥4.5:1（唯一真源在 theme.css，勿再手写色值）。 */
 .m-tag {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   padding: 1px 5px;
   border-radius: 3px;
   color: #fff;
 }
-.m-get { background: #67c23a; }
-.m-post { background: #409eff; }
-.m-put { background: #e6a23c; }
-.m-delete { background: #f56c6c; }
-.m-patch { background: #909399; }
-.m-head, .m-options { background: #606266; }
+.m-get { background: var(--mp-chip-get); }
+.m-post { background: var(--mp-chip-post); }
+.m-put { background: var(--mp-chip-put); }
+.m-delete { background: var(--mp-chip-delete); }
+.m-patch { background: var(--mp-chip-patch); }
+.m-head, .m-options { background: var(--mp-chip-head); }
 
 /* 规则字段 label 旁的问号图标 + tooltip 文案 */
 .lg-stub {

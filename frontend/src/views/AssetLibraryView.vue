@@ -1220,7 +1220,7 @@ watch(projectId, () => {
 .al-quota-note {
   margin-left: 2px;
   cursor: help;
-  color: var(--mp-color-text-placeholder);
+  color: var(--mp-color-text-secondary);
   vertical-align: -1px;
 }
 
@@ -1249,7 +1249,7 @@ watch(projectId, () => {
 }
 .al-icon {
   font-size: 20px;
-  color: var(--mp-color-text-placeholder);
+  color: var(--mp-color-text-secondary);
   vertical-align: middle;
 }
 .al-external {
@@ -1295,7 +1295,7 @@ watch(projectId, () => {
 }
 .al-empty {
   font-size: 12px;
-  color: var(--mp-color-text-placeholder);
+  color: var(--mp-color-text-secondary);
 }
 
 </style>

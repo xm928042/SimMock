@@ -1322,7 +1322,7 @@ async function onSaveAllow() {
 /* 授权 dialog */
 .grant-un {
   font-size: 12px;
-  color: var(--mp-color-text-placeholder);
+  color: var(--mp-color-text-secondary);
 }
 .grant-hint {
   margin-top: 12px;

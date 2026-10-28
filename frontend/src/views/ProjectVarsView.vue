@@ -743,7 +743,7 @@ watch(
   min-height: 60vh;
 }
 .vars-empty {
-  color: var(--mp-color-text-placeholder);
+  color: var(--mp-color-text-secondary);
 }
 /* 弹窗里那行只读来源的说明文字 */
 .vars-ro {

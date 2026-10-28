@@ -977,8 +977,10 @@ const BodyView = defineComponent({
   font-size: 13px;
 }
 
+/* 配色取 theme.css 的 --mp-chip-*：白字压 EP 默认饱和色只有 2.2~3.1:1，
+   这里全部 ≥4.5:1（唯一真源在 theme.css，勿再手写色值）。 */
 .m-tag {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   padding: 1px 6px;
   border-radius: 3px;
@@ -1039,10 +1041,10 @@ const BodyView = defineComponent({
   display: block;
 }
 
-.m-get { background: #67c23a; }
-.m-post { background: #409eff; }
-.m-put { background: #e6a23c; }
-.m-delete { background: #f56c6c; }
-.m-patch { background: #909399; }
-.m-head, .m-options { background: #606266; }
+.m-get { background: var(--mp-chip-get); }
+.m-post { background: var(--mp-chip-post); }
+.m-put { background: var(--mp-chip-put); }
+.m-delete { background: var(--mp-chip-delete); }
+.m-patch { background: var(--mp-chip-patch); }
+.m-head, .m-options { background: var(--mp-chip-head); }
 </style>

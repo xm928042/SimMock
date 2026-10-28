@@ -78,7 +78,7 @@
           <el-select
             v-model="form.match_type"
             size="small"
-            style="width: 150px"
+            class="match-type-select"
             popper-class="match-type-popper"
             :disabled="!canEdit"
             @change="onMatchTypeChange"
@@ -1341,6 +1341,11 @@ function onDragEnd() {
   margin-right: 2px;
 }
 .ad-prio-input { width: 96px; flex: 0 0 auto; }
+/* 与 .path-input 同一条道理：el-select 原先 style="width:150px" 写死，
+   而 .ad-meta-grid 的列宽由视口决定（宽屏 1fr 实测只有 140px），
+   150px 的控件会向右溢出 26px、压住「优先级」那一格。
+   改成吃满列宽 + max-width 保住宽屏下的观感宽度。 */
+.match-type-select { width: 100%; max-width: 150px; min-width: 0; }
 .ad-prio-hint {
   font-size: 11px;
   color: #909399;
@@ -1364,8 +1369,16 @@ function onDragEnd() {
   white-space: nowrap;
 }
 .method-select { width: 88px; }
-.path-input { width: 300px; }
-.name-input { width: 220px; }
+/* ⚠️ path 输入框必须吃满网格列，不能写死 width：
+   .ad-title-row 的列是 minmax(120px, 1.3fr)，列宽由视口决定。
+   写死 300px 时，列只有 ~210px 的那些宽度下输入框会向右溢出，
+   盖住紧跟其后的 .ad-api-id（实测：path right=1047 而 id x=903，
+   数字被压在输入框底下，用户看到的就是「标签会存在遮挡」）。
+   300px 只是常见的观感宽度，交给 flex/grid 去算。 */
+.path-input { width: 100%; max-width: 300px; min-width: 0; }
+/* 同 .path-input：列宽由 grid 决定，写死宽度会在窄列下溢出。
+   220px 只作上限 —— 宽屏下列够宽就吃满，窄屏下收缩而不是盖住邻居。 */
+.name-input { width: 100%; max-width: 220px; min-width: 0; }
 .ad-header-row-desc { margin-top: 8px; }
 .ad-header-actions {
   display: flex;

@@ -54,6 +54,21 @@
   --el-text-color-regular: var(--mp-color-text-regular);
   --el-text-color-secondary: var(--mp-color-text-secondary);
   --el-text-color-placeholder: var(--mp-color-text-placeholder);
+  /* 同一枚缺陷复制过 4 次的底色：侧栏方法/匹配 chip、日志列表与日志详情的方法 tag。
+     一律从这里取色，别处不再手写色值（page-style.test.mts 钉住唯一性）。 */
+  --mp-chip-get: #15803d;
+  --mp-chip-post: #2563eb;
+  --mp-chip-put: #b45309;
+  --mp-chip-delete: #b91c1c;
+  --mp-chip-patch: #475569;
+  --mp-chip-head: #334155;
+  /* 匹配方式 chip（exact/template/contains/regex），同源于 EP 默认色但降到过 4.5:1 的档位 */
+  --mp-chip-exact: #475569;
+  --mp-chip-template: #b45309;
+  --mp-chip-contains: #15803d;
+  --mp-chip-regex: #b91c1c;
+  /* 浅底上的同色文字（如 #ecf5ff 上的 ID 标）：#409eff 只有 2.53:1 */
+  --mp-on-soft-info: #1d4ed8;
 
   --el-border-color: var(--mp-color-border);
   --el-border-color-light: var(--mp-color-border);
@@ -859,7 +874,7 @@ body,
 
 /* ---------- 设置页卡片外壳 .set-page（系统设置 / 项目设置 共用）----------
    2026-10-11。与列表页骨架 .mp-page 同宗（白底 + 1px 边框 + 12px 圆角），但**不共用 .mp-page**：
-   ① .mp-page 被 page-style.test.mts 钉死「恰有 5 个列表页接入」，设置页不能占名额；
+   ① .mp-page 被 page-style.test.mts 钉死「恰有 7 个列表页接入」，设置页不能占名额；
    ② .mp-page 的 max-height + 列表专用内部滚动（.mp-tbl-scroll）会把设置页超高 Tab 锁死/裁掉。
    故另立此外壳：卡片外观 + flex 铺满，但**不锁 max-height** —— 内容多时撑高、随页面滚，
    overflow:hidden 仅用于裁圆角（高度自适应内容，不触发裁切）。

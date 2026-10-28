@@ -982,7 +982,7 @@ async function onEdit() {
 }
 
 .um-empty {
-  color: var(--mp-color-text-placeholder, #94a3b8);
+  color: var(--mp-color-text-secondary);
 }
 .um-nowrap {
   white-space: nowrap;

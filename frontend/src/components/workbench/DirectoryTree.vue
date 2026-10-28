@@ -999,8 +999,10 @@ async function onBatchDelete() {
   padding: 0 1px;
 }
 
+/* HTTP 方法标签。字号 11px：10px 是检测器 undersized-ui-text 报的那一档，
+   侧栏节点行本来就窄，方法名（DELETE/OPTIONS）读不出就等于这个标签白画了。 */
 .method-tag {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   padding: 1px 5px;
   border-radius: 3px;
@@ -1008,18 +1010,17 @@ async function onBatchDelete() {
   letter-spacing: 0.5px;
   flex-shrink: 0;
 }
-.method-get { background: #67c23a; }
-.method-post { background: #409eff; }
-.method-put { background: #e6a23c; }
-.method-delete { background: #f56c6c; }
-.method-patch { background: #909399; }
-.method-head, .method-options { background: #606266; }
+.method-get { background: var(--mp-chip-get); }
+.method-post { background: var(--mp-chip-post); }
+.method-put { background: var(--mp-chip-put); }
+.method-delete { background: var(--mp-chip-delete); }
+.method-patch { background: var(--mp-chip-patch); }
+.method-head, .method-options { background: var(--mp-chip-head); }
 
 /* 匹配方式 chip：极简方形小标，紧贴节点 label 右侧
-   * 字号 10px，padding 极小，避免在窄侧栏里撑宽
-   * 颜色与详情页顶部 tag 配色保持一致：
-   *   精→蓝灰、参→橙、含→绿、正→红
-*/
+   * 字号 11px（10px 在内网笔记本屏上读不出），padding 极小，避免在窄侧栏里撑宽
+   * 配色与详情页顶部 tag 同源，但取 theme.css 的 --mp-chip-* 档位：
+   白字压 EP 默认饱和色只有 2.2~3.1:1，这里全部 ≥4.5:1（见 page-style.test.mts） */
 .match-chip {
   display: inline-flex;
   align-items: center;
@@ -1030,22 +1031,22 @@ async function onBatchDelete() {
   padding: 0 4px;
   margin-left: 4px;
   border-radius: 3px;
-  font-size: 10px;
+  font-size: 11px;
   line-height: 14px;
   color: #fff;
   font-weight: 600;
 }
-.match-exact    { background: #909399; }
-.match-template { background: #e6a23c; }
-.match-contains { background: #67c23a; }
-.match-regex    { background: #f56c6c; }
+.match-exact    { background: var(--mp-chip-exact); }
+.match-template { background: var(--mp-chip-template); }
+.match-contains { background: var(--mp-chip-contains); }
+.match-regex    { background: var(--mp-chip-regex); }
 
-/* ID 标签：贴在节点右侧，与接口详情页 API #ID 样式保持一致 */
+/* ID 标签：贴在节点右侧，方便查看 */
 .node-id {
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
-  color: #409eff;
+  color: var(--mp-on-soft-info);
   background: #ecf5ff;
   border: 1px solid #d9ecff;
   padding: 0 5px;

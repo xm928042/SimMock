@@ -63,6 +63,20 @@
         </button>
       </el-tooltip>
 
+      <!-- Mock 端点：这个平台的产物就是这个地址，但原先只有进项目设置才看得到。
+           常驻侧栏 + 一键复制（前端跑在 5173、/mock 已代理到 8000，同源可直接请求）。
+           ⚠️ 必须放在 el-tooltip **外面**：tooltip 只接受一个子元素，
+           塞进去就是第二个 child —— 控制台那条 ElOnlyChild 告警就是这么来的。 -->
+      <button
+        v-if="project && mockEndpoint"
+        class="proj-endpoint"
+        :title="`点击复制 Mock 端点：${mockEndpoint}`"
+        @click="copyEndpoint"
+      >
+        <span class="pe-url">{{ mockEndpoint }}</span>
+        <el-icon class="pe-icon"><CopyDocument /></el-icon>
+      </button>
+
       <!-- 分组导航：收起态下悬停用 tooltip 显示菜单名（el-tooltip 挂载到 body，不会被 rail 的 overflow 裁剪） -->
       <nav class="rail-nav">
         <div class="nav-group">入口</div>
@@ -282,7 +296,7 @@
 import { computed, onMounted, onUnmounted, provide, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import { ArrowDown, Coin, Cpu, Document, Expand, Fold, Grid, Lock, Operation, Picture, Reading, Setting, SwitchButton, TrendCharts, User } from '@element-plus/icons-vue'
+import { ArrowDown, Coin, CopyDocument, Cpu, Document, Expand, Fold, Grid, Lock, Operation, Picture, Reading, Setting, SwitchButton, TrendCharts, User } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { changePassword } from '@/api/auth'
 import { getProject, type Project } from '@/api/projects'
@@ -290,6 +304,7 @@ import PasswordStrength from '@/components/PasswordStrength.vue'
 import GlobalSearch from '@/components/GlobalSearch.vue'
 import ManualDrawer from '@/components/workbench/ManualDrawer.vue'
 import { validatePassword } from '@/utils/passwordRules'
+import { copyToClipboard } from '@/utils/clipboard'
 import { readSelection } from '@/utils/workbenchMemory'
 
 const route = useRoute()
@@ -561,6 +576,23 @@ function goWorkbench() {
   }
 }
 
+/** 当前项目的 Mock 根地址。用 `location.origin` 而非写死 5173 —— 生产部署时
+ *  前端与 /mock 同源，同一个地址拿来就能用（dev 下 /mock 已由 Vite 代理到 8000）。 */
+const mockEndpoint = computed(() =>
+  project.value ? `${location.origin}/mock/${project.value.code}` : '',
+)
+
+async function copyEndpoint() {
+  if (!mockEndpoint.value) return
+  try {
+    await copyToClipboard(mockEndpoint.value)
+    ElMessage.success('Mock 端点已复制')
+  } catch {
+    // copyToClipboard 只在两种剪贴板通道都不可用时才抛；这时让用户自己选文本
+    ElMessage.error('复制失败，请手动复制')
+  }
+}
+
 // 用户名首字母（中英文均支持），用于头像圆点
 const initial = computed(() => {
   const name = authStore.user?.username || ''
@@ -759,7 +791,7 @@ async function onChangePassword() {
 }
 .proj-sub {
   font-size: 11px;
-  color: var(--mp-color-text-placeholder);
+  color: var(--mp-color-text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -780,6 +812,47 @@ async function onChangePassword() {
   color: var(--mp-color-text-regular);
 }
 
+/* Mock 端点：等宽 + 次级色，是"可读的正文"不是占位符（--mp-color-text-placeholder
+   在白底上只有 2.56:1，那是给 input placeholder 用的）。 */
+.proj-endpoint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 12px 4px;
+  padding: 5px 8px;
+  width: calc(100% - 24px);
+  border: 1px solid var(--mp-color-border-light);
+  border-radius: var(--mp-radius-sm);
+  background: var(--mp-color-bg-soft);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+  min-width: 0;
+  transition: border-color 150ms ease, color 150ms ease;
+}
+.proj-endpoint:hover {
+  border-color: var(--mp-color-primary);
+}
+.pe-url {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: var(--mp-color-text-secondary);
+}
+.pe-icon {
+  flex: none;
+  font-size: 12px;
+  color: var(--mp-color-text-secondary);
+}
+.proj-endpoint:hover .pe-url,
+.proj-endpoint:hover .pe-icon {
+  color: var(--mp-color-primary);
+}
+
 /* 分组导航 */
 .rail-nav {
   flex: 1;
@@ -790,7 +863,7 @@ async function onChangePassword() {
 .nav-group {
   font-size: 11px;
   font-weight: 600;
-  color: var(--mp-color-text-placeholder);
+  color: var(--mp-color-text-secondary);
   text-transform: uppercase;
   letter-spacing: 0.06em;
   padding: 12px 10px 6px;
@@ -899,7 +972,7 @@ button.nav-item {
 .arrow-icon {
   flex: none;
   font-size: 14px;
-  color: var(--mp-color-text-placeholder);
+  color: var(--mp-color-text-secondary);
   transition: transform 200ms ease, color 200ms ease;
 }
 .user-trigger:hover .arrow-icon {
@@ -926,7 +999,8 @@ button.nav-item {
   padding: 9px 0;
 }
 .app-shell.is-collapsed .proj-meta,
-.app-shell.is-collapsed .proj-vis {
+.app-shell.is-collapsed .proj-vis,
+.app-shell.is-collapsed .proj-endpoint {
   display: none;
 }
 .app-shell.is-collapsed .rail-nav {

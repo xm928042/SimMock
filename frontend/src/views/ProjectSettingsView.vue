@@ -1716,7 +1716,7 @@ onMounted(async () => {
   flex-shrink: 0;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
-  color: var(--mp-color-text-placeholder);
+  color: var(--mp-color-text-secondary);
 }
 .lo-dep {
   color: var(--el-color-warning);
@@ -1724,7 +1724,7 @@ onMounted(async () => {
 }
 .lo-native {
   font-size: 11px;
-  color: var(--mp-color-text-placeholder);
+  color: var(--mp-color-text-secondary);
   padding-left: 2px;
 }
 .lo-dep-tip {
@@ -1742,7 +1742,7 @@ onMounted(async () => {
 .lo-empty-tip {
   margin-top: 6px;
   font-size: 12px;
-  color: var(--mp-color-text-placeholder);
+  color: var(--mp-color-text-secondary);
 }
 .lo-empty-tip code {
   background: var(--mp-color-bg-soft, #f5f7fa);
@@ -1754,7 +1754,7 @@ onMounted(async () => {
   margin-left: 6px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
-  color: var(--mp-color-text-placeholder);
+  color: var(--mp-color-text-secondary);
 }
 /* 变更历史无操作占位 */
 .audit-empty {
