@@ -180,7 +180,12 @@ api_projects 合并后: {2: 1, 1: 2}
 现在连项目名也跟着串）。
 
 修法：examples 分支单独存 `[(e, pid), ...]` 配对，不再并入 `api_projects`；
-`needed` 与响应都读配对里的 pid。改后 `api_projects` 只剩 `Api.id` 一种键。
+`needed` 与响应都读配对里的 pid。
+
+**第三轮审计跟进（同轮）**：修完之后 `api_projects` 就没有任何读取点了
+（AST 复核：`Store(赋值): [103]` / `Load(读取): []`）。留着它只会让上面那句
+"别并进来"读起来像它还在用，误导下一个读代码的人。已删除变量本体与相关注释，
+测试 docstring 补上"现在靠什么防"。删后 `tests/test_search.py` 仍 3 passed / EXIT=0。
 
 新测试 `test_global_search_examples_do_not_share_api_keyspace`，变异验证：
 把 `api_projects.update(...)` 加回去 → 该测试精确变红，另 2 条不受影响。

@@ -1681,8 +1681,12 @@ body.mp-col-resizing .el-table__header th { cursor: col-resize; }
 }
 .el-alert--info.is-light .el-alert__icon { color: var(--mp-color-primary); }
 
-/* 提示里的操作按钮（如「新建兜底响应」）与正文同级，不继承 EP link 的大字号 */
-.el-alert .el-button--small { font-size: 12px; }
+/* 提示里的操作按钮（「新建兜底响应」）与正文同级，不继承 EP link 的大字号。
+   ⚠️ 选择器**故意收窄到 .sl-no-default**，不写成 `.el-alert .el-button--small`：
+   2026-10-28 实测全站只有 ApiDetailView 的「无默认兜底」这一个 alert 内嵌 small
+   按钮（扫 9 条路由 + 详情页，其他 alert 全是 title-only 的自闭合形态）。
+   写宽了等于替所有未来的 alert 按钮做决定，而那些 alert 的作者没要求过。 */
+.el-alert.sl-no-default .el-button--small { font-size: 12px; }
 
 /* =========================================================================
  * ElMessage 全局皮肤（2026-10-28，与 el-alert 同一轮审核）

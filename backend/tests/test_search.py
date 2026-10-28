@@ -115,6 +115,10 @@ async def test_global_search_examples_do_not_share_api_keyspace(session):
 
     api 与 api_example 是两张独立自增表，删旧接口再新建、或导入历史数据时
     两个 id 空间必然交错。所以这条不是理论缺陷，必须钉住。
+
+    现在的实现是 examples 分支单独存 [(example, project_id), ...] 配对
+    （search.py 里 examples 变量），响应直接读配对里的 pid，不再经过任何
+    以 id 为键的 dict —— 所以"把 update 加回去"能精确变红。
     """
     session.add(User(username="dave", password_hash=hash_password("p"), is_admin=True))
     await session.commit()

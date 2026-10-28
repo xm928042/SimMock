@@ -26,10 +26,15 @@ function yes(cond: boolean, label: string) {
   if (cond) { pass++; console.log(`✓ ${label}`) }
   else { console.error(`✗ ${label}`); fails++ }
 }
+function eq(actual: unknown, expected: unknown, label: string) {
+  if (actual === expected) { pass++; console.log(`✓ ${label}`) }
+  else { console.error(`✗ ${label}`); console.error(`  期望 "${expected}"，实得 "${actual}"`); fails++ }
+}
 
-const theme = readFileSync(
-  fileURLToPath(new URL('../src/styles/theme.css', import.meta.url)), 'utf8'
-)
+const read = (rel: string): string =>
+  readFileSync(fileURLToPath(new URL(`../${rel}`, import.meta.url)), 'utf8')
+
+const theme = read('src/styles/theme.css')
 
 console.log('\n== 1) 四种 type 的文字色都换成达标色 ==')
 {
@@ -143,6 +148,45 @@ console.log('\n== 6) danger 语义色（20 按钮 + 9 tag，用户批准一并�
     const got = new RegExp(`--el-color-danger-${shade}:\\s*([^;]+);`).exec(block)?.[1]?.trim()
     yes(got === want, `--el-color-danger-${shade} = ${want}（${why}）`)
   }
+}
+
+/* ========= 7) 提示里的操作按钮：收窄到唯一使用者 ========= */
+{
+  /* .el-alert .el-button--small 曾经是全局规则。全站实测只有 ApiDetailView 的
+     「无默认兜底」这一个 alert 内嵌 small 按钮，所以收窄到 .sl-no-default。
+     下面几条同时钉住三件事：规则在、选择器是窄的、窄选择器不是打在空气上
+     （.sl-no-default 必须真的挂在某个 el-alert 上，否则规则是死代码）。 */
+  const adv = read('src/views/ApiDetailView.vue')
+  const alertIdx = adv.indexOf('sl-no-default')
+
+  yes(alertIdx >= 0, 'ApiDetailView 里仍有 sl-no-default（收窄后的选择器不是死代码）')
+  yes(/<el-alert\b[^>]*\bsl-no-default\b/.test(adv) || /class="[^"]*\bsl-no-default\b/.test(adv),
+     'sl-no-default 是挂在 el-alert 上的 class')
+
+  /* 切出规则体再取值：全文件搜 font-size 会命中别的规则（同族假绿踩过 4 次） */
+  const m = /\.el-alert\.sl-no-default \.el-button--small\s*\{([^}]*)\}/.exec(theme)
+  yes(!!m, 'theme.css 里有 .el-alert.sl-no-default .el-button--small 规则')
+  const body = m?.[1] ?? ''
+  eq(/font-size:\s*([\d.]+)px/.exec(body)?.[1], '12',
+     '该按钮 font-size 是 12px（与正文同级，不继承 EP link 的大字号）')
+
+  /* 反向约束：不许退回全局宽选择器。
+     ⚠️ 必须**剥掉 CSS 注释**再查：theme.css 的注释里就写着"不写成
+     .el-alert .el-button--small"这句说明，不剥就会命中自己的注释 ——
+     这是"锚点命中注释"假绿/假红的同族，只不过这次表现为假红。 */
+  const code = theme.replace(/\/\*[\s\S]*?\*\//g, '')
+  yes(!/\.el-alert \.el-button--small/.test(code),
+     '选择器没有退回成 .el-alert .el-button--small（全局宽选择器）')
+
+  /* 被改的 alert 里的按钮确实声明了 size="small"，否则规则同样落空。
+     ⚠️ 窗口必须是 **el-alert 块内部**，不能是"从 sl-no-default 往后 900 字符"：
+     ApiDetailView 那个 alert 之后紧接着还有别的 el-button（同文件里另有 small
+     按钮），窗口一宽就被无关按钮喂饱 —— 实测把兜底按钮的 size="small" 删掉，
+     断言依然全绿（窗口内数到 2 个 small 按钮）。这是"锚点命中别处"假绿的同族。 */
+  const alertBlock = /class="[^"]*\bsl-no-default\b"[\s\S]*?<\/el-alert>/.exec(adv)?.[0] ?? ''
+  yes(alertBlock.length > 0, '切得出 sl-no-default 这个 el-alert 的完整块（下面那条才有意义）')
+  yes(/<el-button[^>]*\bs?size="small"/.test(alertBlock) || /<el-button[^>]*size="small"/.test(alertBlock),
+     '「新建兜底响应」按钮在 alert 块内且声明了 size="small"')
 }
 
 console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)

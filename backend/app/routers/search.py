@@ -100,7 +100,6 @@ async def global_search(
         .all()
     )
     api_ids = [a.id for a in apis]
-    api_projects = {a.id: a.project_id for a in apis}
     examples: list = []
     if api_ids:
         # P1-3：examples 查询 join Api 复用项目可见性约束，不依赖内存映射——
@@ -120,11 +119,12 @@ async def global_search(
             )
             .all()
         )
-        # ⚠️ 不要把这个映射并进上面的 api_projects：那个 dict 的键是 **Api.id**，
-        # 这里是 **ApiExample.id**。两种实体的自增 id 空间会交错（删旧接口再新建、
-        # 或导入历史数据时必然交错），同名 dict 混两种键不会报错，只会静默串值 ——
-        # 实测 api id {1,2} × example id {1,2} 交叉时 2/2 行挂到错误项目上，
-        # 前端点进一个看不到该接口的项目页。所以这里单独存配对。
+        # ⚠️ 这里必须单独存 [(example, project_id), ...] 配对，**不要**并进任何
+        # 以 id 为键的 dict：examples 的键空间是 ApiExample.id，与 Api.id 是两张
+        # 独立自增表，删旧接口再新建、或导入历史数据时两个空间必然交错。
+        # 混用不会报错（键都是 int），只会静默串值 —— 实测 api id {1,2} ×
+        # example id {1,2} 交叉时 2/2 行挂到错误项目上，用户点进一个看不到该接口
+        # 的项目页。回归测试见 test_global_search_examples_do_not_share_api_keyspace。
         examples = [(row[0], row[1]) for row in ex_rows]
     logs: list = []
     if q.strip().isdigit():
