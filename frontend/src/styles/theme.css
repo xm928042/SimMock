@@ -1610,3 +1610,76 @@ body.mp-col-resizing .el-table__header th { cursor: col-resize; }
 /* 原生 select（匹配模式）在深色卡里：让浏览器用深色下拉面板 */
 .ee-mode-sel { color-scheme: dark; }
 .ee-dark-sel { color-scheme: dark; }
+
+/* =========================================================================
+ * el-alert 全局皮肤（2026-10-28，页面审核：用户实报「样式与系统风格不符」）
+ *
+ * 缺陷：全站 29 处 el-alert 从未被覆盖过文字色，EP 出厂默认的
+ *   --el-color-error   #f56c6c / 底 #fef0f0  →  2.61:1
+ *   --el-color-warning #e6a23c / 底 #fdf6ec  →  2.04:1
+ *   --el-color-success #67c23a / 底 #f0f9eb  →  2.08:1
+ *   --el-color-info    #409eff / 底 #ecf5ff  →  2.53:1
+ * 四种**全部**低于 WCAG AA 的 4.5:1。同时标题 14px 比系统正文（12–13px）大一级，
+ * 于是「无默认兜底」这类提示在一屏 12px 文字里跳得最响、却最难读清。
+ *
+ * ⚠️ 为什么在这里改而不改 --el-color-error 等四个变量：
+ *   那四个变量被 62–67 个 EP 组件引用（check-tag/dialog 直接用作文字色，
+ *   其余经 light-N 派生档间接用）。改它们会把全站 42 个 danger 按钮、
+ *   46 个语义色 el-tag 一起染色 —— 远超「提示样式」的范围。
+ *   所以这里只对 .el-alert 后代定向覆盖，语义色变量保持 EP 出厂值不动。
+ *
+ * ⚠️ 为什么不用 :deep() 逐文件补：已有两处各打过补丁
+ *   （AiAssistDrawer .aa-err 用 #b91c1c、TryRunner .try-risk 用 #8a5a00），
+ *   后者的注释明确写着「全站 EP warning 一起改属于主题级决策，不在本次范围」。
+ *   本次就是那个主题级决策，补丁随之退役。
+ * ========================================================================= */
+.el-alert {
+  /* 卡片类容器在系统里是 8px（--mp-radius-md）；EP 默认 4px 偏紧 */
+  border-radius: var(--mp-radius-md);
+  /* 无框浅底是系统既定的提示形态（.mp-note 等同族），保持 */
+  border: 1px solid var(--mp-color-border-light);
+  padding: 10px 14px;
+}
+
+/* 文字一律吃系统的「浅底同色深一档」token：底色已由 EP 的 light-9 给定，
+   文字色必须自己换 —— EP 用同色系主色，浅底上必然不达标。
+   字号 13px：与系统正文同级（.mp-note / 表格单元格都是 12–13px），
+   不再比周围大一级。 */
+/* ⚠️ 必须带 .with-description：EP 对「有 default 插槽」的 alert 用的是
+   `.el-alert__title.with-description`（特异度 (0,2,0)），只写 `.el-alert__title`
+   （(0,1,0)）会被它压住，字号静默保持 16px —— 实测踩过：颜色都生效了，
+   唯独字号不改，一查祖先链才发现整条链都是 body 继承来的 16px。
+   .with-description 是 EP 在检测到 default 插槽时加的类，不是我们自己的类。 */
+.el-alert__title,
+.el-alert__title.with-description {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.55;
+}
+
+.el-alert--error.is-light,
+.el-alert--error.is-light .el-alert__description {
+  color: var(--mp-chip-delete);            /* #b91c1c，浅红底上 5.83:1 */
+}
+.el-alert--error.is-light .el-alert__icon { color: var(--mp-color-danger); }
+
+.el-alert--warning.is-light,
+.el-alert--warning.is-light .el-alert__description {
+  color: var(--mp-chip-template);          /* #b45309 系，浅黄底上约 4.7:1 */
+}
+.el-alert--warning.is-light .el-alert__icon { color: var(--mp-chip-template); }
+
+.el-alert--success.is-light,
+.el-alert--success.is-light .el-alert__description {
+  color: var(--mp-chip-get);               /* #15803d，浅绿底上 4.65:1 */
+}
+.el-alert--success.is-light .el-alert__icon { color: var(--mp-chip-get); }
+
+.el-alert--info.is-light,
+.el-alert--info.is-light .el-alert__description {
+  color: var(--mp-on-soft-info);           /* #1d4ed8，浅蓝底上 6.09:1 */
+}
+.el-alert--info.is-light .el-alert__icon { color: var(--mp-color-primary); }
+
+/* 提示里的操作按钮（如「新建兜底响应」）与正文同级，不继承 EP link 的大字号 */
+.el-alert .el-button--small { font-size: 12px; }

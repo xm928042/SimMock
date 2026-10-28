@@ -1,0 +1,91 @@
+/**
+ * el-alert 皮肤守卫（2026-10-28，用户实报「样式与系统风格不符」）
+ *
+ * 缺陷：全站 29 处 el-alert 从未被覆盖文字色，EP 出厂默认四色在浅底上全部
+ * 低于 WCAG AA 的 4.5:1（error 2.61 / warning 2.04 / success 2.08 / info 2.53），
+ * 且标题 16px 比系统正文（12–13px）大一级 —— 一屏 12px 文字里最跳的那条
+ * 偏偏最难读清。
+ *
+ * 修法：theme.css 加全局 `.el-alert` 皮肤（只对 alert 定向，不动
+ * --el-color-error 等四个变量 —— 那四个被 62–67 个 EP 组件引用，改了会把
+ * 全站 42 个 danger 按钮和 46 个语义色 tag 一起染色）。
+ *
+ * 本文件钉三件事：
+ *   ① theme.css 里四种 type 的文字色都必须是已达标的具体色值；
+ *   ② 标题字号必须是 13px 且选择器带 .with-description（EP 对「有 default
+ *      插槽」的 alert 用 (0,2,0) 特异度，只写单类会被静默压住 —— 实测踩过：
+ *      颜色都生效了，唯独字号停在 16px）；
+ *   ③ 不许有人改回 --el-color-error/warning/success/info（那会溢出到按钮/tag）。
+ */
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+
+let pass = 0
+let fails = 0
+function yes(cond: boolean, label: string) {
+  if (cond) { pass++; console.log(`✓ ${label}`) }
+  else { console.error(`✗ ${label}`); fails++ }
+}
+
+const theme = readFileSync(
+  fileURLToPath(new URL('../src/styles/theme.css', import.meta.url)), 'utf8'
+)
+
+console.log('\n== 1) 四种 type 的文字色都换成达标色 ==')
+{
+  /* 这些值是 2026-10-28 用 WCAG 相对亮度算过的（见报告），换任何一个
+     都要重算：阈值 4.5:1（AA 正文）。 */
+  const expect: [string, string][] = [
+    ['error', '--mp-chip-delete'],      /* #b91c1c on #fef0f0 = 5.83:1 */
+    ['warning', '--mp-chip-template'],  /* #b45309 on #fdf6ec = 4.68:1 */
+    ['success', '--mp-chip-get'],       /* #15803d on #f0f9eb = 4.65:1 */
+    ['info', '--mp-on-soft-info'],      /* #1d4ed8 on #ecf5ff = 6.09:1 */
+  ]
+  for (const [type, token] of expect) {
+    const re = new RegExp(
+      `\\.el-alert--${type}\\.is-light[^{]*\\{[^}]*color:\\s*var\\(${token}\\)`
+    )
+    yes(re.test(theme), `.el-alert--${type}.is-light 文字色用 var(${token})`)
+    /* description 是正文，必须与标题同色（EP 默认只给标题上色） */
+    const reDesc = new RegExp(
+      `\\.el-alert--${type}\\.is-light \\.el-alert__description[^{]*\\{[^}]*color:\\s*var\\(${token}\\)`
+    )
+    yes(reDesc.test(theme), `.el-alert--${type}.is-light 的 description 同色`)
+  }
+}
+
+console.log('\n== 2) 标题字号 13px，且选择器带 .with-description ==')
+{
+  /* ⚠️ 这条是特异度陷阱：EP 对「有 default 插槽」的 alert 用的是
+     `.el-alert__title.with-description`（特异度 (0,2,0)）。只写
+     `.el-alert__title`（(0,1,0)）会被压住，字号静默保持 16px。
+     实测：颜色全部生效、唯独字号不改，查祖先链才发现整条链都是
+     body 继承的 16px。所以两个选择器都必须出现在同一条规则里。 */
+  const re = /\.el-alert__title,\s*\n\s*\.el-alert__title\.with-description\s*\{[^}]*font-size:\s*13px/s
+  yes(re.test(theme), '标题规则同时含 .el-alert__title 与 .with-description，字号 13px')
+  const m = /\.el-alert__title,\s*\n\s*\.el-alert__title\.with-description\s*\{([^}]*)\}/s.exec(theme)
+  yes(!!m && /font-size:\s*13px/.test(m[1] ?? ''), '该规则体内确实是 font-size: 13px')
+}
+
+console.log('\n== 3) 不许改回 EP 语义色变量（会溢出到按钮/tag）==')
+{
+  /* --el-color-error/warning/success/info 被 62–67 个 EP 组件引用。
+     改它们 = 把全站 42 个 danger 按钮、46 个语义色 tag 一起染色，
+     远超「提示样式」范围。这里钉住 theme.css 不得定义这四个变量。 */
+  for (const v of ['error', 'warning', 'success', 'info']) {
+    yes(!new RegExp(`--el-color-${v}\\s*:`).test(theme),
+       `theme.css 没有定义 --el-color-${v}（保持 EP 出厂值）`)
+  }
+}
+
+console.log('\n== 4) 卡片形态与系统一致（8px 圆角 + 1px 淡边）==')
+{
+  yes(/\.el-alert\s*\{[^}]*border-radius:\s*var\(--mp-radius-md\)/.test(theme),
+     '.el-alert 用 --mp-radius-md（8px，卡片级）')
+  yes(/\.el-alert\s*\{[^}]*border:\s*1px solid var\(--mp-color-border-light\)/.test(theme),
+     '.el-alert 有 1px 淡边（无框浅底会糊在白页面上）')
+}
+
+console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)
+if (fails > 0) { console.log('有断言失败'); process.exit(1) }
+console.log('全部通过')
