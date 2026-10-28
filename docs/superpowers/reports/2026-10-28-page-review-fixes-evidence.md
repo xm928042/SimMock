@@ -146,6 +146,142 @@ WHERE mockplat_projects.id IN (1, 2, 3) AND mockplat_projects.id IN (2, 5, 7)
 
 ---
 
+## 9. 第三轮审计：4 个问题的独立复核与处理
+
+### 问题 1（死变量误导）→ 已修，commit `2f56021`
+
+keyspace 修复后 `api_projects` 没有任何读取点。AST 级复核：
+
+```
+grep -n "api_projects" app/routers/search.py
+103:    api_projects = {a.id: a.project_id for a in apis}     ← 唯一出现
+Store(赋值): [103]
+Load(读取):  []
+→ 死变量
+```
+
+问题不在死代码本身，而在它上方紧邻的注释还在说"不要并进上面的 api_projects"，
+读起来像它仍在服役。已删变量本体，注释改成纯事实陈述；测试 docstring 补上
+"现在靠 [(example, project_id), ...] 配对防，不经过任何以 id 为键的 dict"。
+
+`tests/test_search.py` 改后仍 **3 passed / EXIT=0**。全仓 grep `api_projects`
+代码部分归零（剩余 8 处全在测试 docstring 与本文档的历史叙述里）。
+
+### 问题 2（commit message 结论强度超过事实）→ 已核实并修正，commit `2f56021` 后续
+
+`f2201d4` 写的是"只影响 danger 语义（按钮/tag），不会碰到 error 语义的组件"。
+后半句对，前半句**低估**。EP 编译产物实测：
+
+```
+$ grep -o "var(--el-color-danger[a-z0-9-]*)" node_modules/element-plus/dist/index.css | sort | uniq -c
+  36 var(--el-color-danger)          ← 36 条规则引用，不是只有按钮/tag
+  ...
+```
+
+其中包含 `.el-form-item__error`（本站 107 处表单校验红字）与
+`.el-form-item.is-error …validateIcon`（必填星号 / 校验图标）。
+
+浏览器实测（/users 页留空用户名提交，读 `.el-form-item__error` 计算色）：
+
+```
+校验错误元素: 2
+   rgb(220, 38, 38) | 请输入用户名
+   rgb(220, 38, 38) | 请输入初始密码
+CSS 变量: { d: '#dc2626', e: '#f56c6c' }
+```
+
+连带影响的方向是**改善**，不是回归：
+
+| | 白底对比度 | 判定 |
+|---|---|---|
+| 改前 `#f56c6c` | 2.90:1 | FAIL |
+| 改后 `#dc2626` | 4.83:1 | PASS |
+
+已在 theme.css 注释里改写为"受影响的是所有消费 danger 变量的 EP 组件"，
+并补 5 条守卫（组 8）钉住这个事实，防止将来有人把 danger 改回浅红时
+107 处校验红字静默退化。
+
+### 问题 3（`??` 与 `||` 的概念张力）→ 记录，不改代码
+
+`projName` 用 `??`（后端给了空项目名时保留空串），模板/日志行用 `||`
+（空项目名时升级成 `#id` 兜底）。两者在"后端给了空项目名"上处置相反，
+且 chip-contrast 已有守卫在保护 `??` 不能改成 `||`。
+
+裁决：**当前不可达**，两层职责不同所以不是矛盾。
+`projName` 是取数层，职责是保真（后端说什么就是什么）；
+模板行/日志行是渲染层，职责是不出现残行（空串就换兜底文案）。
+已在 chip-contrast.test.mts 的注释里把这两层职责写清，避免后人以为是疏漏。
+后端写入路径全部有 `or code` 兜底（recycle.py:300、audit.py 两处），
+`ProjectCreate`/`ProjectUpdate` 都有 `min_length=1`，空串写不进去。
+
+### 问题 4（`.el-alert .el-button--small` 零守卫 + 选择器过宽）→ 已修
+
+**先量化"过宽"的实际影响面**，再决定怎么修。扫 9 条路由 + 接口详情页的真实 DOM：
+
+```
+el-alert 总数: 1（ApiDetailView「无默认兜底」）
+  small=1 anyBtn=1 fs=12px  无默认兜底：条件之外的请求将返回 406
+全站带 small 按钮的 el-alert：0 处（其余路由）
+```
+
+全站只有这一个 alert 内嵌 small 按钮，其他 alert 全是 title-only 的自闭合形态
+（`<el-alert ... />`，无 default 插槽）。所以收窄到它已有的 `.sl-no-default` 类，
+不新增类、不改 .vue。
+
+修法：`.el-alert .el-button--small` → `.el-alert.sl-no-default .el-button--small`，
+并补 7 条守卫（alert-contrast 30 → 37 条）：规则在、选择器是窄的、
+`.sl-no-default` 真的挂在 el-alert 上（否则规则是死代码）、按钮真的声明 `size="small"`。
+
+#### 变异验证（逐条列「变异 → 哪个测试红」）
+
+| 变异 | 结果 |
+|---|---|
+| 选择器退回 `.el-alert .el-button--small` | 37→**34 失败**（3 红，同一原因的三种表现） |
+| 删掉整条规则 | 37→**35 失败** |
+| `font-size: 12px` → `14px` | 37→**36 失败** |
+| 删掉 el-alert 上的 `sl-no-default` 类 | 37→**35 失败** |
+| class 换成不相关的 `other-class` | 37→**34 失败** |
+| 去掉按钮的 `size="small"` | 37→**36 失败** |
+
+danger 连带影响（组 8，5 条）的变异：
+
+| 变异 | 结果 |
+|---|---|
+| `--el-color-danger` 改回 `#f56c6c` | 42→**40 失败**（含组 6 那条 base 断言） |
+| 删掉注释里的 `el-form-item__error` 说明 | 42→**41 失败** |
+| 恢复"只影响 danger 语义（按钮/tag）"表述 | 42→**41 失败** |
+| 加上 `--el-color-error: #dc2626` 定义 | 42→**40 失败**（组 3 反向约束 + 组 8 各一条） |
+
+#### 过程中修掉的假绿（第 5 例，同族）
+
+**M5 第一轮不红。** 断言窗口取的是"从 `sl-no-default` 往后 900 字符"，
+而 ApiDetailView 那个 alert 之后紧接着还有另一个 small 按钮
+（`<el-button size="small" type="primary" plain>`），窗口内数到 2 个 small 按钮 ——
+把兜底按钮的 `size="small"` 删掉，断言被无关元素喂饱，依然全绿。
+
+修法：先切出 `el-alert` 完整块（`class="…sl-no-default…"` 到 `</el-alert>`），
+再在块内断言。重放 M5 立刻变红。
+
+这是"锚点命中别处"假绿的第 5 例。前 4 例见 §4 与 §8，
+共同点：**判据的搜索范围比目标大，范围里出现了同形态的无关内容**。
+
+#### 过程中修掉的假红（1 例）
+
+反向约束「不许退回宽选择器」第一版 3 条全红。原因是 theme.css 的注释里
+就写着"不写成 `.el-alert .el-button--small`"这句说明，正则命中了**自己的注释**。
+修法：判据先 `theme.replace(/\/\*[\s\S]*?\*\//g, '')` 剥掉 CSS 注释再查。
+
+#### 一个操作失误（差点丢代码）
+
+变异验证用 `git checkout frontend/src/styles/theme.css` 恢复文件，把本轮
+**尚未 commit** 的收窄改动一起冲掉了（HEAD 里没有它）。发现方式：恢复后
+`grep -c 'sl-no-default .el-button--small'` 返回 0。已重打该改动与完整注释。
+
+教训：变异验证的恢复步骤要用**文件备份**（`cp` 到 /tmp），不能用
+`git checkout` —— 除非确认该文件在本轮已 commit。
+
+---
+
 ## 7. subagent 审计结论与独立复核（第二轮）
 
 第一轮派出的两个 agent 40+ 分钟无输出，已 TaskStop。第二轮派了一个只读 agent
