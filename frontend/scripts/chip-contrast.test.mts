@@ -216,6 +216,19 @@ console.log('\n== 5) 搜索结果显示所属项目名走 project_names，不靠
      'project_names 优先于 projects.find（新字段排在旧数据前面）')
   yes(/return p \? `\$\{p\} · \$\{a\.path\}` : a\.path/.test(gs),
      'apiSub 用三元：无项目名时只显示 path，不留下前导孤点')
+  /* 模板行与日志行必须与 apiSub **同构**（判项目名是否非空，不是判 project_id）。
+     原先是 `e.project_id ? projName(...) : '模板 #'+id` 和
+     `l.project_id ? projName(...)+' · ' : ''` —— 判的是 project_id。
+     project_id 非空但项目名为空串时（DB nullable=False，但历史数据/手工 SQL
+     可能写入空串；代码路径上所有写入点都有 `or code` 兜底，当前不可达），
+     实测会拼出前导孤点 " · /o · 200"。 */
+  yes(/\{\{ projName\(e\.project_id\) \|\| '模板 #' \+ e\.id \}\}/.test(gs),
+     '模板行判的是项目名（projName(...) || 兜底），不是 project_id')
+  yes(/\{\{ apiLogSub\(l\) \}\}/.test(gs), '日志行走 apiLogSub()（与 apiSub 同构）')
+  yes(/const apiLogSub = \(l: \{ project_id: number \| null; path: string; status: number \}\): string/.test(gs),
+     'apiLogSub() 签名显式接受 project_id 可为 null')
+  yes(/return `\$\{p \? p \+ ' · ' : ''\}\$\{l\.path\} · \$\{l\.status\}`/.test(gs),
+     'apiLogSub 用三元：无项目名时不留下前导孤点')
 }
 
 console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)

@@ -88,7 +88,7 @@
           @mouseenter="activeIdx = offsetOf('examples', i)"
         >
           <span class="gs-name">{{ e.name }}</span>
-          <span class="gs-sub">{{ e.project_id ? projName(e.project_id) : '模板 #' + e.id }}</span>
+          <span class="gs-sub">{{ projName(e.project_id) || '模板 #' + e.id }}</span>
         </div>
         <div v-if="result.logs.length" class="gs-group">日志</div>
         <div
@@ -103,7 +103,7 @@
           @mouseenter="activeIdx = offsetOf('logs', i)"
         >
           <span class="gs-name">#{{ l.id }}</span>
-          <span class="gs-sub">{{ l.project_id ? projName(l.project_id) + ' · ' : '' }}{{ l.path }} · {{ l.status }}</span>
+          <span class="gs-sub">{{ apiLogSub(l) }}</span>
         </div>
       </template>
     </div>
@@ -173,6 +173,16 @@ const projName = (id: number | null | undefined): string => {
 const apiSub = (a: { project_id: number | null; path: string }): string => {
   const p = projName(a.project_id)
   return p ? `${p} · ${a.path}` : a.path
+}
+
+/** 日志行副标题：`{项目名} · {path} · {status}`。
+ *  与 apiSub 同一个判据 —— 看**项目名**是否非空，不是看 project_id。
+ *  project_id 非空但项目名为空串时（DB nullable=False 但历史数据/手工 SQL
+ *  可能写入空串，代码路径上所有写入点都有 `or code` 兜底，所以当前不可达），
+ *  判 project_id 会拼出前导孤点「 · /o · 200」。 */
+const apiLogSub = (l: { project_id: number | null; path: string; status: number }): string => {
+  const p = projName(l.project_id)
+  return `${p ? p + ' · ' : ''}${l.path} · ${l.status}`
 }
 
 /** 第 group 组第 i 项在 flat 里的绝对下标。 */
