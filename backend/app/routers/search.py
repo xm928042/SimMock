@@ -29,6 +29,11 @@ class SearchResult(BaseModel):
     apis: list[dict[str, Any]] = Field(default_factory=list)
     examples: list[dict[str, Any]] = Field(default_factory=list)
     logs: list[dict[str, Any]] = Field(default_factory=list)
+    # project_id → 项目名。**必须由后端给**：projects 只含名字本身命中关键词的项目，
+    # 靠接口/模板/日志命中的那些项目不在其中（搜 `/order` 命中 10 个接口时 projects
+    # 是空数组），前端拿不到名字就只能显示裸 id —— 用户仍然不知道这条属于哪个项目。
+    # 键是字符串：JSON object 的 key 只能是字符串。
+    project_names: dict[str, str] = Field(default_factory=dict)
 
 
 async def _visible_project_ids(
@@ -129,6 +134,22 @@ async def global_search(
             pids is None or log.project_id in pids
         ):
             logs = [log]
+
+    # 把四类命中涉及到的 project_id 一次性查回名字（单次 IN 查询，不是 N+1）。
+    # 只查**命中的** id：全表拉一遍在项目多的部署上会白扫。
+    needed = {a.project_id for a in apis}
+    needed |= {api_projects.get(e.api_id) for e in examples}
+    needed |= {g.project_id for g in logs}
+    needed.discard(None)
+    names: dict[str, str] = {}
+    if needed:
+        rows = (
+            await session.execute(
+                _scope(select(Project.id, Project.name), Project.id).where(Project.id.in_(needed))
+            )
+        ).all()
+        names = {str(pid): pname for pid, pname in rows}
+
     return SearchResult(
         projects=[{"id": p.id, "code": p.code, "name": p.name} for p in projects],
         apis=[{"id": a.id, "project_id": a.project_id, "method": a.method,
@@ -137,4 +158,5 @@ async def global_search(
                    "project_id": api_projects.get(e.api_id), "name": e.name} for e in examples],
         logs=[{"id": g.id, "project_id": g.project_id, "path": redact_path(g.request_path),
                "status": g.response_status} for g in logs],
+        project_names=names,
     )
