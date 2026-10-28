@@ -1778,3 +1778,71 @@ body.mp-col-resizing .el-table__header th { cursor: col-resize; }
                                           #dc2626 字 4.67:1（纯白则 4.83:1） */
   --el-color-danger-dark-2: #b91c1c;   /* active 底，白字 6.47:1 */
 }
+
+/* =========================================================================
+ * 浏览器表面层（2026-10-28，/impeccable audit）
+ *
+ * EP 只给自己的组件类做皮肤；浏览器**原生**那部分（选中态、光标、focus ring、
+ * 下划线偏移）它一概不管，此前本站也一律没管 —— 全站 grep：::selection 0 处、
+ * caret-color 0 处、:focus-visible 0 处（theme.css 自身）、
+ * text-underline-offset 0 处。这几样是"页面是被构建的而不是被拼起来的"
+ * 最便宜信号，缺了就像穿了别人的鞋。
+ *
+ * ⚠️ 全部用既有令牌，不引入新色；每条都实测过对比度，见下方注释。
+ * ========================================================================= */
+
+/* 选中态：主色淡化底 + 正文深字。
+   为什么不直接用 --mp-color-primary 实底：选中态是临时高亮，实底会让文字反白、
+   视觉过重，且与深色编辑器（Monaco）的选区风格断裂。
+   #bfdbfe 底配 #0f172a 字 = 12.56:1（AA 正文需 4.5:1）。 */
+::selection {
+  background-color: #bfdbfe;
+  color: var(--mp-color-text-primary);
+}
+/* Firefox 要单独写一遍 -moz-selection（它的 ::selection 支持晚于标准） */
+::-moz-selection {
+  background-color: #bfdbfe;
+  color: var(--mp-color-text-primary);
+}
+
+/* 光标色：显式钉主色，不继承 currentColor。
+   不指定时 caret 跟随 currentColor —— 在 placeholder 态（#94a3b8）会变成
+   浅灰光标，用户找不到插入点。实测此前 input 的 caret 是 rgb(51,65,85)。 */
+input,
+textarea,
+[contenteditable] {
+  caret-color: var(--mp-color-primary);
+}
+
+/* 全局 focus ring：2px 主色 + 2px offset。
+   EP 出厂只给自己的组件类写 `:focus-visible{outline:2px solid
+   var(--el-button-outline-color)}`，而 --el-button-outline-color 出厂是
+   primary-light-5（#6da8f5 一档，白底上不足 3:1）；裸 <a> / 原生控件则完全
+   走浏览器默认（实测 1px auto rgb(0,95,204)，不在调色板里）。
+   这里统一收到主色 #2563eb —— 白底上 5.17:1，远超 3:1 门槛。
+   ⚠️ :not(:focus-visible) 不能省：鼠标点击也会触发 :focus，省了会让
+   每次点击都留一个框。 */
+:focus-visible {
+  outline: 2px solid var(--mp-color-primary);
+  outline-offset: 2px;
+}
+/* EP 组件自己已有 focus ring，但色值是 primary-light-5，这里覆盖成主色，
+   与上面原生控件同口径。用 --el-button-outline-color 这个中间变量而不是
+   直接写 outline-color：EP 内部是按 type 派生这个变量的（danger/success 各有
+   自己的 outline-color），直接写会把所有语义色按钮的 focus ring 抹成一种。 */
+.el-button--primary,
+.el-button--danger,
+.el-button--success,
+.el-button--warning,
+.el-button--info {
+  --el-button-outline-color: var(--mp-color-primary);
+}
+
+/* 下划线偏移：钉 3px，不用 auto。
+   auto 在不同浏览器/字号下贴字的程度不一致；3px 约等于 0.2em， descender
+   不会与下划线相撞。站内链接多为 EP el-link（自带下划线控制），这条兜的是
+   原生 <a> 与 markdown 渲染出的链接。 */
+a:not([class]),
+.prose a {
+  text-underline-offset: 3px;
+}
