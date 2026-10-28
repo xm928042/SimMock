@@ -49,6 +49,14 @@ const read = (rel: string): string =>
 
 const theme = read('src/styles/theme.css')
 
+/* ⚠️ 判 CSS「有没有出现某个声明」必须用 codeOnly（剥掉注释），不能用 theme：
+   theme.css 的注释里大量引用变量名与字面量来说明"我们**没有**改什么"
+   （如「不写成 .el-alert .el-button--small」「若想加 --el-color-error: …」），
+   不剥就会命中自己的注释 —— 2026-10-28 实测：只在注释里写一句带
+   `--el-color-error: #dc2626;` 的说明，两条"未定义"断言立刻假红，代码完全无辜。
+   同族问题在组 7 表现为假红，在别处表现为假绿，见文件头注释。 */
+const codeOnly = theme.replace(/\/\*[\s\S]*?\*\//g, '')
+
 console.log('\n== 1) 四种 type 的文字色都换成达标色 ==')
 {
   /* 这些值是 2026-10-28 用 WCAG 相对亮度算过的（见报告），换任何一个
@@ -91,7 +99,8 @@ console.log('\n== 3) 不许改回 EP 语义色变量（会溢出到按钮/tag）
      改它们 = 把全站 42 个 danger 按钮、46 个语义色 tag 一起染色，
      远超「提示样式」范围。这里钉住 theme.css 不得定义这四个变量。 */
   for (const v of ['error', 'warning', 'success', 'info']) {
-    yes(!new RegExp(`--el-color-${v}\\s*:`).test(theme),
+    /* 用 codeOnly 不用 theme：注释里引用变量名极常见，不剥会假红 */
+    yes(!new RegExp(`--el-color-${v}\\s*:`).test(codeOnly),
        `theme.css 没有定义 --el-color-${v}（保持 EP 出厂值）`)
   }
 }
@@ -163,43 +172,59 @@ console.log('\n== 6) danger 语义色（20 按钮 + 9 tag，用户批准一并�
   }
 }
 
-/* ========= 7) 提示里的操作按钮：收窄到唯一使用者 ========= */
+/* ========= 7) 提示里的操作按钮：宽选择器 + 4 处使用者枚举 ========= */
 {
-  /* .el-alert .el-button--small 曾经是全局规则。全站实测只有 ApiDetailView 的
-     「无默认兜底」这一个 alert 内嵌 small 按钮，所以收窄到 .sl-no-default。
-     下面几条同时钉住三件事：规则在、选择器是窄的、窄选择器不是打在空气上
-     （.sl-no-default 必须真的挂在某个 el-alert 上，否则规则是死代码）。 */
-  const adv = read('src/views/ApiDetailView.vue')
-  const alertIdx = adv.indexOf('sl-no-default')
+  /* 2026-10-28：这一组先踩了一个大坑，记录在此防止再犯。
+     我原来把规则收窄成 `.el-alert.sl-no-default .el-button--small`，理由是
+     "全站只有 ApiDetailView 一个 alert 内嵌 small 按钮（扫了 9 条路由）"。
+     **这个前提是错的** —— 条件渲染让静态路由扫不到：
+       · TryRunner.vue:161        v-if="projectId"
+       · ProjectSettingsView.vue:49   访客身份才渲染
+       · ProjectSettingsView.vue:526  新建令牌后才有 newTokenRaw
+     收窄把这 3 处从 12px 打到 12.5px（主题 .el-button--small 是 12.5px，
+     EP 出厂是 12px，宽规则特异度 (0,2,0) 压住了主题档）。
+     穷举全仓 <el-alert> 块后确认**共 4 处**。已退回宽选择器。
+     教训：**不要用动态覆盖（扫页面）反推静态全集**，要 AST/grep 穷举。 */
 
-  yes(alertIdx >= 0, 'ApiDetailView 里仍有 sl-no-default（收窄后的选择器不是死代码）')
-  yes(/<el-alert\b[^>]*\bsl-no-default\b/.test(adv) || /class="[^"]*\bsl-no-default\b/.test(adv),
-     'sl-no-default 是挂在 el-alert 上的 class')
-
-  /* 切出规则体再取值：全文件搜 font-size 会命中别的规则（同族假绿踩过 4 次） */
-  const m = /\.el-alert\.sl-no-default \.el-button--small\s*\{([^}]*)\}/.exec(theme)
-  yes(!!m, 'theme.css 里有 .el-alert.sl-no-default .el-button--small 规则')
+  /* ① 规则本体存在，且是宽选择器 */
+  const m = /\.el-alert \.el-button--small\s*\{([^}]*)\}/.exec(codeOnly)
+  yes(!!m, 'theme.css 里有 .el-alert .el-button--small 规则（剥注释后）')
   const body = m?.[1] ?? ''
   eq(/font-size:\s*([\d.]+)px/.exec(body)?.[1], '12',
-     '该按钮 font-size 是 12px（与正文同级，不继承 EP link 的大字号）')
+     '该规则 font-size 是 12px（4 处 alert 按钮统一档）')
 
-  /* 反向约束：不许退回全局宽选择器。
-     ⚠️ 必须**剥掉 CSS 注释**再查：theme.css 的注释里就写着"不写成
-     .el-alert .el-button--small"这句说明，不剥就会命中自己的注释 ——
-     这是"锚点命中注释"假绿/假红的同族，只不过这次表现为假红。 */
-  const code = theme.replace(/\/\*[\s\S]*?\*\//g, '')
-  yes(!/\.el-alert \.el-button--small/.test(code),
-     '选择器没有退回成 .el-alert .el-button--small（全局宽选择器）')
+  /* ② 反向：不许再收窄成任何带限定类的写法。
+     ⚠️ 剥注释后查：theme.css 注释里就写着"不要收窄"这句说明，不剥会假红。 */
+  yes(!/\.el-alert\.[\w-]+ \.el-button--small/.test(codeOnly),
+     '选择器没有收窄成 .el-alert.<限定类> .el-button--small（2026-10-28 的回归修法）')
 
-  /* 被改的 alert 里的按钮确实声明了 size="small"，否则规则同样落空。
-     ⚠️ 窗口必须是 **el-alert 块内部**，不能是"从 sl-no-default 往后 900 字符"：
-     ApiDetailView 那个 alert 之后紧接着还有别的 el-button（同文件里另有 small
-     按钮），窗口一宽就被无关按钮喂饱 —— 实测把兜底按钮的 size="small" 删掉，
-     断言依然全绿（窗口内数到 2 个 small 按钮）。这是"锚点命中别处"假绿的同族。 */
-  const alertBlock = /class="[^"]*\bsl-no-default\b"[\s\S]*?<\/el-alert>/.exec(adv)?.[0] ?? ''
-  yes(alertBlock.length > 0, '切得出 sl-no-default 这个 el-alert 的完整块（下面那条才有意义）')
-  yes(/<el-button[^>]*\bs?size="small"/.test(alertBlock) || /<el-button[^>]*size="small"/.test(alertBlock),
-     '「新建兜底响应」按钮在 alert 块内且声明了 size="small"')
+  /* ③ 枚举式：4 处使用者逐个验证"在 alert 块内 + 声明 size=small"。
+     这才是能防住再次收窄的守卫 —— 它钉的是**覆盖关系**，不是某一处细节。
+     ⚠️ 每条都必须真的切出 el-alert 块；切不出就红，不能默认放行（假绿）。 */
+  const USERS: Array<[string, string]> = [
+    ['src/components/workbench/TryRunner.vue', '查看调用日志'],
+    ['src/views/ApiDetailView.vue', '新建兜底响应'],
+    ['src/views/ProjectSettingsView.vue', '复制项目链接发给负责人'],
+    ['src/views/ProjectSettingsView.vue', '复制'],
+  ]
+  for (const [file, label] of USERS) {
+    const src = read(file)
+    /* 切出所有非自闭合 el-alert 块（自闭合的没有 default 插槽，不会有按钮） */
+    const blocks = [...src.matchAll(/<el-alert\b[\s\S]*?<\/el-alert>/g)].map((x) => x[0])
+    const hit = blocks.find((b) => b.includes(label))
+    yes(!!hit, `${file} 里含「${label}」的 el-alert 块切得出来（切不出=守卫失效，必须红）`)
+    if (!hit) continue
+    /* 该 alert 块内必须有一个 small 按钮，且按钮文案就是 label */
+    const btnRe = new RegExp(`<el-button\\b[^>]*size="small"[^>]*>\\s*${label}`)
+    yes(btnRe.test(hit),
+       `${file} 「${label}」在 alert 块内且声明 size="small"（宽规则覆盖得到它）`)
+  }
+
+  /* ④ 元断言：枚举出来的 4 处必须真的都在源码里（防止 USERS 表本身腐烂）。
+     若将来有人删掉其中一处 alert，这条会红，逼你同步更新 USERS 表。 */
+  const allSrc = USERS.map(([f]) => read(f)).join('\n')
+  const found = USERS.filter(([, l]) => allSrc.includes(l)).length
+  eq(found, 4, `4 处 alert 按钮文案都仍在源码中（实得 ${found}，有变动要同步本表）`)
 }
 
 /* ========= 8) danger 变量的连带影响：表单校验红字 ========= */
@@ -212,9 +237,17 @@ console.log('\n== 6) danger 语义色（20 按钮 + 9 tag，用户批准一并�
   const danger = m?.[1]?.trim() ?? ''
   yes(danger !== '', '取得到 --el-color-danger 的值')
 
-  /* 注释必须记录这个连带影响（结论强度要与事实匹配） */
-  yes(/el-form-item__error/.test(theme),
-     'theme.css 注释写明了 danger 会连带影响 .el-form-item__error')
+  /* 注释必须记录这个连带影响（结论强度要与事实匹配）。
+     ⚠️ 锚点必须**长到唯一**：第一版只查 `el-form-item__error`，而我在注释里
+     有两处提到它（一处是"说明"、一处是"实测读数"）。变异只删"说明"那行时，
+     "实测"那行还能喂饱断言 → 全绿，而我却在文档里写了"1 红"。
+     这是第 5 例假绿（范围里有同形态替身）的又一次复发，这次表现为**虚报**。
+     改成钉"说明 + 站点 107 处表单校验红字"这个完整事实。 */
+  /* 锚点同时钉住**数字口径**：必须是"107 个 el-form-item，其中 25 个带 prop="，
+     不是裸的"107 处校验红字" —— 107 是 el-form-item 标签总数，其中 ~76% 没有
+     prop=，永远收不到 rules、渲染不出校验红字。用总数当影响面会高估约 4 倍。 */
+  yes(/el-form-item__error`（本站 \d+ 个 el-form-item，其中 \d+ 个带 prop=/.test(theme),
+     'theme.css 注明了 danger 连带影响 .el-form-item__error，且影响面数字口径正确（el-form-item 总数 + 带 prop 数）')
   yes(!/只影响[^。]*danger 语义（按钮\/tag）/.test(theme),
      '注释里没有"只影响按钮/tag"这种低估表述')
 
@@ -225,7 +258,7 @@ console.log('\n== 6) danger 语义色（20 按钮 + 9 tag，用户批准一并�
   }
   /* 反向：不许把 error 也一起改（那是上一节的明确决策）。
      theme.css 里没有 --el-color-error 定义才算守住；一旦有人加了这个定义就红。 */
-  yes(!/--el-color-error\s*:/.test(theme),
+  yes(!/--el-color-error\s*:/.test(codeOnly),
      '--el-color-error 仍未被 theme.css 定义（保持 EP 出厂值，守住"不动 error"的决策）')
 }
 
