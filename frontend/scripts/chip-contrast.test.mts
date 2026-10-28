@@ -195,6 +195,27 @@ console.log('\n== 5) 搜索结果显示所属项目名走 project_names，不靠
      '接口行调用 apiSub(a)（project_id 为空时只显示 path，不留前导孤点）')
   yes(/const apiSub = \(a: \{ project_id: number \| null; path: string \}\): string/.test(gs),
      'apiSub() 的签名显式接受 project_id 可为 null')
+  /* 下面四条钉 projName 回退链的**形状**。都是 2026-10-28 用 7 条边界数据实测过的
+     （/tmp/probe-projname.mjs），每一条对应一个具体的坏渲染：
+       · `id == null` 必须双等号 —— 同时挡 null 与 undefined。改 `===` 会让
+         undefined 漏过去，模板行渲染出 "undefined · /path"。
+       · `??` 不能改成 `||` —— 后端明确给了空项目名时（`{"11": ""}`），
+         `||` 会把它升级成 `#11`，等于否认后端的事实。`??` 只对 null/undefined 回退。
+       · project_names 必须排在 projects.find 之前 —— 顺序反了会让新字段被旧数据覆盖。
+       · apiSub 必须是三元，不能是模板拼接 —— 拼接正是 P0 #1 第一版的 bug。 */
+  yes(/if \(id == null\) return ''/.test(gs),
+     'projName 用 `id == null` 挡 null 与 undefined（改成 === 会漏 undefined）')
+  yes(/project_names\?\.\[String\(id\)\] \?\? /.test(gs),
+     '回退链用 ?? 不用 ||（空项目名不应被升级成 #id）')
+  /* ⚠️ 顺序判据必须切到函数体内再比：第一版用 `gs.indexOf('project_names')`，
+     命中的是 projName 上方注释里的 'project_names'（比代码更靠前），
+     于是把回退链整个调换顺序，断言依然全绿 —— 假绿。锚点必须落在目标那一处。 */
+  const bodyStart = gs.indexOf('const projName =')
+  const body = bodyStart >= 0 ? gs.slice(bodyStart, bodyStart + 600) : gs
+  yes(body.indexOf('project_names') < body.indexOf('projects.find'),
+     'project_names 优先于 projects.find（新字段排在旧数据前面）')
+  yes(/return p \? `\$\{p\} · \$\{a\.path\}` : a\.path/.test(gs),
+     'apiSub 用三元：无项目名时只显示 path，不留下前导孤点')
 }
 
 console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)
