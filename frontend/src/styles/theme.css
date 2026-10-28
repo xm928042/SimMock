@@ -1683,3 +1683,48 @@ body.mp-col-resizing .el-table__header th { cursor: col-resize; }
 
 /* 提示里的操作按钮（如「新建兜底响应」）与正文同级，不继承 EP link 的大字号 */
 .el-alert .el-button--small { font-size: 12px; }
+
+/* =========================================================================
+ * ElMessage 全局皮肤（2026-10-28，与 el-alert 同一轮审核）
+ *
+ * 全站 239 处命令式 ElMessage 调用（success 123 / warning 60 / error 45 /
+ * info 11）从未被主题覆盖过，与 el-alert 是同一个病：
+ *   · 文字色用 EP 出厂语义色，浅底上 2.04–2.61:1，全部低于 AA 的 4.5:1；
+ *   · 正文字号 14px，比系统正文（12–13px）大一级；
+ *   · **没有投影**（box-shadow: none）—— toast 浮在白页面上却和页面同层，
+ *     读起来像页内文字而不是浮层。craft-floor 的 Depth 一项即为此设。
+ *
+ * ⚠️ 只能在这里改：ElMessage 由 Element Plus teleport 到 body，
+ *    组件 scoped 样式够不到它（与 el-alert 同理，见上一节注释）。
+ * ⚠️ 同样不动 --el-color-error 等四个变量（理由同上一节：会影响
+ *    42 个 danger 按钮与 46 个语义色 el-tag）。
+ * ========================================================================= */
+.el-message {
+  border-radius: var(--mp-radius-md);
+  /* 层级：toast 必须读成浮层。偏移 + 柔糊，不是零偏移的彩色光晕 */
+  box-shadow: var(--mp-shadow-md);
+  border-width: 1px;
+  border-style: solid;
+}
+
+.el-message__content {
+  font-size: 13px;
+}
+
+/* 四种 type 的文字色与 el-alert 完全同一套 token（同一个系统一个口径）。
+   ⚠️ 必须改 `--el-message-text-color` 这个中间变量，**不能**直接给
+   `.el-message--success` 写 color：EP 的文字色规则是
+   `.el-message--success .el-message__content{color:var(--el-message-text-color)}`
+   —— 颜色是 content 节点自己从变量取的，外层写 color 会被它盖掉。
+   实测踩过：第一版写在外层，字号/圆角/投影/图标全生效，
+   唯独文字色仍是 EP 的 #67c23a（2.08:1）。 */
+.el-message--error   { --el-message-text-color: var(--mp-chip-delete);     --el-message-border-color: #fecaca; }
+.el-message--warning { --el-message-text-color: var(--mp-chip-template);   --el-message-border-color: #fde68a; }
+.el-message--success { --el-message-text-color: var(--mp-chip-get);        --el-message-border-color: #bbf7d0; }
+.el-message--info    { --el-message-text-color: var(--mp-on-soft-info);    --el-message-border-color: #bfdbfe; }
+
+/* 图标与文字同色（EP 默认图标另取一档色，浅底上更淡） */
+.el-message--error .el-message__icon { color: var(--mp-color-danger); }
+.el-message--warning .el-message__icon { color: var(--mp-chip-template); }
+.el-message--success .el-message__icon { color: var(--mp-chip-get); }
+.el-message--info .el-message__icon { color: var(--mp-color-primary); }

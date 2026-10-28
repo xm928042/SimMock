@@ -86,6 +86,33 @@ console.log('\n== 4) 卡片形态与系统一致（8px 圆角 + 1px 淡边）=='
      '.el-alert 有 1px 淡边（无框浅底会糊在白页面上）')
 }
 
+console.log('\n== 5) ElMessage（239 处命令式调用）同一套口径 ==')
+{
+  /* ElMessage 与 el-alert 同一个病、同一个解法，但它 teleport 到 body，
+     scoped 够不到，所以也只能在 theme.css 里治。 */
+  for (const [type, token] of [['error', '--mp-chip-delete'],
+                               ['warning', '--mp-chip-template'],
+                               ['success', '--mp-chip-get'],
+                               ['info', '--mp-on-soft-info']] as [string, string][]) {
+    /* ⚠️ 必须改 --el-message-text-color 这个中间变量：EP 的文字色规则是
+       `.el-message--<type> .el-message__content{color:var(--el-message-text-color)}`，
+       颜色由 content 节点自己从变量取，外层直接写 color 会被它盖掉。
+       实测踩过：外层写 color 时字号/圆角/投影/图标全生效，唯独文字色
+       仍是 EP 的 #67c23a（2.08:1）。 */
+    const re = new RegExp(
+      `\\.el-message--${type}\\s*\\{[^}]*--el-message-text-color:\\s*var\\(${token}\\)`
+    )
+    yes(re.test(theme), `.el-message--${type} 用 --el-message-text-color: var(${token})`)
+  }
+  /* Depth：toast 必须有投影，否则浮在白页面上却和页面同层 */
+  yes(/\.el-message\s*\{[^}]*box-shadow:\s*var\(--mp-shadow-md\)/.test(theme),
+     '.el-message 有投影（--mp-shadow-md）')
+  yes(/\.el-message__content\s*\{[^}]*font-size:\s*13px/.test(theme),
+     '.el-message__content 字号 13px（与系统正文同级）')
+  yes(/\.el-message\s*\{[^}]*border-radius:\s*var\(--mp-radius-md\)/.test(theme),
+     '.el-message 用 --mp-radius-md（8px）')
+}
+
 console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)
 if (fails > 0) { console.log('有断言失败'); process.exit(1) }
 console.log('全部通过')
