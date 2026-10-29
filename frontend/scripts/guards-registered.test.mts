@@ -49,18 +49,51 @@ yes(missing.length === 0, missing.length === 0
 import { spawnSync } from 'node:child_process'
 const segments = (pkg.scripts?.test ?? '').split(' && ')
 const unloadable: string[] = []
+/* ★ 排除自己，否则指数级自 spawn（2026-10-29 第三轮审计 P2-2 连带发现）。
+ *
+ * 本守卫在链上，而它 spawn 链上每一段 —— 于是它 spawn 自己、自己里
+ * 再 spawn 自己…… 每一层都受 30s timeout 兜住，所以以前"能跑完"，
+ * 但代价是层数 × 段数。实测 HEAD 版 65 秒（我 commit message 里写
+ * "约 12 秒"，那个数字我没测准，实际差 5 倍），且并行会话的红守卫
+ * 越多、层内越慢，逼近 timeout 时会出现"某层没跑完就被杀"的不稳定。
+ *
+ * 排除自己不影响覆盖：本文件是否注册，由上面第一条断言（扫 package.json
+ * 字符串）与 npm 实际调用保证；它不需要通过"spawn 自己"来证明。 */
+const SELF = 'guards-registered.test.mts'
+const redSegments: string[] = []
 for (const seg of segments) {
   const m = /scripts\/([a-z0-9.-]+\.test\.mts)/.exec(seg)
   if (!m) continue
+  if (m[1] === SELF) continue
   const r = spawnSync(seg, { shell: true, cwd: root, encoding: 'utf8', timeout: 30_000 })
   const out = `${r.stdout ?? ''}${r.stderr ?? ''}`
   if (r.status !== 0 && /ERR_MODULE_NOT_FOUND|Cannot find (?:package|module)/.test(out)) {
     unloadable.push(`${m[1]}：模块解析失败（多半漏 --import ./scripts/register-guard-hook.mjs）`)
+  } else if (r.status !== 0) {
+    redSegments.push(`${m[1]}（${(out.match(/(\d+) 条断言[，：](\d+) 通过 \/ (\d+) 失败/) || [])[3] ?? '?'} 条断言红）`)
   }
 }
 yes(unloadable.length === 0, unloadable.length === 0
   ? `${segments.length} 段链都能加载（0 段解析失败）`
   : `链上有 ${unloadable.length} 段注册了却加载不了：\n    ${unloadable.join('\n    ')}`)
+
+/* ★ 把「断言红」的段也如实报出来（2026-10-29 第三轮审计 P2-2）。
+ *
+ * 上面那条只说"能加载"，读起来像"链是绿的"。实测 `npm test` 是
+ * `&&` 链：第 17 段 asset-library-edit 有 55 条红，npm 立刻退出，
+ * 第 18–72 段**一次都没跑**。我在 commit message 里写"glossary-bans
+ * 6/6 通过（EXIT=0）"—— 单独跑确实如此，但读者会以为 `npm test` 绿。
+ *
+ * 这里不修那些红（是并行会话改一半的守卫，不归我），但把
+ * **"注册 ≠ 能跑绿"** 变成这条守卫自己输出的事实：它逐个跑完 72 段，
+ * 于是这份红名单比 `npm test` 给出的更完整（npm 只让你看到第一段红）。
+ * 上面那条照旧只判"加载失败"—— 断言红不算注册缺陷，不能连坐。 */
+console.log(`\n== 链上断言为红的段（不由本守卫判红，仅如实报告）==`)
+console.log(redSegments.length === 0
+  ? '✓ 0 段红'
+  : `✗ ${redSegments.length} 段断言红：\n    ${redSegments.join('\n    ')}`
+    + `\n    → npm test 是 && 链，遇到第一段红就退出，其后各段不会被执行。`
+    + `\n    → 所以「某守卫单独跑绿」不等于「npm test 覆盖到它」，两者要分开说。`)
 
 console.log('\n== 注册表里是否指向不存在的文件（反向）==')
 const referenced = [...allScripts.matchAll(/scripts\/([a-z0-9.-]+\.test\.mts)/g)].map((m) => m[1])

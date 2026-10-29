@@ -98,8 +98,15 @@ yes(zhHeads.length > 0 && zhHeads.length === enHeads.length,
  *   「The Try it button」这种限定词+名词形态我试过用 lookbehind 补，
  *   实测 lookbehind 内 `^` 不生效（matchAll 逐次匹配的 index 不重置锚点），
  *   故不纳入；留作已知边界 —— 它的后随是普通词，与动词短语同形，
- *   静态上确实分不开，除非改用词性标注。 */
-const tryItDrift = [...en.matchAll(/\bTry it\b(?=["”`」]|\s*[→:]|\s+[A-Z]|\*\*)/g)]
+ *   静态上确实分不开，除非改用词性标注。
+ *
+ * ★ 空白必须写 `[ \t]` 不能写 `\s`（2026-10-29 第三轮审计 P2-3）。
+ *   `\s` 含 `\n`，于是「Try it 出现在段末、下一段以大写开头」会被误报：
+ *   实测 `'Now Try it\nP9: x'` 命中、`'Now Try it'` 不命中，跨行是唯一触发条件。
+ *   手册 94 个章节、行文常有段末短句，这个误报可达性不低；而它报出来长得
+ *   像"真写了小写 Try It"，会把修的人引去改一句本来正确的文案。
+ *   同一判据的箭头/冒号分支同理（`\s*` → `[ \t]*`）。 */
+const tryItDrift = [...en.matchAll(/\bTry it\b(?=["”`」]|[ \t]*[→:]|[ \t]+[A-Z]|\*\*)/g)]
 yes(tryItDrift.length === 0,
   `手册里 Try It 大小写与按钮一致（${tryItDrift.length} 处小写）`,
   (() => {

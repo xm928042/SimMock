@@ -25,6 +25,8 @@ import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 
+import ts from 'typescript'
+
 let pass = 0
 let fails = 0
 function yes(cond: boolean, label: string, detail = ''): void {
@@ -74,32 +76,77 @@ yes(firstTable.length >= 3,
   `禁令表格读到了 ${firstTable.length} 行`,
   '少于 3 行（表头+分隔+至少一条禁令）说明表格被改坏或解析漂了')
 
+/* ★ 钉住表头三列的字面值（2026-10-29 第三轮审计 P3-2 残余）。
+ *
+ * 只锁列数不够：把表头改成 `| 禁用译名 | 正确译名 | 原因 |`（仍是 3 列），
+ * 列数断言全绿，但第 3 组从此吃到「原因」列 —— bans 里每条禁令的 fix
+ * 变成一句中文解释，而守卫一切照旧绿。实测过：列序打乱后
+ * 「受扫描（4）」的名单看着完全正常，骗过去。
+ * 所以表头必须逐字钉死：列序漂移直接红，不靠人发现。 */
+const HEADER = ['禁用译名', '原因', '正确译名']
+const headerCells = (firstTable[0] ?? '').split('|').map((c) => c.trim()).slice(1, -1)
+yes(headerCells.length === HEADER.length && HEADER.every((h, i) => headerCells[i] === h),
+  `表头三列顺序未变（${headerCells.join(' / ')}）`,
+  `期望 [${HEADER.join(' | ')}]，实测 [${headerCells.join(' | ')}]\n`
+  + '    列序决定第 3 组是什么：它必须是"正确译名"，否则禁令报错时给人的修法是错的')
+
 interface Ban { term: string; fix: string }
 const bans: Ban[] = []
 const NOT_MECHANICAL: string[] = []
+/* ★ 按 `|` 分割并锁列数 = 3（2026-10-29 第三轮审计 P3-2 残余）。
+ *
+ * 原正则 `/^\|\s*([^|]+?)\s*\|\s*([^|]*?)\s*\|\s*([^|]+?)\s*\|/` 是
+ * **贪婪列位假设**：加一列（`| 禁用译名 | 备注 | 原因 | 正确译名 |`）时，
+ * 第 3 组会吃到「原因」列当 fix，bans 数量不变、守卫 7/7 全绿 ——
+ * 列序漂移被无声吸收，而 fix 是报错时给人看的"该改成什么"。
+ * 审计在 HEAD 版实测这条仍然静默（06236d2 只收窄了行范围，没管列语义）。
+ *
+ * 改成按 `|` split，非 3 列直接红：列数/列序错了要让人看见，
+ * 而不是让它悄悄改变"这条禁令该改成什么"。 */
 for (const line of firstTable) {
-  const m = /^\|\s*([^|]+?)\s*\|\s*([^|]*?)\s*\|\s*([^|]+?)\s*\|/.exec(line)
-  if (!m) continue
-  const term = m[1].trim()
-  // 跳过表头与分隔行
+  const cells = line.split('|').map((c) => c.trim())
+  if (cells.length < 2) continue
+  const inner = cells.slice(1, cells.length - 1)
+  // ★ 列数检查必须在"跳过表头/分隔行"**之前**：我第一版放在后面，
+  //   于是加一列只改了表头与分隔行、数据行仍 3 列时，表头和分隔行
+  //   被 term==='禁用译名' / /^-+$/ 跳过，断言一次都没跑，守卫全绿 ——
+  //   变异验证当场抓到这个假绿（实测 2 例都绿）。现在先查列数再分类。
+  yes(inner.length === 3,
+    `表格列数正确（3 列）：${(inner[0] ?? '').slice(0, 24)}`,
+    `实测 ${inner.length} 列：[${inner.join(' | ')}]\n    加列/改列序会让第 3 列被当成"正确译名"，`
+    + `于是禁令报错时给人的修法是错的。要么保持 3 列，要么同步改本文件的解析。`)
+  if (inner.length !== 3) continue
+  const term = inner[0]
   if (term === '禁用译名' || /^-+$/.test(term)) continue
+  const [, , fix] = inner
   if (term.startsWith('`@conditional`')) NOT_MECHANICAL.push(term.replace(/`@conditional`\s*/, ''))
-  else bans.push({ term, fix: m[3].trim() })
+  else bans.push({ term, fix })
 }
 
-/* ★ 有条件禁用的词：本守卫**故意**不扫，且必须显式登记。
+/* ★ 两侧名单同时显式列出（2026-10-29 第三轮审计 P2-1）。
  *
- * 我第一版把 glossary 的 5 行全扫了，实测带中文括号的 term 拼成正则后
- * 一条都匹配不到（中文括号不在 \b 边界上）—— 它既不误杀也完全不设防，
- * 是"看似在读表、实则空转"的判据。正确做法不是把它扫起来（endpoint
- * 在 mock endpoint / endpointUnavailable 里必须放行），而是承认它不可
- * 机械判定，单独登记，并**断言它确实没被扫**。
+ * `@conditional` 前缀是**人工标记**，于是有一个单向失效：有人给一条
+ * 无条件禁令错加了前缀，它就静默退出扫描，而守卫一切照旧绿。
+ * 审计实测过：把 `| Public Viewer |` 改成 `| \`@conditional\` Public Viewer |`
+ * 并补一条无害禁令让计数仍 ≥4，守卫输出
+ *   ✓ 「Public Viewer」确实未被本守卫扫描（有条件禁用）   ← 为错误排除背书
+ * 唯一兜底是下方硬编码的 terms.includes('Public Viewer')，那不是机制。
  *
- * 将来若有人给本表加一条带中文说明的禁令，这条断言会提醒他：
- * 那条不受本守卫保护，需要另想办法（或改成人能读懂的明确判据）。 */
-yes(NOT_MECHANICAL.length > 0,
-  `glossary 里有 ${NOT_MECHANICAL.length} 条**不可机械判定**的禁令，已排除出扫描：${NOT_MECHANICAL.join(' / ')}`,
-  '0 条说明那节被改坏了，或 endpoint 那条被删 —— 那样"没扫 endpoint"就成了真遗漏')
+ * 修法不是"更小心地加前缀"（那还是靠人），而是把**两个名单都打出来**：
+ * 谁在被扫、谁没被扫，每条断言都指名。这样错标的结果是"名单里少了一个
+ * 词"，看得见；而不是"静默少扫一个词"。配合下面的数量锁，删/加都会红。 */
+console.log(`\n== 禁令分拣 ==\n受扫描（${bans.length}）：${bans.map((b) => b.term).join(' / ')}`
+  + `\n不扫描（${NOT_MECHANICAL.length}）：${NOT_MECHANICAL.join(' / ')}`)
+
+/* 数量锁：不扫描的必须**恰好 1 条**（endpoint）。写成 `> 0` 的话，
+   有人错标一条无条件禁令进来，计数从 1 变 2 也照样绿 —— 那正是
+   P2-1 的静默失效。锁成精确值，多一条就红。 */
+yes(NOT_MECHANICAL.length === 1 && NOT_MECHANICAL[0] === 'endpoint',
+  `不可机械判定的恰好是 endpoint 一条（实测 ${NOT_MECHANICAL.length} 条：${NOT_MECHANICAL.join(' / ')}）`,
+  NOT_MECHANICAL.length !== 1
+    ? `多出来的是谁？若你新加了有条件禁令，请同步这里与下方 terms 锁；`
+      + `若是把无条件禁令错标成 @conditional，那就是 P2-1 的静默失效`
+    : `不扫描的应该是 endpoint，实测是 ${NOT_MECHANICAL[0]}`)
 for (const t of NOT_MECHANICAL) {
   yes(!bans.some((b) => b.term === t), `「${t}」确实未被本守卫扫描（有条件禁用）`)
 }
@@ -107,30 +154,70 @@ yes(bans.length >= 4,
   `从 glossary 读到 ${bans.length} 条禁用译名`,
   '少于 4 条说明表格被改坏了，或本文件的解析与 glossary 漂了')
 
-/* ---- 扫 en locales 的消息值 ---- */
+/* ---- 扫 en locales 的消息值 ----
+ *
+ * ★ 字面量切分用 TypeScript 官方 scanner，不自己写正则（2026-10-29 第三轮审计 P1-1/P1-2）。
+ *
+ * 我原来写的是 `STRING_LITERAL_RE = /(["'])((?:(?!\1)[\s\S])*?)\1/g`，审计实测两个洞：
+ *
+ *  P1-1 转义引号把它切成错段。`"He said \"Match Rule\" in the Folder"`
+ *       切出 `He said \` 与 ` in the Folder` 两段 —— **`Match Rule` 整段丢失**。
+ *       这不是理论风险：全仓 6 个 locale 文件共 10 处含 `\"`，
+ *       `errors.ts:374` 的 `if_literal_value` 是 200+ 字符长文案，尾部整段被丢。
+ *
+ *  P1-2 反引号模板字符串完全不在字符类里，一个都不进扫描。
+ *       当前 locales 里 0 处反引号定值，但同仓库 `src/utils/tplCompletion.ts`
+ *       已有 `key: \`...\`` 写法，这个形态不是不可能出现在 locale 值上 ——
+ *       而它一旦出现就是**静默零覆盖**，没有任何断言会提醒。
+ *
+ * 两个洞同源：**手写第二份词法器**。判据的权威在 TS 的词法里，抄一份正则
+ * 只会得到一份更窄的近似。所以这里直接调 typescript 的 scanner：
+ * `\"` 转义、反引号、注释边界全部由官方解析器判定，我不再猜。
+ * （仓库已装 typescript 5.9.3，`tsconfig` 的依赖，不新增运行时负担。）
+ *
+ * 附带收益：`.vue` 也能直接喂给它 —— scanner 只把 `<script>` 块里的字符串
+ * 当字面量，模板里的英文不在 AST 中，天然不扫（实测确认）。
+ * 那部分归 visible-cjk-scope 管，两边不重叠。 */
 const enDir = join(root, 'frontend/src/locales/en')
 function walk(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
     const p = join(dir, name)
     if (statSync(p).isDirectory()) walk(p, out)
-    else if (name.endsWith('.ts')) out.push(p)
+    else if (/\.(ts|tsx|mts|cts|js|mjs|jsx|vue)$/.test(name)) out.push(p)
   }
   return out
 }
 
-/* 只取字符串字面量**内部**：把 `"…"` / `'…'` / `…` 的内容抠出来扫。
-   这样 key 名（datasourceEmpty）与注释天然被排除，不需要额外判据 ——
-   我第一版用"整行替换"就是把 key 名当文案改坏了，回滚后才改成这个口径。 */
-const STRING_LITERAL_RE = /(["'])((?:(?!\1)[\s\S])*?)\1/g
+/** 用 TS scanner 取出源码里所有字符串/模板字面量的**值**（不含引号本身）。
+ *  key 名（`datasourceEmpty:`）与注释天然不在其中 —— 这是"只扫值不改键"
+ *  的作用域保证，不靠细心。 */
+function stringLiterals(code: string): string[] {
+  const sf = ts.createSourceFile('probe.ts', code, ts.ScriptTarget.Latest, true)
+  const out: string[] = []
+  const visit = (n: ts.Node): void => {
+    if (ts.isStringLiteralLike(n)) out.push(n.text)
+    ts.forEachChild(n, visit)
+  }
+  visit(sf)
+  return out
+}
+
+/* 自证：scanner 真的把三种引号都切对了。这条不是装饰 —— 它钉住
+   P1-1/P1-2 两个洞不再回来：谁把 stringLiterals 换回手写正则，
+   转义那条会立刻红。 */
+const SCANNER_SELFTEST = stringLiterals(
+  'a: "He said \\"Match Rule\\" in the Folder", b: \'x\', c: `Pick the Match Rule`',
+)
+yes(SCANNER_SELFTEST.length === 3
+    && SCANNER_SELFTEST[0] === 'He said "Match Rule" in the Folder'
+    && SCANNER_SELFTEST[2] === 'Pick the Match Rule',
+  '字面量切分：双引号转义 / 单引号 / 反引号三种都完整取出（含转义的那条没被截断）',
+  `实测切出 ${SCANNER_SELFTEST.length} 段：${JSON.stringify(SCANNER_SELFTEST)}`)
 
 const hits: string[] = []
 for (const file of walk(enDir)) {
   const rel = file.replace(`${root}/`, '')
-  const src = readFileSync(file, 'utf8')
-  // 去掉行注释与块注释，避免"注释引用禁令去解释"被当成使用
-  const noComments = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
-  for (const m of noComments.matchAll(STRING_LITERAL_RE)) {
-    const body = m[2]
+  for (const body of stringLiterals(readFileSync(file, 'utf8'))) {
     for (const b of bans) {
       // 词形：禁用词本身 + 复数（datasource → datasources）
       const re = new RegExp(`\\b${b.term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}s?\\b`, 'i')
