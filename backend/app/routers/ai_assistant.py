@@ -789,5 +789,32 @@ async def undo_action(
             err or "撤销被拒绝",
             key="errors.aiAssistant.undoRejected",
         )
+    # 撤销也是一次删除/回滚，必须留痕（与 apply 同一约束，username ai: 前缀）。
+    # 名称/内容从动作行自身的 payload / snapshot_before 取（撤销时项目还没删）。
+    from app.services.audit_writer import write_audit
+
+    audit_user = f"ai:{current_user.username}"[:50]
+    if action.capability == "project":
+        # 项目级动作 project_id=None（项目本身就是目标）；FK 上 SET NULL，
+        # 删除项目这条审计的生命周期独立于被删项目（audit_log 模型注释口径）。
+        await write_audit(
+            session, project_id=None,
+            user=audit_user, action="delete",
+            resource_type="project", resource_id=action.target_id,
+            resource_name=str((action.payload or {}).get("name") or ""),
+            snapshot_before={"undone_action_id": action_id, "via": "ai_assistant"},
+            snapshot_after=None,
+        )
+    else:
+        before = action.snapshot_before or {}
+        await write_audit(
+            session, project_id=action.project_id,
+            user=audit_user, action="update",
+            resource_type="example", resource_id=action.target_id,
+            resource_name=str(before.get("example_name") or ""),
+            snapshot_before={"undone_action_id": action_id, "via": "ai_assistant"},
+            snapshot_after={"response_body": before.get("response_body"),
+                            "via": "ai_assistant"},
+        )
     await session.commit()
     return {"undone": True}

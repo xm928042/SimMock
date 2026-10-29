@@ -59,6 +59,14 @@ def _client() -> AsyncClient:
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://t")
 
 
+async def _mk_api(session, proj):
+    api = Api(project_id=proj.id, directory_id=0, method="GET", path="/tpl")
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    return api
+
+
 # ---------------------------------------------------------------------------
 # 授权签发端点
 # ---------------------------------------------------------------------------
@@ -504,3 +512,77 @@ async def test_undo_dispatches_project_create(session):
         Project.__table__.select().where(Project.code == "t7undoproj")
     )).first()
     assert row is None, "撤销后项目应被删除"
+    # 撤销是一次删除操作，必须留痕审计（用户安全约束：不可静默清数据）
+    from app.models.audit_log import AuditLog
+
+    audit = (await session.execute(
+        AuditLog.__table__.select()
+        .where(AuditLog.username == "ai:t7undo")
+        .order_by(AuditLog.id.desc())
+        .limit(1)
+    )).first()
+    assert audit is not None, "撤销必须写审计（username=ai: 前缀）"
+    assert audit.action == "delete", f"撤销项目的审计 action 应为 delete，实际 {audit.action}"
+    assert audit.resource_type == "project", (
+        f"审计 resource_type 应为 project，实际 {audit.resource_type}"
+    )
+
+
+async def test_undo_template_apply_writes_audit(session):
+    """C4 撤销（恢复 before）同样留痕：action=update, resource_type=example。"""
+    owner, proj = await _seed_owner(session, "t7undotpl")
+    conv = await _conv(session, owner, proj.id)
+    ex = ApiExample(
+        api_id=(await _mk_api(session, proj)).id, name="tpl", response_body='{"v":1}',
+    )
+    session.add(ex)
+    await session.commit()
+    await session.refresh(ex)
+    from app.services.ai_assistant.write_actions import (
+        build_template_payload,
+        c4_payload_digest,
+        confirm_and_apply_template,
+        undo_template_apply,
+    )
+    from app.services.ai_assistant.authorize import authorize_grant
+    from app.services.confirm_token import issue as issue_token
+
+    await authorize_grant(
+        session, user_id=owner.id, conversation_id=conv.id,
+        project_id=proj.id, capability="response_template", action="update",
+    )
+    payload = build_template_payload(
+        example_id=ex.id, project_id=proj.id, response_body='{"v":2}',
+    )
+    token = issue_token(
+        c4_payload_digest(payload), None,
+        {"example_id": ex.id, "project_id": proj.id}, True,
+    )
+    ok, err, action_id = await confirm_and_apply_template(
+        session, user=owner, conversation_id=conv.id,
+        project_id=proj.id, payload=payload, token=token,
+    )
+    assert ok is True, err
+    await session.commit()
+
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/ai/assistant/actions/{action_id}/undo",
+            json={"conversation_id": conv.id},
+            headers=_bearer("t7undotpl"),
+        )
+        assert r.status_code == 200, r.text[:300]
+    from app.models.audit_log import AuditLog as _AL
+
+    audit = (await session.execute(
+        _AL.__table__.select()
+        .where(_AL.username == "ai:t7undotpl")
+        .order_by(_AL.id.desc())
+        .limit(1)
+    )).first()
+    assert audit is not None, "C4 撤销必须写审计"
+    assert audit.action == "update", f"C4 撤销的审计 action 应为 update，实际 {audit.action}"
+    assert audit.resource_id == ex.id, "审计应指向被恢复的示例"
+    assert (audit.snapshot_after or {}).get("response_body") == '{"v":1}', (
+        "审计 after 快照应记录恢复后的 response_body（before 值）"
+    )
