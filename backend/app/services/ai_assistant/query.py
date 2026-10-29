@@ -71,21 +71,41 @@ async def query_projects(
     return [{"id": row.id, "code": row.code, "name": row.name} for row in rows]
 
 
+async def resolve_visible_project(
+    session: AsyncSession, user: User, project_id: Any,
+) -> int | None:
+    """把外部给的 ``project_id`` 收敛成「用户真的看得见的项目 id」。
+
+    可见性只有 ``_visible_clause`` 一处定义，凡是接受外部 project_id 的入口
+    都必须过这道闸，否则新增调用方迟早漏掉 RBAC：
+    - ``query_apis`` 用它挡「查别人项目的接口」；
+    - ``runner`` 用它挡「用别人项目的 Key 跑模型、把用量记进别人的账」。
+
+    不可见一律返回 ``None``（等同「没有项目目标」），不区分「不存在」与
+    「无权看」，避免探测项目是否存在。
+    """
+    if project_id is None:
+        return None
+    try:
+        pid = int(project_id)
+    except (TypeError, ValueError):
+        return None
+    if pid <= 0:
+        return None
+    return (await session.execute(
+        select(Project.id).where(Project.id == pid, _visible_clause(user))
+    )).scalar_one_or_none()
+
+
 async def query_apis(
     session: AsyncSession, user: User, project_id: int | None, keyword: str,
     limit: int = DEFAULT_LIMIT,
 ) -> list[dict[str, Any]]:
-    if project_id is None:
-        return []
-    visible = (await session.execute(
-        select(Project.id).where(
-            Project.id == project_id, _visible_clause(user),
-        )
-    )).scalar_one_or_none()
-    if visible is None:
+    pid = await resolve_visible_project(session, user, project_id)
+    if pid is None:
         return []
 
-    stmt = select(Api).where(Api.project_id == project_id)
+    stmt = select(Api).where(Api.project_id == pid)
     pattern = _like_pattern(_keyword(keyword))
     if pattern is not None:
         stmt = stmt.where(or_(

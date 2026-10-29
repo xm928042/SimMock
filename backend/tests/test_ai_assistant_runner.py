@@ -10,6 +10,7 @@ from sqlalchemy import select
 import app.services.ai_assistant.runner as runner_mod
 from app.models.ai_config import AIConfig
 from app.models.ai_conversation import AIConversation, AIMessage
+from app.models.project import Project
 from app.models.user import User
 from app.services.ai_assistant.runner import run_assistant_turn
 from app.services.secret_box import encrypt_secret
@@ -104,3 +105,51 @@ async def test_manual_sections_run_off_the_event_loop(monkeypatch):
     finally:
         task.cancel()
     assert ticks >= 20, f"检索阻塞期间事件循环只推进了 {ticks} 次 —— 它没走线程池"
+
+
+async def _seed_foreign_project(session):
+    """owner 有一个带项目级 AI 配置的项目；intruder 与它毫无关系。"""
+    owner = User(username="owner", password_hash="x")
+    intruder = User(username="intruder", password_hash="x")
+    session.add_all([owner, intruder])
+    await session.flush()
+    proj = Project(code="secret", name="别人的项目", owner_id=owner.id)
+    session.add(proj)
+    await session.flush()
+    session.add(AIConfig(
+        name="proj-key", scope="project", project_id=proj.id,
+        base_url="http://ai.local/v1", model="proj-model",
+        api_key_enc=encrypt_secret("sk-proj"), priority=1,
+    ))
+    await session.commit()
+    return owner, intruder, proj
+
+
+async def test_foreign_project_id_cannot_borrow_its_ai_config(session, _mock_llm):
+    """别人项目的 id 不能用来解析 AI 配置。
+
+    `context.project_id` 由调用方随手给，完全不可信。不校验可见性的话，
+    任何登录用户传一个别人的 project_id，就能用**该项目自己的 Key/模型**
+    发起调用，用量还记进该项目的成本账。spec §8.3 明确要求校验可见性。
+    """
+    _owner, intruder, proj = await _seed_foreign_project(session)
+    turn = await run_assistant_turn(
+        session, intruder, conversation_id=None, message="这个项目有哪些接口",
+        locale="zh-CN", context={"project_id": proj.id},
+    )
+    # intruder 没有任何个人可用配置：应落到 ai_not_configured，
+    # 而不是拿 proj-key 跑出答案
+    assert turn.error == "ai_not_configured"
+    assert turn.ai_config_id is None
+    assert turn.model == ""
+
+
+async def test_project_owner_still_uses_project_config(session, _mock_llm):
+    """反向守卫：校验不能把项目自己的配置也挡掉。"""
+    owner, _intruder, proj = await _seed_foreign_project(session)
+    turn = await run_assistant_turn(
+        session, owner, conversation_id=None, message="这个项目有哪些接口",
+        locale="zh-CN", context={"project_id": proj.id},
+    )
+    assert turn.error is None
+    assert turn.model == "proj-model"

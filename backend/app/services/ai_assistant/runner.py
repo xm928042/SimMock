@@ -26,7 +26,9 @@ from app.services.ai_assistant.conversations import (
 )
 from app.services.ai_assistant.manual_index import ManualSection, search_manual
 from app.services.ai_assistant.prompt import MESSAGE_LIMIT, build_messages
-from app.services.ai_assistant.query import query_apis, query_projects
+from app.services.ai_assistant.query import (
+    query_apis, query_projects, resolve_visible_project,
+)
 from app.services.ai_usage import record_usage
 
 logger = logging.getLogger(__name__)
@@ -112,7 +114,12 @@ async def run_assistant_turn(
             session, user, plan.args.get("keyword", text),
         )
     elif plan.capability == "query_apis":
-        target_project_id = plan.args.get("project_id")
+        # context.project_id 由前端随手给，不可信：先收敛成「用户真的看得见
+        # 的项目」，再拿它解析 AI 配置与记用量。否则任何登录用户传一个别人
+        # 的 project_id，就能用该项目自己的 Key 跑模型，成本记进别人的账。
+        target_project_id = await resolve_visible_project(
+            session, user, plan.args.get("project_id"),
+        )
         query_result = await query_apis(
             session, user, target_project_id, plan.args.get("keyword", text),
         )
