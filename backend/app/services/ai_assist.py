@@ -591,6 +591,34 @@ async def resolve_ai_settings(
                 )
                 continue
             return await _row_settings(session, row, key, "queue")
+    # ---- 第 1.5 层：个人可用的系统配置（无项目目标时）----
+    # 设计 D19/M16/M17：全局动作（问手册、建项目、改个人设置）没有项目，
+    # 只能用管理员显式标记 allow_personal_use 的系统行；项目行与未标记的
+    # 系统行一律不参与（避免项目配置被挪用到个人动作）。
+    if project_id is None and user is not None:
+        default_id = getattr(user, "default_ai_config_id", None)
+        if default_id is not None:
+            candidate = (await session.execute(
+                select(AIConfig).where(AIConfig.id == default_id)
+            )).scalar_one_or_none()
+            if (candidate is not None and candidate.scope == "system"
+                    and candidate.allow_personal_use and candidate.is_enabled):
+                dkey = _row_key(candidate)
+                if dkey is not None:
+                    return await _row_settings(session, candidate, dkey, "personal")
+        personal_rows = (await session.execute(
+            select(AIConfig)
+            .where(
+                AIConfig.scope == "system",
+                AIConfig.allow_personal_use.is_(True),
+                AIConfig.is_enabled.is_(True),
+            )
+            .order_by(AIConfig.priority.is_(None), AIConfig.priority.asc(), AIConfig.id)
+        )).scalars().all()
+        for row in personal_rows:
+            key = _row_key(row)
+            if key is not None:
+                return await _row_settings(session, row, key, "personal")
     s = get_settings()
     if s.ai_base_url and s.ai_api_key and s.ai_model:
         # 全局超时：管理员在「系统设置」页保存后优先于环境变量（无需重启）

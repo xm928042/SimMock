@@ -51,7 +51,7 @@ def _cost(prompt: int, completion: int, cfg: AIConfig | None) -> Decimal | None:
 async def record_usage(
     session: AsyncSession,
     *,
-    project_id: int,
+    project_id: int | None,
     user_id: int | None,
     model: str,
     usage: dict[str, Any] | None,
@@ -84,14 +84,17 @@ async def record_usage(
     # 大于一条用量行的价值。
     try:
         async with SessionLocal() as usage_session:
-            alive = (await usage_session.execute(
-                select(Project.id).where(Project.id == row.project_id)
-            )).scalar_one_or_none()
-            if alive is None:
-                logger.info(
-                    "AI 用量丢弃：项目 %s 已不存在（生成期间被删）", row.project_id
-                )
-                return None
+            # 全局动作（project_id 为 NULL）没有父项目可查，直接落账；
+            # 若照旧无条件查 Project.id == None，会必然取不到而静默丢行。
+            if row.project_id is not None:
+                alive = (await usage_session.execute(
+                    select(Project.id).where(Project.id == row.project_id)
+                )).scalar_one_or_none()
+                if alive is None:
+                    logger.info(
+                        "AI 用量丢弃：项目 %s 已不存在（生成期间被删）", row.project_id
+                    )
+                    return None
             if row.user_id is not None:
                 if (await usage_session.execute(
                     select(User.id).where(User.id == row.user_id)
