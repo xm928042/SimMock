@@ -47,7 +47,7 @@ export default {
   actionApplyFailed: 'The action was rejected',
   actionUndone: 'Undone',
   actionUndoFailed: 'The undo was rejected',
-  actionExpired: 'Confirmation expired, please preview again',
+  actionExpired: 'Confirmation expired. Preview again to continue',
   actionManualHint: 'You can do it manually:',
   actionRecoverable: 'Recoverable',
   actionRecoverableFalse: 'Not recoverable',

@@ -377,7 +377,7 @@ watch(
   gap: 8px;
   padding: 8px 12px;
   border-top: 1px solid var(--mp-color-border-light);
-  background: var(--mp-color-warning-soft, #fffbeb);
+  background: var(--mp-color-warning-soft);
 }
 .ai-warn-text {
   flex: 1;

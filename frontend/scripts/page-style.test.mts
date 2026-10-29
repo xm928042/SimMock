@@ -275,7 +275,10 @@ console.log('\n== 2b) AuditLogsView 已接入 .mp-* 骨架 ==')
   // ⚠️ 重置按钮是本轮**新加**的（这页原先只有 查询/导出/清理过期，统一骨架
   //   要求五页都是「查询 + 重置」）。必须连实现一起断 —— 只断模板有按钮的话，
   //   点下去没反应的那种半成品会绿。
-  yes(/<span>重置<\/span>/.test(view), '★AuditLogsView：查询栏有「重置」按钮（本轮新增）')
+  //   2026-10-30：文案已 i18n 化（0059f61），按钮识别改为 onReset 挂点 +
+  //   i18n 键（原 <span>重置</span> 字面断言随 i18n 化腐化成假红）。
+  yes(/@click="onReset"/.test(view) && /t\('common\.action\.reset'\)/.test(view),
+     '★AuditLogsView：查询栏有「重置」按钮（onReset 挂点 + i18n 键）')
   yes(/function onReset\(/.test(view), '★onReset 已实现（不是留了个空壳按钮）')
   yes(/timeRange\.value = null/.test(view),
      '★onReset 连 timeRange 一起清（只清 filters 的话日期选择器还留着，下次查询又带出去）')
@@ -652,10 +655,10 @@ console.log('\n== 7) 设置页共享类 / 开关勾选文字 ==')
  * 背景（用户提问「使用统计是否应该和调用日志等页面一样保持一屏兼容」引出的真缺陷）：
  *   .mp-page 锁了 `max-height: calc(100vh - 52px)` + `overflow: hidden`，
  *   注释写明「卡片最高一屏，超出由表格内部滚」。调用日志靠 .mp-tbl-scroll 做到了；
- *   而 LogStatsView 的内容天然更高（5 卡片 + 趋势图 + 两张并排表 + 一张全宽表
- *   + 僵尸 Stub 表），它的 .stats-body 是 overflow:visible，于是超出部分被
+ *   而 LogStatsView 的内容天然更高（5 卡片 + 趋势图 + 两张并排表），它的
+ *   .stats-body 是 overflow:visible，于是超出部分被
  *   **hidden 直接切掉**——1440×900 实测超出 873px：趋势图下半、状态码分布、
- *   未命中路径、最慢接口表、僵尸 Stub 全部不可达，页面自身也不出滚动条。
+ *   未命中路径全部不可达，页面自身也不出滚动条。
  *
  *   ⚠️ 这个缺陷**量不出来**：documentElement.scrollHeight 被祖先的 hidden 掩盖，
  *     读数是 900（== 视口），看着像"一屏兼容、很健康"。必须逐层量

@@ -461,7 +461,6 @@ _EXAMPLES: dict[str, str] = {
 #:
 #: ⚠️ 装上包之后要把对应条目从这张表里删掉，否则渲染守卫就名存实亡了。
 _NEEDS_OPTIONAL_DEP: dict[str, str] = {
-    "image": "Pillow",
     "xml": "xmltodict",
 }
 
