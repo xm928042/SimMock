@@ -256,8 +256,9 @@ export function detailToUserText(detail: unknown): string {
  *   2. 否则退回中文 `message` —— 那是后端已经写好的人话，比任何兜底都准；
  *   3. 都没有 → ''，由调用方继续走 `detail` / 传输层 / 通用兜底。
  *
- * ⚠️ `te()` 必须走**当前语言**：键只在中文目录里存在时，英文界面会正确地拿不到键，
- *   从而退回中文 `message`（而不是显示键名本身）。
+ * ⚠️ 闸门必须走**当前语言**，不能用 `te()`：`fallbackLocale: 'zh-CN'` 会让 `te()`
+ *   对"只在中文目录有的键"也返回 true，于是英文界面渲染出中文模板。用
+ *   `hasKeyInCurrentLocale()`，理由见那个函数。
  * ⚠️ `params` 只在键命中时用得上；`message` 分支不回填（中文 message 已含值）。
  * ⚠️ 绝不把 `key` 显示给用户 —— 那是调试信息，不是文案。
  * ⚠️ `params` 只收**朴素对象**（`Object.prototype` 原型 + 自有键）。数组、Date 与
@@ -283,12 +284,37 @@ function usableParams(raw: unknown): Record<string, unknown> {
   return out
 }
 
+/**
+ * 当前语言的目录里**是否真的有这个键**（叶子必须是字符串）。
+ *
+ * ⚠️ 为什么不能用 `te()`：`locales/index.ts` 配了 `fallbackLocale: 'zh-CN'`，
+ *   于是 `te()` 的语义是"当前语言**或回退语言**有就算有"，不是注释曾经以为的
+ *   "当前语言有才算有"。实测：往 zh 目录注入一个 en 没有的键，locale=en 时
+ *   `te(key) === true`、`t(key)` 渲染出**中文**。英文界面于是显示
+ *   「接口 12 不存在」—— 中文嵌在英文句子里，比退回中文 message 更糟
+ *   （后者至少是一整句自洽的中文）。
+ *
+ * 判据必须钉住"当前语言"这一层：键在 en 漏翻译时，这里返回 false，
+ * 调用方回退中文 `message`；而不是放行后渲染出中文模板。
+ *
+ * 下钻而不是 `key in messages`：键是点分的嵌套路径，顶层没有这个名字的键。
+ */
+function hasKeyInCurrentLocale(key: string): boolean {
+  const messages = i18n.global.messages.value as Record<string, unknown>
+  let node: unknown = messages[i18n.global.locale.value]
+  for (const seg of key.split('.')) {
+    if (!node || typeof node !== 'object') return false
+    node = (node as Record<string, unknown>)[seg]
+  }
+  return typeof node === 'string'
+}
+
 function appErrorText(obj: Record<string, unknown> | null): string {
   const key = typeof obj?.message_key === 'string' ? obj.message_key : ''
   const rawParams = obj?.params
   const hasParams = rawParams != null
   const params = usableParams(rawParams)
-  if (key && i18n.global.te(key as never)) {
+  if (key && hasKeyInCurrentLocale(key)) {
     const text = i18n.global.t(key as never, params as never) as string
     // 键命中却渲染出空串 = 这条文案被人清空了。此时回退 message：让用户看到
     // 真实错误，而不是被「请求失败」这种最泛的兜底盖掉（审计实测过这个掩盖）。
@@ -353,8 +379,9 @@ function diagnosticText(
 ): string {
   if (!item) return ''
   const key = item.code ? `errors.${ns}.${item.code}` : ''
-  // te() 查的是**当前语言**：键只在中文目录时英文界面回退中文原文。
-  if (key && i18n.global.te(key as never)) return i18n.global.t(key as never)
+  // 闸门走**当前语言**：键只在中文目录时英文界面回退中文原文。
+  // 不能用 te() —— fallbackLocale 会把它变成"任一种语言有就算有"，见 hasKeyInCurrentLocale。
+  if (key && hasKeyInCurrentLocale(key)) return i18n.global.t(key as never)
   return typeof item.message === 'string' ? item.message : ''
 }
 

@@ -20,8 +20,21 @@
  * 编号在组内连续递增。
  * ===========================================================================
  */
-import { detailToUserText, fieldNameOf, transportErrorText, userFacingErrorText } from '../src/utils/errorText.ts'
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import {
+  detailToUserText,
+  fieldNameOf,
+  templateErrorText,
+  transportErrorText,
+  userFacingErrorText,
+  validateIssueText,
+} from '../src/utils/errorText.ts'
 import { i18n } from '../src/locales/index.ts'
+
+/** 本文件所在目录（scripts/）。用于定位仓库里的后端码表。 */
+const HERE = dirname(fileURLToPath(import.meta.url))
 
 let fails = 0
 let pass = 0
@@ -402,6 +415,130 @@ const item = (type: string, loc: unknown, msg: string, ctx?: Record<string, unkn
   //   这条会红 —— 它守的是「别让真实错误被最泛的兜底盖掉」。
   const EMPTY_CUR = { response: { status: 400, data: { message: '真实的中文错误：令牌已过期', message_key: 'errors.__probeEmpty2' } } }
   eq(as('en', EMPTY_CUR), '真实的中文错误：令牌已过期', '8.18 ★键渲染空串 → 回退 message（trim 判空有效）')
+
+  // 8.19 ★★★ `fallbackLocale: 'zh-CN'` 让 `te()` 恒真（2026-10-29 对抗审计 P0-1）
+  //
+  //   原实现用 `i18n.global.te(key)` 当闸门，注释写的是"te() 查的是当前语言"。
+  //   实测那句注释是错的：`locales/index.ts` 配了 fallbackLocale，于是 te() 的
+  //   真实语义是"当前语言**或回退语言**有就算有"。往 zh 目录注入一个 en 没有的
+  //   键，locale=en 时 te(key) === true、t(key) 渲染出**中文** —— 英文界面显示
+  //   「接口 12 不存在」，中文嵌在英文句子里。
+  //
+  //   为什么这比"回退中文 message"更糟：message 分支至少是一整句自洽的中文，
+  //   而这个形态是"英文句式 + 中文内容"，用户会以为翻译质量差，而不是意识到
+  //   这是漏翻译。更关键的是**它今天不会触发**（309 条后端键在 en 目录 0 缺失），
+  //   所以闸门看着一直是绿的，直到将来某条 en 漏翻译 —— 而那正是它该拦的时刻。
+  //
+  //   所以闸门改成下钻当前语言的目录对象（hasKeyInCurrentLocale）。这条断言就是
+  //   那条改动的门禁：把闸门换回 te() 它必须红。
+  i18n.global.mergeLocaleMessage('zh-CN', { errors: { __probeZhOnly: '接口 {p1} 不存在' } })
+  eq('errors.__probeZhOnly' in (i18n.global.getLocaleMessage('en').errors ?? {}), false,
+    '8.19a 前置条件：探针键只在 zh 目录有（否则这条测的不是 fallback 洞）')
+  eq(i18n.global.te('errors.__probeZhOnly' as never), true,
+    '8.19b 前置条件：te() 对该键返回 true（fallbackLocale 所致，正是缺陷所在）')
+  // ⚠️ message 与中文模板必须**可区分**。第一版我把 message 也写成「接口 12 不存在」，
+  //   于是"回退 message"与"渲染中文模板"产出同一个字符串，断言恒真 —— 变异成 te()
+  //   后它照样全绿（实测 EXIT=0，125 条全过）。判据要能分辨两条路径，期望值就得带
+  //   一个只有 message 才有的标记。
+  const ZH_ONLY = {
+    response: {
+      status: 404,
+      data: {
+        message: '后端 message 原文：接口 12 不存在',
+        message_key: 'errors.__probeZhOnly',
+        params: { p1: '12' },
+      },
+    },
+  }
+  eq(as('en', ZH_ONLY), '后端 message 原文：接口 12 不存在',
+    '8.19c ★en 漏翻译的键 → 回退中文 message，不得渲染出中文模板')
+  // 反向：闸门放行时（zh 界面）渲染的是**模板**，不含 message 那个标记。
+  eq(as('zh-CN', ZH_ONLY), '接口 12 不存在', '8.19d 同一键在中文界面照常按键渲染')
+  i18n.global.locale.value = prev
+}
+
+/* ---------------------------------------------------------------------------
+ * 9. 诊断码（`errors.template.*` / `errors.validate.*`）→ 当前语言
+ *
+ * `templateErrorText` / `validateIssueText` 有 3 个真实消费点（ExampleEditor.vue
+ * 的预览标题、静态校验列表、`m.message.includes(...)` 去重），但**此前零测试**：
+ * `diagnostics-key-coverage.test.mts` 只静态查"这个码该不该有键"，不查运行时
+ * 渲染出什么。实测印证：把 `diagnosticText` 的闸门换成 `te()`，125 条断言全绿。
+ * ------------------------------------------------------------------------ */
+{
+  const prev = i18n.global.locale.value
+  const asT = (locale: string, item: { code?: string | null; message?: string | null }) => {
+    i18n.global.locale.value = locale
+    return templateErrorText(item)
+  }
+  // 码表从后端读，是为了让"用哪个码"跟着真源走、不写死键名（码表会变）。
+  // 读不到就 skip 这一组，不能假装通过。
+  let codeBook: { template?: Record<string, unknown>; validate?: Record<string, unknown> } = {}
+  try {
+    codeBook = JSON.parse(
+      readFileSync(resolve(HERE, '../../backend/scripts/i18n/diagnostics_codes.json'), 'utf8'),
+    )
+  } catch {
+    console.log('· 9.x 跳过：读不到 backend/scripts/i18n/diagnostics_codes.json')
+  }
+  const tplCodes = Object.keys(codeBook.template ?? {})
+  // ★ 哨兵只能用 `stable: true` 的码。非 stable 码是**刻意不建键**的（文案带本次
+  //   数字/成员名，按键翻译会丢细节），t() 对它们返回键名本身、走 message 回退 ——
+  //   我第一版拿 tplCodes[0]（expression_error，非 stable）当哨兵，9.2 直接红，
+  //   差点写成"发现一个缺陷"。实际那是设计口径，不是缺陷。
+  const tplStable = tplCodes.filter((c) => (codeBook.template![c] as { stable?: boolean }).stable)
+  const valStable = Object.keys(codeBook.validate ?? {}).filter(
+    (c) => (codeBook.validate![c] as { stable?: boolean }).stable,
+  )
+  yes(tplCodes.length > 0 && tplStable.length > 0, '9.1 前置条件：诊断码表非空且有 stable 码')
+
+  // 9.2/9.3 stable 码在两侧都建了键 → 英文界面出英文，中文界面出目录文案
+  if (tplStable.length) {
+    const TPL = { code: tplStable[0], message: '模板渲染失败（中文原文）' }
+    const en = asT('en', TPL)
+    const zh = asT('zh-CN', TPL)
+    yes(en !== '模板渲染失败（中文原文）' && en !== `errors.template.${tplStable[0]}`,
+      `9.2 ★英文界面：stable 码 ${tplStable[0]} 命中 → 出英文（实际 ${JSON.stringify(en)}）`)
+    yes(zh !== `errors.template.${tplStable[0]}`,
+      `9.3 中文界面：同一码出目录文案，不是键名（实际 ${JSON.stringify(zh)}）`)
+  }
+
+  // 9.3b ★ 非 stable 码**必须**走 message 回退，不得把键名显示给用户。
+  //   这是"按设计不建键"那一半的门禁：没有它，谁把非 stable 码也建了键（或反向
+  //   把 stable 码的键删了），两侧都会把 `errors.template.xxx` 这串键名弹给用户。
+  if (tplCodes.length) {
+    const nonStable = tplCodes.find((c) => !(codeBook.template![c] as { stable?: boolean }).stable)
+    if (nonStable) {
+      eq(templateErrorText({ code: nonStable, message: '后端中文原文：表达式第 2 行出错' }),
+        '后端中文原文：表达式第 2 行出错',
+        `9.3b ★非 stable 码 ${nonStable} → 回退 message，不显示键名`)
+    }
+  }
+
+  // 9.4 ★ fallbackLocale 洞：只在 zh 有的码，en 界面不得渲染中文模板。
+  //   与 8.19 同一个病根（te() 把回退语言也算"有"），但这条链路此前没有断言守着 ——
+  //   实测把 diagnosticText 的闸门换成 te()，125 条断言全绿。
+  i18n.global.mergeLocaleMessage('zh-CN', {
+    errors: { template: { __probeZhOnlyCode: '模板第 {n} 行出错' } },
+  })
+  const enTpl = i18n.global.getLocaleMessage('en').errors as Record<string, unknown> | undefined
+  eq('__probeZhOnlyCode' in ((enTpl?.template as object) ?? {}), false,
+    '9.4a 前置条件：探针码只在 zh 目录有')
+  eq(i18n.global.te('errors.template.__probeZhOnlyCode' as never), true,
+    '9.4b 前置条件：te() 对它返回 true（fallbackLocale 所致）')
+  // ⚠️ 必须显式把 locale 切成 en。上一版漏了这句：9.3 的 asT('zh-CN', …) 把 locale
+  //   留在中文，于是 9.4c 在中文界面下跑，闸门放行、渲染出中文模板 —— 修复态也红，
+  //   差点让我去改一个本来就对的实现。断言失败的**方向**要和缺陷对上。
+  i18n.global.locale.value = 'en'
+  eq(templateErrorText({ code: '__probeZhOnlyCode', message: '后端中文原文：模板第 3 行出错' }),
+    '后端中文原文：模板第 3 行出错',
+    '9.4c ★en 漏翻译的码 → 回退中文 message，不得渲染中文模板')
+
+  // 9.5 无 code / code 不在目录 → 回退 message；都没有 → ''
+  eq(templateErrorText({ message: '只有 message' }), '只有 message', '9.5 无 code → 回退 message')
+  eq(templateErrorText(null), '', '9.6 null → 空串')
+  eq(validateIssueText({ code: 'noSuchCode', message: '校验原文' }), '校验原文',
+    '9.7 validate 侧未知码 → 回退 message')
   i18n.global.locale.value = prev
 }
 
