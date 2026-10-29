@@ -182,16 +182,26 @@ async def _delete_action(
     obj_type = plan.args.get("object_type")
     if not keyword or obj_type is None:
         return None
-    # 无项目上下文的变量删除无法定位（变量按项目隔离）：回手册引导
-    project_id = ctx.get("project_id")
+    # 定位先收敛到「用户可见」的项目集（审计 I-6）：ctx.project_id 是前端
+    # 随手传的，不可信——project 分支全库按 code 查会把他人的项目组装成
+    # delete 卡（泄露 id/name），变量/接口分支未校验的 project_id 可用来
+    # 探测他人项目里「是否存在名为 X 的资产」。收敛不到可见项目 → 无卡。
+    from app.services.ai_assistant.query import resolve_visible_project
+
+    project_id = await resolve_visible_project(
+        session, user, ctx.get("project_id"),
+    )
     lowered = (plan.args.get("raw") or "").lower()
 
     targets: list[dict[str, Any]] = []
     if obj_type == "project":
+        # project 定位只搜**用户拥有的**项目（与删除口径 require_owner
+        # 同源，C-2）：别人的项目连卡都不给，不泄露存在性。
         rows = (await session.execute(
-            select(Project).where(Project.code == keyword).limit(2)
+            select(Project).where(
+                Project.code == keyword, Project.owner_id == user.id,
+            ).limit(2)
         )).scalars().all()
-        # 编码精确匹配是唯一强定位；成员资格在 preview/apply 再严格校验
         if len(rows) != 1:
             return None
         targets = [{"id": rows[0].id, "type": "project", "name": rows[0].name}]

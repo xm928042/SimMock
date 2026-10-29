@@ -236,3 +236,63 @@ async def test_delete_action_ambiguous_or_missing_falls_back(session):
         context={"project_id": p.id},
     )
     assert turn2.action is None, "零匹配也不得给卡"
+
+
+async def test_delete_action_converges_to_visible_projects(session):
+    """I-6：定位先收敛到用户可见/拥有的项目，不泄露他人资产存在性。
+
+    修复前的两个面：
+    - project 类型：select(Project).where(code==kw) 全库查——别人项目的
+      id/name 被组装成 delete 卡渲染给攻击者（C-2 放行时还泄露结构）；
+    - bank_variable/api：ctx.project_id 前端随手传未校验——传别人项目 id
+      可探测「该项目里是否存在名为 X 的变量」（唯一命中出卡回显名称）。
+    """
+    from app.models.bank_variable import BankVariable
+    from app.models.ai_conversation import AIConversation
+    from app.models.project import Project
+    from app.models.user import User
+    from app.services.ai_assistant.runner import run_assistant_turn
+
+    victim = User(username="t7i6victim", password_hash="x")
+    session.add(victim)
+    await session.commit()
+    await session.refresh(victim)
+    proj_v = Project(code="t7i6secret", name="机密项目", owner_id=victim.id)
+    session.add(proj_v)
+    await session.commit()
+    await session.refresh(proj_v)
+    v = BankVariable(project_id=proj_v.id, api_id=None, name="i6secretvar",
+                     value="1", scope="global", source="手动")
+    session.add(v)
+    await session.commit()
+
+    attacker = User(username="t7i6evil", password_hash="x")
+    session.add(attacker)
+    await session.commit()
+    await session.refresh(attacker)
+    proj_a = Project(code="t7i6evil", name="攻击者项目", owner_id=attacker.id)
+    session.add(proj_a)
+    await session.commit()
+    await session.refresh(proj_a)
+    conv = AIConversation(project_id=None, user_id=attacker.id,
+                          scope="global", kind="assistant", title="t")
+    session.add(conv)
+    await session.commit()
+    await session.refresh(conv)
+
+    # 1) project 类型：别人项目 code 全库唯一 → 修复前出卡泄露 id/name
+    turn = await run_assistant_turn(
+        session, attacker, conversation_id=conv.id,
+        message="删除项目 t7i6secret", locale="zh-CN", context={},
+    )
+    assert turn.action is None, (
+        f"别人项目不得出 delete 卡，实际 {turn.action}")
+
+    # 2) bank_variable：传别人 project_id → 不得探测到变量存在
+    turn2 = await run_assistant_turn(
+        session, attacker, conversation_id=conv.id,
+        message="删除变量 i6secretvar", locale="zh-CN",
+        context={"project_id": proj_v.id},
+    )
+    assert turn2.action is None, (
+        f"传他人 project_id 不得探测到变量，实际 {turn2.action}")
