@@ -1,14 +1,38 @@
 <!--
-  根组件 - 只放一个 router-view，路由变更时切换到对应页面
-  全局布局 (导航条 / 侧栏) 放到 components/AppShell.vue 里，
-  由具体页面按需引用。这里保持轻薄，避免登录页也强制带导航。
+  根组件 - router-view + 全局浮层。
+  全局布局 (导航条 / 侧栏) 放到 components/AppShell.vue 里，由具体页面按需引用；
+  这里只放**所有页面共用**的东西：用户手册抽屉（助手要能引用它的锚点，
+  所以它必须挂在 AppShell 之外、登录后任何页面都在的层）。
 -->
 <template>
   <router-view />
+  <!--
+    手册抽屉：v-if 而非 v-show —— ManualDrawer 靠 visible 的 false→true 重新
+    按 anchor 定位，常驻反而会丢定位（见 stores/manual.ts 的说明）。
+  -->
+  <ManualDrawer
+    v-if="manual.visible"
+    v-model:visible="manual.visible"
+    :anchor="manual.anchor"
+  />
 </template>
 
 <script setup lang="ts">
-// 这里暂时不需要任何逻辑；保留 script setup 占位以便后续添加全局拦截。
+import { provide, watch } from 'vue'
+import { useRoute } from 'vue-router'
+
+import ManualDrawer from '@/components/workbench/ManualDrawer.vue'
+import { useManualStore } from '@/stores/manual'
+
+const route = useRoute()
+const manual = useManualStore()
+
+// 深层组件（HelpIcon / ExampleEditor / 助手面板）统一走这个注入键；
+// 键名与三处 inject 逐字一致，守卫见 scripts/manual-provider.test.mts
+provide('openManual', manual.open)
+
+// 路由变化时自动关闭手册抽屉（迁移前在 AppShell，行为保持不变）
+watch(() => route.fullPath, () => manual.close())
 </script>
 
 <style>

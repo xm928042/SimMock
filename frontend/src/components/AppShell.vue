@@ -187,7 +187,7 @@
           </router-link>
         </el-tooltip>
         <el-tooltip :content="t('shell.nav.manual')" placement="right" :show-after="150" :disabled="!railNarrow">
-          <button class="nav-item nav-btn" :class="{ active: manualVisible }" @click="openManual('')">
+          <button class="nav-item nav-btn" :class="{ active: manualVisible }" @click="manual.open('')">
             <el-icon><Reading /></el-icon><span>{{ t('shell.nav.manual') }}</span>
           </button>
         </el-tooltip>
@@ -264,9 +264,6 @@
       <slot />
     </main>
 
-    <!-- 全局用户手册抽屉 -->
-    <manual-drawer v-if="manualVisible" v-model:visible="manualVisible" :anchor="manualAnchor" />
-
     <!-- 修改密码（REQ-035：被强制改密时不可关闭，必须改完） -->
     <el-dialog
       v-model="pwdVisible"
@@ -304,18 +301,18 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, provide, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { ArrowDown, Coin, CopyDocument, Cpu, Document, Expand, Fold, Grid, Lock, Operation, Picture, Reading, Setting, SwitchButton, TrendCharts, User } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
+import { useManualStore } from '@/stores/manual'
 import { changePassword } from '@/api/auth'
 import { getProject, type Project } from '@/api/projects'
 import PasswordStrength from '@/components/PasswordStrength.vue'
 import GlobalSearch from '@/components/GlobalSearch.vue'
 import LangSwitcher from '@/components/common/LangSwitcher.vue'
-import ManualDrawer from '@/components/workbench/ManualDrawer.vue'
 import { validatePassword } from '@/utils/passwordRules'
 import { copyToClipboard } from '@/utils/clipboard'
 import { readSelection } from '@/utils/workbenchMemory'
@@ -463,27 +460,11 @@ onUnmounted(clearRailPeekTimer)
 const activeMenu = computed(() => route.path)
 
 /**
- * 全局用户手册：抽屉挂在 AppShell，任何页面（工作台/日志/设置/…）都能开。
- * 深层组件 inject('openManual') 传入 anchor（heading slug）直达小节，传空开首页。
+ * 全局用户手册：抽屉与 openManual 的注入都在 App.vue（登录后任何页面都能开，
+ * 包括不经过 AppShell 的助手面板）。这里只读 visible 做导航高亮与侧栏收起判断。
  */
-const manualVisible = ref(false)
-const manualAnchor = ref<string>('')
-function openManual(anchor: string = '') {
-  manualAnchor.value = anchor
-  if (!manualVisible.value) {
-    manualVisible.value = true
-  } else {
-    // 已经打开，只更新 anchor
-    manualVisible.value = false
-    setTimeout(() => { manualVisible.value = true }, 100)
-  }
-}
-provide('openManual', openManual)
-
-// 路由变化时自动关闭手册抽屉
-watch(() => route.fullPath, () => {
-  manualVisible.value = false
-})
+const manual = useManualStore()
+const manualVisible = computed(() => manual.visible)
 
 /**
  * 当前项目上下文（粘性）：
