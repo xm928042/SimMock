@@ -86,7 +86,7 @@ export default {
   phaseSteps: '{phase} ({n} steps)',
   phasePre: 'Pre-steps',
   phasePost: 'Post-steps',
-  // 术语表：匹配条件 = Match Rule。zh 侧四项都带「匹配」（精确匹配/模板匹配/
+  // 术语表：匹配条件 = Match conditions。zh 侧四项都带「匹配」（精确匹配/模板匹配/
   // 包含匹配/正则匹配），en 不能只剩 Exact/Template —— 用户看到一个叫
   // Template 的标签，不知道它是**匹配方式**。与 apiDetail.matchExact 等同构。
   ruleExact: 'Exact match',

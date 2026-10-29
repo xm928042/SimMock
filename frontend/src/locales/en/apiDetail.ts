@@ -12,7 +12,7 @@ export default {
   copyCurlTip: 'Copy curl command',
   matchLabel: 'Route Match',
   matchTip: 'How path matching works; click to open the manual',
-  // 术语表：匹配条件 = Match Rule。zh 侧四个选项都带「匹配」二字
+  // 术语表：匹配条件 = Match conditions。zh 侧四个选项都带「匹配」二字
   // （精确匹配/包含匹配/正则匹配），en 不能只剩 Exact/Contains/Regex
   // —— 用户看到一个叫 Path parameters 的选项，不知道它是**匹配方式**。
   matchExact: 'Exact match',

@@ -17,13 +17,13 @@
 | 项目 | Project | |
 | 目录 | Directory | 不要用 Folder |
 | 接口 | API | **不要用 endpoint 指「接口」**；endpoint 仅用于 AI 服务地址等真实 URL 概念 |
-| Stub / 响应模板 | Stub / Response Template | 同一概念两种长度：列表标题等正式处用 Response Template，摘要行内用 Stub |
-| 匹配条件 | Match Rule | |
+| Stub / 响应模板 | Stub / Response Template / Response stub | 同一概念三种长度：列表标题等正式处用 Response Template，摘要行内用 Stub，手册正文里 Response stub 亦常见（如 §5.2 标题）。三者为同一概念，不是三个术语 |
+| 匹配条件 | Match conditions | 用户可见译名以 **Match conditions** 为准（locales 10 处 / 手册 19 处，含手册自己的术语表）。**不要写 Match Rule** —— 那是我 2026-10-29 建本表时凭「匹配」二字自创的，全仓 0 处消息值用过，反而被抄进了 apiDetail / logs 的注释去指导别人 |
 | 模板 | Template | |
 | 模板语法 | Template Syntax | |
 | 内置函数 | Built-in Function | |
 | 数据银行 | Data Bank | |
-| 数据源 | Data Source | |
+| 数据源 | Data Source | 两词，中间有空格。**不要写 datasource 一词** —— 错误文案里已累积 17 处一词拼写（见下文边界情况），与 32 处正确拼写并存 |
 | 操作资产 | Operation Asset | |
 | 变量 | Variable | |
 | 接口变量 | Interface Variable | |
@@ -37,7 +37,7 @@
 | 平台管理员 | Platform Admin | |
 | 成员 | Member | |
 | 访客 | Viewer | |
-| 路人 | Public Viewer | |
+| 路人 | Passer-by | 手册角色表用的就是这个译名；**Public Viewer 是全仓 0 处使用的自创译名**，别用 |
 | 公开项目 | Public Project | |
 | 试一试 | Try It | |
 | 导入 / 导出 | Import / Export | |
@@ -48,3 +48,33 @@
   （如 `https://host/mock/abc123`），是域名词，保留 endpoint。
   判据：能否替换成 URL —— 能的就是地址，不能的就是接口。
 - **`endpointUnavailable` 等错误码**指 AI 服务地址，同样保留 endpoint。
+
+## 禁用译名（机器可读，`glossary-bans.test.mts` 读这一节）
+
+> 本节是上面「核心术语」里散落的「不要用 X」的**唯一机器可读出处**。
+> 之所以单独列一节：那三处禁令的 markdown 写法各不相同
+> （`不要用 Folder` / `**不要用 endpoint 指「接口」**` / `**…别用**`），
+> 想从表格里正则抽出禁用词，就得写第三份解析器 —— 那必然漂移。
+> 所以禁令在这里显式写死，守卫只读这一节。
+> **加一条禁用译名时，同时在这里加一行**，否则它不受任何守卫保护。
+
+| 禁用译名 | 原因 | 正确译名 |
+|---|---|---|
+| Folder | 本产品用「目录」 | Directory |
+| Match Rule | 2026-10-29 建表时凭「匹配」二字自创，全仓 0 处消息值用过 | Match conditions |
+| Public Viewer | 自创译名，手册角色表用的是 Passer-by | Passer-by |
+| datasource | glossary 裁决「数据源」为两词；错误文案里曾累积 17 处一词拼写 | Data Source |
+| `@conditional` endpoint | endpoint 仅用于 mock 地址 / AI 服务地址等真实 URL | API |
+
+**`@conditional` 前缀 = 有条件禁用**，本守卫不扫它（见下方 enumerate 说明）。
+标记是显式的，不靠"括号里有没有中文"去猜 —— 我试过用中文判据，
+实测它把 `datasource（一词）`（括号里只有形态标注，禁令无条件）
+和 `endpoint（指「接口」时）`（括号里是条件说明）分成同一类，
+错杀前者。所以宁可要一个显式前缀。
+
+**enumerate 说明（守卫为何不逐条 grep）**：最后一行 `endpoint` 是**有条件**
+禁用（指「接口」时），不能简单 grep —— `mock endpoint` / `endpointUnavailable`
+必须放行，而"这个 endpoint 是不是指接口"静态上判不了（要判它能否换成 URL，
+得理解句子语义）。该条由人工评审把关，守卫显式登记为"不可机械判定"并断言
+它确实没被扫。故上表 **4 条无条件禁用 + 1 条有条件**，这个区分写在这里，
+是为了让后来者知道「守卫没查 endpoint」不是遗漏，而是它不可机械判定。
