@@ -113,3 +113,61 @@ def test_category_labels_carry_en():
     # 中文列必须还是中文（知识库按它做关键词匹配，不能顺手英文化）
     for k, (zh, _en) in _CATEGORY_LABELS.items():
         assert zh and not zh.isascii(), f"{k} 的中文标签被英文化了: {zh!r}"
+
+
+def test_ai_source_disabled_reason_keys_exist():
+    """AiSourceSelect 的置灰原因 / 「环境变量」标签：后端键 ↔ locale 键 ↔ 中文原文。
+
+    静态版（不建库）：`test_grants.py` 的 DB 版在当前环境整文件都在红/error
+    （mockapi_test 被并行会话改乱），没法可靠验证，所以这条走源码比对。
+
+    三层都要对上，少一层就是洞：
+      1. 源码里出现了 `errors.ai.<key>` 字面量；
+      2. zh / en 的 `ai:` 域都有这个键；
+      3. zh 的值与源码里同行/邻近的中文原文一致（防翻译漂移）。
+    """
+    import re as _re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    src = (root / "app/services/ai_assist.py").read_text(encoding="utf-8")
+
+    # 键 → 源码里必须同时出现的中文原文（置灰原因 4 条 + 固定标签 1 条）
+    pairs = {
+        "sourceDisabled": "已禁用",
+        "keyInvalid": "Key 无效，请重建该配置",
+        "systemRowUnusable": "系统配置已禁用、授权失效或无权使用托管 Key",
+        "envNotConfigured": "环境变量未配置 MOCKAPI_AI_*",
+        "envSourceName": "环境变量",
+    }
+    # ⚠️ 判据是完整键串 `errors.ai.<key>`，不是裸键名：源码里键名只作为
+    #   `"errors.ai.sourceDisabled"` 的一部分出现，搜 `"sourceDisabled"` 恒假
+    #   （第一版就这么写，5 个键全报"找不到"）。
+    missing_key = [k for k in pairs if f'"errors.ai.{k}"' not in src]
+    assert not missing_key, f"ai_assist.py 里找不到这些键的引用: {missing_key}"
+    # ⚠️ 判据是「原文与它的键相距不超过 2 行」，两个更弱的判据都实测逃逸过：
+    #   · 只搜原文在不在文件里 → `已禁用` 别处也有，删掉赋值行后恒真（M6）；
+    #   · 要求严格同一行 → 源码里原文与键本来就分两行写，5 条全假红。
+    #   距离 2 行是这条代码结构的真实形状（reason= 下一行 reason_key=）。
+    lines = src.split("\n")
+    bad = []
+    for k, zh in pairs.items():
+        ok = any(
+            zh in lines[i] and any(f"errors.ai.{k}" in lines[j]
+                                   for j in range(i, min(i + 3, len(lines))))
+            for i in range(len(lines))
+        )
+        if not ok:
+            bad.append(f"{k}（原文 {zh!r} 附近 2 行内找不到它的键）")
+    assert not bad, "中文原文与键的配对断了: " + "; ".join(bad)
+
+    # locale 两侧都要有，且中文值就是原文
+    for lang in ("zh-CN", "en"):
+        text = (root.parent / "frontend/src/locales" / lang / "errors.ts").read_text(encoding="utf-8")
+        for k in pairs:
+            m = _re.search(rf'^\s+{k}: "([^"]*)"', text, _re.M)
+            assert m, f"{lang}/errors.ts 缺 errors.ai.{k}"
+            if lang == "zh-CN":
+                assert m.group(1) == pairs[k], (
+                    f"zh 的 errors.ai.{k} 与后端原文不一致："
+                    f"locale={m.group(1)!r} 后端={pairs[k]!r}")

@@ -671,6 +671,13 @@ export interface AISourceItem {
   is_default: boolean
   enabled: boolean
   disabled_reason: string
+  /**
+   * 2026-10-30 i18n：disabled_reason 的 i18n 键（`errors.ai.*`）。
+   * 中文原文永远保留（AI 知识库按中文关键词匹配），英文界面改读这个键。
+   */
+  disabled_reason_key?: string
+  /** 同上，针对后端起的固定标签（如「环境变量」）；用户自己起的 name 不给键 */
+  name_key?: string
 }
 
 export interface AISourceList {

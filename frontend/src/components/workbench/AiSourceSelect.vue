@@ -25,7 +25,8 @@
     >
       <span>{{ sourceIcon(s) }} {{ s.name }}{{ s.model ? t('aiAssist.modelSuffix', { model: s.model }) : '' }}</span>
       <el-tag v-if="s.is_default" size="small" type="success" style="margin-left: 6px">{{ t('aiAssist.sourceDefaultTag') }}</el-tag>
-      <span v-if="!s.enabled" class="ass-opt-sub"> — {{ s.disabled_reason }}</span>
+      <!-- ⚠️ 2026-10-30 i18n：disabled_reason 中文原文只作回落，英文界面读 _key -->
+      <span v-if="!s.enabled" class="ass-opt-sub"> — {{ reasonText(s) }}</span>
     </el-option>
   </el-select>
   <div v-else class="ass-empty">{{ t('aiAssist.sourceEmpty') }}</div>
@@ -92,8 +93,22 @@ function optionValue(s: AISourceItem): SourceValue {
   return { kind: s.kind, key: vkey(s.kind) }
 }
 function optionLabel(s: AISourceItem): string {
-  const base = `${s.name}${s.model ? `（${s.model}）` : ''}`
-  return s.enabled ? base : `${base} — ${s.disabled_reason}`
+  // ⚠️ 2026-10-30 i18n：原来这里是硬编码全角括号 `（model）`，英文界面下
+  //   下拉框回显成「name（gpt-4）— 已禁用」这种中英混排。括号与破折号
+  //   都走 aiAssist.modelSuffix（已存在的键，自带 locale 标点）。
+  const base = `${nameText(s)}${s.model ? t('aiAssist.modelSuffix', { model: s.model }) : ''}`
+  return s.enabled ? base : `${base} — ${reasonText(s)}`
+}
+/** 后端起的固定标签（如「环境变量」）走 name_key；用户数据 name 原样显示。 */
+function nameText(s: AISourceItem): string {
+  return s.name_key ? t(s.name_key) : s.name
+}
+/** disabled_reason 的翻译：有键且当前语言能译出来时用译文，否则回落中文原文。 */
+function reasonText(s: AISourceItem): string {
+  if (!s.disabled_reason) return ''
+  const k = s.disabled_reason_key
+  if (k && t(k) !== k) return t(k)
+  return s.disabled_reason
 }
 function sourceIcon(s: AISourceItem): string {
   if (s.kind === 'env') return '⌘'

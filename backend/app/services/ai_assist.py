@@ -721,10 +721,13 @@ async def list_ai_sources(
     for row in queue:
         enabled = bool(row.is_enabled and _row_key(row) is not None)
         reason = ""
+        reason_key = ""
         if not row.is_enabled:
             reason = "已禁用"
+            reason_key = "errors.ai.sourceDisabled"
         elif _row_key(row) is None:
             reason = "Key 无效，请重建该配置"
+            reason_key = "errors.ai.keyInvalid"
         sources.append({
             "kind": "binding",
             "origin": "project",
@@ -734,13 +737,16 @@ async def list_ai_sources(
             "is_default": row.id == default_bid,
             "enabled": enabled,
             "disabled_reason": reason,
+            "disabled_reason_key": reason_key,
         })
     for row in await _granted_system_rows(session, project_id):
         usable = await _system_row_usable(
             session, row, project_id, user, privileged, _load_grants)
         reason = ""
+        reason_key = ""
         if not usable:
             reason = "系统配置已禁用、授权失效或无权使用托管 Key"
+            reason_key = "errors.ai.systemRowUnusable"
         sources.append({
             "kind": "binding",
             "origin": "system",
@@ -750,15 +756,21 @@ async def list_ai_sources(
             "is_default": row.id == default_bid,
             "enabled": usable,
             "disabled_reason": reason,
+            "disabled_reason_key": reason_key,
         })
     # 系统默认已删除：被授系统行之后直接走环境变量。
     s = get_settings()
     env_ok = bool(s.ai_base_url and s.ai_api_key and s.ai_model)
+    # ⚠️ 2026-10-30 i18n：name / disabled_reason 两列都补 *_key。
+    #   `name: "环境变量"` 是**后端起的固定标签**（不是 row.name 那样的用户数据），
+    #   英文界面下它和 disabled_reason 一样会裸奔中文，所以一并给键。
     sources.append({
         "kind": "env", "binding_id": None, "name": "环境变量",
+        "name_key": "errors.ai.envSourceName",
         "model": s.ai_model or "", "is_default": False,
         "enabled": env_ok,
         "disabled_reason": "" if env_ok else "环境变量未配置 MOCKAPI_AI_*",
+        "disabled_reason_key": "" if env_ok else "errors.ai.envNotConfigured",
     })
     return {"default_binding_id": default_bid, "sources": sources}
 
