@@ -991,3 +991,118 @@ def _AA_model():
     from app.models.ai_action import AIAction
 
     return AIAction
+
+
+async def test_undo_audit_records_pre_steps_restore_and_name(session):
+    """I-4：C5 撤销审计必须记「恢复了什么」（pre_steps）+ 实例名称。
+
+    修复前：else 分支硬编码 response_body——C5 动作快照没有该键，
+    审计 after 记 null，回答不了「这次撤销把前置步骤恢复成了什么」；
+    example_name 从不进快照 → resource_name 恒空串。
+    """
+    owner, proj = await _seed_owner(session, "t7i4undo")
+    conv = await _conv(session, owner, proj.id)
+    api = await _mk_api(session, proj)
+    ex = ApiExample(api_id=api.id, name="i4实例", response_body='{"v":1}',
+                    pre_steps=[{"op_id": 9, "order": 0,
+                                "continue_on_error": False}])
+    session.add(ex)
+    await session.commit()
+    await session.refresh(ex)
+    from app.services.ai_assistant.authorize import authorize_grant
+    from app.services.ai_assistant.write_actions import (
+        build_pre_steps_payload,
+        c4_payload_digest,
+        confirm_and_apply_template,
+    )
+    from app.services.confirm_token import issue as issue_token
+
+    await authorize_grant(session, user_id=owner.id,
+                          conversation_id=conv.id, project_id=proj.id,
+                          capability="pre_steps", action="update")
+    new_steps = [{"op_id": 10, "order": 0, "continue_on_error": False}]
+    payload = build_pre_steps_payload(
+        example_id=ex.id, project_id=proj.id, pre_steps=new_steps,
+    )
+    token = issue_token(
+        c4_payload_digest(payload), None,
+        {"example_id": ex.id, "project_id": proj.id}, True,
+    )
+    ok, err, action_id = await confirm_and_apply_template(
+        session, user=owner, conversation_id=conv.id,
+        project_id=proj.id, payload=payload, token=token,
+    )
+    assert ok is True, err
+    await session.commit()
+
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/ai/assistant/actions/{action_id}/undo",
+            json={"conversation_id": conv.id},
+            headers=_bearer("t7i4undo"),
+        )
+        assert r.status_code == 200, r.text[:300]
+    from app.models.audit_log import AuditLog
+
+    audit = (await session.execute(
+        AuditLog.__table__.select()
+        .where(AuditLog.username == "ai:t7i4undo")
+        .order_by(AuditLog.id.desc()).limit(1)
+    )).first()
+    assert audit is not None, "C5 撤销必须写审计"
+    assert audit.resource_name == "i4实例", (
+        f"撤销审计名称应为实例名，实际 {audit.resource_name!r}")
+    after = audit.snapshot_after or {}
+    assert after.get("pre_steps") == [{"op_id": 9, "order": 0,
+                                       "continue_on_error": False}], (
+        f"撤销审计 after 必须记恢复后的 pre_steps（before 值），实际 {after}")
+
+
+
+
+async def test_c4_apply_audit_before_is_pre_change_value(session):
+    """M-2：C4 apply（端点）审计的 before 必须是赋值前的旧值。"""
+    owner, proj = await _seed_owner(session, "t7m2aud")
+    conv = await _conv(session, owner, proj.id)
+    api = await _mk_api(session, proj)
+    ex = ApiExample(api_id=api.id, name="m2实例", response_body='{"old": 1}')
+    session.add(ex)
+    await session.commit()
+    await session.refresh(ex)
+    from app.services.ai_assistant.authorize import authorize_grant
+    from app.services.ai_assistant.write_actions import (
+        build_template_payload,
+        c4_payload_digest,
+    )
+    from app.services.confirm_token import issue as issue_token
+
+    await authorize_grant(session, user_id=owner.id,
+                          conversation_id=conv.id, project_id=proj.id,
+                          capability="response_template", action="update")
+    payload = build_template_payload(
+        example_id=ex.id, project_id=proj.id, response_body='{"new": 2}',
+    )
+    token = issue_token(
+        c4_payload_digest(payload), None,
+        {"example_id": ex.id, "project_id": proj.id}, True,
+    )
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/ai/assistant/actions/examples/{ex.id}/apply",
+            json={"conversation_id": conv.id,
+                  "response_body": '{"new": 2}',
+                  "confirm_token": token},
+            headers=_bearer("t7m2aud"),
+        )
+        assert r.status_code == 200, r.text[:300]
+    from app.models.audit_log import AuditLog
+
+    audit = (await session.execute(
+        AuditLog.__table__.select()
+        .where(AuditLog.username == "ai:t7m2aud")
+        .order_by(AuditLog.id.desc()).limit(1)
+    )).first()
+    assert audit is not None, "C4 apply 必须写审计"
+    assert (audit.snapshot_before or {}).get("response_body") == '{"old": 1}', (
+        f"审计 before 必须是旧值，实际 {audit.snapshot_before}")
+    assert (audit.snapshot_after or {}).get("response_body") == '{"new": 2}'

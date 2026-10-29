@@ -786,9 +786,17 @@ async def apply_template(
             err or "执行被拒绝",
             key="errors.aiAssistant.applyRejected",
         )
-    # AI 代办的业务审计：与人类保存同一张审计表，username 前缀区分来源（M2）
+    # AI 代办的业务审计：与人类保存同一张审计表，username 前缀区分来源（M2）。
+    # before/after 都从 AIAction 行取（审计 M-2）：confirm_and_apply_template
+    # 已给 ex.response_body 赋新值——此刻读 ORM 拿到的是 after，before/after
+    # 会双双失真成新值；action.snapshot_before 是赋值前记下的真 before。
     from app.services.audit_writer import write_audit
 
+    from app.models.ai_action import AIAction as _AA
+
+    _act = await session.get(_AA, action_id)
+    _snap_b = dict((_act.snapshot_before if _act is not None else None) or {})
+    _snap_a = dict((_act.snapshot_after if _act is not None else None) or {})
     await write_audit(
         session,
         project_id=project.id,
@@ -797,9 +805,9 @@ async def apply_template(
         resource_type="example",
         resource_id=ex.id,
         resource_name=ex.name,
-        snapshot_before={"response_body": ex.response_body,
+        snapshot_before={"response_body": _snap_b.get("response_body"),
                          "via": "ai_assistant"},
-        snapshot_after={"response_body": payload.response_body,
+        snapshot_after={"response_body": _snap_a.get("response_body"),
                         "via": "ai_assistant"},
     )
     await session.commit()
@@ -881,15 +889,20 @@ async def undo_action(
             snapshot_after=None,
         )
     else:
-        before = action.snapshot_before or {}
+        # 恢复目标 = action.snapshot_before 全量（审计 I-4）：C4 恢复
+        # response_body、C5 恢复 pre_steps——快照本身就是这次撤销恢复的
+        # 内容，引用它而不是硬编码某个键（C5 动作没有 response_body 键，
+        # 硬编码会让审计 after 记 null，回答不了「恢复了什么」）。
+        before = dict(action.snapshot_before or {})
+        example_name = str(before.pop("example_name", "") or "")
         await write_audit(
             session, project_id=action.project_id,
             user=audit_user, action="update",
             resource_type="example", resource_id=action.target_id,
-            resource_name=str(before.get("example_name") or ""),
-            snapshot_before={"undone_action_id": action_id, "via": "ai_assistant"},
-            snapshot_after={"response_body": before.get("response_body"),
-                            "via": "ai_assistant"},
+            resource_name=example_name,
+            snapshot_before={"undone_action_id": action_id,
+                             "via": "ai_assistant"},
+            snapshot_after={**before, "via": "ai_assistant"},
         )
     await session.commit()
     return {"undone": True}

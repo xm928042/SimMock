@@ -174,6 +174,10 @@ async def confirm_and_apply_template(
         ex.response_body = payload["response_body"]
         ex.upstream_refs = refs_to_column(_refs)
         ex._upstream_refs_precomputed = True
+    # 实例名称进快照（审计 I-4）：撤销审计的 resource_name 从这里取——
+    # apply 时点记下，undo 原样读，两侧同源。
+    before["example_name"] = ex.name
+    after["example_name"] = ex.name
     action = AIAction(
         user_id=user.id,
         conversation_id=conversation_id,
