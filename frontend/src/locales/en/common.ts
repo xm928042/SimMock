@@ -31,6 +31,9 @@ export default {
     items: '{n} item | {n} items',
     total: '{n} total',
   },
+  unsavedCount: '{n} unsaved | {n} unsaved',
+  noChanges: 'No changes',
+  actions: 'Actions',
   copy: {
     success: 'Mock endpoint copied',
     failed: 'Copy failed — please copy manually',

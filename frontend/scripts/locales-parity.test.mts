@@ -79,11 +79,13 @@ for (const key of zhKeys) {
 }
 yes(paramMismatch.length === 0, `参数名两侧一致（${paramMismatch.length} 条不一致）`, paramMismatch.slice(0, 10).join('\n    '))
 
-/* 英文值里残留中文：语言自称允许（切换器上必须写“中文”，否则英文用户找不到它） */
+/* 英文值里残留中文：语言自称允许（切换器上必须写“中文”，否则英文用户找不到它）；
+   语言选择器的示例也允许（用户要按中文名搜索语言，例子必须真的可输入）。 */
 const EN_CJK_ALLOW = new Set(['中文'])
+const EN_CJK_KEY_ALLOW = new Set(['projects.settings.localeHint'])
 const enCjk = enKeys.filter((k) => {
   const v = enFlat.get(k) || ''
-  return CJK_RE.test(v) && !EN_CJK_ALLOW.has(v)
+  return CJK_RE.test(v) && !EN_CJK_ALLOW.has(v) && !EN_CJK_KEY_ALLOW.has(k)
 })
 yes(enCjk.length === 0, `英文目录无残留中文（${enCjk.length} 条）`,
   enCjk.slice(0, 10).map((k) => `${k} = ${enFlat.get(k)}`).join('\n    '))

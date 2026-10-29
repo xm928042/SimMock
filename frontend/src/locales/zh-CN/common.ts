@@ -33,6 +33,9 @@ export default {
     items: '{n} 条',
     total: '共 {n} 个',
   },
+  unsavedCount: '{n} 项未保存',
+  noChanges: '暂无改动',
+  actions: '操作',
   copy: {
     success: 'Mock 端点已复制',
     failed: '复制失败，请手动复制',

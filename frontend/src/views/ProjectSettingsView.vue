@@ -9,17 +9,17 @@
          「一个有大标题一个小标题、一个什么都没有」，像两个产品。 -->
     <header class="mp-page-head mp-sec ps-head">
       <div>
-        <h2>项目设置</h2>
+        <h1 class="mp-title">{{ t('projects.settings.title') }}</h1>
       </div>
     </header>
     <el-tabs v-model="activeTab" v-loading="loading">
-      <el-tab-pane label="基本信息" name="basic" class="basic-pane">
+      <el-tab-pane :label="t('projects.settings.tabBasic')" name="basic" class="basic-pane">
         <el-alert
           v-if="!canManage"
           type="info"
           show-icon
           :closable="false"
-          title="仅项目负责人可编辑，你当前为只读查看"
+          :title="t('projects.settings.readonlyTip')"
           style="max-width: 640px; margin-top: 16px"
         />
         <el-form
@@ -28,20 +28,20 @@
           style="max-width: 640px; margin-top: 16px"
           :disabled="!canManage"
         >
-          <el-form-item label="编码">
+          <el-form-item :label="t('projects.columns.code')">
             <el-input v-model="form.code" disabled />
           </el-form-item>
-          <el-form-item label="名称">
+          <el-form-item :label="t('projects.columns.name')">
             <el-input v-model="form.name" :disabled="!canManage" />
           </el-form-item>
-          <el-form-item label="描述">
+          <el-form-item :label="t('projects.columns.description')">
             <el-input v-model="form.description" type="textarea" :rows="3" :disabled="!canManage" />
           </el-form-item>
           <el-form-item label="Base Path">
             <el-input v-model="form.base_path" :disabled="!canManage" />
           </el-form-item>
-          <el-form-item label="可见性">
-            <el-switch v-model="form.is_public" active-text="公开" inactive-text="私有" :disabled="!canManage" />
+          <el-form-item :label="t('projects.columns.visibility')">
+            <el-switch v-model="form.is_public" :active-text="t('projects.create.publicText')" :inactive-text="t('projects.create.privateText')" :disabled="!canManage" />
           </el-form-item>
         </el-form>
 
@@ -53,37 +53,37 @@
           show-icon
           style="max-width: 640px; margin-top: 16px"
         >
-          <template #title>你是访客（只读），可查看、可试调用，不可编辑</template>
+          <template #title>{{ t('projects.settings.readonlyTip') }}</template>
           <template #default>
-            <div>负责人：{{ ownerName }}，可联系其将你加为成员{{ ownerName ? '' : '（暂无负责人信息）' }}</div>
-            <el-button link type="primary" size="small" @click="copyProjectLink">复制项目链接发给负责人</el-button>
+            <div>{{ ownerName ? t('projects.settings.ownerLine', { name: ownerName }) : t('projects.settings.ownerLineUnknown') }}</div>
+            <el-button link type="primary" size="small" @click="copyProjectLink">{{ t('projects.settings.copyLink') }}</el-button>
           </template>
         </el-alert>
         <!-- 底部操作条（保存身份字段）：与系统设置 .ss-actions 同规格 -->
         <div class="ss-actions" v-if="canManage">
           <span class="ss-actions-tip">
-            {{ basicDirtyBasic.length ? `${basicDirtyBasic.length} 项未保存` : '暂无改动' }}
+            {{ basicDirtyBasic.length ? t('common.unsavedCount', { n: basicDirtyBasic.length }) : t('common.noChanges') }}
           </span>
-          <el-button size="small" :disabled="basicDirtyBasic.length === 0" @click="onResetBasic">重置</el-button>
-          <el-button size="small" type="primary" :loading="saving" :disabled="basicDirtyBasic.length === 0" @click="onSaveBasic">保存</el-button>
+          <el-button size="small" :disabled="basicDirtyBasic.length === 0" @click="onResetBasic">{{ t('common.action.reset') }}</el-button>
+          <el-button size="small" type="primary" :loading="saving" :disabled="basicDirtyBasic.length === 0" @click="onSaveBasic">{{ t('common.action.save') }}</el-button>
         </div>
       </el-tab-pane>
 
-      <el-tab-pane label="高级设置" name="advanced" class="advanced-pane">
+      <el-tab-pane :label="t('projects.settings.tabAdvanced')" name="advanced" class="advanced-pane">
         <el-form
           :model="form"
           label-width="100px"
           style="max-width: 640px; margin-top: 16px"
           :disabled="!canManage"
         >
-          <el-form-item label="假数据语言">
+          <el-form-item :label="t('projects.settings.fakerLabel')">
             <el-select
               v-model="form.faker_locale"
               :disabled="!canManage || localesLoading"
               filterable
               :filter-method="onLocaleFilter"
               :loading="localesLoading"
-              placeholder="简体中文"
+              :placeholder="t('projects.settings.fakerSearchPlaceholder')"
               style="width: 320px"
               @visible-change="onLocaleDropdownToggle"
               @change="localeQuery = ''"
@@ -108,26 +108,32 @@
                   <span class="lo-code">{{ it.code }}</span>
                 </div>
                 <div v-if="localeQuery && matchField(it) === 'native'" class="lo-native">
-                  自称：{{ it.native }}
+                  {{ t('projects.settings.nativeLabel', { native: it.native }) }}
                 </div>
                 <div v-if="it.deprecated" class="lo-dep-tip">{{ it.deprecated }}</div>
               </el-option>
               <template #empty>
                 <div class="lo-empty">
-                  没有匹配「{{ localeQuery }}」的语言
+                  {{ t('projects.settings.noLocaleMatch', { query: localeQuery }) }}
                   <div class="lo-empty-tip">
-                    可试试：中文名（如「德语」）、代码（如 <code>de</code>）
-                    或语言自称（如 <code>Deutsch</code>）
+                    <i18n-t keypath="projects.settings.localeHint" tag="span">
+                      <template #code1><code>de</code></template>
+                      <template #code2><code>Deutsch</code></template>
+                    </i18n-t>
                   </div>
                 </div>
               </template>
             </el-select>
             <div class="form-tip">
-              决定模板里 <code>faker</code> 生成的姓名、地址等用什么语言。默认简体中文。
-              单个模板可用 <code>faker("ja_JP").name()</code> 显式指定其它语言。
+              <i18n-t keypath="projects.settings.fakerHelp" tag="span">
+                <template #code><code>faker</code></template>
+              </i18n-t>
+              <i18n-t keypath="projects.settings.fakerHelp2" tag="span">
+                <template #code><code>faker("ja_JP").name()</code></template>
+              </i18n-t>
             </div>
           </el-form-item>
-          <el-form-item label="日志保留">
+          <el-form-item :label="t('projects.settings.logRetention')">
             <div class="retention-row">
               <el-input-number
                 v-model="retentionDays"
@@ -138,40 +144,40 @@
                 :precision="0"
                 :disabled="!canManage || retentionForever"
                 controls-position="right"
-                placeholder="天数"
+                :placeholder="t('projects.settings.daysPlaceholder')"
                 style="width: 150px"
               />
-              <span class="retention-unit">天</span>
+              <span class="retention-unit">{{ t('projects.settings.daysUnit') }}</span>
               <el-checkbox
                 v-model="retentionForever"
                 class="retention-forever"
                 :disabled="!canManage"
-              >永久保留</el-checkbox>
+              >{{ t('projects.settings.keepForever') }}</el-checkbox>
             </div>
             <div class="form-tip">
-              超过保留期的调用日志可随时在日志页手动清理。新建项目默认 30 天；勾选「永久保留」可不清除过期日志。
+              {{ t('projects.settings.retentionHelp') }}
             </div>
           </el-form-item>
-          <el-form-item label="全局响应头">
+          <el-form-item :label="t('projects.settings.globalHeaders')">
             <div style="width: 100%">
               <kv-editor
                 :model-value="form.global_headers || {}"
                 :readonly="!canManage"
                 @update:model-value="(v) => { form.global_headers = v }"
               />
-              <div class="form-tip">附加到本项目所有 mock 响应；模板里同名响应头会覆盖它。</div>
+              <div class="form-tip">{{ t('projects.settings.globalHeadersHelp') }}</div>
             </div>
           </el-form-item>
-          <el-form-item label="未命中透传">
+          <el-form-item :label="t('projects.settings.fallback')">
             <div style="width: 100%">
               <el-switch
                 v-model="fallbackEnabled"
                 :disabled="!canManage"
-                active-text="启用"
-                inactive-text="关闭"
+                :active-text="t('projects.settings.enabled')"
+                :inactive-text="t('projects.settings.disabled')"
               />
               <div class="form-tip">
-                未命中 Mock 时转发到真实服务；只在项目显式开启后生效，复用出站 SSRF 白名单，不跟随重定向。
+                {{ t('projects.settings.fallbackHelp') }}
               </div>
               <template v-if="fallbackEnabled">
                 <el-input
@@ -181,23 +187,23 @@
                   style="max-width: 420px; margin-top: 8px"
                 />
                 <div style="display: flex; gap: 16px; align-items: center; margin-top: 8px; flex-wrap: wrap">
-                  <span>超时</span>
+                  <span>{{ t('projects.settings.timeout') }}</span>
                   <el-input-number v-model="fallbackTimeout" :min="1" :max="30" :disabled="!canManage" size="small" />
-                  <span>秒</span>
-                  <el-checkbox v-model="fallbackAllowPrivate" :disabled="!canManage">允许私网（仍受全局开关约束）</el-checkbox>
+                  <span>{{ t('projects.settings.seconds') }}</span>
+                  <el-checkbox v-model="fallbackAllowPrivate" :disabled="!canManage">{{ t('projects.settings.allowPrivate') }}</el-checkbox>
                 </div>
               </template>
             </div>
           </el-form-item>
-          <el-form-item label="录制未命中">
+          <el-form-item :label="t('projects.settings.recordMisses')">
             <div style="width: 100%">
               <el-switch v-model="form.record_misses" :disabled="!canManage" />
               <div class="form-tip">
-                透传成功且命中已有接口时，把上游响应录成该接口的默认 Stub；未命中接口则跳过。
+                {{ t('projects.settings.recordMissesHelp') }}
               </div>
             </div>
           </el-form-item>
-          <el-form-item label="跨域来源">
+          <el-form-item :label="t('projects.settings.corsOrigins')">
             <div style="width: 100%">
               <el-input
                 v-model="corsText"
@@ -207,8 +213,8 @@
                 placeholder="https://app.example.com&#10;http://localhost:3000"
               />
               <div class="form-tip">
-                每行一个完整 origin（scheme://host[:port]），仅对 /mock/* 生效；留空关闭。
-                浏览器预检由后端直接返回 204，不写调用日志。不支持 *。
+                {{ t('projects.settings.corsHelp') }}
+                {{ t('projects.settings.corsHelp2') }}
               </div>
             </div>
           </el-form-item>
@@ -216,10 +222,10 @@
         <!-- 底部操作条（保存配置字段） -->
         <div class="ss-actions" v-if="canManage">
           <span class="ss-actions-tip">
-            {{ basicDirtyAdvanced.length ? `${basicDirtyAdvanced.length} 项未保存` : '暂无改动' }}
+            {{ basicDirtyAdvanced.length ? t('common.unsavedCount', { n: basicDirtyAdvanced.length }) : t('common.noChanges') }}
           </span>
-          <el-button size="small" :disabled="basicDirtyAdvanced.length === 0" @click="onResetAdvanced">重置</el-button>
-          <el-button size="small" type="primary" :loading="saving" :disabled="basicDirtyAdvanced.length === 0" @click="onSaveAdvanced">保存</el-button>
+          <el-button size="small" :disabled="basicDirtyAdvanced.length === 0" @click="onResetAdvanced">{{ t('common.action.reset') }}</el-button>
+          <el-button size="small" type="primary" :loading="saving" :disabled="basicDirtyAdvanced.length === 0" @click="onSaveAdvanced">{{ t('common.action.save') }}</el-button>
         </div>
 
         <!-- 危险操作：去掉顶部标题与说明，保留禁用/删除项的名称与描述 -->
@@ -229,34 +235,34 @@
               <el-icon><component :is="form.is_disabled ? VideoPlay : VideoPause" /></el-icon>
             </span>
             <div class="dz-item-body">
-              <div class="dz-item-name">{{ form.is_disabled ? '启用项目' : '禁用项目' }}</div>
-              <div class="dz-item-desc">禁用后 Mock 停止服务（返回 503），管理端照常可用，可随时重新启用。</div>
+              <div class="dz-item-name">{{ form.is_disabled ? t('projects.settings.enableProject') : t('projects.settings.disableProject') }}</div>
+              <div class="dz-item-desc">{{ t('projects.settings.disableDesc') }}</div>
             </div>
             <el-button
               :type="form.is_disabled ? 'success' : 'warning'"
               plain
               :loading="togglingDisable"
               @click="onToggleDisable"
-            >{{ form.is_disabled ? '启用' : '禁用' }}</el-button>
+            >{{ form.is_disabled ? t('projects.settings.enabled') : t('projects.settings.disabled') }}</el-button>
           </div>
           <div class="dz-item dz-item--destructive">
             <span class="dz-item-icon is-danger" aria-hidden="true"><el-icon><Delete /></el-icon></span>
             <div class="dz-item-body">
-              <div class="dz-item-name">删除项目</div>
-              <div class="dz-item-desc">删除全部目录 / 接口 / 模板，可在审计日志中还原。</div>
+              <div class="dz-item-name">{{ t('projects.settings.deleteProject') }}</div>
+              <div class="dz-item-desc">{{ t('projects.settings.deleteDesc') }}</div>
             </div>
-            <el-button type="danger" plain @click="onDeleteProjectAsk">删除</el-button>
+            <el-button type="danger" plain @click="onDeleteProjectAsk">{{ t('common.action.delete') }}</el-button>
           </div>
         </div>
       </el-tab-pane>
 
-      <el-tab-pane label="成员" name="members">
+      <el-tab-pane :label="t('projects.settings.tabMembers')" name="members">
         <el-alert
           v-if="!canManageMembers"
           type="info"
           show-icon
           :closable="false"
-          title="仅项目负责人或项目管理员可管理成员，你当前为只读查看"
+          :title="t('projects.settings.memberReadonlyTip')"
           style="margin-bottom: 12px"
         />
         <div v-if="canManageMembers" class="member-toolbar">
@@ -272,7 +278,7 @@
             :fetch-suggestions="queryUsers"
             :trigger-on-focus="true"
             value-key="username"
-            placeholder="输入用户名或姓名"
+            :placeholder="t('projects.members.userPlaceholder')"
             style="width: 280px; margin-right: 8px"
             @select="onSelectUser"
             @keyup.enter="onAddMember"
@@ -281,93 +287,93 @@
               <div class="user-suggest">
                 <span class="us-name">{{ item.username }}</span>
                 <span v-if="item.display_name" class="us-display">{{ item.display_name }}</span>
-                <el-tag v-if="item.is_admin" size="small" type="warning" class="us-role">管理员</el-tag>
+                <el-tag v-if="item.is_admin" size="small" type="warning" class="us-role">{{ t('projects.members.adminTag') }}</el-tag>
               </div>
             </template>
           </el-autocomplete>
           <el-button type="primary" :loading="addingMember" @click="onAddMember">
-            添加成员
+            {{ t('projects.members.add') }}
           </el-button>
           <el-button plain @click="batchAddVisible = true">
-            批量添加
+            {{ t('projects.members.batchAdd') }}
           </el-button>
           <el-button plain @click="transferDirectVisible = true">
-            转让负责人
+            {{ t('projects.members.transfer') }}
           </el-button>
         </div>
 
-        <el-table :data="pagedMembers" stripe empty-text="暂无成员">
+        <el-table :data="pagedMembers" stripe :empty-text="t('projects.members.empty')">
           <!-- 行号列：用 makeRowIndex 让分页下的行号跨页连续（否则每页从 1 重来）。
                列宽 96px 理由见 UserManagementView 主表 # 列注释。 -->
           <el-table-column type="index" label="#" width="96" :index="rowIndex" />
-          <el-table-column prop="username" label="用户名" min-width="120" />
-          <el-table-column prop="display_name" label="姓名" min-width="100">
+          <el-table-column prop="username" :label="t('projects.members.username')" min-width="120" />
+          <el-table-column prop="display_name" :label="t('projects.members.displayName')" min-width="100">
             <template #default="{ row }">
               <span v-if="row.display_name">{{ row.display_name }}</span>
               <span v-else class="member-empty">—</span>
             </template>
           </el-table-column>
-          <el-table-column label="角色" width="100">
+          <el-table-column :label="t('projects.members.role')" width="100">
             <template #default="{ row }">
               <el-tag
                 :type="row.role === 'owner' ? 'success' : row.role === 'viewer' ? 'warning' : row.role === 'admin' ? 'danger' : 'info'"
                 size="small"
               >
-                {{ row.role === 'owner' ? '负责人' : row.role === 'viewer' ? '访客' : row.role === 'admin' ? '管理员' : '成员' }}
+                {{ row.role === 'owner' ? t('projects.members.owner') : row.role === 'viewer' ? t('projects.members.viewer') : row.role === 'admin' ? t('projects.members.admin') : t('projects.members.member') }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="加入时间" prop="joined_at" width="180">
+          <el-table-column :label="t('projects.members.joinedAt')" prop="joined_at" width="180">
             <template #default="{ row }">
               <span class="member-time" :title="utcTitle(row.joined_at)">{{ formatTime(row.joined_at) }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="330" class-name="member-actions" v-if="canManageMembers">
+          <el-table-column :label="t('common.actions')" width="330" class-name="member-actions" v-if="canManageMembers">
             <template #default="{ row }">
               <template v-if="row.role !== 'owner'">
                 <el-button
                   link
                   type="primary"
                   @click="onTransferAsk(row)"
-                >设为负责人</el-button>
+                >{{ t('projects.members.makeOwner') }}</el-button>
                 <el-button
                   v-if="row.role === 'viewer'"
                   link
                   type="success"
                   @click="onSetRole(row, 'member')"
-                >设为成员</el-button>
+                >{{ t('projects.members.makeMember') }}</el-button>
                 <el-button
                   v-else
                   link
                   type="warning"
                   @click="onSetRole(row, 'viewer')"
-                >设为访客</el-button>
+                >{{ t('projects.members.makeViewer') }}</el-button>
                 <el-button
                   v-if="row.role !== 'admin'"
                   link
                   type="danger"
                   @click="onSetRole(row, 'admin')"
-                >设为管理员</el-button>
+                >{{ t('projects.members.makeAdmin') }}</el-button>
                 <el-button
                   v-else
                   link
                   type="info"
                   @click="onSetRole(row, 'member')"
-                >取消管理员</el-button>
+                >{{ t('projects.members.removeAdmin') }}</el-button>
                 <el-button
                   link
                   type="danger"
                   @click="onRemoveMemberAsk(row)"
-                >移除</el-button>
+                >{{ t('projects.members.remove') }}</el-button>
               </template>
               <el-button
                 v-else
                 link
                 type="warning"
                 :disabled="transferCandidates.length === 0"
-                :title="transferCandidates.length === 0 ? '暂无其他成员可接任' : '转让负责人并设自己为成员'"
+                :title="transferCandidates.length === 0 ? t('projects.members.noTransferCandidate') : t('projects.members.transferTip')"
                 @click="onDemoteAsk"
-              >设为成员</el-button>
+              >{{ t('projects.members.makeMember') }}</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -383,44 +389,44 @@
         />
       </el-tab-pane>
 
-      <el-tab-pane label="变更历史" name="audit" lazy>
+      <el-tab-pane :label="t('projects.settings.tabAudit')" name="audit" lazy>
         <div class="audit-toolbar">
           <el-select
             v-model="auditFilters.resource_type"
-            placeholder="资源类型"
+            :placeholder="t('projects.audit.resourcePlaceholder')"
             clearable
             style="width: 140px"
           >
-            <el-option label="全部" value="" />
-            <el-option label="项目" value="project" />
+            <el-option :label="t('projects.audit.all')" value="" />
+            <el-option :label="t('projects.audit.project')" value="project" />
             <el-option label="API" value="api" />
-            <el-option label="响应模板" value="example" />
-            <el-option label="目录" value="directory" />
-            <el-option label="成员" value="member" />
-            <el-option label="AI 授权" value="ai_grant" />
-            <el-option label="数据源授权" value="ds_grant" />
+            <el-option :label="t('projects.audit.example')" value="example" />
+            <el-option :label="t('projects.audit.directory')" value="directory" />
+            <el-option :label="t('projects.audit.member')" value="member" />
+            <el-option :label="t('projects.audit.aiGrant')" value="ai_grant" />
+            <el-option :label="t('projects.audit.dsGrant')" value="ds_grant" />
           </el-select>
           <el-select
             v-model="auditFilters.action"
-            placeholder="操作类型"
+            :placeholder="t('projects.audit.actionPlaceholder')"
             clearable
             style="width: 120px"
           >
-            <el-option label="全部" value="" />
-            <el-option label="创建" value="create" />
-            <el-option label="修改" value="update" />
-            <el-option label="删除" value="delete" />
+            <el-option :label="t('projects.audit.all')" value="" />
+            <el-option :label="t('projects.audit.create')" value="create" />
+            <el-option :label="t('projects.audit.update')" value="update" />
+            <el-option :label="t('projects.audit.delete')" value="delete" />
           </el-select>
-          <el-button type="primary" :icon="Search" :loading="auditLoading" @click="onAuditQuery">查询</el-button>
+          <el-button type="primary" :icon="Search" :loading="auditLoading" @click="onAuditQuery">{{ t('common.action.search') }}</el-button>
           <span class="audit-count" v-if="!auditLoading">
-            共 {{ auditTotal }} 条
+            {{ t('common.count.items', { n: auditTotal }) }}
           </span>
         </div>
 
         <el-table
           v-loading="auditLoading"
           :data="auditLogs"
-          empty-text="暂无变更记录"
+          :empty-text="t('projects.audit.empty')"
           class="audit-table"
           @expand-change="onAuditExpand"
         >
@@ -431,12 +437,12 @@
               </div>
             </template>
           </el-table-column>
-          <el-table-column label="操作人" width="120">
+          <el-table-column :label="t('projects.audit.actor')" width="120">
             <template #default="{ row }">
               <span class="audit-user">{{ row.username }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="100">
+          <el-table-column :label="t('projects.audit.action')" width="100">
             <template #default="{ row }">
               <el-tag
                 :type="actionTagType(row.action)"
@@ -447,7 +453,7 @@
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="资源" min-width="240">
+          <el-table-column :label="t('projects.audit.resource')" min-width="240">
             <template #default="{ row }">
               <div class="audit-resource-cell">
                 <span class="audit-resource">
@@ -460,12 +466,12 @@
               </div>
             </template>
           </el-table-column>
-          <el-table-column label="时间" width="180">
+          <el-table-column :label="t('projects.audit.time')" width="180">
             <template #default="{ row }">
               <span :title="utcTitle(row.created_at)">{{ formatTime(row.created_at) }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="100" align="right">
+          <el-table-column :label="t('common.actions')" width="100" align="right">
             <template #default="{ row }">
               <el-button
                 v-if="canRestoreAudit(row) && canEditContent"
@@ -474,7 +480,7 @@
                 :loading="auditRestoringId === row.id"
                 @click="onRestoreAuditAsk(row)"
               >
-                还原
+                {{ t('projects.audit.restore') }}
               </el-button>
               <span v-else class="audit-empty">—</span>
             </template>
@@ -491,35 +497,35 @@
           @current-change="loadAuditLogs"
         />
       </el-tab-pane>
-      <el-tab-pane v-if="canManage" label="API 令牌" name="tokens" lazy>
+      <el-tab-pane v-if="canManage" :label="t('projects.settings.tabTokens')" name="tokens" lazy>
         <div class="member-toolbar">
           <el-button type="primary" size="small" @click="tokenDialogVisible = true">
-            新建令牌
+            {{ t('projects.tokens.create') }}
           </el-button>
-          <span class="form-tip">CI 服务账号：只读可导出，可写可导入；明文只显示一次，泄漏可单独吊销。</span>
+          <span class="form-tip">{{ t('projects.tokens.tip') }}</span>
         </div>
-        <el-table :data="tokens" stripe empty-text="暂无令牌">
-          <el-table-column prop="name" label="名称" min-width="140" />
-          <el-table-column prop="scopes" label="权限" width="130">
+        <el-table :data="tokens" stripe :empty-text="t('projects.tokens.empty')">
+          <el-table-column prop="name" :label="t('projects.tokens.name')" min-width="140" />
+          <el-table-column prop="scopes" :label="t('projects.tokens.scopes')" width="130">
             <template #default="{ row }">
               <el-tag size="small" :type="row.scopes.includes('write') ? 'success' : 'info'">
-                {{ row.scopes.includes('write') ? '读写' : '只读' }}
+                {{ row.scopes.includes('write') ? t('projects.tokens.readWrite') : t('projects.tokens.readOnly') }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="过期" width="150">
-            <template #default="{ row }">{{ row.expires_at ? formatTime(row.expires_at) : '永不过期' }}</template>
+          <el-table-column :label="t('projects.tokens.expires')" width="150">
+            <template #default="{ row }">{{ row.expires_at ? formatTime(row.expires_at) : t('projects.tokens.neverExpires') }}</template>
           </el-table-column>
-          <el-table-column label="状态" width="90">
+          <el-table-column :label="t('projects.tokens.status')" width="90">
             <template #default="{ row }">
               <el-tag size="small" :type="row.revoked ? 'danger' : 'success'">
-                {{ row.revoked ? '已吊销' : '有效' }}
+                {{ row.revoked ? t('projects.tokens.revoked') : t('projects.tokens.active') }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="90" align="right">
+          <el-table-column :label="t('common.actions')" width="90" align="right">
             <template #default="{ row }">
-              <el-button v-if="!row.revoked" link type="danger" size="small" @click="onRevokeToken(row)">吊销</el-button>
+              <el-button v-if="!row.revoked" link type="danger" size="small" @click="onRevokeToken(row)">{{ t('projects.tokens.revoke') }}</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -530,14 +536,14 @@
           show-icon
           style="max-width: 860px; margin-top: 12px"
         >
-          <template #title>令牌已创建，请立即复制保存（只显示一次）</template>
+          <template #title>{{ t('projects.tokens.createdTitle') }}</template>
           <template #default>
             <code class="token-raw">{{ newTokenRaw }}</code>
-            <el-button link type="primary" size="small" @click="copyTokenRaw">复制</el-button>
+            <el-button link type="primary" size="small" @click="copyTokenRaw">{{ t('projects.tokens.copy') }}</el-button>
           </template>
         </el-alert>
       </el-tab-pane>
-      <el-tab-pane label="AI 配置" name="ai" lazy>
+      <el-tab-pane :label="t('projects.settings.tabAi')" name="ai" lazy>
         <project-ai-data-tab
           :project-id="projectId"
           :readonly="!canManage"
@@ -545,7 +551,7 @@
           hide-nav
         />
       </el-tab-pane>
-      <el-tab-pane label="数据源" name="datasources" lazy>
+      <el-tab-pane :label="t('projects.settings.tabDatasource')" name="datasources" lazy>
         <project-ai-data-tab
           :project-id="projectId"
           :readonly="!canManage"
@@ -556,64 +562,64 @@
     </el-tabs>
     </section>
 
-    <el-dialog v-model="tokenDialogVisible" title="新建 API 令牌" width="440px">
+    <el-dialog v-model="tokenDialogVisible" :title="t('projects.tokens.dialogTitle')" width="440px">
       <el-form :model="tokenForm" label-width="80px">
-        <el-form-item label="名称">
-          <el-input v-model="tokenForm.name" placeholder="如 ci-nightly" maxlength="100" />
+        <el-form-item :label="t('projects.columns.name')">
+          <el-input v-model="tokenForm.name" :placeholder="t('projects.tokens.namePlaceholder')" maxlength="100" />
         </el-form-item>
-        <el-form-item label="权限">
+        <el-form-item :label="t('projects.tokens.scopes')">
           <el-radio-group v-model="tokenForm.scopes">
-            <el-radio-button value="read">只读（导出）</el-radio-button>
-            <el-radio-button value="write">读写（导入）</el-radio-button>
+            <el-radio-button value="read">{{ t('projects.tokens.scopeRead') }}</el-radio-button>
+            <el-radio-button value="write">{{ t('projects.tokens.scopeWrite') }}</el-radio-button>
           </el-radio-group>
         </el-form-item>
-        <el-form-item label="有效期">
-          <el-select v-model="tokenForm.expires_days" placeholder="永不过期" clearable style="width: 100%">
+        <el-form-item :label="t('projects.tokens.validity')">
+          <el-select v-model="tokenForm.expires_days" :placeholder="t('projects.tokens.neverExpires')" clearable style="width: 100%">
             <!-- value 用 '' 而不是 null：EP 的 el-option value 类型声明不含 null，
                  传 null 会在控制台报 type check 警告。'' 同时是 el-select clearable
                  清除时 emit 的默认值（EP valueOnClear 默认 ''），哨兵天然对齐。 -->
-            <el-option label="永不过期" value="" />
-            <el-option label="30 天" :value="30" />
-            <el-option label="90 天" :value="90" />
-            <el-option label="365 天" :value="365" />
+            <el-option :label="t('projects.tokens.neverExpires')" value="" />
+            <el-option :label="t('projects.tokens.days30')" :value="30" />
+            <el-option :label="t('projects.tokens.days90')" :value="90" />
+            <el-option :label="t('projects.tokens.days365')" :value="365" />
           </el-select>
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="tokenDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="tokenCreating" @click="onCreateToken">创建</el-button>
+        <el-button @click="tokenDialogVisible = false">{{ t('common.action.cancel') }}</el-button>
+        <el-button type="primary" :loading="tokenCreating" @click="onCreateToken">{{ t('common.action.create') }}</el-button>
       </template>
     </el-dialog>
 
     <!-- 批量添加成员：一行一个用户名，也支持逗号分隔 -->
-    <el-dialog v-model="batchAddVisible" title="批量添加成员" width="520px">
+    <el-dialog v-model="batchAddVisible" :title="t('projects.members.batchTitle')" width="520px">
       <el-input
         v-model="batchAddText"
         type="textarea"
         :rows="6"
-        placeholder="每行一个用户名，也可用逗号分隔"
+        :placeholder="t('projects.members.batchPlaceholder')"
       />
       <div v-if="batchAddResult" class="batch-add-result">
-        <p>成功 {{ batchAddResult.added.length }} 个，失败 {{ batchAddResult.failed.length }} 个</p>
+        <p>{{ t('projects.members.batchSummary', { added: batchAddResult.added.length, failed: batchAddResult.failed.length }) }}</p>
         <el-table v-if="batchAddResult.failed.length" :data="batchAddResult.failed" size="small" max-height="200">
-          <el-table-column prop="username" label="用户名" min-width="140" />
-          <el-table-column prop="message" label="原因" min-width="180" />
+          <el-table-column prop="username" :label="t('projects.members.username')" min-width="140" />
+          <el-table-column prop="message" :label="t('projects.members.batchReason')" min-width="180" />
         </el-table>
       </div>
       <template #footer>
-        <el-button @click="batchAddVisible = false">关闭</el-button>
-        <el-button type="primary" :loading="batchAdding" @click="onBatchAdd">添加</el-button>
+        <el-button @click="batchAddVisible = false">{{ t('projects.members.close') }}</el-button>
+        <el-button type="primary" :loading="batchAdding" @click="onBatchAdd">{{ t('projects.members.batchSubmit') }}</el-button>
       </template>
     </el-dialog>
 
         <!-- 直接指定用户名转让（非成员自动先加入，一步完成） -->
-    <el-dialog v-model="transferDirectVisible" title="转让负责人" width="440px">
+    <el-dialog v-model="transferDirectVisible" :title="t('projects.members.transfer')" width="440px">
       <el-autocomplete
         v-model="transferDirectName"
         :fetch-suggestions="queryUsers"
         :trigger-on-focus="true"
         value-key="username"
-        placeholder="输入用户名或姓名（非成员会自动先加入）"
+        :placeholder="t('projects.members.transferPlaceholder')"
         style="width: 100%"
       >
         <template #default="{ item }">
@@ -624,18 +630,18 @@
         </template>
       </el-autocomplete>
       <template #footer>
-        <el-button @click="transferDirectVisible = false">取消</el-button>
-        <el-button type="primary" :loading="transferring" @click="onTransferDirect">转让</el-button>
+        <el-button @click="transferDirectVisible = false">{{ t('common.action.cancel') }}</el-button>
+        <el-button type="primary" :loading="transferring" @click="onTransferDirect">{{ t('projects.members.transfer') }}</el-button>
       </template>
     </el-dialog>
 
     <!-- 负责人主动让位：必须选一位成员接任，保证项目始终有负责人 -->
-    <el-dialog v-model="transferDialogVisible" title="设为成员" width="440px">      <p style="margin: 0 0 12px; color: var(--mp-color-text-regular); font-size: 13.5px">
-        选择一位成员接任负责人，你将自动变为成员。
+    <el-dialog v-model="transferDialogVisible" :title="t('projects.members.transferDialogTitle')" width="440px">      <p style="margin: 0 0 12px; color: var(--mp-color-text-regular); font-size: 13.5px">
+        {{ t('projects.members.transferDialogText') }}
       </p>
       <el-select
         v-model="transferTargetId"
-        placeholder="选择接任成员"
+        :placeholder="t('projects.members.transferPlaceholder')"
         style="width: 100%"
       >
         <el-option
@@ -646,35 +652,34 @@
         />
       </el-select>
       <template #footer>
-        <el-button @click="transferDialogVisible = false">取消</el-button>
+        <el-button @click="transferDialogVisible = false">{{ t('common.action.cancel') }}</el-button>
         <el-button
           type="primary"
           :loading="transferring"
           :disabled="transferTargetId == null"
           @click="onTransferConfirm"
         >
-          确认转让
+          {{ t('projects.members.confirmTransfer') }}
         </el-button>
       </template>
     </el-dialog>
     <!-- 删除项目：二次确认（输入项目名称防误触） -->
-    <el-dialog v-model="deleteDialogVisible" title="删除项目" width="440px" :show-close="true">
+    <el-dialog v-model="deleteDialogVisible" :title="t('projects.settings.deleteProject')" width="440px" :show-close="true">
       <div class="delete-confirm">
         <p class="delete-confirm-text">
-          此操作将删除项目 <strong>「{{ form.name }}」</strong> 的全部目录 / 接口 / 模板，
-          可在审计日志中还原。请在下方输入项目名称以确认。
+          {{ t('projects.settings.deleteConfirmText', { name: form.name }) }}
         </p>
         <el-input
           v-model="deleteConfirmName"
-          :placeholder="`输入 ${form.name || '项目名称'} 以确认删除`"
+          :placeholder="t('projects.settings.deleteConfirmPlaceholder', { name: form.name || t('projects.settings.projectName') })"
           clearable
           @keyup.enter="onDeleteProjectConfirm"
         />
       </div>
       <template #footer>
-        <el-button @click="deleteDialogVisible = false">取消</el-button>
+        <el-button @click="deleteDialogVisible = false">{{ t('common.action.cancel') }}</el-button>
         <el-button type="danger" :disabled="!deleteConfirmed" @click="onDeleteProjectConfirm">
-          确认删除
+          {{ t('projects.settings.deleteConfirm') }}
         </el-button>
       </template>
     </el-dialog>
@@ -684,6 +689,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search, VideoPlay, VideoPause, Delete } from '@element-plus/icons-vue'
 
@@ -724,6 +730,7 @@ import { useAuthStore } from '@/stores/auth'
 
 const route = useRoute()
 const router = useRouter()
+const { t } = useI18n()
 const auth = useAuthStore()
 const projectId = computed(() => Number(route.params.id))
 
@@ -967,7 +974,7 @@ async function loadFakerLocales() {
     if (!form.faker_locale) form.faker_locale = data.default || 'zh_CN'
   } catch {
     localeOptions.value = []
-    ElMessage.warning('假数据语言清单加载失败，下拉暂不可用')
+    ElMessage.warning(t('projects.settings.fakerLoadFailed'))
   } finally {
     localesLoading.value = false
   }
@@ -1171,20 +1178,20 @@ async function onSaveBasic() {
     } catch { /* 计数失败不阻断，用笼统文案 */ }
     try {
       await ElMessageBox.confirm(
-        `Base Path 将从 ${orig.base_path} 改为 ${form.base_path}，` +
-          (apiTotal ? `本项目 ${apiTotal} 个接口的旧 Mock URL 将全部失效。` : '历史 Mock URL 将全部失效。') +
-          `确认保存？`,
-        '高危变更确认',
-        { type: 'warning', confirmButtonText: '确认保存', cancelButtonText: '取消' },
+        apiTotal
+          ? t('projects.settings.urlChangeText', { from: orig.base_path, to: form.base_path, n: apiTotal })
+          : t('projects.settings.urlChangeTextNoApis', { from: orig.base_path, to: form.base_path }),
+        t('projects.settings.highRiskTitle'),
+        { type: 'warning', confirmButtonText: t('projects.settings.confirmSave'), cancelButtonText: t('common.action.cancel') },
       )
     } catch { return }
   }
   if (!orig.is_public && form.is_public) {
     try {
       await ElMessageBox.confirm(
-        '项目将从私有转为公开：全部登录用户可读、可导出、可试调用。确认保存？',
-        '高危变更确认',
-        { type: 'warning', confirmButtonText: '确认保存', cancelButtonText: '取消' },
+        t('projects.settings.publicConfirm'),
+        t('projects.settings.highRiskTitle'),
+        { type: 'warning', confirmButtonText: t('projects.settings.confirmSave'), cancelButtonText: t('common.action.cancel') },
       )
     } catch { return }
   }
@@ -1200,7 +1207,7 @@ async function onSaveBasic() {
     orig.base_path = form.base_path || '/'
     orig.is_public = !!form.is_public
     savedBasic.value = snapBasic()
-    ElMessage.success('保存成功')
+    ElMessage.success(t('projects.settings.saved'))
   } catch {
     /* 拦截器已提示 */
   } finally {
@@ -1231,7 +1238,7 @@ async function onSaveAdvanced() {
       record_misses: !!form.record_misses,
     })
     savedBasic.value = snapBasic()
-    ElMessage.success('保存成功')
+    ElMessage.success(t('projects.settings.saved'))
   } catch {
     /* 拦截器已提示 */
   } finally {
@@ -1258,15 +1265,15 @@ async function onAddMember() {
       } else if (candidates.length === 1) {
         username = candidates[0].username
       } else if (candidates.length > 1) {
-        ElMessage.warning('找到多个匹配用户，请从下拉候选中选择后再添加')
+        ElMessage.warning(t('projects.members.userAmbiguous'))
         return
       } else {
-        ElMessage.error(`用户 ${input} 不存在`)
+        ElMessage.error(t('projects.members.userNotFound', { name: input }))
         return
       }
     }
     await addMember(projectId.value, username)
-    ElMessage.success('已添加')
+    ElMessage.success(t('projects.members.added'))
     newMemberUsername.value = ''
     await loadMembers()
   } catch {
@@ -1304,24 +1311,30 @@ function onSelectUser(item: UserBrief) {
 async function onSetRole(row: ProjectMember, role: 'member' | 'viewer' | 'admin') {
   if (!canManage.value) return
   const label = role === 'viewer'
-    ? '访客（不可编辑，仅查看+试一试+导出）'
-    : role === 'admin' ? '管理员（可管理成员，不能删项目/转让）' : '成员（可编辑）'
-  const ok = await confirmAction(`确认将「${row.username}」设为${label}？`, '角色确认')
+    ? t('projects.members.roleViewer')
+    : role === 'admin' ? t('projects.members.roleAdmin') : t('projects.members.roleMember')
+  const ok = await confirmAction(
+    t('projects.members.confirmRole', { name: row.username, role: label }),
+    t('projects.members.roleConfirmTitle'),
+  )
   if (!ok) return
   await setMemberRole(projectId.value, row.user_id, role)
-  ElMessage.success('已更新角色')
+  ElMessage.success(t('projects.members.roleUpdated'))
   await loadMembers()
 }
 
 async function onRemoveMemberAsk(row: ProjectMember) {
   if (!canManage.value) return
-  const ok = await confirmAction(`确认移除成员「${row.username}」？`, '移除确认')
+  const ok = await confirmAction(
+    t('projects.members.confirmRemove', { name: row.username }),
+    t('projects.members.removeConfirmTitle'),
+  )
   if (ok) await onRemoveMember(row)
 }
 async function onRemoveMember(row: ProjectMember) {
   try {
     await removeMember(projectId.value, row.user_id)
-    ElMessage.success('已移除')
+    ElMessage.success(t('projects.members.removed'))
     await loadMembers()
   } catch {
     /* 拦截器已提示 */
@@ -1339,8 +1352,8 @@ const transferring = ref(false)
 /** 成员行「设为负责人」：二次确认后直接转让，原负责人自动变成员 */
 async function onTransferAsk(row: ProjectMember) {
   const ok = await confirmAction(
-    `确认将负责人转让给「${row.username}」？原负责人将变为成员。`,
-    '转让确认',
+    t('projects.members.transferConfirm', { name: row.username }),
+    t('projects.members.transferTitle'),
   )
   if (!ok) return
   await doTransfer(row.user_id)
@@ -1364,7 +1377,7 @@ const transferDirectName = ref('')
 async function onTransferDirect() {
   const input = transferDirectName.value.trim()
   if (!input) {
-    ElMessage.warning('请先输入用户名')
+    ElMessage.warning(t('projects.members.inputRequired'))
     return
   }
   let userId: number | null = null
@@ -1373,10 +1386,13 @@ async function onTransferDirect() {
   if (byUsername.length > 0) userId = byUsername[0].id
   else if (candidates.length === 1) userId = candidates[0].id
   else {
-    ElMessage.warning(candidates.length > 1 ? '找到多个匹配用户，请输入精确用户名' : '用户不存在')
+    ElMessage.warning(candidates.length > 1 ? t('projects.members.userAmbiguousExact') : t('projects.members.userNotFound', { name: input }))
     return
   }
-  const ok = await confirmAction(`确认将负责人转让给「${input}」？非成员会自动先加入。`, '转让确认')
+  const ok = await confirmAction(
+    t('projects.members.transferConfirmDirect', { name: input }),
+    t('projects.members.transferTitle'),
+  )
   if (!ok) return
   transferDirectVisible.value = false
   transferDirectName.value = ''
@@ -1387,7 +1403,7 @@ async function doTransfer(userId: number) {
   transferring.value = true
   try {
     await transferOwner(projectId.value, userId)
-    ElMessage.success('已转让负责人')
+    ElMessage.success(t('projects.members.transferred'))
     // owner_id 变了：基本信息的可编辑态 + 成员列表都要重拉
     await Promise.all([loadProject(), loadMembers()])
   } catch {
@@ -1405,14 +1421,14 @@ const batchAddResult = ref<{ added: string[]; failed: { username: string; messag
 async function onBatchAdd() {
   const names = batchAddText.value.split(/[\n,，]/).map((s) => s.trim()).filter(Boolean)
   if (!names.length) {
-    ElMessage.warning('请先输入用户名')
+    ElMessage.warning(t('projects.members.inputRequired'))
     return
   }
   batchAdding.value = true
   try {
     const { data } = await batchAddMembers(projectId.value, [...new Set(names)])
     batchAddResult.value = data
-    if (data.failed.length === 0) ElMessage.success(`已添加 ${data.added.length} 个成员`)
+    if (data.failed.length === 0) ElMessage.success(t('projects.members.addedCount', { n: data.added.length }))
     await loadMembers()
   } finally {
     batchAdding.value = false
@@ -1430,8 +1446,8 @@ const ownerName = computed(() => {
 function copyProjectLink() {
   const url = window.location.href
   copyToClipboard(url).then(
-    () => ElMessage.success('项目链接已复制，发给负责人申请加入吧'),
-    () => ElMessage.error('复制失败，请手动复制地址栏'),
+    () => ElMessage.success(t('projects.members.copyLinkSuccess')),
+    () => ElMessage.error(t('projects.members.copyLinkFailed')),
   )
 }
 async function onDeleteProjectAsk() {
@@ -1449,7 +1465,7 @@ async function onDeleteProjectConfirm() {
   deleteDialogVisible.value = false
   deleteConfirmName.value = ''
   await deleteProject(projectId.value)
-  ElMessage.success('项目已删除')
+  ElMessage.success(t('projects.settings.deletedMsg'))
   router.replace('/projects')
 }
 /** 禁用 / 启用项目：禁用后 Mock 返回 503，管理端照常可用 */
@@ -1459,16 +1475,16 @@ async function onToggleDisable() {
   const toDisable = !form.is_disabled
   const ok = await confirmAction(
     toDisable
-      ? `确认禁用项目「${form.name}」？禁用后全部 Mock URL 返回 503，管理端照常可用。`
-      : `确认启用项目「${form.name}」？启用后 Mock 恢复服务。`,
-    toDisable ? '禁用确认' : '启用确认',
+      ? t('projects.settings.disableConfirm', { name: form.name })
+      : t('projects.settings.enableConfirm', { name: form.name }),
+    toDisable ? t('projects.settings.disableTitle') : t('projects.settings.enableTitle'),
   )
   if (!ok) return
   togglingDisable.value = true
   try {
     const { data } = await updateProject(projectId.value, { is_disabled: toDisable })
     form.is_disabled = data.is_disabled
-    ElMessage.success(toDisable ? '项目已禁用，Mock 停止服务' : '项目已启用，Mock 恢复服务')
+    ElMessage.success(toDisable ? t('projects.settings.disabledMsg') : t('projects.settings.enabledMsg'))
   } catch {
     /* 拦截器已提示 */
   } finally {
@@ -1504,7 +1520,7 @@ async function loadTokens() {
 }
 async function onCreateToken() {
   if (!tokenForm.name.trim()) {
-    ElMessage.warning('请填写令牌名称')
+    ElMessage.warning(t('projects.tokens.nameRequired'))
     return
   }
   tokenCreating.value = true
@@ -1524,16 +1540,19 @@ async function onCreateToken() {
   }
 }
 async function onRevokeToken(row: ProjectToken) {
-  const ok = await confirmAction(`确认吊销令牌「${row.name}」？使用中的 CI 将立即失效`, '吊销确认')
+  const ok = await confirmAction(
+    t('projects.tokens.confirmRevoke', { name: row.name }),
+    t('projects.tokens.revokeTitle'),
+  )
   if (!ok) return
   await revokeProjectToken(projectId.value, row.id)
-  ElMessage.success('已吊销')
+  ElMessage.success(t('projects.tokens.revokedMsg'))
   await loadTokens()
 }
 function copyTokenRaw() {
   copyToClipboard(newTokenRaw.value).then(
-    () => ElMessage.success('已复制'),
-    () => ElMessage.error('复制失败，请手动复制'),
+    () => ElMessage.success(t('projects.tokens.copied')),
+    () => ElMessage.error(t('projects.tokens.copyFailed')),
   )
 }
 
@@ -1563,21 +1582,21 @@ function actionTagType(action: string) {
 }
 
 function actionLabel(action: string) {
-  if (action === 'create') return '创建'
-  if (action === 'update') return '修改'
-  if (action === 'delete') return '删除'
+  if (action === 'create') return t('projects.audit.create')
+  if (action === 'update') return t('projects.audit.update')
+  if (action === 'delete') return t('projects.audit.delete')
   return action
 }
 
 function resourceTypeLabel(type: string) {
   const map: Record<string, string> = {
-    project: '项目',
+    project: t('projects.audit.project'),
     api: 'API',
-    example: '响应模板',
-    directory: '目录',
-    member: '成员',
-    ai_grant: 'AI 授权',
-    ds_grant: '数据源授权',
+    example: t('projects.audit.example'),
+    directory: t('projects.audit.directory'),
+    member: t('projects.audit.member'),
+    ai_grant: t('projects.audit.aiGrant'),
+    ds_grant: t('projects.audit.dsGrant'),
   }
   return map[type] || type
 }
@@ -1601,14 +1620,17 @@ function canRestoreAudit(row: AuditLogEntry) {
 }
 
 async function onRestoreAuditAsk(row: AuditLogEntry) {
-  const ok = await confirmAction(`确认还原该${resourceTypeLabel(row.resource_type)}？`, '还原确认')
+  const ok = await confirmAction(
+    t('projects.audit.confirmRestore', { type: resourceTypeLabel(row.resource_type) }),
+    t('projects.audit.restoreTitle'),
+  )
   if (ok) await onRestoreAudit(row)
 }
 async function onRestoreAudit(row: AuditLogEntry) {
   auditRestoringId.value = row.id
   try {
     await restoreAuditLog(row.id)
-    ElMessage.success('已还原')
+    ElMessage.success(t('projects.audit.restored'))
     await loadAuditLogs()
   } catch {
     /* 拦截器已提示 */
@@ -1665,7 +1687,7 @@ onMounted(async () => {
 .member-empty {
   color: var(--el-text-color-placeholder);
 }
-/* 提示文字走系统次级文本 token，不再用 Element 默认灰 #909399 */
+/* 提示文字走系统次级文本 token，不再用 Element 默认灰 var(--mp-color-text-secondary) */
 .form-tip {
   font-size: 12px;
   color: var(--mp-color-text-secondary);
