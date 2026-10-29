@@ -28,7 +28,7 @@ from app.services.ai_assistant.conversations import (
 from app.services.ai_assistant.manual_index import ManualSection, search_manual
 from app.services.ai_assistant.prompt import MESSAGE_LIMIT, build_messages
 from app.services.ai_assistant.query import (
-    query_apis, query_projects, resolve_visible_project,
+    match_visible_project, query_apis, query_projects, resolve_visible_project,
 )
 from app.services.ai_usage import record_usage
 
@@ -161,8 +161,23 @@ async def run_assistant_turn(
         target_project_id = await resolve_visible_project(
             session, user, plan.args.get("project_id"),
         )
+        # 按名字解析只影响**查谁**，不影响**用谁的 Key**：在项目列表页问
+        # 「订单中心的接口」仍是全局动作（spec D19：配置跟着动作目标走）。
+        # 若拿解析出的项目去解析 AI 配置，用户没有该项目的 AI 授权时连问
+        # 都不能问了，而他要的只是一份接口清单。
+        lookup_project_id = target_project_id
+        api_keyword = plan.args.get("keyword", text)
+        if lookup_project_id is None:
+            # 没有项目上下文（最常见：在项目列表页打开悬浮球）→ 按消息里的
+            # 项目名找唯一匹配；零个或多个都不猜，交给模型说「请到项目页问」。
+            lookup_project_id = await match_visible_project(
+                session, user, api_keyword,
+            )
+            # 这个关键词已经用于定位项目，不能再拿去过滤接口：「订单中心」
+            # 匹配不到该项目里的「订单列表」，会把查到的结果又清空。
+            api_keyword = ""
         query_result = await query_apis(
-            session, user, target_project_id, plan.args.get("keyword", text),
+            session, user, lookup_project_id, api_keyword,
         )
     elif plan.capability == "navigate":
         navigate = {"route": plan.args.get("route")}

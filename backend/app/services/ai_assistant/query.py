@@ -97,6 +97,33 @@ async def resolve_visible_project(
     )).scalar_one_or_none()
 
 
+async def match_visible_project(
+    session: AsyncSession, user: User, keyword: str,
+) -> int | None:
+    """按关键词在**可见项目**里找唯一匹配，供没有 project_id 的场景使用。
+
+    全局悬浮球最常打开的位置是项目列表 —— 那里没有 `route.params.id`，
+    只认 `context.project_id` 的话「查一下订单中心的接口」永远查不到。
+
+    命中**唯一**才返回；零个或多个都返回 ``None``。多个时猜错项目比不猜
+    更糟：用户会拿到另一个项目的接口清单，还以为是问的那个。
+    """
+    kw = _keyword(keyword)
+    if not kw:
+        return None
+    pattern = _like_pattern(kw)
+    rows = (await session.execute(
+        select(Project.id).where(
+            _visible_clause(user),
+            or_(
+                Project.name.like(pattern, escape="\\"),
+                Project.code.like(pattern, escape="\\"),
+            ),
+        ).limit(2)   # 取两条就够判断唯一性
+    )).scalars().all()
+    return rows[0] if len(rows) == 1 else None
+
+
 async def query_apis(
     session: AsyncSession, user: User, project_id: int | None, keyword: str,
     limit: int = DEFAULT_LIMIT,

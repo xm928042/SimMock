@@ -10,6 +10,7 @@ from sqlalchemy import select
 import app.services.ai_assistant.runner as runner_mod
 from app.models.ai_config import AIConfig
 from app.models.ai_conversation import AIConversation, AIMessage
+from app.models.api import Api
 from app.models.project import Project
 from app.models.user import User
 from app.services.ai_assistant.runner import run_assistant_turn
@@ -186,3 +187,55 @@ async def test_history_excludes_the_current_message(session, _mock_llm):
         m["content"].count("前置步骤怎么配") for m in _mock_llm.messages
     )
     assert occurrences == 1
+
+
+async def _seed_named_project(session):
+    """一个叫「订单中心」的项目，带一个接口。"""
+    alice = User(username="named", password_hash="x")
+    session.add(alice)
+    await session.flush()
+    proj = Project(code="orders", name="订单中心", owner_id=alice.id)
+    session.add(proj)
+    await session.flush()
+    session.add(Api(project_id=proj.id, method="GET", path="/orders", name="订单列表"))
+    session.add(AIConfig(name="sys-named", scope="system",
+                         base_url="http://ai.local/v1", model="m1",
+                         api_key_enc=encrypt_secret("sk"),
+                         allow_personal_use=True, priority=1))
+    await session.commit()
+    await session.refresh(alice)
+    return alice, proj
+
+
+async def test_api_query_without_project_context_resolves_by_name(session, _mock_llm):
+    """在项目列表页（没有 project_id）问「订单中心的接口」也要查得到。
+
+    全局悬浮球最常打开的位置就是项目列表 —— 那里 `route.params.id` 不存在。
+    只认 `context.project_id` 的话，接口查询在最常用的场景下是废的：模型
+    拿到空结果，只能答「没找到」或编造。
+    """
+    alice, _proj = await _seed_named_project(session)
+    await run_assistant_turn(
+        session, alice, conversation_id=None, message="查一下订单中心的接口",
+        locale="zh-CN", context={"route": "/projects"},
+    )
+    sent = "\n".join(m["content"] for m in _mock_llm.messages)
+    assert "/orders" in sent, "没有按项目名解析出项目，接口查询结果为空"
+
+
+async def test_ambiguous_project_name_is_not_guessed(session, _mock_llm):
+    """同名项目命中多个时不许猜：猜错比不猜更糟。
+
+    用户拿到另一个项目的接口清单，会当成自己问的那个，比一句「请到项目页
+    里问」坏得多。
+    """
+    alice, _proj = await _seed_named_project(session)
+    twin = Project(code="orders2", name="订单中心", owner_id=alice.id)
+    session.add(twin)
+    await session.commit()
+    await run_assistant_turn(
+        session, alice, conversation_id=None, message="查一下订单中心的接口",
+        locale="zh-CN", context={"route": "/projects"},
+    )
+    sent = "\n".join(m["content"] for m in _mock_llm.messages)
+    assert "/orders" not in sent, "同名项目命中多个时仍然猜了一个"
