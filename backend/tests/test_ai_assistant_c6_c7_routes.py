@@ -389,6 +389,79 @@ async def test_c7_apply_without_token_rejected(session):
 
 
 # ---------------------------------------------------------------------------
+# 票据签发端点（/actions/confirm-token）
+# ---------------------------------------------------------------------------
+
+
+async def test_confirm_token_issues_for_template(session):
+    """C4 签票：授权 → preview 摘要 → 签票成功；摘要不符拒签。"""
+    owner, proj = await _seed_owner(session, "t7tok")
+    api = Api(project_id=proj.id, directory_id=0, method="GET", path="/t")
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    ex = ApiExample(api_id=api.id, name="ex", response_body='{"old": 1}')
+    session.add(ex)
+    await session.commit()
+    await session.refresh(ex)
+    conv = await _conv(session, owner, proj.id)
+    async with _client() as c:
+        await c.post(
+            "/api/v1/ai/assistant/actions/grant",
+            json={"conversation_id": conv.id, "project_id": proj.id,
+                  "capability": "response_template", "action": "update"},
+            headers=_bearer("t7tok"),
+        )
+        r = await c.post(
+            f"/api/v1/ai/assistant/actions/examples/{ex.id}/preview",
+            json={"conversation_id": conv.id, "response_body": '{"new": 2}'},
+            headers=_bearer("t7tok"),
+        )
+        digest = r.json()["payload_digest"]
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/confirm-token",
+            json={"conversation_id": conv.id, "kind": "template",
+                  "example_id": ex.id, "response_body": '{"new": 2}',
+                  "payload_digest": digest},
+            headers=_bearer("t7tok"),
+        )
+        assert r.status_code == 200, r.text[:300]
+        assert r.json()["token"], "必须返回票据"
+        # 摘要被换 → 拒签（载荷与预览不一致）
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/confirm-token",
+            json={"conversation_id": conv.id, "kind": "template",
+                  "example_id": ex.id, "response_body": '{"hacked": 1}',
+                  "payload_digest": digest},
+            headers=_bearer("t7tok"),
+        )
+        assert r.status_code == 400, f"摘要不一致必须拒签，实际 {r.status_code}"
+
+
+async def test_confirm_token_requires_grant(session):
+    """未授权签票 → 403（票据比 preview 更靠后的一道门）。"""
+    owner, proj = await _seed_owner(session, "t7tok2")
+    api = Api(project_id=proj.id, directory_id=0, method="GET", path="/t2")
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    ex = ApiExample(api_id=api.id, name="ex", response_body="{}")
+    session.add(ex)
+    await session.commit()
+    await session.refresh(ex)
+    conv = await _conv(session, owner, proj.id)
+    async with _client() as c:
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/confirm-token",
+            json={"conversation_id": conv.id, "kind": "template",
+                  "example_id": ex.id, "response_body": '{"x": 1}',
+                  "payload_digest": "whatever"},
+            headers=_bearer("t7tok2"),
+        )
+        assert r.status_code == 403, f"未授权签票必须 403，实际 {r.status_code}"
+
+
+# ---------------------------------------------------------------------------
 # undo 分派：C6 的撤销走已有端点
 # ---------------------------------------------------------------------------
 

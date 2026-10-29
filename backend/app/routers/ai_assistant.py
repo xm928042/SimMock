@@ -22,6 +22,8 @@ from app.models.user import User
 from app.services.ai_assist import resolve_ai_settings
 from app.deps import assert_member_strict, load_project_or_404
 from app.services.ai_assistant import conversations as conv_service
+from sqlalchemy import select as _sa_select
+
 from app.services.ai_assistant.authorize import authorize_grant, check_grant
 from app.services.ai_assistant.write_actions import (
     build_delete_payload,
@@ -45,8 +47,26 @@ from app.services.ai_assistant.write_actions import (
 )
 from app.services.ai_assistant.runner import run_assistant_turn
 from app.errors import AppError, ErrorCode
+from app.services.confirm_token import issue as issue_token
+from app.services.confirm_token import TTL_SECONDS as _TTL_SECONDS
 
 router = APIRouter(prefix="/ai/assistant", tags=["ai-assistant"])
+
+def _api_example_model():
+    from app.models.example import ApiExample
+
+    return ApiExample
+
+
+def _api_model():
+    from app.models.api import Api
+
+    return Api
+
+
+_ApiExampleModel = _api_example_model()
+_ApiModel = _api_model()
+
 
 
 class ConversationCreate(BaseModel):
@@ -208,6 +228,23 @@ async def delete_conversation(
 # （example_id 来自路径、project_id 来自模板归属）——授权键与目标键同源，
 # 客户端没有任何缝隙把「授权的项目」和「写入的目标」错位（D15）。
 # ---------------------------------------------------------------------------
+
+
+class ConfirmTokenRequest(BaseModel):
+    """签票请求：标识 + preview 给的摘要；服务端重构载荷比对后签发。"""
+
+    conversation_id: int
+    kind: str  # template | project | delete
+    example_id: int | None = None
+    response_body: str | None = None
+    code: str | None = None
+    name: str | None = None
+    description: str | None = None
+    project_id: int | None = None
+    target_type: str | None = None
+    target_ids: list[int] | None = None
+    names: list[str] | None = None
+    payload_digest: str
 
 
 class GrantRequest(BaseModel):
@@ -385,6 +422,130 @@ async def apply_project_create(
     await session.commit()
     return {"applied": True, "action_id": action_id,
             "project_id": project_id}
+
+
+@router.post("/actions/confirm-token")
+async def issue_confirm_token(
+    payload: ConfirmTokenRequest,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> dict:
+    """签发确认票据（Task 7 补齐 Task 3 遗留的签发面——审计 M3）。
+
+    安全设计：客户端**只传载荷标识 + 它从 preview 拿到的摘要**；服务端按
+    标识**重新构造**载荷并重算摘要，与客户端传来的比对——不一致即拒签。
+    于是票据永远绑定「服务端确认过的载荷」：前端无法给任意内容签票
+    （摘要只是数字摘要，签发必须能还原出载荷本身才有意义）。
+    RBAC 与授权门在签发时就过一遍：preview 可以看到 requires_grant，
+    但没有授权就没有票据。
+    """
+    conv = await _conversation_of(session, payload.conversation_id, current_user)
+
+    if payload.kind == "template":
+        if not payload.example_id:
+            raise AppError(
+                ErrorCode.BAD_REQUEST, "缺少目标模板 ID",
+                key="errors.aiAssistant.invalidForm",
+            )
+        ex = (await session.execute(
+            _sa_select(_ApiExampleModel).where(
+                _ApiExampleModel.id == payload.example_id).limit(1)
+        )).scalars().first()
+        if ex is None:
+            raise AppError(ErrorCode.NOT_FOUND, "目标模板不存在",
+                           key="errors.example.notFound")
+        api = (await session.execute(
+            _sa_select(_ApiModel).where(_ApiModel.id == ex.api_id).limit(1)
+        )).scalars().first()
+        if api is None:
+            raise AppError(ErrorCode.NOT_FOUND, "目标接口不存在",
+                           key="errors.api.notFound")
+        project = await load_project_or_404(session, api.project_id)
+        await assert_member_strict(session, project, current_user)
+        if not await check_grant(
+            session, user_id=current_user.id, conversation_id=conv.id,
+            project_id=project.id, capability="response_template",
+            action="update",
+        ):
+            raise AppError(ErrorCode.FORBIDDEN, "本会话未获得模板修改授权",
+                           key="errors.aiAssistant.grantRejected")
+        built = build_template_payload(
+            example_id=ex.id, project_id=project.id,
+            response_body=payload.response_body or "",
+        )
+        digest = c4_payload_digest(built)
+        if digest != payload.payload_digest:
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "载荷与预览不一致，请重新预览",
+                key="errors.aiAssistant.actionExpired",
+            )
+        token = issue_token(
+            digest, None, {"example_id": ex.id, "project_id": project.id}, True,
+        )
+        return {"token": token, "expires_in": _TTL_SECONDS}
+
+    if payload.kind == "project":
+        if not payload.code:
+            raise AppError(ErrorCode.BAD_REQUEST, "缺少项目编码",
+                           key="errors.aiAssistant.invalidForm")
+        if not await check_grant(
+            session, user_id=current_user.id, conversation_id=conv.id,
+            project_id=None, capability="project", action="create",
+        ):
+            raise AppError(ErrorCode.FORBIDDEN, "本会话未获得创建项目授权",
+                           key="errors.aiAssistant.grantRejected")
+        try:
+            built = build_project_payload(
+                code=payload.code, name=payload.name or "",
+                description=payload.description,
+            )
+        except ValueError as exc:
+            raise AppError(ErrorCode.BAD_REQUEST, str(exc),
+                           key="errors.aiAssistant.invalidForm") from exc
+        digest = c4_payload_digest(built)
+        if digest != payload.payload_digest:
+            raise AppError(
+                ErrorCode.BAD_REQUEST, "载荷与预览不一致，请重新预览",
+                key="errors.aiAssistant.actionExpired",
+            )
+        token = issue_token(digest, None, {"account": current_user.id}, True)
+        return {"token": token, "expires_in": _TTL_SECONDS}
+
+    if payload.kind == "delete":
+        if not payload.target_type or not payload.target_ids:
+            raise AppError(ErrorCode.BAD_REQUEST, "缺少删除目标",
+                           key="errors.aiAssistant.deleteTypeRejected")
+        try:
+            built = build_delete_payload(
+                target_type=payload.target_type,
+                target_ids=payload.target_ids,
+                project_id=payload.project_id,
+                names=payload.names,
+            )
+        except ValueError as exc:
+            raise AppError(ErrorCode.BAD_REQUEST, str(exc),
+                           key="errors.aiAssistant.deleteTypeRejected") from exc
+        # RBAC：删除目标所在项目的可写成员才能拿到票据
+        if payload.project_id is not None:
+            project = await load_project_or_404(session, payload.project_id)
+            await assert_member_strict(session, project, current_user)
+        digest = c4_payload_digest(built)
+        if digest != payload.payload_digest:
+            raise AppError(
+                ErrorCode.BAD_REQUEST, "载荷与预览不一致，请重新预览",
+                key="errors.aiAssistant.actionExpired",
+            )
+        token = issue_token(
+            digest, None,
+            {"project_id": payload.project_id,
+             "impact": built["impact_digest"]},
+            True,
+        )
+        return {"token": token, "expires_in": _TTL_SECONDS}
+
+    raise AppError(ErrorCode.BAD_REQUEST, "未知动作类型",
+                   key="errors.aiAssistant.invalidForm")
 
 
 @router.post("/actions/delete/preview")
