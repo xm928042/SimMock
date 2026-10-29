@@ -53,7 +53,9 @@ export default {
     items: '{n} item | {n} items',
     total: '{n} total',
   },
-  unsavedCount: '{n} unsaved | {n} unsaved',
+  // 英文 "unsaved" 无单复数变化，所以不能写成复数管道 —— 那会让 vue-i18n 把
+  // `|` 当分隔符、按 n 选分支，而两分支相同等于空转（且掩盖了"这里不需要管道"）。
+  unsavedCount: '{n} unsaved',
   noChanges: 'No changes',
   actions: 'Actions',
   sep: {

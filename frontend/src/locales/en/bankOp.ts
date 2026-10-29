@@ -59,7 +59,7 @@ export default {
   varsTitle: 'Variables',
   varsHint: 'Click a value in the result preview above and it fills the highlighted row',
   addVar: 'Add variable',
-  globalLeadWithApi: 'Unchecked = write this API’s interface-level variables (persisted immediately) | Checked = write project-level',
+  globalLeadWithApi: 'Unchecked = write this API’s interface-level variables (persisted immediately); checked = write project-level',
   globalBodyWithApi: ' (templates reference them as {iface} / {glob}). Both are written when {strong}: first attach this operation to an API’s pre/post steps. “Test run” in this dialog only previews and writes nothing; to write once now, use “Write variables” next to it.',
   globalLeadNoApi: 'Check “Global” = write back to global variables',
   globalBodyNoApi: ' (templates reference it as {glob}). It is written when {strong}: first attach this operation to an API’s pre/post steps. “Test run” in this dialog only previews and does not write globals; to write once now, use “Write globals” next to it.',

@@ -101,6 +101,49 @@ const badPlural = enKeys.filter((k) => {
 })
 yes(badPlural.length === 0, `英文复数无空档（${badPlural.length} 条）`, badPlural.join(', '))
 
+/* ★ 管道不得静默吃掉内容（2026-10-29 对抗审计 P0-6）。
+ *
+ * `|` 在 vue-i18n 里是**复数分隔符**：`t()` 会按 n 选一档，另一档整段消失。
+ * 所以一条**不是复数**的文案误用了 ASCII `|`，用户就永远看不到后半句。
+ *
+ * 实测事故：`bankOp.globalLeadWithApi`
+ *   en: 'Unchecked = … (persisted immediately) | Checked = write project-level'
+ *   zh: '不勾 = …（立即落库）｜勾 = 写项目级'    ← 全角｜，普通字符
+ * 中文侧完整、英文侧只剩前半句。用户在英文界面**永远不知道勾选会写项目级**。
+ * 而上面的 badPlural 只查"有没有空档"，两档都非空时它全绿。
+ *
+ * 判据怎么区分"正当复数"与"误用管道"：
+ * **正当复数必须有 `{n}`（或其它数字占位符）**，因为它就是按 n 选档的；
+ * 一条文案里连数字占位符都没有，pipe 却按 n 选档 —— 用户看到哪一档
+ * 完全取决于调用方碰巧传了什么，这是纯粹的缺陷。
+ *
+ * ⚠️ 第一版我写的是"两档去掉 {占位符} 后同形才算正当复数，否则要求两档都能
+ *   被渲染出来"。变异验证时它**全绿**（假绿）：因为 n=1 渲染第一档、
+ *   n=2 渲染第二档，两档确实"都能被渲染出来"—— 但用户看到的永远只有一档，
+ *   而且取决于一个这条文案压根不关心的 n。判据必须问"这条文案该不该有管道"，
+ *   不是"管道渲染出来的结果能不能凑齐"。
+ */
+const pipeEatsContent: string[] = []
+i18n.global.locale.value = 'en'
+for (const k of enKeys) {
+  const v = enFlat.get(k) || ''
+  if (!v.includes('|')) continue
+  const parts = v.split('|').map((s) => s.trim())
+  if (parts.some((p) => p === '')) continue // 空档由上面的 badPlural 负责
+  // 没有数字占位符 → 这条文案不该有管道，用户会按调用方的 n 随机看到一档
+  if (!/\{\s*n\s*\}|\{\s*count\s*\}|\{\s*num\s*\}/.test(v)) {
+    pipeEatsContent.push(`${k} 文案里没有数字占位符却用了复数管道：${v}`)
+    continue
+  }
+  // 有数字占位符，但两档**完全相同** = 管道空转（复制模板忘改）
+  if (parts.length === 2 && parts[0] === parts[1]) {
+    pipeEatsContent.push(`${k} 两档完全相同，管道空转：${v}`)
+  }
+}
+yes(pipeEatsContent.length === 0,
+  `英文管道不吞内容（${pipeEatsContent.length} 条）`,
+  pipeEatsContent.slice(0, 10).join('\n    '))
+
 /* 每条消息都要真的编译一次。vue-i18n 的编译是**惰性**的：加载目录不编译，
    直到某个用户在页面上真的看到那句话才编译并抛错（2026-10 实际踩过两次：
    `&quot;name&quot;` 被当成占位符、`{'@'}id` 引号未转义把整条字符串截断）。
