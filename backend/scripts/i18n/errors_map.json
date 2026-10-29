@@ -1,6 +1,16 @@
 {
  "entries": [
   {
+   "template": "API Key 不能为空（或全空白）",
+   "key": "errors.ai.emptyKey",
+   "en": "The API key cannot be empty (or all whitespace)"
+  },
+  {
+   "template": "AI 服务地址不可用：{}",
+   "key": "errors.ai.endpointUnavailable",
+   "en": "The AI service endpoint is unavailable: {p1}"
+  },
+  {
    "template": "API {} 不存在",
    "key": "errors.api.notFound",
    "en": "API {p1} does not exist"
@@ -11,14 +21,144 @@
    "en": "No API belonging to this project was found"
   },
   {
+   "template": "请求体引用的资源不存在或不属于本项目",
+   "key": "errors.asset.bodyRefMissing",
+   "en": "The asset referenced by the request body does not exist or does not belong to this project"
+  },
+  {
+   "template": "该请求的文件字段还没有选择资源",
+   "key": "errors.asset.fileFieldEmpty",
+   "en": "No asset has been selected for this request's file field"
+  },
+  {
+   "template": "资源 {} 没有可发送的文件内容",
+   "key": "errors.asset.noBytes",
+   "en": "Asset {p1} has no file content to send"
+  },
+  {
+   "template": "资源 {} 的内容无法解码：{}",
+   "key": "errors.asset.undecodable",
+   "en": "The content of asset {p1} cannot be decoded: {p2}"
+  },
+  {
+   "template": "资源 {} 是外部链接，不保存文件内容，不能作为请求体",
+   "key": "errors.asset.urlKindHasNoBytes",
+   "en": "Asset {p1} is an external link; no file content is stored, so it cannot be a request body"
+  },
+  {
+   "template": "action={} 不支持还原",
+   "key": "errors.audit.actionNotRestorable",
+   "en": "Restore is not supported for action={p1}"
+  },
+  {
+   "template": "仅管理员可还原已删除的项目",
+   "key": "errors.audit.adminOnlyProjectRestore",
+   "en": "Only an administrator can restore a deleted project"
+  },
+  {
+   "template": "API {} 已不存在，无法还原 update",
+   "key": "errors.audit.apiGoneForUpdate",
+   "en": "API {p1} no longer exists, so this update cannot be restored"
+  },
+  {
+   "template": "create 操作不支持还原，请直接删除资源",
+   "key": "errors.audit.createNotRestorable",
+   "en": "A create action cannot be restored — delete the resource instead"
+  },
+  {
+   "template": "目录 {} 已不存在",
+   "key": "errors.audit.directoryGone",
+   "en": "Directory {p1} no longer exists"
+  },
+  {
+   "template": "该日志无变更前快照，无法还原",
+   "key": "errors.audit.noSnapshot",
+   "en": "This entry has no pre-change snapshot, so it cannot be restored"
+  },
+  {
+   "template": "审计日志 {} 不存在",
+   "key": "errors.audit.notFound",
+   "en": "Audit entry {p1} does not exist"
+  },
+  {
+   "template": "这条审计的改前快照里 {} 过大已被截断，无法完整还原。如需还原，请直接改当前内容或重新保存一次（会记一条完整的新审计）",
+   "key": "errors.audit.snapshotTruncated",
+   "en": "The pre-change snapshot of {p1} in this audit entry was truncated, so it cannot be restored in full. To recover, edit the current content directly or save it again — that records a complete new audit entry"
+  },
+  {
+   "template": "响应模板 {} 已不存在",
+   "key": "errors.audit.stubGone",
+   "en": "Response stub {p1} no longer exists"
+  },
+  {
+   "template": "resource_type={} 不支持还原（仅支持 {}）",
+   "key": "errors.audit.typeNotRestorable",
+   "en": "Restore is not supported for resource_type={p1} (supported: {p2})"
+  },
+  {
+   "template": "unreachable",
+   "key": "errors.audit.unreachable",
+   "en": "unreachable"
+  },
+  {
    "template": "账号已被禁用，请联系管理员",
    "key": "errors.auth.accountDisabled",
    "en": "This account is disabled — please contact an administrator"
   },
   {
+   "template": "账号已被禁用",
+   "key": "errors.auth.accountDisabledShort",
+   "en": "This account is disabled"
+  },
+  {
+   "template": "需要管理员权限",
+   "key": "errors.auth.adminRequired",
+   "en": "Administrator rights required"
+  },
+  {
    "template": "用户名或密码错误",
    "key": "errors.auth.badCredentials",
    "en": "Incorrect username or password"
+  },
+  {
+   "template": "Authorization 格式应为 'Bearer <token>'",
+   "key": "errors.auth.badScheme",
+   "en": "Authorization must use the form 'Bearer <token>'"
+  },
+  {
+   "template": "API Token 无效、已吊销或已过期",
+   "key": "errors.auth.invalidApiToken",
+   "en": "The API token is invalid, revoked, or expired"
+  },
+  {
+   "template": "token 无效或已过期",
+   "key": "errors.auth.invalidToken",
+   "en": "The token is invalid or has expired"
+  },
+  {
+   "template": "缺少 Authorization 请求头",
+   "key": "errors.auth.missingHeader",
+   "en": "Missing Authorization header"
+  },
+  {
+   "template": "登录态已失效，请重新登录",
+   "key": "errors.auth.sessionExpired",
+   "en": "Your session has expired — please sign in again"
+  },
+  {
+   "template": "用户已不存在",
+   "key": "errors.auth.userGone",
+   "en": "The user no longer exists"
+  },
+  {
+   "template": "第 {} 个字段的配置不合法，请到编辑弹窗里修正后重试",
+   "key": "errors.body.badField",
+   "en": "Field #{p1} is misconfigured — fix it in the edit dialog and try again"
+  },
+  {
+   "template": "不支持的正文格式：{}",
+   "key": "errors.body.unsupportedFormat",
+   "en": "Unsupported body format: {p1}"
   },
   {
    "template": "api_id 不属于当前项目",
@@ -91,6 +231,56 @@
    "en": "A directory cannot be its own parent"
   },
   {
+   "template": "接口已被删除，请刷新后重试",
+   "key": "errors.example.apiGone",
+   "en": "The API has been deleted — refresh and try again"
+  },
+  {
+   "template": "版本 {} 不存在",
+   "key": "errors.example.versionMissing",
+   "en": "Version {p1} does not exist"
+  },
+  {
+   "template": "日志关联的接口不存在",
+   "key": "errors.log.apiMissing",
+   "en": "The API linked to this log no longer exists"
+  },
+  {
+   "template": "已有日志清理任务在运行，请稍后重试",
+   "key": "errors.log.cleanupRunning",
+   "en": "A log-cleanup job is already running — please try again later"
+  },
+  {
+   "template": "该日志没有响应体，无法录制",
+   "key": "errors.log.emptyBody",
+   "en": "This log has no response body, so it cannot be recorded"
+  },
+  {
+   "template": "该日志是未命中任何 Stub 的兜底响应，录制会变成永久错误默认值；请先补全匹配条件",
+   "key": "errors.log.fallbackNotRecordable",
+   "en": "This log is the fallback response of an unmatched request; recording it would create a permanently wrong default — complete the match conditions first"
+  },
+  {
+   "template": "该日志的响应体已脱敏，无法还原为 Stub；请重新发起一次调用后再录制",
+   "key": "errors.log.maskedBody",
+   "en": "The response body of this log was masked and cannot be turned back into a stub — make a new call and record that one"
+  },
+  {
+   "template": "该日志未命中接口，请先创建接口再录制",
+   "key": "errors.log.noApiForRecord",
+   "en": "This log did not match any API — create the API before recording"
+  },
+  {
+   "template": "日志 {} 不存在",
+   "key": "errors.log.notFound",
+   "en": "Log entry {p1} does not exist"
+  },
+  {
+   "template": "未设置日志保留期，请先在项目设置中配置",
+   "key": "errors.log.retentionUnset",
+   "en": "No log retention period is configured — set one in project settings first"
+  },
+  {
    "template": "用户 {} 已经是项目成员",
    "key": "errors.member.alreadyMember",
    "en": "User {p1} is already a member of this project"
@@ -129,6 +319,16 @@
    "template": "目标用户不存在",
    "key": "errors.member.userMissing",
    "en": "The target user does not exist"
+  },
+  {
+   "template": "后置步骤执行异常：{}",
+   "key": "errors.mock.postStepFailed",
+   "en": "Post-step execution failed: {p1}"
+  },
+  {
+   "template": "前置步骤执行异常：{}",
+   "key": "errors.mock.preStepFailed",
+   "en": "Pre-step execution failed: {p1}"
   },
   {
    "template": "项目编码 {} 已存在",
@@ -171,14 +371,79 @@
    "en": "The default datasource does not exist (or does not belong to this project)"
   },
   {
+   "template": "仅项目成员可查看调用日志",
+   "key": "errors.project.membersOnlyForLogs",
+   "en": "Only project members can view the call log"
+  },
+  {
+   "template": "项目 {} 不存在",
+   "key": "errors.project.notFound",
+   "en": "Project {p1} does not exist"
+  },
+  {
+   "template": "你不是该项目成员",
+   "key": "errors.project.notMember",
+   "en": "You are not a member of this project"
+  },
+  {
+   "template": "仅项目 owner 可执行该操作",
+   "key": "errors.project.ownerOnly",
+   "en": "Only the project owner can do this"
+  },
+  {
+   "template": "仅项目 owner 或管理员可执行此操作",
+   "key": "errors.project.ownerOrAdmin",
+   "en": "Only the project owner or an administrator can do this"
+  },
+  {
+   "template": "公开项目仅项目成员可编辑",
+   "key": "errors.project.publicReadOnly",
+   "en": "A public project can only be edited by its members"
+  },
+  {
    "template": "不支持的假数据语言 {}；可用值见 GET /api/v1/template/faker/locales（共 {} 个）",
    "key": "errors.project.unsupportedFakerLocale",
    "en": "Unsupported fake-data locale {p1}; see GET /api/v1/template/faker/locales for the {p2} supported values"
   },
   {
+   "template": "模板限流配置无效：{}",
+   "key": "errors.rateLimit.badConfig",
+   "en": "Invalid template rate-limit configuration: {p1}"
+  },
+  {
+   "template": "登录尝试过于频繁，请稍后再试",
+   "key": "errors.rateLimit.login",
+   "en": "Too many sign-in attempts — please try again later"
+  },
+  {
+   "template": "模板操作过于频繁，请稍后再试",
+   "key": "errors.rateLimit.template",
+   "en": "Too many template operations — please try again later"
+  },
+  {
+   "template": "原 API {} 已不存在，请先还原对应 API",
+   "key": "errors.recycle.apiGone",
+   "en": "The original API {p1} no longer exists — restore that API first"
+  },
+  {
    "template": "未知的配置项：{}",
    "key": "errors.setting.unknownKey",
    "en": "Unknown setting: {p1}"
+  },
+  {
+   "template": "bucket 只支持 hour/day",
+   "key": "errors.stats.badBucket",
+   "en": "bucket only supports hour/day"
+  },
+  {
+   "template": "统计范围最长 {} 天",
+   "key": "errors.stats.rangeTooLong",
+   "en": "The range is limited to {p1} days"
+  },
+  {
+   "template": "起始时间不能晚于截止时间",
+   "key": "errors.stats.startAfterEnd",
+   "en": "The start time cannot be later than the end time"
   },
   {
    "template": "Token {} 不存在",

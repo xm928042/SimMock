@@ -67,35 +67,63 @@ async def get_current_user(
             会话版本不符（单点登录下被新登录挤下线）
     """
     if not authorization:
-        raise AppError(ErrorCode.UNAUTHORIZED, "缺少 Authorization 请求头")
+        raise AppError(
+            ErrorCode.UNAUTHORIZED,
+            "缺少 Authorization 请求头",
+            key="errors.auth.missingHeader",
+        )
 
     parts = authorization.split(None, 1)
     if len(parts) != 2 or parts[0].lower() != "bearer":
-        raise AppError(ErrorCode.UNAUTHORIZED, "Authorization 格式应为 'Bearer <token>'")
+        raise AppError(
+            ErrorCode.UNAUTHORIZED,
+            "Authorization 格式应为 'Bearer <token>'",
+            key="errors.auth.badScheme",
+        )
     token = parts[1].strip()
 
     claims = decode_token_claims(token)
     if not claims:
-        raise AppError(ErrorCode.UNAUTHORIZED, "token 无效或已过期")
+        raise AppError(
+            ErrorCode.UNAUTHORIZED,
+            "token 无效或已过期",
+            key="errors.auth.invalidToken",
+        )
     username = claims.get("sub")
     if not username:
-        raise AppError(ErrorCode.UNAUTHORIZED, "token 无效或已过期")
+        raise AppError(
+            ErrorCode.UNAUTHORIZED,
+            "token 无效或已过期",
+            key="errors.auth.invalidToken",
+        )
 
     result = await session.execute(select(User).where(User.username == username))
     user = result.scalar_one_or_none()
     if user is None:
-        raise AppError(ErrorCode.UNAUTHORIZED, "用户已不存在")
+        raise AppError(
+            ErrorCode.UNAUTHORIZED,
+            "用户已不存在",
+            key="errors.auth.userGone",
+        )
 
     # 禁用即时生效：禁用后已签发的 token 在下次鉴权时失效
     if getattr(user, "is_disabled", False):
-        raise AppError(ErrorCode.UNAUTHORIZED, "账号已被禁用")
+        raise AppError(
+            ErrorCode.UNAUTHORIZED,
+            "账号已被禁用",
+            key="errors.auth.accountDisabledShort",
+        )
 
     # 单点登录：token 的 sv（缺失按 0）与用户当前 session_version 不符即失效。
     # 开关关闭时登录不自增版本，多头登录天然都相等；打开后每次新登录 +1，
     # 旧 token 在此处被拒。文案刻意中性——不透露"别处登录"，只让前端跳登录页。
     token_sv = claims.get("sv") or 0
     if token_sv != (getattr(user, "session_version", 0) or 0):
-        raise AppError(ErrorCode.UNAUTHORIZED, "登录态已失效，请重新登录")
+        raise AppError(
+            ErrorCode.UNAUTHORIZED,
+            "登录态已失效，请重新登录",
+            key="errors.auth.sessionExpired",
+        )
 
     return user
 
@@ -109,7 +137,11 @@ async def require_admin(
     非管理员触发 403，前端拦截器会按 message 弹「需要管理员权限」之类提示。
     """
     if not getattr(current_user, "is_admin", False):
-        raise AppError(ErrorCode.FORBIDDEN, "需要管理员权限")
+        raise AppError(
+            ErrorCode.FORBIDDEN,
+            "需要管理员权限",
+            key="errors.auth.adminRequired",
+        )
     return current_user
 
 
@@ -154,7 +186,12 @@ async def get_project(
         await session.execute(select(Project).where(Project.id == project_id))
     ).scalar_one_or_none()
     if project is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"项目 {project_id} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"项目 {project_id} 不存在",
+            key="errors.project.notFound",
+            params={"p1": project_id},
+        )
     return project
 
 
@@ -179,7 +216,11 @@ async def require_member(
         return project
     if await _is_member(session, project, current_user.id):
         return project
-    raise AppError(ErrorCode.FORBIDDEN, "你不是该项目成员")
+    raise AppError(
+        ErrorCode.FORBIDDEN,
+        "你不是该项目成员",
+        key="errors.project.notMember",
+    )
 
 
 async def require_member_strict(
@@ -200,8 +241,16 @@ async def require_member_strict(
     if await _can_write(session, project, current_user.id):
         return project
     if project.is_public:
-        raise AppError(ErrorCode.FORBIDDEN, "公开项目仅项目成员可编辑")
-    raise AppError(ErrorCode.FORBIDDEN, "你不是该项目成员")
+        raise AppError(
+            ErrorCode.FORBIDDEN,
+            "公开项目仅项目成员可编辑",
+            key="errors.project.publicReadOnly",
+        )
+    raise AppError(
+        ErrorCode.FORBIDDEN,
+        "你不是该项目成员",
+        key="errors.project.notMember",
+    )
 
 
 async def require_project_admin(
@@ -228,7 +277,11 @@ async def require_project_admin(
     ).scalar_one_or_none()
     if row == "admin":
         return project
-    raise AppError(ErrorCode.FORBIDDEN, "仅项目 owner 或管理员可执行此操作")
+    raise AppError(
+        ErrorCode.FORBIDDEN,
+        "仅项目 owner 或管理员可执行此操作",
+        key="errors.project.ownerOrAdmin",
+    )
 
 
 async def require_owner(
@@ -241,7 +294,11 @@ async def require_owner(
         await _log_admin_takeover(session, project, current_user)
         return project
     if project.owner_id != current_user.id:
-        raise AppError(ErrorCode.FORBIDDEN, "仅项目 owner 可执行该操作")
+        raise AppError(
+            ErrorCode.FORBIDDEN,
+            "仅项目 owner 可执行该操作",
+            key="errors.project.ownerOnly",
+        )
     return project
 
 
@@ -270,7 +327,11 @@ async def assert_member(
         return project
     if await _is_member(session, project, user.id):
         return project
-    raise AppError(ErrorCode.FORBIDDEN, "你不是该项目成员")
+    raise AppError(
+        ErrorCode.FORBIDDEN,
+        "你不是该项目成员",
+        key="errors.project.notMember",
+    )
 
 
 async def assert_member_only(
@@ -285,7 +346,11 @@ async def assert_member_only(
         return project
     if await _is_member(session, project, user.id):
         return project
-    raise AppError(ErrorCode.FORBIDDEN, "仅项目成员可查看调用日志")
+    raise AppError(
+        ErrorCode.FORBIDDEN,
+        "仅项目成员可查看调用日志",
+        key="errors.project.membersOnlyForLogs",
+    )
 
 
 async def require_member_only(
@@ -309,7 +374,11 @@ async def assert_owner(
             await _log_admin_takeover(session, project, user)
         return project
     if project.owner_id != user.id:
-        raise AppError(ErrorCode.FORBIDDEN, "仅项目 owner 可执行该操作")
+        raise AppError(
+            ErrorCode.FORBIDDEN,
+            "仅项目 owner 可执行该操作",
+            key="errors.project.ownerOnly",
+        )
     return project
 
 
@@ -326,8 +395,16 @@ async def assert_member_strict(
     if await _can_write(session, project, user.id):
         return project
     if project.is_public:
-        raise AppError(ErrorCode.FORBIDDEN, "公开项目仅项目成员可编辑")
-    raise AppError(ErrorCode.FORBIDDEN, "你不是该项目成员")
+        raise AppError(
+            ErrorCode.FORBIDDEN,
+            "公开项目仅项目成员可编辑",
+            key="errors.project.publicReadOnly",
+        )
+    raise AppError(
+        ErrorCode.FORBIDDEN,
+        "你不是该项目成员",
+        key="errors.project.notMember",
+    )
 
 
 async def load_project_or_404(
@@ -338,7 +415,12 @@ async def load_project_or_404(
         await session.execute(select(Project).where(Project.id == project_id))
     ).scalar_one_or_none()
     if project is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"项目 {project_id} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"项目 {project_id} 不存在",
+            key="errors.project.notFound",
+            params={"p1": project_id},
+        )
     return project
 
 
@@ -380,7 +462,11 @@ async def require_token_or_member(
             )
         ).scalar_one_or_none()
         if tok is None or not tok.is_alive():
-            raise AppError(ErrorCode.UNAUTHORIZED, "API Token 无效、已吊销或已过期")
+            raise AppError(
+                ErrorCode.UNAUTHORIZED,
+                "API Token 无效、已吊销或已过期",
+                key="errors.auth.invalidApiToken",
+            )
         scopes = {s.strip() for s in (tok.scopes or "read").split(",") if s.strip()}
         return project, f"token:{tok.name}", scopes
     user = await get_current_user(authorization, session)
@@ -414,7 +500,11 @@ async def require_token_or_reader(
             )
         ).scalar_one_or_none()
         if tok is None or not tok.is_alive():
-            raise AppError(ErrorCode.UNAUTHORIZED, "API Token 无效、已吊销或已过期")
+            raise AppError(
+                ErrorCode.UNAUTHORIZED,
+                "API Token 无效、已吊销或已过期",
+                key="errors.auth.invalidApiToken",
+            )
         scopes = {s.strip() for s in (tok.scopes or "read").split(",") if s.strip()}
         return project, f"token:{tok.name}", scopes
     user = await get_current_user(authorization, session)

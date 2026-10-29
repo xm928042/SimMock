@@ -290,7 +290,12 @@ async def grant_ds_preset(session: SessionDep, admin: AdminDep,
             select(Project).where(Project.id == pid)
         )).scalar_one_or_none()
         if proj is None:
-            raise AppError(ErrorCode.NOT_FOUND, f"项目 {pid} 不存在")
+            raise AppError(
+                ErrorCode.NOT_FOUND,
+                f"项目 {pid} 不存在",
+                key="errors.project.notFound",
+                params={"p1": pid},
+            )
         g = (await session.execute(
             select(DataSourcePresetGrant).where(
                 DataSourcePresetGrant.preset_id == preset_id,
@@ -455,7 +460,12 @@ async def grant_ds_users(session: SessionDep, admin: AdminDep,
         select(_Project).where(_Project.id == payload.project_id)
     )).scalar_one_or_none()
     if proj is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"项目 {payload.project_id} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"项目 {payload.project_id} 不存在",
+            key="errors.project.notFound",
+            params={"p1": payload.project_id},
+        )
     out: list[DSUserGrantRead] = []
     for uid in dict.fromkeys(payload.user_ids):
         u = (await session.execute(

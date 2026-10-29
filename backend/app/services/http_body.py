@@ -146,6 +146,8 @@ def _rows(raw: Any) -> list[HttpFormRow]:
             raise AppError(
                 ErrorCode.BAD_REQUEST,
                 f"第 {i + 1} 个字段的配置不合法，请到编辑弹窗里修正后重试",
+                key="errors.body.badField",
+                params={"p1": i + 1},
             ) from e
     return out
 
@@ -202,4 +204,9 @@ async def build_http_body_plan(
     # 不认识的格式必须炸，不能静默按 raw 发 —— 用户配了 form-data 却发出 raw，
     # 是那种「界面看着对、发出去不对」的静默错。schema 层已封闭取值，这里防的是
     # 手工改库/导入写进来的值。
-    raise AppError(ErrorCode.BAD_REQUEST, f"不支持的正文格式：{fmt}")
+    raise AppError(
+        ErrorCode.BAD_REQUEST,
+        f"不支持的正文格式：{fmt}",
+        key="errors.body.unsupportedFormat",
+        params={"p1": fmt},
+    )

@@ -1488,7 +1488,11 @@ async def mock_entry(
             )
             # 对外只给异常类名：驱动异常常含连接串/SQL/内部路径，原文只进上面那条日志
             pre_steps_error = AppError(
-                ErrorCode.INTERNAL, f"前置步骤执行异常：{type(e).__name__}")
+                ErrorCode.INTERNAL,
+                f"前置步骤执行异常：{type(e).__name__}",
+                key="errors.mock.preStepFailed",
+                params={"p1": type(e).__name__},
+            )
         finally:
             pre_phase_ms = int((time.perf_counter() - t_pre) * 1000)
 
@@ -1748,7 +1752,11 @@ async def mock_entry(
             )
             # 对外只给异常类名，原文只进上面那条日志（连接串/SQL 不得外泄）
             post_steps_error = AppError(
-                ErrorCode.INTERNAL, f"后置步骤执行异常：{type(e).__name__}")
+                ErrorCode.INTERNAL,
+                f"后置步骤执行异常：{type(e).__name__}",
+                key="errors.mock.postStepFailed",
+                params={"p1": type(e).__name__},
+            )
         finally:
             post_phase_ms = int((time.perf_counter() - t_post) * 1000)
 

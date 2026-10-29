@@ -48,7 +48,11 @@ async def lock_api_for_write(session: AsyncSession, api_id: int) -> None:
     if exists is None:
         from app.errors import AppError, ErrorCode
 
-        raise AppError(ErrorCode.NOT_FOUND, "接口已被删除，请刷新后重试")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            "接口已被删除，请刷新后重试",
+            key="errors.example.apiGone",
+        )
 
 
 async def clear_other_defaults(

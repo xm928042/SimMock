@@ -32,7 +32,11 @@ async def _ensure_probe_allowed(base_url: str, api_key: str) -> str:
     （调用方透出，不吞成"不支持"），文案保持通用不带供应商名。
     """
     if not (api_key or "").strip():
-        raise AppError(ErrorCode.BAD_REQUEST, "API Key 不能为空（或全空白）")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "API Key 不能为空（或全空白）",
+            key="errors.ai.emptyKey",
+        )
     from app.services.ai_assist import _check_outbound_url, _protocol_endpoint
 
     url = _protocol_endpoint(base_url, "openai_chat")
@@ -40,7 +44,10 @@ async def _ensure_probe_allowed(base_url: str, api_key: str) -> str:
     ok, reason = await _check_outbound_url(url)
     if not ok:
         raise AppError(
-            ErrorCode.BAD_REQUEST, f"AI 服务地址不可用：{reason}"
+            ErrorCode.BAD_REQUEST,
+            f"AI 服务地址不可用：{reason}",
+            key="errors.ai.endpointUnavailable",
+            params={"p1": reason},
         )
     return url
 
@@ -52,7 +59,10 @@ async def _ensure_url_allowed(url: str) -> None:
     ok, reason = await _check_outbound_url(url)
     if not ok:
         raise AppError(
-            ErrorCode.BAD_REQUEST, f"AI 服务地址不可用：{reason}"
+            ErrorCode.BAD_REQUEST,
+            f"AI 服务地址不可用：{reason}",
+            key="errors.ai.endpointUnavailable",
+            params={"p1": reason},
         )
 
 # 单个探测请求超时与总体上限（并行 → 总耗时 ≈ 单请求上限）
@@ -101,7 +111,11 @@ async def probe_thinking(
     if str(api_format or "").strip().lower() != "openai_chat":
         # 非对话协议不探测，但空 Key 仍属配置错误
         if not (api_key or "").strip():
-            raise AppError(ErrorCode.BAD_REQUEST, "API Key 不能为空（或全空白）")
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "API Key 不能为空（或全空白）",
+                key="errors.ai.emptyKey",
+            )
         return {"supported": False, "format": None, "probed": {}}
     url = await _ensure_probe_allowed(base_url, api_key)
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}

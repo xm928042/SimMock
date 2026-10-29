@@ -3,13 +3,49 @@
  */
 export default {
   // ---- BEGIN GENERATED
+  ai: {
+    emptyKey: "The API key cannot be empty (or all whitespace)",
+    endpointUnavailable: "The AI service endpoint is unavailable: {p1}",
+  },
   api: {
     notFound: "API {p1} does not exist",
     notInProject: "No API belonging to this project was found",
   },
+  asset: {
+    bodyRefMissing: "The asset referenced by the request body does not exist or does not belong to this project",
+    fileFieldEmpty: "No asset has been selected for this request's file field",
+    noBytes: "Asset {p1} has no file content to send",
+    undecodable: "The content of asset {p1} cannot be decoded: {p2}",
+    urlKindHasNoBytes: "Asset {p1} is an external link; no file content is stored, so it cannot be a request body",
+  },
+  audit: {
+    actionNotRestorable: "Restore is not supported for action={p1}",
+    adminOnlyProjectRestore: "Only an administrator can restore a deleted project",
+    apiGoneForUpdate: "API {p1} no longer exists, so this update cannot be restored",
+    createNotRestorable: "A create action cannot be restored — delete the resource instead",
+    directoryGone: "Directory {p1} no longer exists",
+    noSnapshot: "This entry has no pre-change snapshot, so it cannot be restored",
+    notFound: "Audit entry {p1} does not exist",
+    snapshotTruncated: "The pre-change snapshot of {p1} in this audit entry was truncated, so it cannot be restored in full. To recover, edit the current content directly or save it again — that records a complete new audit entry",
+    stubGone: "Response stub {p1} no longer exists",
+    typeNotRestorable: "Restore is not supported for resource_type={p1} (supported: {p2})",
+    unreachable: "unreachable",
+  },
   auth: {
     accountDisabled: "This account is disabled — please contact an administrator",
+    accountDisabledShort: "This account is disabled",
+    adminRequired: "Administrator rights required",
     badCredentials: "Incorrect username or password",
+    badScheme: "Authorization must use the form 'Bearer <token>'",
+    invalidApiToken: "The API token is invalid, revoked, or expired",
+    invalidToken: "The token is invalid or has expired",
+    missingHeader: "Missing Authorization header",
+    sessionExpired: "Your session has expired — please sign in again",
+    userGone: "The user no longer exists",
+  },
+  body: {
+    badField: "Field #{p1} is misconfigured — fix it in the edit dialog and try again",
+    unsupportedFormat: "Unsupported body format: {p1}",
   },
   comment: {
     apiForeignProject: "api_id does not belong to this project",
@@ -29,6 +65,20 @@ export default {
     parentMissing: "Parent directory {p1} does not exist",
     selfParent: "A directory cannot be its own parent",
   },
+  example: {
+    apiGone: "The API has been deleted — refresh and try again",
+    versionMissing: "Version {p1} does not exist",
+  },
+  log: {
+    apiMissing: "The API linked to this log no longer exists",
+    cleanupRunning: "A log-cleanup job is already running — please try again later",
+    emptyBody: "This log has no response body, so it cannot be recorded",
+    fallbackNotRecordable: "This log is the fallback response of an unmatched request; recording it would create a permanently wrong default — complete the match conditions first",
+    maskedBody: "The response body of this log was masked and cannot be turned back into a stub — make a new call and record that one",
+    noApiForRecord: "This log did not match any API — create the API before recording",
+    notFound: "Log entry {p1} does not exist",
+    retentionUnset: "No log retention period is configured — set one in project settings first",
+  },
   member: {
     alreadyMember: "User {p1} is already a member of this project",
     alreadyOwner: "That user is already the owner",
@@ -39,6 +89,10 @@ export default {
     removeOwner: "The owner cannot be removed",
     userMissing: "The target user does not exist",
   },
+  mock: {
+    postStepFailed: "Post-step execution failed: {p1}",
+    preStepFailed: "Pre-step execution failed: {p1}",
+  },
   project: {
     codeExists: "Project code {p1} already exists",
     defaultAiSourceDisabled: "The default AI source “{p1}” is disabled — enable it first",
@@ -48,10 +102,29 @@ export default {
     defaultAiSourceNotGranted: "The default AI source is not granted to this project — ask an administrator to grant it",
     defaultDatasourceDisabled: "The default datasource “{p1}” is disabled — enable it first",
     defaultDatasourceMissing: "The default datasource does not exist (or does not belong to this project)",
+    membersOnlyForLogs: "Only project members can view the call log",
+    notFound: "Project {p1} does not exist",
+    notMember: "You are not a member of this project",
+    ownerOnly: "Only the project owner can do this",
+    ownerOrAdmin: "Only the project owner or an administrator can do this",
+    publicReadOnly: "A public project can only be edited by its members",
     unsupportedFakerLocale: "Unsupported fake-data locale {p1}; see GET /api/v1/template/faker/locales for the {p2} supported values",
+  },
+  rateLimit: {
+    badConfig: "Invalid template rate-limit configuration: {p1}",
+    login: "Too many sign-in attempts — please try again later",
+    template: "Too many template operations — please try again later",
+  },
+  recycle: {
+    apiGone: "The original API {p1} no longer exists — restore that API first",
   },
   setting: {
     unknownKey: "Unknown setting: {p1}",
+  },
+  stats: {
+    badBucket: "bucket only supports hour/day",
+    rangeTooLong: "The range is limited to {p1} days",
+    startAfterEnd: "The start time cannot be later than the end time",
   },
   token: {
     notFound: "Token {p1} does not exist",

@@ -545,7 +545,12 @@ async def get_example_version(
         )
     ).scalar_one_or_none()
     if v is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"版本 {version_no} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"版本 {version_no} 不存在",
+            key="errors.example.versionMissing",
+            params={"p1": version_no},
+        )
     username = (
         await session.execute(select(User.username).where(User.id == v.created_by))
     ).scalar_one_or_none()

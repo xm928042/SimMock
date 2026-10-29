@@ -977,7 +977,11 @@ async def probe_thinking_endpoint(
     except ValueError:
         raise AppError(ErrorCode.BAD_REQUEST, "API Key 密文无效，请重新保存")
     if not key.strip():
-        raise AppError(ErrorCode.BAD_REQUEST, "API Key 不能为空（或全空白）")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "API Key 不能为空（或全空白）",
+            key="errors.ai.emptyKey",
+        )
     try:
         result = await probe_thinking(
             cfg.base_url, key, cfg.model, getattr(cfg, "api_format", None) or "openai_chat"

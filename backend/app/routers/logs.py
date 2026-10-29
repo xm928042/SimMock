@@ -267,7 +267,12 @@ async def get_log_detail(
         )
     ).scalar_one_or_none()
     if log is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"日志 {log_id} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"日志 {log_id} 不存在",
+            key="errors.log.notFound",
+            params={"p1": log_id},
+        )
 
     if log.project_id is not None:
         project = await load_project_or_404(session, log.project_id)
@@ -277,7 +282,12 @@ async def get_log_detail(
         # 关系判定归属；若只校验"已登录"，任意账号可枚举 id 读取他人
         # 请求头/body（CI 打错项目编码时 Authorization 会直接泄漏）。
         # 只有管理员能看，且用 404 避免暴露日志是否存在。
-        raise AppError(ErrorCode.NOT_FOUND, f"日志 {log_id} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"日志 {log_id} 不存在",
+            key="errors.log.notFound",
+            params={"p1": log_id},
+        )
     return log
 
 
@@ -300,13 +310,23 @@ async def log_to_example(
         await session.execute(select(RequestLog).where(RequestLog.id == log_id))
     ).scalar_one_or_none()
     if log is None or log.project_id != project.id:
-        raise AppError(ErrorCode.NOT_FOUND, f"日志 {log_id} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"日志 {log_id} 不存在",
+            key="errors.log.notFound",
+            params={"p1": log_id},
+        )
     if log.api_id is None:
-        raise AppError(ErrorCode.BAD_REQUEST, "该日志未命中接口，请先创建接口再录制")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "该日志未命中接口，请先创建接口再录制",
+            key="errors.log.noApiForRecord",
+        )
     if (log.matched_rule or "") == "not_matched":
         raise AppError(
             ErrorCode.BAD_REQUEST,
             "该日志是未命中任何 Stub 的兜底响应，录制会变成永久错误默认值；请先补全匹配条件",
+            key="errors.log.fallbackNotRecordable",
         )
     api = (
         await session.execute(
@@ -314,18 +334,27 @@ async def log_to_example(
         )
     ).scalar_one_or_none()
     if api is None:
-        raise AppError(ErrorCode.BAD_REQUEST, "日志关联的接口不存在")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "日志关联的接口不存在",
+            key="errors.log.apiMissing",
+        )
     # response_body 是脱敏后的展示副本（可能含 ***），录制必须用原始副本；
     # 旧日志没有 raw 列时退回展示副本，并在发现 *** 时拒绝，避免把脱敏占位
     # 写进 Stub 变成永久错误数据。
     raw_body = getattr(log, "response_body_raw", None)
     body = raw_body if raw_body is not None else (log.response_body or "")
     if not body:
-        raise AppError(ErrorCode.BAD_REQUEST, "该日志没有响应体，无法录制")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "该日志没有响应体，无法录制",
+            key="errors.log.emptyBody",
+        )
     if raw_body is None and "***" in body:
         raise AppError(
             ErrorCode.BAD_REQUEST,
             "该日志的响应体已脱敏，无法还原为 Stub；请重新发起一次调用后再录制",
+            key="errors.log.maskedBody",
         )
     status = int(log.response_status or 200)
     from app.services.example_defaults import lock_api_for_write
@@ -396,12 +425,20 @@ async def clean_expired_logs(
     WP2 起改为分批 DELETE（每批 5000），避免千万级单条 DELETE 长时间锁表。
     """
     if not project.log_retention_days:
-        raise AppError(ErrorCode.BAD_REQUEST, "未设置日志保留期，请先在项目设置中配置")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "未设置日志保留期，请先在项目设置中配置",
+            key="errors.log.retentionUnset",
+        )
     from app.services.log_retention import cleanup_once
 
     result = await cleanup_once(project_id=project.id)
     if result.get("locked"):
-        raise AppError(ErrorCode.CONFLICT, "已有日志清理任务在运行，请稍后重试")
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "已有日志清理任务在运行，请稍后重试",
+            key="errors.log.cleanupRunning",
+        )
     return LogDeleteResult(deleted=int(result.get("deleted", 0)))
 
 

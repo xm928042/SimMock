@@ -224,7 +224,11 @@ async def login_rate_limit(request: Request) -> None:
     limit, window = _parse(spec)
     ip = _client_ip(request)
     if not _LIMITER.allow(f"login:{ip}", limit, window):
-        raise AppError(ErrorCode.RATE_LIMITED, "登录尝试过于频繁，请稍后再试")
+        raise AppError(
+            ErrorCode.RATE_LIMITED,
+            "登录尝试过于频繁，请稍后再试",
+            key="errors.rateLimit.login",
+        )
 
 
 def _parse_template_limit(spec: str) -> tuple[int, float]:
@@ -301,7 +305,14 @@ async def template_rate_limit(
         # 配置错误：**响亮失败**而不是静默按某个默认值跑（P1-5）。
         # 这是运维能看到"我配错了"的唯一信号。
         raise AppError(
-            ErrorCode.BAD_REQUEST, f"模板限流配置无效：{e}"
+            ErrorCode.BAD_REQUEST,
+            f"模板限流配置无效：{e}",
+            key="errors.rateLimit.badConfig",
+            params={"p1": e},
         ) from e
     if not allowed:
-        raise AppError(ErrorCode.RATE_LIMITED, "模板操作过于频繁，请稍后再试")
+        raise AppError(
+            ErrorCode.RATE_LIMITED,
+            "模板操作过于频繁，请稍后再试",
+            key="errors.rateLimit.template",
+        )

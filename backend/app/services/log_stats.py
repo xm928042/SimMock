@@ -41,11 +41,20 @@ def normalize_range(
     if start > end:
         from app.errors import AppError, ErrorCode
 
-        raise AppError(ErrorCode.BAD_REQUEST, "起始时间不能晚于截止时间")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "起始时间不能晚于截止时间",
+            key="errors.stats.startAfterEnd",
+        )
     if end - start > timedelta(days=MAX_RANGE_DAYS):
         from app.errors import AppError, ErrorCode
 
-        raise AppError(ErrorCode.BAD_REQUEST, f"统计范围最长 {MAX_RANGE_DAYS} 天")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"统计范围最长 {MAX_RANGE_DAYS} 天",
+            key="errors.stats.rangeTooLong",
+            params={"p1": MAX_RANGE_DAYS},
+        )
     return start, end
 
 
@@ -76,7 +85,11 @@ async def compute_stats(
     if bucket not in (None, "hour", "day"):
         from app.errors import AppError, ErrorCode
 
-        raise AppError(ErrorCode.BAD_REQUEST, "bucket 只支持 hour/day")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "bucket 只支持 hour/day",
+            key="errors.stats.badBucket",
+        )
     if bucket is None:
         bucket = "hour" if span <= timedelta(hours=48) else "day"
     if bucket == "hour" and span > timedelta(days=7):

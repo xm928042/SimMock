@@ -371,7 +371,11 @@ async def _restore_api(
 ) -> tuple[Api, dict, dict | None]:
     snapshot = log.snapshot_before
     if not snapshot:
-        raise AppError(ErrorCode.BAD_REQUEST, "该日志无变更前快照，无法还原")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "该日志无变更前快照，无法还原",
+            key="errors.audit.noSnapshot",
+        )
 
     # update 还原：对象应仍存在
     if log.action == "update":
@@ -379,7 +383,12 @@ async def _restore_api(
             await session.execute(select(Api).where(Api.id == log.resource_id))
         ).scalar_one_or_none()
         if api is None:
-            raise AppError(ErrorCode.NOT_FOUND, f"API {log.resource_id} 已不存在，无法还原 update")
+            raise AppError(
+                ErrorCode.NOT_FOUND,
+                f"API {log.resource_id} 已不存在，无法还原 update",
+                key="errors.audit.apiGoneForUpdate",
+                params={"p1": log.resource_id},
+            )
         before_dict = ApiRead.model_validate(api).model_dump(mode="json")
         for k, v in snapshot.items():
             if k in _PROTECTED_FIELDS:
@@ -396,7 +405,12 @@ async def _restore_api(
         after_dict = ApiRead.model_validate(api).model_dump(mode="json")
         return api, None, after_dict
 
-    raise AppError(ErrorCode.BAD_REQUEST, f"action={log.action} 不支持还原")
+    raise AppError(
+        ErrorCode.BAD_REQUEST,
+        f"action={log.action} 不支持还原",
+        key="errors.audit.actionNotRestorable",
+        params={"p1": log.action},
+    )
 
 
 async def _restore_example(
@@ -404,7 +418,11 @@ async def _restore_example(
 ) -> tuple[ApiExample, dict, dict | None]:
     snapshot = log.snapshot_before
     if not snapshot:
-        raise AppError(ErrorCode.BAD_REQUEST, "该日志无变更前快照，无法还原")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "该日志无变更前快照，无法还原",
+            key="errors.audit.noSnapshot",
+        )
 
     if log.action == "update":
         example = (
@@ -413,7 +431,12 @@ async def _restore_example(
             )
         ).scalar_one_or_none()
         if example is None:
-            raise AppError(ErrorCode.NOT_FOUND, f"响应模板 {log.resource_id} 已不存在")
+            raise AppError(
+                ErrorCode.NOT_FOUND,
+                f"响应模板 {log.resource_id} 已不存在",
+                key="errors.audit.stubGone",
+                params={"p1": log.resource_id},
+            )
         before_dict = ExampleRead.model_validate(example).model_dump(mode="json")
         for k, v in snapshot.items():
             if k in _PROTECTED_FIELDS:
@@ -442,7 +465,12 @@ async def _restore_example(
         after_dict = ExampleRead.model_validate(example).model_dump(mode="json")
         return example, None, after_dict
 
-    raise AppError(ErrorCode.BAD_REQUEST, f"action={log.action} 不支持还原")
+    raise AppError(
+        ErrorCode.BAD_REQUEST,
+        f"action={log.action} 不支持还原",
+        key="errors.audit.actionNotRestorable",
+        params={"p1": log.action},
+    )
 
 
 async def _restore_directory(
@@ -450,7 +478,11 @@ async def _restore_directory(
 ) -> tuple[Directory, dict, dict | None]:
     snapshot = log.snapshot_before
     if not snapshot:
-        raise AppError(ErrorCode.BAD_REQUEST, "该日志无变更前快照，无法还原")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "该日志无变更前快照，无法还原",
+            key="errors.audit.noSnapshot",
+        )
 
     if log.action == "update":
         directory = (
@@ -459,7 +491,12 @@ async def _restore_directory(
             )
         ).scalar_one_or_none()
         if directory is None:
-            raise AppError(ErrorCode.NOT_FOUND, f"目录 {log.resource_id} 已不存在")
+            raise AppError(
+                ErrorCode.NOT_FOUND,
+                f"目录 {log.resource_id} 已不存在",
+                key="errors.audit.directoryGone",
+                params={"p1": log.resource_id},
+            )
         before_dict = DirectoryRead.model_validate(directory).model_dump(mode="json")
         directory.name = snapshot.get("name") or directory.name
         directory.parent_id = snapshot.get("parent_id", directory.parent_id)
@@ -484,7 +521,12 @@ async def _restore_directory(
         after_dict = DirectoryRead.model_validate(directory).model_dump(mode="json")
         return directory, None, after_dict
 
-    raise AppError(ErrorCode.BAD_REQUEST, f"action={log.action} 不支持还原")
+    raise AppError(
+        ErrorCode.BAD_REQUEST,
+        f"action={log.action} 不支持还原",
+        key="errors.audit.actionNotRestorable",
+        params={"p1": log.action},
+    )
 
 
 @router.post(
@@ -510,23 +552,35 @@ async def restore_audit_log(
         await session.execute(select(AuditLog).where(AuditLog.id == audit_id))
     ).scalar_one_or_none()
     if log is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"审计日志 {audit_id} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"审计日志 {audit_id} 不存在",
+            key="errors.audit.notFound",
+            params={"p1": audit_id},
+        )
 
     if log.resource_type not in _RESTORABLE_TYPES:
         raise AppError(
             ErrorCode.BAD_REQUEST,
             f"resource_type={log.resource_type} 不支持还原（仅支持 {sorted(_RESTORABLE_TYPES)}）",
+            key="errors.audit.typeNotRestorable",
+            params={"p1": log.resource_type, "p2": sorted(_RESTORABLE_TYPES)},
         )
     if log.action == "create":
         raise AppError(
             ErrorCode.BAD_REQUEST,
             "create 操作不支持还原，请直接删除资源",
+            key="errors.audit.createNotRestorable",
         )
 
     # 权限：项目还原（原项目已不存在）仅 admin 可操作，其余必须是项目成员
     if log.resource_type == "project":
         if not getattr(current_user, "is_admin", False):
-            raise AppError(ErrorCode.FORBIDDEN, "仅管理员可还原已删除的项目")
+            raise AppError(
+                ErrorCode.FORBIDDEN,
+                "仅管理员可还原已删除的项目",
+                key="errors.audit.adminOnlyProjectRestore",
+            )
         project = None
     else:
         project = await load_project_or_404(session, log.project_id)
@@ -543,6 +597,8 @@ async def restore_audit_log(
             ErrorCode.BAD_REQUEST,
             f"这条审计的改前快照里 {listed} 过大已被截断，无法完整还原。"
             "如需还原，请直接改当前内容或重新保存一次（会记一条完整的新审计）",
+            key="errors.audit.snapshotTruncated",
+            params={"p1": listed},
         )
 
     if log.resource_type == "project":
@@ -572,7 +628,11 @@ async def restore_audit_log(
         resource_id = resource.id
     else:
         # 上面已经过白名单校验，理论不应到这
-        raise AppError(ErrorCode.INTERNAL, "unreachable")
+        raise AppError(
+            ErrorCode.INTERNAL,
+            "unreachable",
+            key="errors.audit.unreachable",
+        )
 
     # 还原本身写一条审计：action 沿用 update（即"把当前状态改为快照"）
     audit_entry = await write_audit(

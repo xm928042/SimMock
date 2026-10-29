@@ -174,7 +174,12 @@ async def rollback_to_version(
         )
     ).scalar_one_or_none()
     if version is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"版本 {version_no} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"版本 {version_no} 不存在",
+            key="errors.example.versionMissing",
+            params={"p1": version_no},
+        )
     snap = version.snapshot or {}
     # 先锁父 API，再改 example：否则 clear_other_defaults 的 SELECT 会 autoflush
     # 脏 example（先拿 example 行锁）再锁父 API，与 create/delete 的

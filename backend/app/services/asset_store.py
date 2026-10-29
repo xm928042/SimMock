@@ -339,26 +339,44 @@ async def load_asset_payload(
     Content-Type（``models/asset.py``）。filename 同样取库里的净化值。
     """
     if asset_id is None:
-        raise AppError(ErrorCode.BAD_REQUEST, "该请求的文件字段还没有选择资源")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "该请求的文件字段还没有选择资源",
+            key="errors.asset.fileFieldEmpty",
+        )
     row = (await session.execute(
         select(Asset).where(Asset.id == asset_id, Asset.project_id == project_id)
     )).scalar_one_or_none()
     if row is None:
         # 不提「跨项目」：那会泄露别的项目有没有这个 id
-        raise AppError(ErrorCode.BAD_REQUEST, "请求体引用的资源不存在或不属于本项目")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "请求体引用的资源不存在或不属于本项目",
+            key="errors.asset.bodyRefMissing",
+        )
     if row.kind != "upload":
         raise AppError(
             ErrorCode.BAD_REQUEST,
             f"资源 {row.name} 是外部链接，不保存文件内容，不能作为请求体",
+            key="errors.asset.urlKindHasNoBytes",
+            params={"p1": row.name},
         )
     if not row.content_b64:
         raise AppError(
-            ErrorCode.BAD_REQUEST, f"资源 {row.name} 没有可发送的文件内容")
+            ErrorCode.BAD_REQUEST,
+            f"资源 {row.name} 没有可发送的文件内容",
+            key="errors.asset.noBytes",
+            params={"p1": row.name},
+        )
     try:
         raw = decode_asset(row.content_b64)
     except ValueError as e:
         raise AppError(
-            ErrorCode.BAD_REQUEST, f"资源 {row.name} 的内容无法解码：{e}") from e
+            ErrorCode.BAD_REQUEST,
+            f"资源 {row.name} 的内容无法解码：{e}",
+            key="errors.asset.undecodable",
+            params={"p1": row.name, "p2": e},
+        ) from e
     return raw, row.mime, row.filename
 
 
