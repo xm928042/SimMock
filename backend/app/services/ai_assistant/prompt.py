@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from app.services.ai_assistant.manual_index import ManualSection
@@ -42,6 +43,109 @@ def _truncate(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit]
 
 
+def _section_window(body: str, query: str, limit: int) -> str:
+    """在长节里选与查询最相关的窗口，而不是恒取开头。
+
+    砍头截断的缺陷形态（Task 1 三模型实测）：「前置步骤怎么配置」检索命中
+    第 7 节（47K 字），但答案在节深处——开头 1200 字里没有，模型只能如实
+    答「手册没写」。打分分两层：先找查询在正文中**最长连续片段**（如
+    「前置步骤」）作锚——连续出现比零散 token 可靠得多；无连续片段才退回
+    滑窗按去重 token 计数（单字 CJK 处处命中，不参与）。
+    """
+    if len(body) <= limit:
+        return body
+    start = _phrase_anchor(body, query, limit)
+    if start is None:
+        start = _sliding_best(body, query, limit)
+    if start is None:
+        return body[:limit]
+    # 对齐到段首，让模型看到完整条目而不是半句话；对齐后不越界才采用。
+    nl = body.rfind("\n", 0, start)
+    aligned = 0 if nl == -1 else nl + 1
+    if aligned + limit <= len(body):
+        start = aligned
+    return body[start : start + limit]
+
+
+def _phrase_anchor(body: str, query: str, limit: int) -> int | None:
+    """查询在正文中的最长连续片段（>=3 字）出现处作窗口锚；无则 None。
+
+    查询「前置步骤怎么配置」在正文里最长的连续片段是「前置步骤」——它
+    出现 9 次，每次都比散落的「怎么」「配置」更能代表答案所在。同一片段
+    多处出现时按 ``(片段在窗口内出现次数, token 覆盖数)`` 双键取最高——
+    首次出现常常只是顺带一提（「须先配前置步骤」），配置说明所在窗口里
+    这个短语会出现好几次。锚点往前留 1/3 窗口作上下文。
+
+    复杂度上界（DoS 面，测试钉住）：助手请求在线程池里跑窗口函数，一条
+    4000 字零匹配查询曾实测 10s CPU。所以片段长度只探到一个即止（最长
+    片段最有代表性，不需要全长度扫描）；正文匹配用单次 ``finditer``
+    线性收集，候选窗口再按片段出现次数线性数——总代价
+    O(|片段| × 出现次数 × 窗口长)，与「片段×正文×全长度」的乘积无关。
+    """
+    text = (query or "").strip()[:64]
+    if len(text) < 3:
+        return None
+    tokens = {
+        t
+        for t in _tokens(query)
+        if len(t) >= 2 or not re.fullmatch(r"[一-鿿]", t)
+    }
+    # 只探最长片段：查询与正文的最长公共连续片段是最强信号，长片段无
+    # 匹配时短片段退化成滑窗已覆盖的信号，不值得再付一遍扫描代价。
+    frag = text
+    while len(frag) >= 3:
+        positions = [m.start() for m in re.finditer(re.escape(frag), body)]
+        if positions:
+            best: tuple[int, int, int] | None = None  # (次数, 覆盖数, 起点)
+            for pos in positions:
+                cand = max(0, pos - limit // 3)
+                window = body[cand : cand + limit]
+                key = (window.count(frag), sum(1 for t in tokens if t in window))
+                if best is None or key > best[:2]:
+                    best = (key[0], key[1], cand)
+            return best[2]
+        frag = frag[:-1]
+    return None
+
+
+def _sliding_best(body: str, query: str, limit: int) -> int | None:
+    """滑窗按「窗口内命中的去重查询 token 数」选最优起点；全零时 None。"""
+    tokens = {
+        t
+        for t in _tokens(query)
+        if len(t) >= 2 or not re.fullmatch(r"[一-鿿]", t)
+    }
+    tokens = {t for t in tokens if t in body}
+    if not tokens:
+        return None
+    step = max(limit // 2, 1)
+
+    def score(start: int) -> int:
+        window = body[start : start + limit]
+        return sum(1 for t in tokens if t in window)
+
+    best_start, best_score = 0, score(0)
+    for start in range(step, max(len(body) - limit, 0) + 1, step):
+        s = score(start)
+        if s > best_score:
+            best_start, best_score = start, s
+    return None if best_score == 0 else best_start
+
+
+def _tokens(text: str) -> list[str]:
+    """查询分词：CJK 单字 + 相邻二元 + 拉丁词，供窗口打分用。"""
+    spans = re.findall(r"[A-Za-z0-9_]+|[一-鿿]", text or "")
+    out: list[str] = []
+    for i, tok in enumerate(spans):
+        out.append(tok)
+        nxt = spans[i + 1] if i + 1 < len(spans) else ""
+        if tok.isascii() and nxt.isascii():
+            continue
+        if re.fullmatch(r"[一-鿿]", tok) and re.fullmatch(r"[一-鿿]", nxt):
+            out.append(tok + nxt)
+    return out
+
+
 def build_messages(
     *,
     message: str,
@@ -75,7 +179,7 @@ def build_messages(
     for section in sections or []:
         blocks.append(
             f"MANUAL SECTION [{section.anchor}] {section.title}\n"
-            + _truncate(section.body, SECTION_BODY_LIMIT)
+            + _section_window(section.body, message, SECTION_BODY_LIMIT)
         )
     if query_result is not None:
         raw = json.dumps(query_result, ensure_ascii=False)
