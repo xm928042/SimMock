@@ -190,20 +190,15 @@ yes(gluedParams.length === 0,
  * 同文件的 httpHeadersNotObject 早已用 `{'{'}` 转义，说明范式一直有，
  * 只是没人守 —— 告警只打 console，没有任何断言看它。
  *
- * 判据：目录源码里出现裸 `</?[a-zA-Z][a-zA-Z0-9_-]*…>`。注意**注释也会被算**，
- * 所以解释转义写法时不要贴出尖括号实例（我第一版的注释就被自己扫到）。
+ * ★ 判据已从「自己写正则」改成「接住 intlify 自己的告警」（见下方编译循环）。
+ *   第一版我写了 `HTML_TAG_RE = /<[a-zA-Z][a-zA-Z0-9_-]*(?:\s[^<>]*)?>/`，
+ *   2026-10-29 对抗审计实测它**漏 4 种 intlify 真会告警的形态**：
+ *     闭标签 `</div>` / 自闭合 `<br/>` / 数字标签名 `<123>` / 标签名带空格 `< x >`
+ *   （用仓库真实安装的 vue-i18n 11.4.16 逐形态编译验证，5 种告警里我只抓到 1 种）
+ *   这正是「手写第二份解析器必然漂移」—— 判据的权威在 intlify 的编译器里，
+ *   抄一份正则只会得到一份更窄的近似。所以改为在已有的编译循环里挂
+ *   console.warn，让 intlify 自己说哪条消息是 HTML。
  */
-const HTML_TAG_RE = /<[a-zA-Z][a-zA-Z0-9_-]*(?:\s[^<>]*)?>/
-const rawHtml: string[] = []
-for (const [side, flat] of [['en', enFlat], ['zh-CN', zh]] as const) {
-  for (const [k, v] of flat) {
-    if (typeof v !== 'string') continue
-    if (HTML_TAG_RE.test(v)) rawHtml.push(`${side} ${k} = ${v.slice(0, 80)}`)
-  }
-}
-yes(rawHtml.length === 0,
-  `目录无裸 HTML 标签（${rawHtml.length} 条）`,
-  rawHtml.slice(0, 10).join('\n    '))
 
 /* ★ 英文文案不得用 "Please"（设计 §9 明文，2026-10-29 补守卫）。
  *
@@ -247,8 +242,18 @@ yes(straightApostrophe.length === 0,
 /* 每条消息都要真的编译一次。vue-i18n 的编译是**惰性**的：加载目录不编译，
    直到某个用户在页面上真的看到那句话才编译并抛错（2026-10 实际踩过两次：
    `&quot;name&quot;` 被当成占位符、`{'@'}id` 引号未转义把整条字符串截断）。
-   所以这里按语言逐条 t() 一遍，把「运行时才炸」提前成「测试就红」。 */
+   所以这里按语言逐条 t() 一遍，把「运行时才炸」提前成「测试就红」。
+
+   ★ 同一个循环同时接住 intlify 的 HTML 告警（见上方关于判据为何不用
+     自己写正则的说明）：编译期间 console.warn 一律收进 rawHtmlWarn。
+     这是 intlify 自己的口径，我抄正则只会得到更窄的近似。 */
 const compileErrors: string[] = []
+const rawHtmlWarn: string[] = []
+const realWarn = console.warn
+console.warn = (...args: unknown[]) => {
+  const text = args.map((a) => (typeof a === 'string' ? a : String(a))).join(' ')
+  if (/Detected HTML/.test(text)) rawHtmlWarn.push(text)
+}
 for (const [loc, flat] of [['zh-CN', zh], ['en', enFlat]] as const) {
   i18n.global.locale.value = loc
   for (const key of flat.keys()) {
@@ -259,8 +264,17 @@ for (const [loc, flat] of [['zh-CN', zh], ['en', enFlat]] as const) {
     }
   }
 }
+console.warn = realWarn
 yes(compileErrors.length === 0, `每条消息都能编译（${compileErrors.length} 条失败）`,
   compileErrors.slice(0, 10).join('\n    '))
+
+/* ★ 目录无裸 HTML 标签：判据是 intlify 自己的告警（第一版的自写正则漏 4 种
+ *   形态，已废）。intlify 的告警文本形如
+ *   `[intlify] Detected HTML in '<消息内容>' message. Recommend not using…`
+ *   直接把它打出来，人就能看出是哪条 key。 */
+yes(rawHtmlWarn.length === 0,
+  `目录无裸 HTML 标签（intlify 告警 ${rawHtmlWarn.length} 条）`,
+  rawHtmlWarn.slice(0, 10).map((w) => w.replace(/\s+/g, ' ').slice(0, 160)).join('\n    '))
 
 console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)
 if (fails > 0) process.exit(1)
