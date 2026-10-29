@@ -231,13 +231,17 @@ async def _delete_action(
         targets = [{"id": rows[0].id, "type": "api", "name": rows[0].path}]
     else:
         return None
+    # project 类型的卡回填目标项目 id 作 project_id：preview/apply 端点拿它
+    # load_project_or_404 + owner 校验（无它前端传 0 → 404 死路）。
+    card_project_id = (targets[0]["id"] if obj_type == "project"
+                       else project_id)
     return {
         "kind": "delete",
         "capability": "delete",
         "action": "delete",
         "target_type": obj_type,
         "targets": targets,
-        "project_id": project_id,
+        "project_id": card_project_id,
     }
 
 

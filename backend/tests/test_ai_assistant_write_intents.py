@@ -296,3 +296,39 @@ async def test_delete_action_converges_to_visible_projects(session):
     )
     assert turn2.action is None, (
         f"传他人 project_id 不得探测到变量，实际 {turn2.action}")
+
+
+async def test_delete_project_card_carries_target_project_id(session):
+    """project 类型的 delete 卡回填目标项目 id 作 project_id。
+
+    无项目上下文（全局页）说「删除项目 X」：定位不需要 project_id，但
+    preview/apply 端点拿 payload.project_id 做 load_project_or_404 + owner
+    校验——卡上不带 id，前端 project_id ?? 0 会打出 404 死路。
+    """
+    from app.models.ai_conversation import AIConversation
+    from app.models.project import Project
+    from app.models.user import User
+    from app.services.ai_assistant.runner import run_assistant_turn
+
+    u = User(username="t7i6proj", password_hash="x")
+    session.add(u)
+    await session.commit()
+    await session.refresh(u)
+    p = Project(code="t7i6proj", name="回填项目", owner_id=u.id)
+    session.add(p)
+    await session.commit()
+    await session.refresh(p)
+    conv = AIConversation(project_id=None, user_id=u.id, scope="global",
+                          kind="assistant", title="t")
+    session.add(conv)
+    await session.commit()
+    await session.refresh(conv)
+
+    turn = await run_assistant_turn(
+        session, u, conversation_id=conv.id,
+        message="删除项目 t7i6proj", locale="zh-CN", context={},
+    )
+    assert turn.action is not None
+    assert turn.action["project_id"] == p.id, (
+        f"project 卡必须回填目标项目 id，实际 {turn.action['project_id']}")
+    assert turn.action["targets"][0]["id"] == p.id
