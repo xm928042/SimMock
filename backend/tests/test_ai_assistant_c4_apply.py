@@ -375,3 +375,68 @@ async def test_undo_rejects_cross_project_action(session):
 def test_load_action_for_undo_requires_applied_status():
     """非 applied 状态（proposal/error）不可撤销——状态机的门。"""
     assert load_action_for_undo.__doc__ is not None
+
+
+# ---------------------------------------------------------------------------
+# 审计 I4：AI apply 与人类保存路径同口径（strict 校验 + upstream_refs 重算）
+# ---------------------------------------------------------------------------
+
+
+async def test_apply_recomputes_upstream_refs(session):
+    """AI 写入正文后 upstream_refs 必须重算，否则运行时按旧列路由上游。
+
+    人类 PUT /examples/{id} 在正文变化时重算 refs（examples.py）；
+    AI apply 是同一语义的写入（只改 response_body），绕过重算会让
+    模板里引用的变量/快照对不上列值。
+    """
+    user, proj, api, ex = await _member(session)
+    conv = await _conversation(session, user, proj.id)
+    from app.services.upstream_snapshots import refs_from_column
+
+    # 旧正文无引用
+    assert not refs_from_column(ex.upstream_refs)
+
+    payload = build_template_payload(
+        example_id=ex.id, project_id=proj.id,
+        response_body='{"name": "${upstream.api.9}"}',
+    )
+    await authorize_grant(
+        session, user_id=user.id, conversation_id=conv.id,
+        project_id=proj.id, capability="response_template", action="update",
+    )
+    token = issue_token(c4_payload_digest(payload), None,
+                        {"example_id": ex.id, "project_id": proj.id}, True)
+    ok, err, _ = await confirm_and_apply_template(
+        session, user=user, conversation_id=conv.id,
+        project_id=proj.id, payload=payload, token=token,
+    )
+    assert ok is True, err
+    await session.commit()
+    await session.refresh(ex)
+    refs = refs_from_column(ex.upstream_refs)
+    assert refs, "AI 写入含引用的正文后必须重算 upstream_refs"
+    assert ("api", 9) in refs, f"refs 应含 upstream.api.9，实际 {refs}"
+
+
+async def test_apply_strict_rejects_truncated_refs(session):
+    """AI 写入超预算模板必须像人类保存一样被拒（strict 口径，非静默残缺）。"""
+    user, proj, api, ex = await _member(session)
+    conv = await _conversation(session, user, proj.id)
+    # 病态输入：真引用 + 嵌套未闭合 ${ 重扫预算耗尽
+    # （refs_from_template 需含 "upstream" 才进扫描；'${{${{${{'*3000 truncated=True）
+    body = '{"x": "${upstream.api.1}", "y": "' + "${{${{${{" * 3000
+    payload = build_template_payload(
+        example_id=ex.id, project_id=proj.id, response_body=body,
+    )
+    await authorize_grant(
+        session, user_id=user.id, conversation_id=conv.id,
+        project_id=proj.id, capability="response_template", action="update",
+    )
+    token = issue_token(c4_payload_digest(payload), None,
+                        {"example_id": ex.id, "project_id": proj.id}, True)
+    ok, err, _ = await confirm_and_apply_template(
+        session, user=user, conversation_id=conv.id,
+        project_id=proj.id, payload=payload, token=token,
+    )
+    assert ok is False, "超预算模板应被 strict 拒绝"
+    assert err and "占位符" in err, f"应回扫描截断文案，实际 {err}"

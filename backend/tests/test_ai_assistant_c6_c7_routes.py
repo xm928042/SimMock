@@ -586,3 +586,73 @@ async def test_undo_template_apply_writes_audit(session):
     assert (audit.snapshot_after or {}).get("response_body") == '{"v":1}', (
         "审计 after 快照应记录恢复后的 response_body（before 值）"
     )
+
+
+async def test_undo_rejected_for_removed_member(session):
+    """I3：被移出项目成员后不得撤销该项目内的写动作。
+
+    undo 端点此前只校验 action 归属（user/conversation），没校验当前
+    成员资格：用户被移出项目后仍能用旧会话撤销（删除）项目内资源。
+    """
+    owner, proj = await _seed_owner(session, "t7undorem")
+    conv = await _conv(session, owner, proj.id)
+    from app.services.ai_assistant.authorize import authorize_grant
+    from app.services.ai_assistant.write_actions import (
+        build_template_payload,
+        c4_payload_digest,
+        confirm_and_apply_template,
+    )
+    from app.services.confirm_token import issue as issue_token
+
+    api = await _mk_api(session, proj)
+    ex = ApiExample(api_id=api.id, name="tpl", response_body='{"v":1}')
+    session.add(ex)
+    await session.commit()
+    await session.refresh(ex)
+
+    await authorize_grant(
+        session, user_id=owner.id, conversation_id=conv.id,
+        project_id=proj.id, capability="response_template", action="update",
+    )
+    payload = build_template_payload(
+        example_id=ex.id, project_id=proj.id, response_body='{"v":2}',
+    )
+    token = issue_token(
+        c4_payload_digest(payload), None,
+        {"example_id": ex.id, "project_id": proj.id}, True,
+    )
+    ok, err, action_id = await confirm_and_apply_template(
+        session, user=owner, conversation_id=conv.id,
+        project_id=proj.id, payload=payload, token=token,
+    )
+    assert ok is True, err
+    await session.commit()
+
+    # 模拟被移出成员：删成员行 + 把 owner 转给别人（owner_id 也算写权限）
+    other = User(username="t7undorem2", password_hash=hash_password("p"))
+    session.add(other)
+    await session.commit()
+    await session.refresh(other)
+    from sqlalchemy import delete as _del
+    from sqlalchemy import update as _upd
+
+    from app.models.project import ProjectMember
+
+    proj.owner_id = other.id
+    await session.execute(_upd(Project).where(Project.id == proj.id).values(owner_id=other.id))
+    await session.execute(_del(ProjectMember).where(ProjectMember.project_id == proj.id))
+    await session.commit()
+
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/ai/assistant/actions/{action_id}/undo",
+            json={"conversation_id": conv.id},
+            headers=_bearer("t7undorem"),
+        )
+        assert r.status_code == 403, f"非成员撤销应 403，实际 {r.status_code}"
+    row = (await session.execute(
+        ApiExample.__table__.select().where(ApiExample.id == ex.id)
+    )).first()
+    assert row is not None and row.response_body == '{"v":2}', (
+        "非成员撤销不得改数据"
+    )

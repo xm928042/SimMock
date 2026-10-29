@@ -12,7 +12,11 @@
 import time
 
 from app.services.ai_assistant.manual_index import search_manual
-from app.services.ai_assistant.prompt import build_messages, _phrase_anchor
+from app.services.ai_assistant.prompt import (
+    _section_window,
+    build_messages,
+    _phrase_anchor,
+)
 
 
 def test_manual_window_targets_query_relevant_part():
@@ -85,3 +89,57 @@ def test_manual_window_keeps_short_sections_intact():
     assert content.count("MANUAL SECTION") == 1
     if short:
         assert short.body in content
+
+
+# ---------------------------------------------------------------------------
+# 审计修复（C1 / I1 / I2）：build_messages 与窗口函数的资源上界 + 大小写口径
+# ---------------------------------------------------------------------------
+
+
+def test_build_messages_bounded_on_huge_message():
+    """C1：1MB message 不得拖垮 build_messages（事件循环里同步调用）。
+
+    _section_window 的 query 来自完整 message（runner 未截断就传入），
+    _tokens/_sliding_best 在 1MB 查询上的分词与滑窗打分是线性 × 常数放大，
+    实测在协程里同步跑会卡事件循环。修法：build_messages 入口把 message
+    截到 MESSAGE_LIMIT 再进入窗口打分（与 blocks 尾部的用户消息同口径）。
+    """
+    huge = ("甲乙丙丁" * 250_000) + " 前置步骤怎么配置"  # ~1MB
+    sections = search_manual("前置步骤", "zh-CN", 3)
+    t0 = time.perf_counter()
+    msgs = build_messages(
+        message=huge, locale="zh-CN", context=None,
+        sections=sections, query_result=None,
+    )
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 0.5, f"1MB message 下 build_messages 耗时 {elapsed:.2f}s"
+    content = msgs[-1]["content"]
+    assert "前置步骤怎么配置" in content, "截断保留查询尾部（有效部分）"
+    assert len(content) < 30_000, "整体内容必须有上界"
+
+
+def test_section_window_alignment_distance_bounded():
+    """I1：段首对齐不得把锚点移出窗口（对齐距离无界 = 窗口失效）。
+
+    缺陷形态：锚点在段中间时 rfind 到段首可能退回很远（长段落无换行时
+    aligned=0），窗口完全丢失锚点上下文。对齐距离必须有界（< limit//3）。
+    """
+    # 锚点「目标词」出现在第 9000 字处；其前 9000 字是无换行的长段
+    body = "无关铺垫" * 2250 + "\n含目标词的行\n" + "其他" * 500
+    win = _section_window(body, "目标词", 1200)
+    assert "目标词" in win, "对齐后窗口仍须包含锚点"
+    # 反向：锚点前是无换行超长段，对齐应受距离约束而非一路退回段首/0
+    body2 = "无关铺垫" * 3000 + "目标词\n尾部"
+    win2 = _section_window(body2, "目标词", 1200)
+    assert "目标词" in win2
+
+
+def test_section_window_case_insensitive_anchor():
+    """I2：英文锚点大小写折叠（与 search_manual 口径一致）。
+
+    查询「PreSteps」、正文「presteps 配置」：片段锚大小写敏感时零匹配，
+    退化到滑窗（弱信号）。锚匹配应 IGNORECASE。
+    """
+    body = "intro\n" + "x" * 3000 + "\npresteps 配置：在编辑器页签里按顺序执行。\n" + "x" * 3000
+    win = _section_window(body, "PreSteps", 1200)
+    assert "页签里按顺序执行" in win, "大小写折叠后应命中配置段"

@@ -15,6 +15,7 @@ D15 五道约束里这里落的是：ID 绑定（载荷带 example_id+project_id
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from typing import Any
@@ -146,15 +147,33 @@ async def confirm_and_apply_template(
         return False, why, None
 
     # 写入（与 PUT /examples/{id} 同语义：只改 response_body；
-    # AI 审计经 AIAction 行 + 调用方的 audit_writer 承担）
+    # AI 审计经 AIAction 行 + 调用方的 audit_writer 承担）。
+    # 与人类保存路径同口径（审计 I4）：正文变化时 strict 扫描（截断抛错，
+    # 不落残缺引用）+ 重算 upstream_refs——运行时按列路由上游快照，
+    # AI 绕过重算会让引用漂移。
     if capability == "pre_steps":
         before = {"pre_steps": ex.pre_steps}
         after = {"pre_steps": payload["pre_steps"]}
         ex.pre_steps = payload["pre_steps"]
     else:
+        from app.errors import I18nValueError
+        from app.services.upstream_snapshots import (
+            refs_for_save_template,
+            refs_to_column,
+        )
+
+        try:
+            _refs = await asyncio.to_thread(
+                refs_for_save_template, payload["response_body"],
+                ex.response_headers, strict=True,
+            )
+        except I18nValueError as e:
+            return False, str(e), None
         before = {"response_body": ex.response_body}
         after = {"response_body": payload["response_body"]}
         ex.response_body = payload["response_body"]
+        ex.upstream_refs = refs_to_column(_refs)
+        ex._upstream_refs_precomputed = True
     action = AIAction(
         user_id=user.id,
         conversation_id=conversation_id,

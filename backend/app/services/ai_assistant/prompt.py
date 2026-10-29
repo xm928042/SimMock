@@ -59,10 +59,12 @@ def _section_window(body: str, query: str, limit: int) -> str:
         start = _sliding_best(body, query, limit)
     if start is None:
         return body[:limit]
-    # 对齐到段首，让模型看到完整条目而不是半句话；对齐后不越界才采用。
-    nl = body.rfind("\n", 0, start)
-    aligned = 0 if nl == -1 else nl + 1
-    if aligned + limit <= len(body):
+    # 对齐到段首，让模型看到完整条目而不是半句话。对齐距离必须有界：锚点
+    # 前是一段无换行长文时 rfind 会一路退回 0，窗口完全丢掉锚点（审计 I1）。
+    # 只回退不超过 1/3 窗口；再远就保持锚点原位，牺牲条目完整性保相关性。
+    nl = body.rfind("\n", max(0, start - limit // 3), start)
+    aligned = -1 if nl == -1 else nl + 1
+    if 0 <= aligned <= start and aligned + limit <= len(body):
         start = aligned
     return body[start : start + limit]
 
@@ -85,21 +87,25 @@ def _phrase_anchor(body: str, query: str, limit: int) -> int | None:
     text = (query or "").strip()[:64]
     if len(text) < 3:
         return None
+    # 英文锚点大小写折叠（审计 I2）：查询「PreSteps」须命中正文「presteps」，
+    # 与 search_manual 的大小写口径一致；片段比较统一走小写态。
+    text_lc = text.lower()
     tokens = {
         t
         for t in _tokens(query)
         if len(t) >= 2 or not re.fullmatch(r"[一-鿿]", t)
     }
+    tokens = {t if t.isascii() else t for t in (x.lower() if x.isascii() else x for x in tokens)}
     # 只探最长片段：查询与正文的最长公共连续片段是最强信号，长片段无
     # 匹配时短片段退化成滑窗已覆盖的信号，不值得再付一遍扫描代价。
-    frag = text
+    frag = text_lc
     while len(frag) >= 3:
-        positions = [m.start() for m in re.finditer(re.escape(frag), body)]
+        positions = [m.start() for m in re.finditer(re.escape(frag), body.lower())]
         if positions:
             best: tuple[int, int, int] | None = None  # (次数, 覆盖数, 起点)
             for pos in positions:
                 cand = max(0, pos - limit // 3)
-                window = body[cand : cand + limit]
+                window = body[cand : cand + limit].lower()
                 key = (window.count(frag), sum(1 for t in tokens if t in window))
                 if best is None or key > best[:2]:
                     best = (key[0], key[1], cand)
@@ -115,13 +121,14 @@ def _sliding_best(body: str, query: str, limit: int) -> int | None:
         for t in _tokens(query)
         if len(t) >= 2 or not re.fullmatch(r"[一-鿿]", t)
     }
-    tokens = {t for t in tokens if t in body}
+    tokens = {x.lower() if x.isascii() else x for x in tokens}
+    tokens = {t for t in tokens if t in body.lower()}
     if not tokens:
         return None
     step = max(limit // 2, 1)
 
     def score(start: int) -> int:
-        window = body[start : start + limit]
+        window = body[start : start + limit].lower()
         return sum(1 for t in tokens if t in window)
 
     best_start, best_score = 0, score(0)
@@ -161,6 +168,14 @@ def build_messages(
     多轮对话就是断的：「第二个是什么」这种指代问题，模型看不到上一轮问了
     什么、答了什么，只能瞎猜（spec §8.3：历史 + 上下文 + 检索节）。
     """
+    # 入口先截断（审计 C1）：message 同时是 _section_window 的查询——runner
+    # 传的是未截断原文，1MB 粘贴会让 _tokens/滑窗打分在事件循环里空转数秒。
+    # 截到 MESSAGE_LIMIT（与 blocks 尾部的用户消息同口径）；保留尾部而非
+    # 头部：长粘贴场景下有效提问通常在后半段。
+    text = message or ""
+    if len(text) > MESSAGE_LIMIT:
+        text = text[-MESSAGE_LIMIT:]
+    message = text
     system = _SYSTEM_EN if (locale or "").lower().startswith("en") else _SYSTEM_ZH
 
     messages: list[dict[str, str]] = [{"role": "system", "content": system}]

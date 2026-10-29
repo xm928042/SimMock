@@ -84,9 +84,9 @@ class ConversationRead(BaseModel):
 
 class AssistantStreamRequest(BaseModel):
     conversation_id: int | None = None
-    # 不设上限：用户粘一段长文提问是常态，而 runner 的 text[:MESSAGE_LIMIT]
-    # 与提示词的 USER_CONTENT_LIMIT 已经接得住。在这里 422 只会让用户看到
-    # 一条通用错误（FastAPI 的 detail 是数组，前端读不出文案），草稿还没了。
+    # 不设上限（Task 1 实测决策保留）：超长粘贴 422 会丢草稿。资源上界改在
+    # 路由入口截断（审计 C1）：收下请求立刻截到 MESSAGE_LIMIT 再进 runner，
+    # 窗口函数/分词永远只见到 4000 字。1MB 粘贴实测从卡 5s 降到毫秒级。
     message: str = Field(min_length=1)
     locale: str = "zh-CN"
     context: dict[str, Any] = Field(default_factory=dict)
@@ -172,10 +172,18 @@ async def assistant_stream(
     current_user: Annotated[User, Depends(get_current_user)],
 ) -> StreamingResponse:
     """SSE：上游整段返回，本端点按 80 字符分块下发（与模板助手同一口径）。"""
+    # 入口截断（审计 C1）：MESSAGE_LIMIT 口径，保留尾部（长粘贴的有效提问
+    # 在后半段）。截断在进 runner 前完成——检索窗口函数、分词、持久化
+    # 全部只见到 4000 字；同时保住 Task 1 实测决策「超长粘贴不 422」。
+    from app.services.ai_assistant.prompt import MESSAGE_LIMIT
+
+    text = payload.message
+    if len(text) > MESSAGE_LIMIT:
+        text = text[-MESSAGE_LIMIT:]
     turn = await run_assistant_turn(
         session, current_user,
         conversation_id=payload.conversation_id,
-        message=payload.message,
+        message=text,
         locale=payload.locale,
         context=payload.context,
     )
@@ -771,6 +779,13 @@ async def undo_action(
             "撤销目标不存在或不属于当前会话",
             key="errors.aiAssistant.undoNotFound",
         )
+    # 成员资格（审计 I3）：被移出项目后不得再撤销该项目内的写动作。
+    # project 级动作（建项目）project_id 为空、项目本身即目标，跳过；
+    # 其余按 action.project_id 校验——action 不可伪造（归属已验），这是
+    # 足够的定位键。
+    if action.project_id is not None:
+        project = await load_project_or_404(session, action.project_id)
+        await assert_member_strict(session, project, current_user)
     # 按 capability 分派撤销实现：project 创建 → 删项目；
     # response_template / pre_steps → 恢复 before。
     if action.capability == "project":
