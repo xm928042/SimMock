@@ -21,7 +21,7 @@ import re
 from jinja2.exceptions import UndefinedError
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -29,6 +29,7 @@ from pathlib import Path
 from sqlalchemy import select
 
 from app.db import get_session
+from app.i18n import parse_accept_language
 from app.deps import get_current_user
 from app.ratelimit import template_rate_limit
 from app.models.project import Project, ProjectMember
@@ -1595,58 +1596,91 @@ async def functions(
 
 
 # ---------------------------------------------------------------------------
-# 用户手册（中文 markdown）
+# 用户手册（markdown，中英双份）
 # ---------------------------------------------------------------------------
 
-# 手册文件相对位置：仓库根 docs/user-manual.md
-# 启动时一次性读到内存里；改动后需要重启服务（这是个低频文档）
-def _find_manual_path() -> Path | None:
-    """查找用户手册文件，兼容源码仓库与容器部署两种目录结构。"""
+#: locale → 文件名。英文缺失时回退中文（并如实返回 `lang: "zh-CN"`）。
+_MANUAL_FILES = {"zh-CN": "user-manual.md", "en": "user-manual.en.md"}
+
+#: (文件绝对路径, mtime) → 正文。按 `(lang, path, mtime)` 缓存：两份文件各自
+#: 独立失效，改英文手册不会让中文请求重读，反之亦然。
+_MANUAL_CACHE: dict[tuple[str, float], str] = {}
+
+
+def _manual_candidates(name: str) -> list[Path]:
+    """手册文件位置，兼容源码仓库（parents[3]）与容器 /app/docs（parents[2]）。"""
     here = Path(__file__).resolve()
-    candidates = [
-        here.parents[3] / "docs" / "user-manual.md",  # 源码仓库根
-        here.parents[2] / "docs" / "user-manual.md",  # 容器 /app/docs
-    ]
-    for p in candidates:
-        if p.is_file():
-            return p
-    return None
+    return [here.parents[3] / "docs" / name, here.parents[2] / "docs" / name]
 
 
-def _load_manual() -> str:
-    """读取手册 markdown。文件不存在时返回占位提示。"""
-    path = _find_manual_path()
-    if path is None:
-        return "# 用户手册\n\n手册文件未找到，请联系管理员部署 docs/user-manual.md"
+def _read_manual(path: Path) -> str:
+    """读文件（带 mtime 缓存）；读失败返回占位文本，不让 IO 错误变成 500。"""
     try:
-        return path.read_text(encoding="utf-8")
-    except OSError:
-        return "# 用户手册\n\n手册文件未找到，请联系管理员部署 docs/user-manual.md"
-
-
-_MANUAL_CACHE: str | None = None
-_MANUAL_MTIME: float | None = None
-
-
-def _get_manual() -> str:
-    """带 mtime 检查的轻量缓存：文件变动时自动重载。"""
-    global _MANUAL_CACHE
-    global _MANUAL_MTIME
-    path = _find_manual_path()
-    if path is not None:
         mtime = path.stat().st_mtime
-        if _MANUAL_CACHE is None or mtime != _MANUAL_MTIME:
-            _MANUAL_CACHE = _load_manual()
-            _MANUAL_MTIME = mtime
-    elif _MANUAL_CACHE is None:
-        _MANUAL_CACHE = _load_manual()
-    return _MANUAL_CACHE
+    except OSError:
+        mtime = -1.0
+    key = (str(path), mtime)
+    cached = _MANUAL_CACHE.get(key)
+    if cached is not None:
+        return cached
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    _MANUAL_CACHE[key] = text
+    return text
+
+
+def _placeholder(lang: str) -> str:
+    """两份文件都缺失时的占位：按请求语言，别让英文界面掉出中文占位。"""
+    if lang == "en":
+        return "# User Manual\n\nThe manual file was not found; ask an administrator to deploy docs/user-manual.en.md"
+    return "# 用户手册\n\n手册文件未找到，请联系管理员部署 docs/user-manual.md"
+
+
+def _manual_text(lang: str) -> tuple[str, str]:
+    """返回 `(正文, 实际语言)`。英文缺失时回退中文并**如实**报告 zh-CN。"""
+    for candidate_lang in ([lang, "zh-CN"] if lang == "en" else ["zh-CN"]):
+        name = _MANUAL_FILES.get(candidate_lang)
+        if not name:
+            continue
+        for path in _manual_candidates(name):
+            if path.is_file():
+                text = _read_manual(path)
+                if text:
+                    return text, candidate_lang
+    return _placeholder(lang), "zh-CN"
+
+
+def _requested_locale(lang: str | None, accept_language: str | None) -> str:
+    """`?lang=` 优先，其次 `Accept-Language`，最后中文。
+
+    `?lang` 只认保守前缀（`en*` / `zh*`）：这是给前端切换按钮用的显式参数，
+    传了不认识的值（如 `fr`）就按头部走，而不是猜一个最像的。
+    """
+    if lang:
+        short = lang.strip().lower()
+        if short.startswith("en"):
+            return "en"
+        if short.startswith("zh"):
+            return "zh-CN"
+    return parse_accept_language(accept_language)
 
 
 @router.get("/manual")
-async def manual() -> dict[str, Any]:
+async def manual(
+    request: Request,
+    response: Response,
+    lang: str | None = None,
+) -> dict[str, Any]:
     """返回用户手册原始 markdown 文本，前端自己渲染（marked / md-editor）。
 
-    无需登录认证——这是一个公开帮助文档。
+    - `?lang=en`（或 `Accept-Language: en`）取英文手册；英文文件缺失时回退中文，
+      响应里的 `lang` 字段告诉前端**实际**给的是哪份 —— 别让前端以为切成功了。
+    - `Vary: Accept-Language`：同一 URL 的内容会随头部变化，缓存必须按头部区分。
+    - 无需登录认证——这是一个公开帮助文档。
     """
-    return {"format": "markdown", "content": _get_manual()}
+    locale = _requested_locale(lang, request.headers.get("accept-language"))
+    text, served = _manual_text(locale)
+    response.headers["Vary"] = "Accept-Language"
+    return {"format": "markdown", "lang": served, "content": text}
