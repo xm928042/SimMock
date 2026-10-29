@@ -30,7 +30,7 @@ function yes(cond: boolean, label: string, detail = ''): void {
 }
 
 type Leaf = string
-const KEY_RE = /^[a-z][a-zA-Z0-9]*(\.[a-z][a-zA-Z0-9]*)+$/
+const KEY_RE = /^[a-z][a-zA-Z0-9]*(\.[a-z][a-zA-Z0-9_]*)+$/
 const PARAM_RE = /\{([a-zA-Z_][a-zA-Z0-9_]*)\}/g
 const CJK_RE = /[㐀-䶿一-鿿豈-﫿]/
 

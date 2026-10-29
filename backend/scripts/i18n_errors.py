@@ -261,7 +261,7 @@ def cmd_normalize(args: argparse.Namespace) -> int:
 
 # ---------------------------------------------------------------- 目录生成
 
-_VUE_SPECIAL = re.compile(r"(?<!\$)([{}@|])")
+_VUE_SPECIAL = re.compile(r"([{}@|])")
 
 
 def _vue_escape(text: str) -> str:
@@ -329,6 +329,13 @@ def _write_catalog(locale: str, tree: dict) -> None:
     j = text.find(end)
     if i < 0 or j < 0:
         raise SystemExit(f"{path} 缺少生成标记，拒绝覆盖")
+    # 手写段与生成段在同一层：同名域会**静默覆盖**（JS 对象字面量后者胜）。
+    # 2026-10 实踩：生成段写了 network{unresolvedHost,privateAddress}，手写段
+    # 又有 network{timeout,unreachable}，运行时前两条直接消失。
+    tail_domains = set(re.findall(r"^  ([a-z][a-zA-Z0-9]*): \{", text[j:], re.M))
+    clash = sorted(set(tree) & tail_domains)
+    if clash:
+        raise SystemExit(f"{path} 的生成域与手写段重名，会静默覆盖：{clash}")
     text = text[: i + len(begin)] + "\n" + body + text[j:]
     path.write_text(text)
     print(f"写出 {path}（保留手写段）")

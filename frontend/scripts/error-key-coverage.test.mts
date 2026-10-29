@@ -1,0 +1,97 @@
+/**
+ * 错误键覆盖守卫：后端 errors_map.json 里的每个 key，两种语言都要能真的渲染出来。
+ *
+ * 为什么需要它（设计 §6.2 / §10）：
+ *   - 后端给的是 `message_key` + `params`；前端 `te(key)` 查不到就退回中文 `message`。
+ *     查不到不会报错、只会"英文界面里冒出一句中文"——正是最难发现的那种缺陷。
+ *   - 目录是**生成**的（backend/scripts/i18n_errors.py gen），后端模板与目录之间
+ *     只靠"记得重跑 gen"维系；这里用后端模板当期望值，逐条比对渲染结果。
+ *
+ * 检查什么：
+ *   1. 两个 locale 都能 te() 到这个 key；
+ *   2. 中文渲染结果 === 后端模板（把 {} 依序换成哨兵值）——目录与后端不漂移；
+ *   3. 英文渲染结果保留同样的哨兵（参数名/顺序没写错）、不残留 `{p`;
+ *   4. 英文渲染结果不含中文（英文界面不能冒出中文句子）。
+ *
+ * 跑法：cd frontend && node --experimental-strip-types scripts/error-key-coverage.test.mts
+ */
+import { readFileSync } from 'node:fs'
+import { i18n } from '../src/locales/index.ts'
+
+let pass = 0
+let fails = 0
+function yes(cond: boolean, label: string, detail = ''): void {
+  if (cond) {
+    pass += 1
+    console.log(`✓ ${label}`)
+  } else {
+    fails += 1
+    console.error(`✗ ${label}${detail ? `\n    ${detail}` : ''}`)
+  }
+}
+
+type Entry = { template: string; key: string; en: string }
+const mapPath = new URL('../../backend/scripts/i18n/errors_map.json', import.meta.url)
+const entries: Entry[] = JSON.parse(readFileSync(mapPath, 'utf8')).entries
+const CJK_RE = /[㐀-䶿一-鿿豈-﫿]/
+
+console.log(`\n== errors_map.json：${entries.length} 条 ==`)
+
+function render(locale: 'zh-CN' | 'en', key: string, named: Record<string, string>): string {
+  i18n.global.locale.value = locale
+  return i18n.global.t(key, named)
+}
+
+const missingZh: string[] = []
+const missingEn: string[] = []
+const zhDrift: string[] = []
+const enHoles: string[] = []
+const enCjk: string[] = []
+
+for (const e of entries) {
+  const holes = (e.template.match(/\{\}/g) ?? []).length
+  const named: Record<string, string> = {}
+  for (let i = 1; i <= holes; i += 1) named[`p${i}`] = `V${i}`
+
+  i18n.global.locale.value = 'zh-CN'
+  const hasZh = i18n.global.te(e.key as never)
+  i18n.global.locale.value = 'en'
+  const hasEn = i18n.global.te(e.key as never)
+  if (!hasZh) missingZh.push(e.key)
+  if (!hasEn) missingEn.push(e.key)
+  if (!hasZh || !hasEn) continue
+
+  // 期望的中文 = 后端模板，把第 i 个 {} 换成 Vi（顺序替换，和后端 f-string 一致）
+  let expected = e.template
+  for (let i = 1; i <= holes; i += 1) expected = expected.replace('{}', `V${i}`)
+  const gotZh = render('zh-CN', e.key, named)
+  if (gotZh !== expected) {
+    zhDrift.push(`${e.key}\n      期望 ${expected}\n      实际 ${gotZh}`)
+  }
+
+  const gotEn = render('en', e.key, named)
+  // 只查 "有没有残留 {p" 是不够的：vue-i18n 对**缺失的具名参数**渲染成空串，
+  // 英文把 {p1} 写成 {p9} 时一个 `{p` 都不剩（M2 变异实测漏过）。
+  // 所以按顺序找哨兵：参数名写错 → 对应 Vn 消失，立刻红。
+  // 只查"集合"，不查顺序：英文可以为了语序重排参数（如
+  // 「API {p1} {p2}: step {p4} of {p3}」），顺序一致是**过度约束**（首版就误红）。
+  // 但每个哨兵都必须出现——少一个就说明英文用了不存在的参数名。
+  const markersOk = Array.from({ length: holes }, (_, i) => `V${i + 1}`)
+    .every((m) => gotEn.includes(m))
+  const leftover = gotEn.includes('{p') || gotEn.includes('{}')
+  if (leftover || !markersOk) enHoles.push(`${e.key} → ${gotEn}`)
+  if (CJK_RE.test(gotEn)) enCjk.push(`${e.key} → ${gotEn}`)
+}
+
+yes(missingZh.length === 0, `中文目录不缺键（${missingZh.length} 缺失）`, missingZh.slice(0, 10).join(', '))
+yes(missingEn.length === 0, `英文目录不缺键（${missingEn.length} 缺失）`, missingEn.slice(0, 10).join(', '))
+yes(zhDrift.length === 0, `中文渲染与后端模板一致（${zhDrift.length} 条漂移）`, zhDrift.slice(0, 5).join('\n    '))
+yes(enHoles.length === 0, `英文渲染无残留占位（${enHoles.length} 条）`, enHoles.slice(0, 10).join('\n    '))
+yes(enCjk.length === 0, `英文渲染无中文（${enCjk.length} 条）`, enCjk.slice(0, 10).join('\n    '))
+
+console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)
+if (fails > 0) {
+  console.log('有断言失败')
+  process.exit(1)
+}
+console.log('全部通过')

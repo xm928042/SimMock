@@ -548,7 +548,7 @@
               <body-preview-box v-else-if="preview?.ok" :text="preview.output || ''" format="text" />
               <div v-else-if="preview?.error" class="preview-error">
                 <el-alert type="error" :closable="false" show-icon>
-                  <template #title>{{ preview!.error!.message }}</template>
+                  <template #title>{{ templateErrorText(preview!.error) }}</template>
                   <p v-if="preview!.error!.path" class="err-path">{{ t('exampleEditor.errPath', { path: preview!.error!.path }) }}</p>
                 </el-alert>
               </div>
@@ -622,7 +622,7 @@
               <body-preview-box v-else-if="preview?.ok" :text="preview.output || ''" format="text" />
               <div v-else-if="preview?.error" class="preview-error">
                 <el-alert type="error" :closable="false" show-icon>
-                  <template #title>{{ preview!.error!.message }}</template>
+                  <template #title>{{ templateErrorText(preview!.error) }}</template>
                 </el-alert>
               </div>
               <div v-else class="preview-empty">{{ t('exampleEditor.previewLoading') }}</div>
@@ -948,6 +948,7 @@ import SnippetMenu from './SnippetMenu.vue'
 import AiAssistDrawer from './AiAssistDrawer.vue'
 import DataBankDrawer from './DataBankDrawer.vue'
 import BankOpDialog from './BankOpDialog.vue'
+import { templateErrorText, validateIssueText } from '@/utils/errorText.ts'
 
 /**
  * 由 WorkbenchView provide 的手册打开器。
@@ -2765,7 +2766,7 @@ function syncCombinedMarkers(
   }
   const markers: LocalMarker[] = validateIssues.map((i) => ({
     severity: i.level === 'warning' ? 'warning' : 'error',
-    message: (i.line ? t('exampleEditor.lineNo', { n: i.line }) + ' ' : '') + i.message + (i.path ? `  @ ${i.path}` : ''),
+    message: (i.line ? t('exampleEditor.lineNo', { n: i.line }) + ' ' : '') + validateIssueText(i) + (i.path ? `  @ ${i.path}` : ''),
     line: i.line ?? undefined,
     column: i.column ?? undefined,
     endLine: i.end_line ?? undefined,
@@ -2776,12 +2777,12 @@ function syncCombinedMarkers(
   if (previewData && !previewData.ok && previewData.error) {
     const e = previewData.error
     const dup = markers.some(
-      (m) => m.code === e.code && m.message.includes(e.message),
+      (m) => m.code === e.code && m.message.includes(templateErrorText(e)),
     )
     if (!dup) {
       markers.push({
         severity: 'error',
-        message: e.message + (e.path ? `  @ ${e.path}` : ''),
+        message: templateErrorText(e) + (e.path ? `  @ ${e.path}` : ''),
         code: e.code,
       })
     }

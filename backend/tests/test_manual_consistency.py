@@ -1126,7 +1126,9 @@ def test_frontend_snippet_menu_snippets_all_render():
     # ⚠️ 分母要用 **`label: '`（带引号）** 而不是 `key:`：后者还会命中 TS 类型声明
     # `key: string` 与函数参数 `onPick(key: string)`（实测 11 处里只有 9 处是片段）。
     # 带引号的 `label: '` / `label: "` 才是"一个片段一条"。
-    _declared = src.count("label: '") + src.count('label: "')
+    # 2026-10-29：标签改走 i18n（`labelKey:`，见 81aa404），分母跟着换锚点。
+    # 仍要带引号：`labelKey: string` 类型声明不算一条片段。
+    _declared = src.count("labelKey: '") + src.count('labelKey: "')
     assert len(snippets) == _declared, (
         f"文件里有 {_declared} 条片段，只解析出 {len(snippets)} 条 —— "
         "抽取正则漏了某种写法（守卫会静默放过没解析到的片段）"
@@ -1205,23 +1207,36 @@ def test_snippet_descriptions_do_not_teach_nonexistent_directives():
     `{"$repeat": [...]}` 会拿到 `unknown_directive`。原守卫只渲染**片段体**、
     不校验描述文案，所以抓不到。
     """
-    src = _frontend_src("components/workbench/SnippetMenu.vue")
     import re as _re
 
+    from app.template.json_ast import _RESERVED_KEYS
+
+    # 2026-10-29：描述改走 i18n 目录（`descriptionKey:` → locales/<lang>/snippetMenu.ts），
+    # 锚点从 `.vue` 里的字面量换到**目录里真正显示的文案**。两文都要查：
+    # 英文目录漏了 `$repeat` 同样会教错人。
+    #
     # ⚠️ **必须有分母**（2026-10-17 第 7 轮守卫质量审计 ①）：原来只有 `assert not bad`，
-    # 于是把抽取正则改成"永不匹配"（或前端把 description 改成模板字符串/多行）时，
-    # 匹配数变 0 → `bad` 恒空 → **整条守卫永真**。分母钉在真实片段条数上。
-    matches = [
-        m.group(1)
-        for m in _re.finditer(r"description:\s*['\"]([^'\"]*)['\"]", src)
-    ]
-    snippets = _extract_vue_snippets(src)
-    assert len(matches) == len(snippets), (
-        f"描述文案匹配到 {len(matches)} 条，而片段有 {len(snippets)} 条 —— "
-        "抽取正则漏了某种写法（守卫会静默放过没匹配到的描述）"
-    )
-    bad = [d for d in matches if "$repeat" in d]
-    assert not bad, f"片段描述里还在教 `$repeat`：{bad}"
+    # 于是抽取正则"永不匹配"时 `bad` 恒空 → **整条守卫永真**。
+    # 分母同时钉住两件事：与真实片段条数相等、且每种语言各自都抽到了同样多条。
+    snippets = _extract_vue_snippets(_frontend_src("components/workbench/SnippetMenu.vue"))
+    bad: list[str] = []
+    for lang in ("zh-CN", "en"):
+        text = _frontend_src(f"locales/{lang}/snippetMenu.ts")
+        descs = [
+            m.group(1)
+            for m in _re.finditer(r"description:\s*'([^']*)'", text)
+        ]
+        assert len(descs) == len(snippets), (
+            f"{lang} 目录里匹配到 {len(descs)} 条描述，而片段有 {len(snippets)} 条 —— "
+            "抽取正则漏了某种写法（守卫会静默放过没解析到的描述）"
+        )
+        for d in descs:
+            # 比原来只查 `$repeat` 更严：描述里出现的每个 `$xxx` 都必须是**真指令**
+            # （`$repeat` 不在 `_RESERVED_KEYS` 里 → 照样红）。
+            for name in _re.findall(r"\$([A-Za-z_][A-Za-z0-9_]*)", d):
+                if f"${name}" not in _RESERVED_KEYS:
+                    bad.append(f"[{lang}] ${name} 不是指令：{d}")
+    assert not bad, "片段描述里在教不存在的指令：\n  " + "\n  ".join(bad)
 
 
 def test_ai_few_shot_templates_all_render():

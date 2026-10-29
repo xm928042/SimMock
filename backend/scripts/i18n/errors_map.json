@@ -1,6 +1,36 @@
 {
  "entries": [
   {
+   "template": "AI 助手未启用：请在「数据银行 → AI 配置」添加并激活 AI 供应商配置（或在部署环境配置 MOCKAPI_AI_* 环境变量）",
+   "key": "errors.ai.assistDisabledBank",
+   "en": "The AI assistant is not enabled: add and activate an AI provider configuration under Data bank → AI configuration (or set the MOCKAPI_AI_* environment variables in the deployment environment)"
+  },
+  {
+   "template": "AI 助手未启用：请在「项目设置 → AI 与数据」添加 AI 供应商配置（或在部署环境配置 MOCKAPI_AI_* 环境变量）",
+   "key": "errors.ai.assistDisabledProject",
+   "en": "The AI assistant is not enabled: add an AI provider configuration under Project settings → AI and data (or set the MOCKAPI_AI_* environment variables in the deployment environment)"
+  },
+  {
+   "template": "出口代理地址无效（须以 http:// 或 https:// 开头）：{}。请检查 AI 配置的出口代理、系统设置全局代理或 MOCKAPI_AI_PROXY_URL 环境变量",
+   "key": "errors.ai.badProxyUrl",
+   "en": "The egress proxy address is invalid (it must start with http:// or https://): {p1}. Check the AI configuration's egress proxy, the global proxy in system settings, or the MOCKAPI_AI_PROXY_URL environment variable"
+  },
+  {
+   "template": "AI 服务响应格式异常：{}",
+   "key": "errors.ai.badResponse",
+   "en": "Unexpected AI service response format: {p1}"
+  },
+  {
+   "template": "AI 服务响应格式异常：缺少 content 数组",
+   "key": "errors.ai.badResponseNoContentArray",
+   "en": "Unexpected AI service response format: the content array is missing"
+  },
+  {
+   "template": "AI 服务响应格式异常：响应体不是 JSON 对象",
+   "key": "errors.ai.badResponseNotObject",
+   "en": "Unexpected AI service response format: the body is not a JSON object"
+  },
+  {
    "template": "AI 配置「{}」密文无效（加密密钥已变更？），请复制新建并填写 Key",
    "key": "errors.ai.configCipherInvalid",
    "en": "The stored secret of AI configuration “{p1}” cannot be decrypted (has the encryption key changed?); copy it into a new configuration and enter the key again"
@@ -36,9 +66,49 @@
    "en": "The API key cannot be empty (or all whitespace)"
   },
   {
+   "template": "AI 服务响应缺少文本内容（content 中无 text 块）",
+   "key": "errors.ai.emptyTextAnthropic",
+   "en": "The AI service response has no text content (no text block in content)"
+  },
+  {
+   "template": "AI 服务响应缺少文本内容（choices[0].message.content 为空或非文本）",
+   "key": "errors.ai.emptyTextChat",
+   "en": "The AI service response has no text content (choices[0].message.content is empty or not text)"
+  },
+  {
+   "template": "AI 服务响应缺少文本内容（output 中无文本块）",
+   "key": "errors.ai.emptyTextResponses",
+   "en": "The AI service response has no text content (no text block in output)"
+  },
+  {
    "template": "AI 服务地址不可用：{}",
    "key": "errors.ai.endpointUnavailable",
    "en": "The AI service endpoint is unavailable: {p1}"
+  },
+  {
+   "template": "AI 服务地址不可用：{}（base_url={}）",
+   "key": "errors.ai.endpointUnavailableWithBase",
+   "en": "The AI service endpoint is unavailable: {p1} (base_url={p2})"
+  },
+  {
+   "template": "{}不能包含账号密码",
+   "key": "errors.ai.fieldHasCredentials",
+   "en": "{p1} cannot contain a username or password"
+  },
+  {
+   "template": "{}必须是 http(s) URL",
+   "key": "errors.ai.fieldNotHttpUrl",
+   "en": "{p1} must be an http(s) URL"
+  },
+  {
+   "template": "{}不能为空（或全空白）",
+   "key": "errors.ai.fieldRequired",
+   "en": "{p1} cannot be empty (or all whitespace)"
+  },
+  {
+   "template": "intent 不能为空",
+   "key": "errors.ai.intentRequired",
+   "en": "intent cannot be empty"
   },
   {
    "template": "API Key 密文无效，请重新保存",
@@ -71,6 +141,11 @@
    "en": "The model name cannot be empty"
   },
   {
+   "template": "AI 输出陷入重复（同一段内容反复生成），已中止。这通常是需求描述有歧义或触发了模型的退化生成 —— 请把需求写得更具体，或分步生成",
+   "key": "errors.ai.outputRepetition",
+   "en": "The AI output fell into a repetition loop (the same passage generated over and over), so it was stopped. This usually means the requirement is ambiguous or triggered degenerate generation — describe the requirement more concretely, or generate in steps"
+  },
+  {
    "template": "没有探测该 AI 配置的权限",
    "key": "errors.ai.probeForbidden",
    "en": "You do not have permission to probe this AI configuration"
@@ -101,6 +176,11 @@
    "en": "The key of configuration “{p1}” is managed by the system; connectivity cannot be tested from the project side"
   },
   {
+   "template": "AI 回复因 max_tokens 上限被截断（finish_reason=length），无法构成完整 JSON——当前预算：{}。可在 AI 配置里调大该配置的 token 预算，或简化需求/分步生成",
+   "key": "errors.ai.truncatedByMaxTokens",
+   "en": "The AI reply was truncated by the max_tokens limit (finish_reason=length) and cannot form complete JSON — current budget: {p1}. Raise this configuration's token budget, or simplify the requirement / generate in steps"
+  },
+  {
    "template": "API {} 不存在",
    "key": "errors.api.notFound",
    "en": "API {p1} does not exist"
@@ -111,9 +191,34 @@
    "en": "No API belonging to this project was found"
   },
   {
+   "template": "该资源已经是链接类型，无需转换",
+   "key": "errors.asset.alreadyLink",
+   "en": "This asset is already an external link; no conversion is needed"
+  },
+  {
+   "template": "展示方式只能是「直接显示」或「下载」",
+   "key": "errors.asset.badDisplayMode",
+   "en": "The display mode must be “inline” or “download”"
+  },
+  {
    "template": "请求体引用的资源不存在或不属于本项目",
    "key": "errors.asset.bodyRefMissing",
    "en": "The asset referenced by the request body does not exist or does not belong to this project"
+  },
+  {
+   "template": "资源内容已损坏，无法预览，请重新上传",
+   "key": "errors.asset.contentCorrupt",
+   "en": "The asset content is corrupt and cannot be previewed — re-upload it"
+  },
+  {
+   "template": "资源数据已损坏，无法预览，请重新上传",
+   "key": "errors.asset.dataCorrupt",
+   "en": "The asset data is corrupt and cannot be previewed — re-upload it"
+  },
+  {
+   "template": "{} 与 {} 归一化后得到同一个资源名「{}」，请一次只上传其中一个，或用 name 字段指定不同名字",
+   "key": "errors.asset.duplicateNameInUpload",
+   "en": "“{p1}” and “{p2}” normalize to the same asset name “{p3}”; upload only one at a time, or give them different names via the name field"
   },
   {
    "template": "该请求的文件字段还没有选择资源",
@@ -121,9 +226,64 @@
    "en": "No asset has been selected for this request's file field"
   },
   {
+   "template": "该资源正被接口请求操作用作请求体：{}。请先到数据银行把这些操作的正文改成别的格式或别的资源，再删本资源。",
+   "key": "errors.asset.inUseByRequestBody",
+   "en": "This asset is used as the request body by interface request operations: {p1}. In the data bank, change those operations' bodies to another format or asset before deleting this asset."
+  },
+  {
+   "template": "该资源正被接口请求操作用作请求体：{}。转成外部链接后会清空文件内容、请求体跟着变空，请先改掉这些操作。",
+   "key": "errors.asset.inUseByRequestBodyConvert",
+   "en": "This asset is used as the request body by interface request operations: {p1}. Converting it to an external link clears the file content, which would leave those request bodies empty — change those operations first."
+  },
+  {
+   "template": "该资源正被响应引用：{}。请先改掉这些响应里的 asset:{}，或改成别的文本，再删本资源。",
+   "key": "errors.asset.inUseByResponses",
+   "en": "This asset is still referenced by responses: {p1}. Change the asset:{p2} references in those responses (or replace them with other text) before deleting this asset."
+  },
+  {
+   "template": "资源元数据已损坏，无法预览，请重新上传",
+   "key": "errors.asset.metaCorrupt",
+   "en": "The asset metadata is corrupt and cannot be previewed — re-upload it"
+  },
+  {
+   "template": "资源名已存在，请换一个名字",
+   "key": "errors.asset.nameTaken",
+   "en": "That asset name already exists — choose another"
+  },
+  {
    "template": "资源 {} 没有可发送的文件内容",
    "key": "errors.asset.noBytes",
    "en": "Asset {p1} has no file content to send"
+  },
+  {
+   "template": "非图片资源（{}）只能用下载方式展示",
+   "key": "errors.asset.nonImageDownloadOnly",
+   "en": "Non-image assets ({p1}) can only be shown as a download"
+  },
+  {
+   "template": "资源不存在",
+   "key": "errors.asset.notFound",
+   "en": "The asset does not exist"
+  },
+  {
+   "template": "引用的资源 #{} 不存在或已被删除",
+   "key": "errors.asset.refMissing",
+   "en": "Referenced asset #{p1} does not exist or has been deleted"
+  },
+  {
+   "template": "响应不存在",
+   "key": "errors.asset.responseNotFound",
+   "en": "The response does not exist"
+  },
+  {
+   "template": "该响应不是图片格式",
+   "key": "errors.asset.responseNotImage",
+   "en": "That response is not an image"
+  },
+  {
+   "template": "该资源类型无法转换，请重新上传后再试",
+   "key": "errors.asset.unconvertible",
+   "en": "This asset type cannot be converted — re-upload it and try again"
   },
   {
    "template": "资源 {} 的内容无法解码：{}",
@@ -131,9 +291,44 @@
    "en": "The content of asset {p1} cannot be decoded: {p2}"
   },
   {
+   "template": "网址不能含控制字符或空格，请检查是否粘贴完整",
+   "key": "errors.asset.urlControlChar",
+   "en": "The URL cannot contain control characters or spaces — check that the paste is complete"
+  },
+  {
+   "template": "资源地址已损坏，无法预览，请重新创建该资源",
+   "key": "errors.asset.urlCorrupt",
+   "en": "The asset address is corrupt and cannot be previewed — recreate this asset"
+  },
+  {
+   "template": "只有外部链接类型的资源可以修改网址（上传的资源请先转为链接类型）",
+   "key": "errors.asset.urlEditNeedsUrlKind",
+   "en": "Only external-link assets can have their URL edited (convert an uploaded asset to a link first)"
+  },
+  {
+   "template": "网址不能为空",
+   "key": "errors.asset.urlEmpty",
+   "en": "The URL cannot be empty"
+  },
+  {
    "template": "资源 {} 是外部链接，不保存文件内容，不能作为请求体",
    "key": "errors.asset.urlKindHasNoBytes",
    "en": "Asset {p1} is an external link; no file content is stored, so it cannot be a request body"
+  },
+  {
+   "template": "网址不能含中文或特殊字符，请用浏览器地址栏复制已转义的完整网址（如 %E4%BD%A0%E5%A5%BD）",
+   "key": "errors.asset.urlNonAscii",
+   "en": "The URL cannot contain Chinese characters or special characters — copy the fully escaped URL from the browser address bar (e.g. %E4%BD%A0%E5%A5%BD)"
+  },
+  {
+   "template": "网址需以 http:// 或 https:// 开头，且不能含空格或换行（不接受 file/javascript/data 等协议）",
+   "key": "errors.asset.urlScheme",
+   "en": "The URL must start with http:// or https:// and contain no spaces or line breaks (file, javascript, data and similar schemes are not accepted)"
+  },
+  {
+   "template": "网址过长，请粘贴一个不超过 2048 个字符的完整网址",
+   "key": "errors.asset.urlTooLong",
+   "en": "The URL is too long — paste a complete URL of at most 2048 characters"
   },
   {
    "template": "action={} 不支持还原",
@@ -241,9 +436,164 @@
    "en": "The user no longer exists"
   },
   {
+   "template": "非法 JSONPath：{}",
+   "key": "errors.bankOp.badJsonPath",
+   "en": "Invalid JSONPath: {p1}"
+  },
+  {
+   "template": "确认失败：{}",
+   "key": "errors.bankOp.confirmFailed",
+   "en": "Confirmation failed: {p1}"
+  },
+  {
+   "template": "请先选择数据源",
+   "key": "errors.bankOp.datasourceEmpty",
+   "en": "Please select a datasource first"
+  },
+  {
+   "template": "db_query 操作必须选择数据银行中的数据源",
+   "key": "errors.bankOp.dbQueryNeedsBankDatasource",
+   "en": "A db_query operation must select a datasource from the data bank"
+  },
+  {
+   "template": "db_query 操作必须选择数据源",
+   "key": "errors.bankOp.dbQueryNeedsDatasource",
+   "en": "A db_query operation must select a datasource"
+  },
+  {
+   "template": "db_query 操作必须提供 SQL",
+   "key": "errors.bankOp.dbQueryNeedsSql",
+   "en": "A db_query operation must provide SQL"
+  },
+  {
+   "template": "求值失败：{}",
+   "key": "errors.bankOp.evalFailed",
+   "en": "Evaluation failed: {p1}"
+  },
+  {
+   "template": "http_request 操作必须提供 http_url",
+   "key": "errors.bankOp.httpNeedsUrl",
+   "en": "An http_request operation must provide http_url"
+  },
+  {
    "template": "操作 {} 不存在",
    "key": "errors.bankOp.notFound",
    "en": "Operation {p1} does not exist"
+  },
+  {
+   "template": "仅数据库查询操作支持行数预览",
+   "key": "errors.bankOp.previewOnlyDbQuery",
+   "en": "Only database-query operations support row preview"
+  },
+  {
+   "template": "样例不是合法 JSON",
+   "key": "errors.bankOp.sampleNotJson",
+   "en": "The sample is not valid JSON"
+  },
+  {
+   "template": "SQL 含绑定占位（{}），需在 request_ctx 中提供请求上下文",
+   "key": "errors.bankOp.sqlBindingNeedsCtx",
+   "en": "The SQL contains bind placeholders ({p1}); provide the request context in request_ctx"
+  },
+  {
+   "template": "请先填写 SQL",
+   "key": "errors.bankOp.sqlEmpty",
+   "en": "Please fill in the SQL first"
+  },
+  {
+   "template": "未知操作类型 {}",
+   "key": "errors.bankOp.unknownType",
+   "en": "Unknown operation type {p1}"
+  },
+  {
+   "template": "请先填写 URL",
+   "key": "errors.bankOp.urlEmpty",
+   "en": "Please fill in the URL first"
+  },
+  {
+   "template": "接口 {} 不存在或不属于本项目，无法挂接口级变量",
+   "key": "errors.bankVar.apiForeign",
+   "en": "API {p1} does not exist or does not belong to this project, so interface-level variables cannot be attached"
+  },
+  {
+   "template": "api_id={} 只在 scope=interface 时可用；查项目级变量不要传 api_id",
+   "key": "errors.bankVar.apiIdOnlyForInterface",
+   "en": "api_id={p1} is only allowed with scope=interface; omit api_id when querying project-level variables"
+  },
+  {
+   "template": "来源筛选只支持 {}，收到 {}",
+   "key": "errors.bankVar.badOriginFilter",
+   "en": "The origin filter only supports {p1}; got {p2}"
+  },
+  {
+   "template": "作用域筛选只支持 global / interface，收到 {}",
+   "key": "errors.bankVar.badScopeFilter",
+   "en": "The scope filter only supports global / interface; got {p1}"
+  },
+  {
+   "template": "变量 {} 已存在（{}），请直接编辑",
+   "key": "errors.bankVar.exists",
+   "en": "Variable {p1} already exists ({p2}) — edit it instead"
+  },
+  {
+   "template": "接口级变量必须指定 api_id（缺了它会落进项目级的唯一槽位，既撞已有的同名项目级变量、又会被项目变量页当成项目级变量列出来）",
+   "key": "errors.bankVar.interfaceNeedsApiId",
+   "en": "Interface-level variables must specify api_id (without it the variable lands in the project-level unique slot, colliding with an existing project-level variable of the same name and showing up on the project variables page as a project-level variable)"
+  },
+  {
+   "template": "查询接口级变量必须显式传 api_id（scope=interface 不带 api_id 无处可查）",
+   "key": "errors.bankVar.interfaceQueryNeedsApiId",
+   "en": "Querying interface-level variables requires an explicit api_id (scope=interface without api_id has nothing to query)"
+  },
+  {
+   "template": "变量名不能为空",
+   "key": "errors.bankVar.nameRequired",
+   "en": "The variable name cannot be empty"
+  },
+  {
+   "template": "变量名已存在，请换一个名称",
+   "key": "errors.bankVar.nameTaken",
+   "en": "That variable name already exists — choose another"
+  },
+  {
+   "template": "变量 {} 不存在",
+   "key": "errors.bankVar.notFound",
+   "en": "Variable {p1} does not exist"
+  },
+  {
+   "template": "快照行不允许更换预设引用（preset_id 只读），如需跟随新预设请新建数据源",
+   "key": "errors.bankVar.presetIdReadOnly",
+   "en": "A snapshot row cannot change its preset reference (preset_id is read-only); create a new datasource to follow a new preset"
+  },
+  {
+   "template": "项目级变量不接受 api_id（收到 {}）；要建接口级变量请传 scope='interface'",
+   "key": "errors.bankVar.projectScopeRejectsApiId",
+   "en": "Project-level variables do not accept api_id (got {p1}); pass scope='interface' to create an interface-level variable"
+  },
+  {
+   "template": "项目级变量不接受 api_id（收到 {}）；要挂到接口下请传 scope='interface'",
+   "key": "errors.bankVar.projectScopeRejectsApiIdAttach",
+   "en": "Project-level variables do not accept api_id (got {p1}); pass scope='interface' to attach it to an interface"
+  },
+  {
+   "template": "系统跟随行只读，请联系管理员",
+   "key": "errors.bankVar.systemFollowReadOnly",
+   "en": "System follow rows are read-only — please contact an administrator"
+  },
+  {
+   "template": "变量「{}」的值没能存进数据库：值{}，单值上限 {} 字节",
+   "key": "errors.bankVar.valueTooLarge",
+   "en": "The value of variable “{p1}” could not be stored: the value is {p2}, over the {p3}-byte per-value limit"
+  },
+  {
+   "template": "写入操作仅允许自建源",
+   "key": "errors.bankVar.writeOnlySelfBuilt",
+   "en": "Writes are only allowed to self-built datasources"
+  },
+  {
+   "template": "写入开关只接受 true 或 false",
+   "key": "errors.bankVar.writeToDbNotBool",
+   "en": "The write switch only accepts true or false"
   },
   {
    "template": "第 {} 个字段的配置不合法，请到编辑弹窗里修正后重试",
@@ -254,6 +604,106 @@
    "template": "不支持的正文格式：{}",
    "key": "errors.body.unsupportedFormat",
    "en": "Unsupported body format: {p1}"
+  },
+  {
+   "template": "capture_rules[{}] 的 JSONPath 非法：{}（请检查括号、引号、点号与下标写法）",
+   "key": "errors.capture.badJsonPath",
+   "en": "capture_rules[{p1}]'s JSONPath is invalid: {p2} (check brackets, quotes, dots and subscripts)"
+  },
+  {
+   "template": "capture_rules 的 var 必须是合法变量名（字母/数字/下划线，且不超过 {} 个字符），收到 {}",
+   "key": "errors.capture.badVar",
+   "en": "The var of capture_rules must be a valid variable name (letters/digits/underscore, at most {p1} characters); got {p2}"
+  },
+  {
+   "template": "capture_rules[{}] 的路径和正则至少要填一个",
+   "key": "errors.capture.emptyRule",
+   "en": "capture_rules[{p1}] must fill in at least one of path and regex"
+  },
+  {
+   "template": "capture_rules 元素必须是对象",
+   "key": "errors.capture.itemNotObject",
+   "en": "Each capture_rules element must be an object"
+  },
+  {
+   "template": "capture_rules[{}] 的 JSONPath 求值嵌套过深，请简化",
+   "key": "errors.capture.jsonPathEvalTooNested",
+   "en": "capture_rules[{p1}]'s JSONPath is nested too deeply to evaluate — simplify it"
+  },
+  {
+   "template": "capture_rules[{}] 的 JSONPath 过长（{} 字符，上限 2000）",
+   "key": "errors.capture.jsonPathTooLong",
+   "en": "capture_rules[{p1}]'s JSONPath is too long ({p2} characters, limit 2000)"
+  },
+  {
+   "template": "capture_rules[{}] 的 JSONPath 嵌套过深，无法解析，请简化",
+   "key": "errors.capture.jsonPathTooNested",
+   "en": "capture_rules[{p1}]'s JSONPath is nested too deeply to parse — simplify it"
+  },
+  {
+   "template": "capture_rules[{}] 无法在结果里匹配：{}",
+   "key": "errors.capture.noMatch",
+   "en": "capture_rules[{p1}] could not match in the result: {p2}"
+  },
+  {
+   "template": "capture_rules 必须是数组",
+   "key": "errors.capture.notArray",
+   "en": "capture_rules must be an array"
+  },
+  {
+   "template": "{} 取到的是{}，正则只能作用于字符串",
+   "key": "errors.capture.notString",
+   "en": "{p1} resolves to {p2}; a regex can only be applied to a string"
+  },
+  {
+   "template": "{} 的正则非法：{}",
+   "key": "errors.capture.regexInvalid",
+   "en": "Invalid regex for {p1}: {p2}"
+  },
+  {
+   "template": "{} 的正则非法：{}（请检查括号、方括号、量词与分组名是否写对）",
+   "key": "errors.capture.regexInvalidHint",
+   "en": "Invalid regex for {p1}: {p2} (check brackets, character classes, quantifiers and group names)"
+  },
+  {
+   "template": "{} 的正则长度 {} 超过 {} 字符上限",
+   "key": "errors.capture.regexTooLong",
+   "en": "{p1}'s regex is {p2} characters, over the {p3}-character limit"
+  },
+  {
+   "template": "{} 的正则嵌套层数过深，无法编译，请简化后重试",
+   "key": "errors.capture.regexTooNested",
+   "en": "{p1}'s regex is nested too deeply to compile — simplify it and try again"
+  },
+  {
+   "template": "捕获结果过大（超过 {}MB），本次请求失败；请缩小查询结果（加 LIMIT / 只选需要的列）",
+   "key": "errors.capture.resultTooLarge",
+   "en": "The captured result is too large (over {p1}MB), so this request failed; narrow the query result (add LIMIT / select only the columns you need)"
+  },
+  {
+   "template": "capture_rules[{}] 的结果嵌套过深，无法规范化，请简化",
+   "key": "errors.capture.resultTooNested",
+   "en": "capture_rules[{p1}]'s result is nested too deeply to normalize — simplify it"
+  },
+  {
+   "template": "capture_rules[{}] 的正则非法：请检查括号、方括号与量词",
+   "key": "errors.capture.ruleRegexInvalid",
+   "en": "capture_rules[{p1}]'s regex is invalid — check brackets, character classes and quantifiers"
+  },
+  {
+   "template": "capture_rules[{}] 的正则嵌套层数过深，请简化",
+   "key": "errors.capture.ruleRegexTooNested",
+   "en": "capture_rules[{p1}]'s regex is nested too deeply — simplify it"
+  },
+  {
+   "template": "capture_rules 超过上限 {} 条（实际 {} 条），请拆分到多个操作",
+   "key": "errors.capture.tooMany",
+   "en": "capture_rules has over {p1} entries (actually {p2}) — split them across several operations"
+  },
+  {
+   "template": "{} 的值超过 {} 字符，不支持正则捕获",
+   "key": "errors.capture.valueTooLong",
+   "en": "{p1}'s value is over {p2} characters, so regex capture is not supported"
   },
   {
    "template": "api_id 不属于当前项目",
@@ -294,6 +744,16 @@
    "template": "数据源 {} 不存在",
    "key": "errors.datasource.notFound",
    "en": "Datasource {p1} does not exist"
+  },
+  {
+   "template": "预设「{}」未授权或已禁用，请联系管理员",
+   "key": "errors.datasource.presetUnauthorized",
+   "en": "Preset “{p1}” has not been granted or is disabled — please contact an administrator"
+  },
+  {
+   "template": "数据源保存失败：名称重复或字段不满足数据库约束",
+   "key": "errors.datasource.saveFailed",
+   "en": "Saving the datasource failed: duplicate name or a field violates a database constraint"
   },
   {
    "template": "数据源预设 {} 不存在",
@@ -731,6 +1191,16 @@
    "en": "Unknown setting: {p1}"
   },
   {
+   "template": "{} 解析到 {}（私网/环回地址，SSRF 防护）",
+   "key": "errors.ssrf.privateAddress",
+   "en": "{p1} resolves to {p2} (private/loopback address, SSRF protection)"
+  },
+  {
+   "template": "域名无法解析：{}",
+   "key": "errors.ssrf.unresolvedHost",
+   "en": "Cannot resolve the domain: {p1}"
+  },
+  {
    "template": "bucket 只支持 hour/day",
    "key": "errors.stats.badBucket",
    "en": "bucket only supports hour/day"
@@ -744,6 +1214,216 @@
    "template": "起始时间不能晚于截止时间",
    "key": "errors.stats.startAfterEnd",
    "en": "The start time cannot be later than the end time"
+  },
+  {
+   "template": "不支持的绑定占位 :request.{}（仅支持 query/headers/body/path/method）",
+   "key": "errors.step.badRequestBind",
+   "en": "Unsupported binding placeholder :request.{p1} (only query/headers/body/path/method are supported)"
+  },
+  {
+   "template": "不支持的绑定占位 :response.{}（仅支持 status/body）",
+   "key": "errors.step.badResponseBind",
+   "en": "Unsupported binding placeholder :response.{p1} (only status/body are supported)"
+  },
+  {
+   "template": "不支持的绑定占位 :upstream.{}（{}）",
+   "key": "errors.step.badUpstreamBind",
+   "en": "Unsupported binding placeholder :upstream.{p1} ({p2})"
+  },
+  {
+   "template": "连接数据源超时（{}s）",
+   "key": "errors.step.connectTimeout",
+   "en": "Timed out connecting to the datasource ({p1}s)"
+  },
+  {
+   "template": "数据源连接失败（详情见服务端日志）",
+   "key": "errors.step.datasourceConnectFailed",
+   "en": "Failed to connect to the datasource (see the server log for details)"
+  },
+  {
+   "template": "DELETE 语句无法解析表名",
+   "key": "errors.step.deleteTableUnparsable",
+   "en": "The DELETE statement's table name cannot be parsed"
+  },
+  {
+   "template": "http_headers 必须是对象（{\"头名\": \"值\"}）",
+   "key": "errors.step.httpHeadersNotObject",
+   "en": "http_headers must be an object ({\"name\": \"value\"})"
+  },
+  {
+   "template": "接口请求执行异常：{}: {}",
+   "key": "errors.step.httpRequestError",
+   "en": "Interface request raised an exception: {p1}: {p2}"
+  },
+  {
+   "template": "接口请求失败：{}: {}",
+   "key": "errors.step.httpRequestFailed",
+   "en": "Interface request failed: {p1}: {p2}"
+  },
+  {
+   "template": "http_url 不合法或指向私网地址（复用 mock 引擎 SSRF 防护）",
+   "key": "errors.step.httpUrlInvalid",
+   "en": "http_url is invalid or points to a private address (reusing the mock engine's SSRF protection)"
+  },
+  {
+   "template": "http_url 不合法或指向私网地址{}（复用 mock 引擎 SSRF 防护）",
+   "key": "errors.step.httpUrlInvalidReason",
+   "en": "http_url is invalid or points to a private address{p1} (reusing the mock engine's SSRF protection)"
+  },
+  {
+   "template": "http_url 指向私网地址 {}（SSRF 防护）",
+   "key": "errors.step.httpUrlPrivateAddress",
+   "en": "http_url points to a private address {p1} (SSRF protection)"
+  },
+  {
+   "template": "postgres 数据源需要 asyncpg 驱动（pyproject 已声明，请安装依赖）",
+   "key": "errors.step.missingAsyncpgDriver",
+   "en": "postgres datasources need the asyncpg driver (declared in pyproject; please install the dependencies)"
+  },
+  {
+   "template": "redis 数据源需要 redis 驱动（pyproject 已声明，请安装依赖）",
+   "key": "errors.step.missingRedisDriver",
+   "en": "redis datasources need the redis driver (declared in pyproject; please install the dependencies)"
+  },
+  {
+   "template": "多表更新不支持行数预览",
+   "key": "errors.step.multiTablePreviewUnsupported",
+   "en": "Row-count preview is not supported for multi-table updates"
+  },
+  {
+   "template": "操作 {} 引用的数据源不存在",
+   "key": "errors.step.operationDatasourceMissing",
+   "en": "The datasource referenced by operation {p1} does not exist"
+  },
+  {
+   "template": "引用的数据源预设不存在或已删除",
+   "key": "errors.step.presetMissing",
+   "en": "The referenced datasource preset does not exist or has been deleted"
+  },
+  {
+   "template": "预设「{}」需要个人授权，请联系管理员为你开通",
+   "key": "errors.step.presetNeedsGrant",
+   "en": "Preset “{p1}” requires a personal grant — ask an administrator to grant it"
+  },
+  {
+   "template": "仅 UPDATE/DELETE 支持行数预览（INSERT 无条件可数）",
+   "key": "errors.step.previewOnlyUpdateDelete",
+   "en": "Row-count preview is only supported for UPDATE/DELETE (INSERT has no condition to count)"
+  },
+  {
+   "template": "查询执行失败（详情见服务端日志）",
+   "key": "errors.step.queryFailed",
+   "en": "Query execution failed (see the server log for details)"
+  },
+  {
+   "template": "查询超时（{}s）",
+   "key": "errors.step.queryTimeout",
+   "en": "Query timed out ({p1}s)"
+  },
+  {
+   "template": "查询超时（{}s），请优化 SQL 或调大 timeout_ms",
+   "key": "errors.step.queryTimeoutHint",
+   "en": "Query timed out ({p1}s) — optimize the SQL or increase timeout_ms"
+  },
+  {
+   "template": "redis 仅允许只读命令（{} 已拒绝）；可用：GET/HGETALL/LRANGE/SMEMBERS/ZRANGE/TTL 等",
+   "key": "errors.step.redisCommandDenied",
+   "en": "redis only allows read-only commands ({p1} was rejected); allowed: GET/HGETALL/LRANGE/SMEMBERS/ZRANGE/TTL and similar"
+  },
+  {
+   "template": "redis 命令不能为空（如 GET user:1）",
+   "key": "errors.step.redisCommandEmpty",
+   "en": "The redis command cannot be empty (e.g. GET user:1)"
+  },
+  {
+   "template": "redis 命令解析失败（引号不配对）",
+   "key": "errors.step.redisParseFailed",
+   "en": "Failed to parse the redis command (unbalanced quotes)"
+  },
+  {
+   "template": "redis 仅允许只读命令，写入操作已拒绝",
+   "key": "errors.step.redisReadOnly",
+   "en": "redis only allows read-only commands; write operations are rejected"
+  },
+  {
+   "template": "绑定参数 :request.{} 缺失或非标量，无法注入 SQL",
+   "key": "errors.step.requestBindInvalid",
+   "en": "Binding parameter :request.{p1} is missing or not a scalar, so it cannot be injected into the SQL"
+  },
+  {
+   "template": "绑定参数 :response.{} 缺失或非标量，无法注入 SQL",
+   "key": "errors.step.responseBindInvalid",
+   "en": "Binding parameter :response.{p1} is missing or not a scalar, so it cannot be injected into the SQL"
+  },
+  {
+   "template": "SQL 不能为空",
+   "key": "errors.step.sqlEmpty",
+   "en": "The SQL cannot be empty"
+  },
+  {
+   "template": "SQL 无法解析",
+   "key": "errors.step.sqlUnparsable",
+   "en": "The SQL cannot be parsed"
+  },
+  {
+   "template": "{}步骤#{}「{}」失败：{}",
+   "key": "errors.step.stepFailed",
+   "en": "{p1} step #{p2} “{p3}” failed: {p4}"
+  },
+  {
+   "template": "不支持的数据源类型 {}，可用类型：{}",
+   "key": "errors.step.unsupportedDatasourceType",
+   "en": "Unsupported datasource type {p1}; available types: {p2}"
+  },
+  {
+   "template": "UPDATE 语句无法解析表名",
+   "key": "errors.step.updateTableUnparsable",
+   "en": "The UPDATE statement's table name cannot be parsed"
+  },
+  {
+   "template": "上游响应 :upstream.{} 不存在（{}），{}，或在步骤上设 required:false + fallback 兜底",
+   "key": "errors.step.upstreamBindMissing",
+   "en": "Upstream response :upstream.{p1} does not exist ({p2}); {p3}, or set required:false + fallback on the step to provide a default"
+  },
+  {
+   "template": "上游响应 :upstream.{} 是对象/数组，无法注入 SQL；请指定到具体字段（如 :upstream.api.12.body.order_id）",
+   "key": "errors.step.upstreamNotScalar",
+   "en": "Upstream response :upstream.{p1} is an object/array and cannot be injected into the SQL; point at a specific field (e.g. :upstream.api.12.body.order_id)"
+  },
+  {
+   "template": "上游响应 :upstream.{} 为 null，无法注入 SQL；请检查上游响应内容，或在步骤上设 required:false + fallback 兜底",
+   "key": "errors.step.upstreamNull",
+   "en": "Upstream response :upstream.{p1} is null and cannot be injected into the SQL; check the upstream response, or set required:false + fallback on the step to provide a default"
+  },
+  {
+   "template": "写入执行失败（详情见服务端日志）",
+   "key": "errors.step.writeFailed",
+   "en": "Write execution failed (see the server log for details)"
+  },
+  {
+   "template": "写入超时（{}s），请调大 timeout_ms",
+   "key": "errors.step.writeTimeoutHint",
+   "en": "Write timed out ({p1}s) — increase timeout_ms"
+  },
+  {
+   "template": "${repeat(...)} 后面必须跟至少一个模板元素",
+   "key": "errors.template.repeat_missing_template",
+   "en": "A ${repeat(...)} must be followed by at least one template element"
+  },
+  {
+   "template": "$set 的值必须是对象（变量名→表达式映射）",
+   "key": "errors.template.set_invalid",
+   "en": "The value of $set must be an object (variable name → expression)"
+  },
+  {
+   "template": "$switch 必须是数组",
+   "key": "errors.template.switch_invalid",
+   "en": "$switch must be an array"
+  },
+  {
+   "template": "模板里有过多未闭合的 `${`（重扫预算耗尽），已中止渲染 —— 继续扫描会把服务拖死。请先修掉这些未闭合的 `${`。",
+   "key": "errors.template.template_too_complex",
+   "en": "The template has too many unclosed `${` (the rescan budget was exhausted), so rendering was stopped — scanning on would drag the service down. Fix those unclosed `${` first."
   },
   {
    "template": "Token {} 不存在",
@@ -789,6 +1469,51 @@
    "template": "旧密码错误",
    "key": "errors.user.oldPasswordWrong",
    "en": "The current password is incorrect"
+  },
+  {
+   "template": "`$if` 的值是**字面量**（不是表达式字符串）：引擎按真值处理（`1`/`true` 为真，`0`/`null`/`[]` 为假）。要写条件请用字符串，如 `\"request.json.vip == true\"`",
+   "key": "errors.validate.if_literal_value",
+   "en": "The value of `$if` is a **literal** (not an expression string), so the engine treats it as a truth value (`1`/`true` are true; `0`/`null`/`[]` are false). Write the condition as a string instead, e.g. `\"request.json.vip == true\"`"
+  },
+  {
+   "template": "模板 JSON 嵌套过深，解析超出递归上限；请减少嵌套层数。",
+   "key": "errors.validate.json_too_deep",
+   "en": "The template JSON is nested too deeply and exceeds the recursion limit; reduce the nesting depth."
+  },
+  {
+   "template": "$repeat 不能作为对象 key 使用；请改写为数组首元素 \"${repeat(...)}\"",
+   "key": "errors.validate.repeat_misplaced",
+   "en": "$repeat cannot be used as an object key; rewrite it as the first array element \"${repeat(...)}\""
+  },
+  {
+   "template": "${repeat(...)} 后面必须跟至少一个模板元素",
+   "key": "errors.validate.repeat_missing_template",
+   "en": "A ${repeat(...)} must be followed by at least one template element"
+  },
+  {
+   "template": "`$switch` 的分支里写 `$set` 不会生效（分支对象不参与局部变量声明，与排在第几个键无关）：要声明变量请写进分支的 `$then` 里",
+   "key": "errors.validate.set_in_switch_branch",
+   "en": "`$set` inside a `$switch` branch has no effect (branch objects take no part in local variable declarations, regardless of key order): declare variables inside the branch's `$then`"
+  },
+  {
+   "template": "$set 的值必须是对象",
+   "key": "errors.validate.set_must_be_dict",
+   "en": "The value of $set must be an object"
+  },
+  {
+   "template": "$switch 的每个分支必须是 {\"$if\": 条件, \"$then\": 结果} 或 {\"$else\": 结果}",
+   "key": "errors.validate.switch_branch_shape",
+   "en": "Each `$switch` branch must be {\"$if\": condition, \"$then\": result} or {\"$else\": result}"
+  },
+  {
+   "template": "$switch 的值必须是数组",
+   "key": "errors.validate.switch_must_be_list",
+   "en": "The value of $switch must be an array"
+  },
+  {
+   "template": "模板里有过多未闭合的 `${`（重扫预算耗尽），静态校验已中止；请先修掉这些未闭合的 `${` 再校验。",
+   "key": "errors.validate.template_scan_truncated",
+   "en": "The template has too many unclosed `${` (the rescan budget was exhausted), so static validation stopped; fix those unclosed `${` and validate again."
   }
  ]
 }

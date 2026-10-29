@@ -268,6 +268,42 @@ export function userFacingErrorText(error: unknown): string {
   return backendText || transportErrorText(error) || i18n.global.t('errors.request.failed')
 }
 
+/**
+ * 诊断类错误（既有 `code` 又有中文 `message`）→ 当前语言。
+ *
+ * `TemplateRenderError` / `ValidateIssue` 不走 `AppError` 的 `message_key`：
+ * code 能**唯一确定文案**的，目录里有 `errors.template.<code>` /
+ * `errors.validate.<code>`；文案里带本次数字、成员名的那类刻意不建键
+ * （按键翻译会把细节丢掉），原样回退中文 `message`（设计 §6.2）。
+ *
+ * 判定在哪一边？后端 `scripts/i18n/diagnostics_codes.json` 由 AST 生成，
+ * 前端守卫 `diagnostics-key-coverage.test.mts` 按它双向断（该有键的有、不该有的没有）。
+ */
+function diagnosticText(
+  ns: 'template' | 'validate',
+  item: { code?: string | null; message?: string | null } | null | undefined,
+): string {
+  if (!item) return ''
+  const key = item.code ? `errors.${ns}.${item.code}` : ''
+  // te() 查的是**当前语言**：键只在中文目录时英文界面回退中文原文。
+  if (key && i18n.global.te(key as never)) return i18n.global.t(key as never)
+  return typeof item.message === 'string' ? item.message : ''
+}
+
+/** 预览 / 渲染失败 → 当前语言（`errors.template.<code>`，无键回退中文）。 */
+export function templateErrorText(
+  item: { code?: string | null; message?: string | null } | null | undefined,
+): string {
+  return diagnosticText('template', item)
+}
+
+/** 静态校验问题时 → 当前语言（`errors.validate.<code>`，无键回退中文）。 */
+export function validateIssueText(
+  item: { code?: string | null; message?: string | null } | null | undefined,
+): string {
+  return diagnosticText('validate', item)
+}
+
 /** axios 传输层错误里会出现的 code（axios 1.x，见 AxiosError 常量）。 */
 const TIMEOUT_CODES = new Set(['ECONNABORTED', 'ETIMEDOUT'])
 const NETWORK_CODES = new Set(['ERR_NETWORK'])

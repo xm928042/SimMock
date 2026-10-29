@@ -198,7 +198,9 @@ def _url_pointer(row: Asset) -> dict:
     """
     if not (row.url or "").strip() or url_unparseable(row.url):
         raise AppError(
-            ErrorCode.BAD_REQUEST, "资源地址已损坏，无法预览，请重新创建该资源"
+            ErrorCode.BAD_REQUEST,
+            "资源地址已损坏，无法预览，请重新创建该资源",
+            key="errors.asset.urlCorrupt",
         )
     return {"kind": "url", "url": row.url}
 
@@ -260,17 +262,23 @@ def _ascii_url(url: str) -> str:
             ErrorCode.BAD_REQUEST,
             "网址不能含中文或特殊字符，请用浏览器地址栏复制已转义的完整网址"
             "（如 %E4%BD%A0%E5%A5%BD）",
+            key="errors.asset.urlNonAscii",
         )
     if problem == "control":
         raise AppError(
             ErrorCode.BAD_REQUEST,
             "网址不能含控制字符或空格，请检查是否粘贴完整",
+            key="errors.asset.urlControlChar",
         )
     if problem == "empty":
         # 形状正则 `_URL_RE` 已挡住空串。走到这里是「判定被改窄了」的显式信号，
         # 静默放行会把空 Location 发上响应线（h11 允许空 Location，但浏览器
         # 会跳到当前 URL —— 用户看到的是「刷新了一下」，最难查的那种现象）。
-        raise AppError(ErrorCode.BAD_REQUEST, "网址不能为空")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "网址不能为空",
+            key="errors.asset.urlEmpty",
+        )
     return url
 
 
@@ -330,7 +338,11 @@ async def _get_or_404(session: AsyncSession, project_id: int, asset_id: int) -> 
                             Asset.project_id == project_id))).scalar_one_or_none()
     if row is None:
         # 跨项目与不存在返回同一句，不区分（规格 §9）—— 区分开就是存在性探测接口
-        raise AppError(ErrorCode.NOT_FOUND, "资源不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            "资源不存在",
+            key="errors.asset.notFound",
+        )
     return row
 
 
@@ -489,6 +501,8 @@ async def upload_assets(
                 ErrorCode.BAD_REQUEST,
                 f"{safe_filename} 与 {seen_names[asset_name]} 归一化后得到同一个"
                 f"资源名「{asset_name}」，请一次只上传其中一个，或用 name 字段指定不同名字",
+                key="errors.asset.duplicateNameInUpload",
+                params={"p1": str(safe_filename), "p2": str(seen_names[asset_name]), "p3": str(asset_name)},
             )
         seen_names[asset_name] = safe_filename
         incoming += len(raw)
@@ -528,7 +542,11 @@ async def upload_assets(
         # 只说「资源名已存在」，不把 DB 原文（含表名/列名/索引名）倾倒给用户
         # （规格 §9 的 vendor-neutral）。`from None` 顺手掐掉 __cause__，
         # 免得 traceback 里还挂着一条带表名的 IntegrityError。
-        raise AppError(ErrorCode.CONFLICT, "资源名已存在，请换一个名字") from None
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "资源名已存在，请换一个名字",
+            key="errors.asset.nameTaken",
+        ) from None
     return [AssetRead.model_validate(r, from_attributes=True) for r in created]
 
 
@@ -558,7 +576,11 @@ async def create_url_asset(
     """
     url = body.url.strip()
     if not _URL_RE.match(url):
-        raise AppError(ErrorCode.BAD_REQUEST, _URL_SHAPE_MSG)
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            _URL_SHAPE_MSG,
+            key="errors.asset.urlScheme",
+        )
     url = _ascii_url(url)
     try:
         name = sanitize_asset_name(body.name)
@@ -582,7 +604,11 @@ async def create_url_asset(
         await session.commit()
     except IntegrityError:
         await session.rollback()
-        raise AppError(ErrorCode.CONFLICT, "资源名已存在，请换一个名字") from None
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "资源名已存在，请换一个名字",
+            key="errors.asset.nameTaken",
+        ) from None
     return AssetRead.model_validate(row, from_attributes=True)
 
 
@@ -614,6 +640,7 @@ async def update_asset(
             raise AppError(
                 ErrorCode.BAD_REQUEST,
                 "展示方式只能是「直接显示」或「下载」",
+                key="errors.asset.badDisplayMode",
             )
         # mime 配对守卫：**非位图不允许 inline**。否则非位图可以从「强制下载」
         # 退化成 inline，而 mock 端点是免认证公开的；且嗅探只读前 256 字节，
@@ -635,6 +662,8 @@ async def update_asset(
             raise AppError(
                 ErrorCode.BAD_REQUEST,
                 f"非图片资源（{row.mime}）只能用下载方式展示",
+                key="errors.asset.nonImageDownloadOnly",
+                params={"p1": str(row.mime)},
             )
         row.delivery = body.delivery
     if body.url is not None:
@@ -658,6 +687,7 @@ async def update_asset(
                 ErrorCode.BAD_REQUEST,
                 "只有外部链接类型的资源可以修改网址"
                 "（上传的资源请先转为链接类型）",
+                key="errors.asset.urlEditNeedsUrlKind",
             )
         url = body.url.strip()
         # 第二条闸门：长度对齐 DB 列宽 String(2048)。**必须在入库前判**，
@@ -668,11 +698,16 @@ async def update_asset(
             raise AppError(
                 ErrorCode.BAD_REQUEST,
                 "网址过长，请粘贴一个不超过 2048 个字符的完整网址",
+                key="errors.asset.urlTooLong",
             )
         # 第三条闸门：scheme + 空白/CRLF。URL 会被 B3 **原样**搬进 302 的
         # Location（那个端点免认证公开），所以搬不进头的东西必须在这里挡掉。
         if not _URL_RE.match(url):
-            raise AppError(ErrorCode.BAD_REQUEST, _URL_SHAPE_MSG)
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                _URL_SHAPE_MSG,
+                key="errors.asset.urlScheme",
+            )
         url = _ascii_url(url)
         row.url = url
         # filename 跟着地址一起更新（截断到 255 = 该列列宽）：url 型的 filename
@@ -684,7 +719,11 @@ async def update_asset(
         await session.commit()
     except IntegrityError:
         await session.rollback()
-        raise AppError(ErrorCode.CONFLICT, "资源名已存在，请换一个名字") from None
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "资源名已存在，请换一个名字",
+            key="errors.asset.nameTaken",
+        ) from None
     return AssetRead.model_validate(row, from_attributes=True)
 
 
@@ -793,7 +832,9 @@ async def convert_asset_to_url(
     #  一个是「重复操作」，一个是「数据坏了」）。
     if row.kind == "url":
         raise AppError(
-            ErrorCode.BAD_REQUEST, "该资源已经是链接类型，无需转换"
+            ErrorCode.BAD_REQUEST,
+            "该资源已经是链接类型，无需转换",
+            key="errors.asset.alreadyLink",
         )
 
     # 不变式：**不允许「看不懂的 kind 参与语义决策」**。这里问的是
@@ -802,14 +843,20 @@ async def convert_asset_to_url(
     # 会被当成可转换的资源，而它根本没有「已上传的字节」可丢。
     if row.kind != "upload":
         raise AppError(
-            ErrorCode.BAD_REQUEST, "该资源类型无法转换，请重新上传后再试"
+            ErrorCode.BAD_REQUEST,
+            "该资源类型无法转换，请重新上传后再试",
+            key="errors.asset.unconvertible",
         )
 
     # 与 `create_url_asset` **逐字复用**同一套 URL 校验，不另写一份：
     # 同一批输入在两个端点给出同一句文案，是可预期的；两处各判一遍必然分叉。
     url = body.url.strip()
     if not _URL_RE.match(url):
-        raise AppError(ErrorCode.BAD_REQUEST, _URL_SHAPE_MSG)
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            _URL_SHAPE_MSG,
+            key="errors.asset.urlScheme",
+        )
     url = _ascii_url(url)
 
     row.kind = "url"
@@ -828,6 +875,8 @@ async def convert_asset_to_url(
             ErrorCode.BAD_REQUEST,
             f"该资源正被接口请求操作用作请求体：{listed}。"
             f"转成外部链接后会清空文件内容、请求体跟着变空，请先改掉这些操作。",
+            key="errors.asset.inUseByRequestBodyConvert",
+            params={"p1": str(listed)},
         )
     row.content_b64 = None
     row.size_bytes = 0
@@ -894,6 +943,8 @@ async def delete_asset(
             ErrorCode.BAD_REQUEST,
             f"该资源正被接口请求操作用作请求体：{listed}。"
             f"请先到数据银行把这些操作的正文改成别的格式或别的资源，再删本资源。",
+            key="errors.asset.inUseByRequestBody",
+            params={"p1": str(listed)},
         )
     hits = await referencing_examples(session, project.id, asset_id)
     if hits:
@@ -907,6 +958,8 @@ async def delete_asset(
             ErrorCode.BAD_REQUEST,
             f"该资源正被响应引用：{listed}。"
             f"请先改掉这些响应里的 asset:{asset_id}，或改成别的文本，再删本资源。",
+            key="errors.asset.inUseByResponses",
+            params={"p1": str(listed), "p2": str(asset_id)},
         )
     await session.delete(row)
     await session.commit()
@@ -1020,7 +1073,9 @@ async def raw_asset(
     # 同一类 400），**不是**为了与 mock.py 对称。
     if row.kind != "upload":
         raise AppError(
-            ErrorCode.BAD_REQUEST, "资源数据已损坏，无法预览，请重新上传"
+            ErrorCode.BAD_REQUEST,
+            "资源数据已损坏，无法预览，请重新上传",
+            key="errors.asset.dataCorrupt",
         )
     # ⚠️ **decode_asset 的 ValueError 必须接住**。库里的 content_b64 只有两个来源：
     # 本模块上传时 encode_asset 的产物（必然合法），以及手工改库的脏数据。脏数据
@@ -1030,7 +1085,9 @@ async def raw_asset(
         data = decode_asset(row.content_b64 or "")
     except ValueError as e:
         raise AppError(
-            ErrorCode.BAD_REQUEST, "资源内容已损坏，无法预览，请重新上传"
+            ErrorCode.BAD_REQUEST,
+            "资源内容已损坏，无法预览，请重新上传",
+            key="errors.asset.contentCorrupt",
         ) from e
     # mime / filename 同样来自库，可能是被手工改坏的脏值。两者都要直接进响应头，
     # 所以出库再净化一次（第二道防线，第一道是入库时的嗅探 + sanitize_filename）。
@@ -1044,7 +1101,9 @@ async def raw_asset(
         content_disposition(row.filename, "attachment")
     except ValueError as e:
         raise AppError(
-            ErrorCode.BAD_REQUEST, "资源元数据已损坏，无法预览，请重新上传"
+            ErrorCode.BAD_REQUEST,
+            "资源元数据已损坏，无法预览，请重新上传",
+            key="errors.asset.metaCorrupt",
         ) from e
     headers = {
         "Content-Type": mime,
@@ -1148,7 +1207,11 @@ async def example_image(
         .where(ApiExample.id == example_id, Api.project_id == project.id)
     )).first()
     if row is None:
-        raise AppError(ErrorCode.NOT_FOUND, "响应不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            "响应不存在",
+            key="errors.asset.responseNotFound",
+        )
     ex = row[0]
 
     fmt = (ex.response_format or "").lower()
@@ -1173,6 +1236,8 @@ async def example_image(
             raise AppError(
                 ErrorCode.NOT_FOUND,
                 f"引用的资源 #{ref.asset_id} 不存在或已被删除",
+                key="errors.asset.refMissing",
+                params={"p1": str(ref.asset_id)},
             )
         if asset.kind == "url":
             # ⚠️ **只回一个 JSON 指针，绝不代抓**：服务端永不请求那个 URL。
@@ -1189,13 +1254,17 @@ async def example_image(
         # 前端预览卡拿到的是一张坏图、没有任何信号让用户重传。
         if asset.kind != "upload":
             raise AppError(
-                ErrorCode.BAD_REQUEST, "资源数据已损坏，无法预览，请重新上传"
+                ErrorCode.BAD_REQUEST,
+                "资源数据已损坏，无法预览，请重新上传",
+                key="errors.asset.dataCorrupt",
             )
         try:
             data = decode_asset(asset.content_b64 or "")
         except ValueError as e:
             raise AppError(
-                ErrorCode.BAD_REQUEST, "资源内容已损坏，无法预览，请重新上传"
+                ErrorCode.BAD_REQUEST,
+                "资源内容已损坏，无法预览，请重新上传",
+                key="errors.asset.contentCorrupt",
             ) from e
         # mime / filename 同样来自库、同样要直接进响应头，出库再净化一次。
         # 先调一次 content_disposition 只为「让它抛」：filename 含控制字符时
@@ -1206,7 +1275,9 @@ async def example_image(
             content_disposition(asset.filename, "attachment")
         except ValueError as e:
             raise AppError(
-                ErrorCode.BAD_REQUEST, "资源元数据已损坏，无法预览，请重新上传"
+                ErrorCode.BAD_REQUEST,
+                "资源元数据已损坏，无法预览，请重新上传",
+                key="errors.asset.metaCorrupt",
             ) from e
         headers = {
             "Content-Type": mime,
@@ -1226,4 +1297,8 @@ async def example_image(
                 asset.filename, "attachment")
         return FastAPIResponse(content=data, headers=headers)
 
-    raise AppError(ErrorCode.BAD_REQUEST, "该响应不是图片格式")
+    raise AppError(
+        ErrorCode.BAD_REQUEST,
+        "该响应不是图片格式",
+        key="errors.asset.responseNotImage",
+    )

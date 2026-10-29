@@ -187,6 +187,8 @@ def normalize_db_type(db_type: str | None) -> str:
         raise AppError(
             ErrorCode.BAD_REQUEST,
             f"不支持的数据源类型 {db_type!r}，可用类型：{', '.join(SUPPORTED_DB_TYPES)}",
+            key="errors.step.unsupportedDatasourceType",
+            params={"p1": repr(db_type), "p2": str(', '.join(SUPPORTED_DB_TYPES))},
         )
     return t
 
@@ -358,6 +360,8 @@ def _upstream_missing_error(
         ErrorCode.BAD_REQUEST,
         f"上游响应 :upstream.{dotted} 不存在（{reason}），{hint}，"
         "或在步骤上设 required:false + fallback 兜底",
+        key="errors.step.upstreamBindMissing",
+        params={"p1": str(dotted), "p2": str(reason), "p3": str(hint)},
     )
 
 
@@ -365,6 +369,8 @@ def _upstream_unsupported_error(dotted: str, hint: str) -> AppError:
     return AppError(
         ErrorCode.BAD_REQUEST,
         f"不支持的绑定占位 :upstream.{dotted}（{hint}）",
+        key="errors.step.badUpstreamBind",
+        params={"p1": str(dotted), "p2": str(hint)},
     )
 
 
@@ -524,11 +530,15 @@ def bind_sql_params(
             raise AppError(
                 ErrorCode.BAD_REQUEST,
                 f"不支持的绑定占位 :request.{dotted}（仅支持 query/headers/body/path/method）",
+                key="errors.step.badRequestBind",
+                params={"p1": str(dotted)},
             )
         if actual is None or isinstance(actual, (dict, list)):
             raise AppError(
                 ErrorCode.BAD_REQUEST,
                 f"绑定参数 :request.{dotted} 缺失或非标量，无法注入 SQL",
+                key="errors.step.requestBindInvalid",
+                params={"p1": str(dotted)},
             )
         return _emit(actual)
 
@@ -545,11 +555,15 @@ def bind_sql_params(
             raise AppError(
                 ErrorCode.BAD_REQUEST,
                 f"不支持的绑定占位 :response.{dotted}（仅支持 status/body）",
+                key="errors.step.badResponseBind",
+                params={"p1": str(dotted)},
             )
         if actual is None or isinstance(actual, (dict, list)):
             raise AppError(
                 ErrorCode.BAD_REQUEST,
                 f"绑定参数 :response.{dotted} 缺失或非标量，无法注入 SQL",
+                key="errors.step.responseBindInvalid",
+                params={"p1": str(dotted)},
             )
         return _emit(actual)
 
@@ -566,12 +580,16 @@ def bind_sql_params(
                 ErrorCode.BAD_REQUEST,
                 f"上游响应 :upstream.{dotted} 为 null，无法注入 SQL；"
                 "请检查上游响应内容，或在步骤上设 required:false + fallback 兜底",
+                key="errors.step.upstreamNull",
+                params={"p1": str(dotted)},
             )
         if isinstance(actual, (dict, list)):
             raise AppError(
                 ErrorCode.BAD_REQUEST,
                 f"上游响应 :upstream.{dotted} 是对象/数组，无法注入 SQL；"
                 "请指定到具体字段（如 :upstream.api.12.body.order_id）",
+                key="errors.step.upstreamNotScalar",
+                params={"p1": str(dotted)},
             )
         return _emit(actual)
 
@@ -1068,7 +1086,11 @@ def _masked_db_error() -> AppError:
     """P1-2：诊断口错误脱敏出口——驱动原文（host/port/拒绝原因分类）
     只进服务端日志，不透传调用方，避免有写权限成员用三态差别做内网探测。
     """
-    return AppError(ErrorCode.BAD_REQUEST, "数据源连接失败（详情见服务端日志）")
+    return AppError(
+        ErrorCode.BAD_REQUEST,
+        "数据源连接失败（详情见服务端日志）",
+        key="errors.step.datasourceConnectFailed",
+    )
 
 
 def validate_readonly_sql(sql: str, db_type: str | None = None) -> str:
@@ -1103,7 +1125,11 @@ def validate_readonly_sql(sql: str, db_type: str | None = None) -> str:
     """
     cleaned = (sql or "").strip().rstrip(";").strip()
     if not cleaned:
-        raise AppError(ErrorCode.BAD_REQUEST, "SQL 不能为空")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "SQL 不能为空",
+            key="errors.step.sqlEmpty",
+        )
     # 残留占位符先点名（`:userId` 这类没人绑的写法）：放在关键字检查之前，
     # 因为它 400 的理由是"这不是我们支持的语法"，比"必须 SELECT"更贴近病因。
     _reject_residual(cleaned, db_type, "只读 SQL 闸门拒绝")
@@ -1195,7 +1221,11 @@ def validate_write_sql(sql: str, db_type: str | None = None) -> str:
     """
     cleaned = (sql or "").strip().rstrip(";").strip()
     if not cleaned:
-        raise AppError(ErrorCode.BAD_REQUEST, "SQL 不能为空")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "SQL 不能为空",
+            key="errors.step.sqlEmpty",
+        )
     _reject_residual(cleaned, db_type, "写 SQL 闸门拒绝")
     skeleton = _gate_skeleton(cleaned, db_type, "写 SQL 闸门拒绝")
     if _SQL_VERSION_COMMENT_RE.search(cleaned):
@@ -1232,14 +1262,22 @@ def derive_count_sql(sql: str) -> tuple[str, int | None]:
     words = _scan_top_level(cleaned)
     tags = [w for w, _, _ in words]
     if not tags:  # pragma: no cover —— validate 已保证动词头，扫描必有词
-        raise AppError(ErrorCode.BAD_REQUEST, "SQL 无法解析")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "SQL 无法解析",
+            key="errors.step.sqlUnparsable",
+        )
     head = tags[0]
     table_tok = ""
     rest_start = 0
     if head == "UPDATE":
         m = re.match(r"\s*UPDATE\s+(`[^`]+`|[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)?)", cleaned, re.IGNORECASE)
         if not m:
-            raise AppError(ErrorCode.BAD_REQUEST, "UPDATE 语句无法解析表名")
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "UPDATE 语句无法解析表名",
+                key="errors.step.updateTableUnparsable",
+            )
         table_tok, rest_start = m.group(1), m.end()
     elif head == "DELETE":
         m = re.match(
@@ -1247,13 +1285,24 @@ def derive_count_sql(sql: str) -> tuple[str, int | None]:
             cleaned, re.IGNORECASE,
         )
         if not m:
-            raise AppError(ErrorCode.BAD_REQUEST, "DELETE 语句无法解析表名")
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "DELETE 语句无法解析表名",
+                key="errors.step.deleteTableUnparsable",
+            )
         table_tok, rest_start = m.group(1), m.end()
     else:
         raise AppError(
-            ErrorCode.BAD_REQUEST, "仅 UPDATE/DELETE 支持行数预览（INSERT 无条件可数）")
+            ErrorCode.BAD_REQUEST,
+            "仅 UPDATE/DELETE 支持行数预览（INSERT 无条件可数）",
+            key="errors.step.previewOnlyUpdateDelete",
+        )
     if any(w == "JOIN" and s >= rest_start for w, s, _ in words):
-        raise AppError(ErrorCode.BAD_REQUEST, "多表更新不支持行数预览")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "多表更新不支持行数预览",
+            key="errors.step.multiTablePreviewUnsupported",
+        )
     where_idx = next(
         (k for k, (w, s, _) in enumerate(words) if w == "WHERE" and s >= rest_start),
         None,
@@ -1442,6 +1491,8 @@ def apply_capture_regex(
         raise AppError(
             ErrorCode.BAD_REQUEST,
             f"{prefix} 的正则长度 {len(str(pattern))} 超过 {MAX_PATTERN_LEN} 字符上限",
+            key="errors.capture.regexTooLong",
+            params={"p1": str(prefix), "p2": str(len(str(pattern))), "p3": str(MAX_PATTERN_LEN)},
         )
     # ⚠️ **运行时不再跑静态 ReDoS 判据**（第 24 轮架构结论）：静态判据六版全被打穿，
     # 而且会误杀（IP/kebab-case 等）。安全性由 `regex_isolated` 的**子进程 + 硬超时**
@@ -1452,12 +1503,17 @@ def apply_capture_regex(
         ensure_compilable_regex(str(pattern))
     except RegexRejected as e:
         raise AppError(
-            ErrorCode.BAD_REQUEST, f"{prefix} 的正则非法：{e.reason}"
+            ErrorCode.BAD_REQUEST,
+            f"{prefix} 的正则非法：{e.reason}",
+            key="errors.capture.regexInvalid",
+            params={"p1": str(prefix), "p2": str(e.reason)},
         )
     except RecursionError:  # 双保险：ensure_compilable 已兜，防御实现漂移
         raise AppError(
             ErrorCode.BAD_REQUEST,
             f"{prefix} 的正则嵌套层数过深，无法编译，请简化后重试",
+            key="errors.capture.regexTooNested",
+            params={"p1": str(prefix)},
         )
     checked: list[str] = []
     for v in values:
@@ -1465,6 +1521,8 @@ def apply_capture_regex(
             raise AppError(
                 ErrorCode.BAD_REQUEST,
                 f"{prefix} 取到的是{_type_zh(v)}，正则只能作用于字符串",
+                key="errors.capture.notString",
+                params={"p1": str(prefix), "p2": str(_type_zh(v))},
             )
         if len(v) > MAX_VALUE_LEN:
             # 报字符数而不是 KB：8000 字节整除 1024 得 7，说「7KB」会让用户
@@ -1473,6 +1531,8 @@ def apply_capture_regex(
                 ErrorCode.BAD_REQUEST,
                 f"{prefix} 的值超过 {MAX_VALUE_LEN} 字符，"
                 "不支持正则捕获",
+                key="errors.capture.valueTooLong",
+                params={"p1": str(prefix), "p2": str(MAX_VALUE_LEN)},
             )
         checked.append(v)
     if not checked:
@@ -1524,13 +1584,18 @@ def apply_capture_regex_document(
         raise AppError(
             ErrorCode.BAD_REQUEST,
             f"{prefix} 的正则长度 {len(str(pattern))} 超过 {MAX_PATTERN_LEN} 字符上限",
+            key="errors.capture.regexTooLong",
+            params={"p1": str(prefix), "p2": str(len(str(pattern))), "p3": str(MAX_PATTERN_LEN)},
         )
     # 同 `apply_capture_regex`：运行时静态判据退役，安全由子进程硬超时保证。
     try:
         ensure_compilable_regex(str(pattern))
     except RegexRejected as e:
         raise AppError(
-            ErrorCode.BAD_REQUEST, f"{prefix} 的正则非法：{e.reason}"
+            ErrorCode.BAD_REQUEST,
+            f"{prefix} 的正则非法：{e.reason}",
+            key="errors.capture.regexInvalid",
+            params={"p1": str(prefix), "p2": str(e.reason)},
         )
     try:
         rx = re.compile(str(pattern))
@@ -1540,6 +1605,8 @@ def apply_capture_regex_document(
             ErrorCode.BAD_REQUEST,
             f"{prefix} 的正则非法：{str(pattern)[:80]}"
             "（请检查括号、方括号、量词与分组名是否写对）",
+            key="errors.capture.regexInvalidHint",
+            params={"p1": str(prefix), "p2": str(str(pattern)[:80])},
         )
     except RecursionError:
         # 括号套 500 层（约 1000 字符，**在 8000 长度上限之内**）会让
@@ -1547,6 +1614,8 @@ def apply_capture_regex_document(
         raise AppError(
             ErrorCode.BAD_REQUEST,
             f"{prefix} 的正则嵌套层数过深，无法编译，请简化后重试",
+            key="errors.capture.regexTooNested",
+            params={"p1": str(prefix)},
         )
     from app.services.regex_isolated import regex_eval
 
@@ -1636,12 +1705,18 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
     # 500（与"渲染成 null"的承诺相反）；而且截断会绕过校验（P3-3）、
     # 重复变量名跨边界时还会把已捕获的值覆盖成 None（P3-2）。
     if not isinstance(capture_rules, list):
-        raise AppError(ErrorCode.BAD_REQUEST, "capture_rules 必须是数组")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "capture_rules 必须是数组",
+            key="errors.capture.notArray",
+        )
     if len(capture_rules) > MAX_CAPTURE_RULES:
         raise AppError(
             ErrorCode.BAD_REQUEST,
             f"capture_rules 超过上限 {MAX_CAPTURE_RULES} 条"
             f"（实际 {len(capture_rules)} 条），请拆分到多个操作",
+            key="errors.capture.tooMany",
+            params={"p1": str(MAX_CAPTURE_RULES), "p2": str(len(capture_rules))},
         )
     # 第 44 轮 P1：结果大小也要有界 —— `canonical_text` / `expr.find` 的成本
     # 与结果大小线性相关且不在请求预算内（实测 73.4s/请求）。
@@ -1650,6 +1725,8 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
             ErrorCode.BAD_REQUEST,
             f"捕获结果过大（超过 {_MAX_CAPTURE_RESULT_BYTES // 1_000_000}MB），"
             "本次请求失败；请缩小查询结果（加 LIMIT / 只选需要的列）",
+            key="errors.capture.resultTooLarge",
+            params={"p1": str(_MAX_CAPTURE_RESULT_BYTES // 1000000)},
         )
 
     _budget_skipped = [0]
@@ -1668,7 +1745,11 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
 
     for rule in capture_rules:
         if not isinstance(rule, dict):
-            raise AppError(ErrorCode.BAD_REQUEST, "capture_rules 元素必须是对象")
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "capture_rules 元素必须是对象",
+                key="errors.capture.itemNotObject",
+            )
         var = rule.get("var")
         path = rule.get("path")
         pattern = rule.get("regex")
@@ -1687,6 +1768,8 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
                 ErrorCode.BAD_REQUEST,
                 f"capture_rules 的 var 必须是合法变量名（字母/数字/下划线，"
                 f"且不超过 {_var_max} 个字符），收到 {var!r}",
+                key="errors.capture.badVar",
+                params={"p1": str(_var_max), "p2": repr(var)},
             )
         # 2026-09-30：判据从「缺 path 就抛」改为「**两者都空**才抛」。
         # 空白串与 None 同义（前端会传空串，不能让它绕过判据）。
@@ -1696,6 +1779,8 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
             raise AppError(
                 ErrorCode.BAD_REQUEST,
                 f"capture_rules[{var}] 的路径和正则至少要填一个",
+                key="errors.capture.emptyRule",
+                params={"p1": str(var)},
             )
         # 第 47 轮 P1：**昂贵校验必须放在预算短路之后**。
         # 第 41 轮曾要求"非法规则在预算耗尽时仍 400"，于是把 JSONPath 解析与
@@ -1713,6 +1798,8 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
                 raise AppError(
                     ErrorCode.BAD_REQUEST,
                     f"capture_rules[{var}] 的 JSONPath 过长（{len(_jp)} 字符，上限 2000）",
+                    key="errors.capture.jsonPathTooLong",
+                    params={"p1": str(var), "p2": str(len(_jp))},
                 )
         # 廉价校验的成本记账后判预算。
         account_request_work(time.monotonic() - _rule_start)
@@ -1744,11 +1831,15 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
                     ErrorCode.BAD_REQUEST,
                     f"capture_rules[{var}] 的 JSONPath 非法：{path}"
                     "（请检查括号、引号、点号与下标写法）",
+                    key="errors.capture.badJsonPath",
+                    params={"p1": str(var), "p2": str(path)},
                 ) from None
             except RecursionError:
                 raise AppError(
                     ErrorCode.BAD_REQUEST,
                     f"capture_rules[{var}] 的 JSONPath 嵌套过深，无法解析，请简化",
+                    key="errors.capture.jsonPathTooNested",
+                    params={"p1": str(var)},
                 ) from None
         if has_regex:
             try:
@@ -1757,11 +1848,15 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
                 raise AppError(
                     ErrorCode.BAD_REQUEST,
                     f"capture_rules[{var}] 的正则非法：请检查括号、方括号与量词",
+                    key="errors.capture.ruleRegexInvalid",
+                    params={"p1": str(var)},
                 ) from None
             except RecursionError:
                 raise AppError(
                     ErrorCode.BAD_REQUEST,
                     f"capture_rules[{var}] 的正则嵌套层数过深，请简化",
+                    key="errors.capture.ruleRegexTooNested",
+                    params={"p1": str(var)},
                 ) from None
         account_request_work(time.monotonic() - _t_parse)
         if not has_path:
@@ -1773,6 +1868,8 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
                 raise AppError(
                     ErrorCode.BAD_REQUEST,
                     f"capture_rules[{var}] 的结果嵌套过深，无法规范化，请简化",
+                    key="errors.capture.resultTooNested",
+                    params={"p1": str(var)},
                 ) from None
             except CanonicalTextError as e:
                 # 结果里有非法 UTF-8 的二进制列（MySQL VARBINARY / BLOB 的驱动映射）。
@@ -1781,6 +1878,8 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
                 raise AppError(
                     ErrorCode.BAD_REQUEST,
                     f"capture_rules[{var}] 无法在结果里匹配：{e}",
+                    key="errors.capture.noMatch",
+                    params={"p1": str(var), "p2": str(e)},
                 ) from e
             account_request_work(time.monotonic() - _t_work)
             # 下面的 regex_eval 自记账，这里不再重复
@@ -1799,6 +1898,8 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
                 raise AppError(
                     ErrorCode.BAD_REQUEST,
                     f"capture_rules[{var}] 的 JSONPath 求值嵌套过深，请简化",
+                    key="errors.capture.jsonPathEvalTooNested",
+                    params={"p1": str(var)},
                 ) from None
             account_request_work(time.monotonic() - _t_work)
             # 可选正则：放在 JSONPath 之后、0/1/多命中之前（regex_eval 自记账）。
@@ -1842,17 +1943,27 @@ def split_captures(rules: list[dict] | None, result_json: Any) -> tuple[dict, di
     # 200 interface + 200 global 会各处理 200（共 400），跨 scope 拆分就能绕过。
     # 类型检查也放在这里：原来非 dict 元素被静默丢弃。
     if rules is not None and not isinstance(rules, list):
-        raise AppError(ErrorCode.BAD_REQUEST, "capture_rules 必须是数组")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "capture_rules 必须是数组",
+            key="errors.capture.notArray",
+        )
     rules = rules or []
     if len(rules) > MAX_CAPTURE_RULES:
         raise AppError(
             ErrorCode.BAD_REQUEST,
             f"capture_rules 超过上限 {MAX_CAPTURE_RULES} 条"
             f"（实际 {len(rules)} 条），请拆分到多个操作",
+            key="errors.capture.tooMany",
+            params={"p1": str(MAX_CAPTURE_RULES), "p2": str(len(rules))},
         )
     for _r in rules:
         if not isinstance(_r, dict):
-            raise AppError(ErrorCode.BAD_REQUEST, "capture_rules 元素必须是对象")
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "capture_rules 元素必须是对象",
+                key="errors.capture.itemNotObject",
+            )
     iface_rules = [r for r in rules if r.get("scope", "interface") == "interface"]
     global_rules = [r for r in rules if r.get("scope") == "global"]
     # 第 53 轮：未知 scope 的规则两个桶都不收（既有语义，**不改写回口径** ——
@@ -1981,6 +2092,7 @@ async def run_db_write(
         raise AppError(
             ErrorCode.BAD_REQUEST,
             "redis 仅允许只读命令，写入操作已拒绝",
+            key="errors.step.redisReadOnly",
         )
     clean_sql = validate_write_sql(sql, db_type)
     # 骨架复用同一份实现（validate_write_sql 内部已经算过一次；这里重算是因为
@@ -2029,7 +2141,10 @@ async def _run_mysql_write(
     except asyncio.TimeoutError:
         logger.warning("数据源连接超时（%ss）：%s", timeout_s, target)
         raise AppError(
-            ErrorCode.BAD_REQUEST, f"连接数据源超时（{timeout_s}s）"
+            ErrorCode.BAD_REQUEST,
+            f"连接数据源超时（{timeout_s}s）",
+            key="errors.step.connectTimeout",
+            params={"p1": str(timeout_s)},
         )
     except Exception as e:  # noqa: BLE001 —— 原文只进日志（P1-2 脱敏）
         logger.warning(
@@ -2051,7 +2166,10 @@ async def _run_mysql_write(
             "数据源写入超时（%ss）：%s sql=%s", timeout_s, target, log_safe(clean_sql)
         )
         raise AppError(
-            ErrorCode.BAD_REQUEST, f"写入超时（{timeout_s}s），请调大 timeout_ms"
+            ErrorCode.BAD_REQUEST,
+            f"写入超时（{timeout_s}s），请调大 timeout_ms",
+            key="errors.step.writeTimeoutHint",
+            params={"p1": str(timeout_s)},
         )
     except AppError:
         raise
@@ -2060,7 +2178,11 @@ async def _run_mysql_write(
             "数据源写入执行失败：%s sql=%s err=%s: %s",
             target, log_safe(clean_sql), type(e).__name__, log_safe(e, 300),
         )
-        raise AppError(ErrorCode.BAD_REQUEST, "写入执行失败（详情见服务端日志）")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "写入执行失败（详情见服务端日志）",
+            key="errors.step.writeFailed",
+        )
     finally:
         try:
             conn.close()
@@ -2079,6 +2201,7 @@ async def _run_pg_write(
         raise AppError(
             ErrorCode.BAD_REQUEST,
             "postgres 数据源需要 asyncpg 驱动（pyproject 已声明，请安装依赖）",
+            key="errors.step.missingAsyncpgDriver",
         )
     timeout_s = max(0.1, min(timeout_ms or 5000, 30_000) / 1000)
     target = f"datasource={datasource.id}({datasource.host}:{datasource.port}/{datasource.database_name})"
@@ -2097,7 +2220,12 @@ async def _run_pg_write(
         )
     except asyncio.TimeoutError:
         logger.warning("数据源连接超时（%ss）：%s", timeout_s, target)
-        raise AppError(ErrorCode.BAD_REQUEST, f"连接数据源超时（{timeout_s}s）")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"连接数据源超时（{timeout_s}s）",
+            key="errors.step.connectTimeout",
+            params={"p1": str(timeout_s)},
+        )
     except AppError:
         raise
     except Exception as e:  # noqa: BLE001 —— 原文只进日志（P1-2 脱敏）
@@ -2113,7 +2241,10 @@ async def _run_pg_write(
                 "数据源写入超时（%ss）：%s sql=%s", timeout_s, target, log_safe(clean_sql)
             )
             raise AppError(
-                ErrorCode.BAD_REQUEST, f"写入超时（{timeout_s}s），请调大 timeout_ms"
+                ErrorCode.BAD_REQUEST,
+                f"写入超时（{timeout_s}s），请调大 timeout_ms",
+                key="errors.step.writeTimeoutHint",
+                params={"p1": str(timeout_s)},
             )
         try:
             affected = int(str(status).split()[-1])
@@ -2127,7 +2258,11 @@ async def _run_pg_write(
             "数据源写入执行失败：%s sql=%s err=%s: %s",
             target, log_safe(clean_sql), type(e).__name__, log_safe(e, 300),
         )
-        raise AppError(ErrorCode.BAD_REQUEST, "写入执行失败（详情见服务端日志）")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "写入执行失败（详情见服务端日志）",
+            key="errors.step.writeFailed",
+        )
     finally:
         try:
             await conn.close()
@@ -2203,7 +2338,11 @@ async def _run_sqlite_write(
             "数据源写入执行失败：%s sql=%s err=%s: %s",
             target, log_safe(clean_sql), type(e).__name__, log_safe(e, 300),
         )
-        raise AppError(ErrorCode.BAD_REQUEST, "写入执行失败（详情见服务端日志）")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "写入执行失败（详情见服务端日志）",
+            key="errors.step.writeFailed",
+        )
 
 
 async def _run_mysql_query(
@@ -2236,7 +2375,10 @@ async def _run_mysql_query(
     except asyncio.TimeoutError:
         logger.warning("数据源连接超时（%ss）：%s", timeout_s, target)
         raise AppError(
-            ErrorCode.BAD_REQUEST, f"连接数据源超时（{timeout_s}s）"
+            ErrorCode.BAD_REQUEST,
+            f"连接数据源超时（{timeout_s}s）",
+            key="errors.step.connectTimeout",
+            params={"p1": str(timeout_s)},
         )
     except Exception as e:  # noqa: BLE001 —— 连接错误转 400，原文只进日志（P1-2 脱敏）
         # 密文无效（加密密钥变更）也在这里暴露：单列日志便于与普通连接失败区分
@@ -2262,7 +2404,10 @@ async def _run_mysql_query(
             "数据源查询超时（%ss）：%s sql=%s", timeout_s, target, log_safe(clean_sql)
         )
         raise AppError(
-            ErrorCode.BAD_REQUEST, f"查询超时（{timeout_s}s），请优化 SQL 或调大 timeout_ms"
+            ErrorCode.BAD_REQUEST,
+            f"查询超时（{timeout_s}s），请优化 SQL 或调大 timeout_ms",
+            key="errors.step.queryTimeoutHint",
+            params={"p1": str(timeout_s)},
         )
     except AppError:
         raise
@@ -2271,7 +2416,11 @@ async def _run_mysql_query(
             "数据源查询执行失败：%s sql=%s err=%s: %s",
             target, log_safe(clean_sql), type(e).__name__, log_safe(e, 300),
         )
-        raise AppError(ErrorCode.BAD_REQUEST, "查询执行失败（详情见服务端日志）")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "查询执行失败（详情见服务端日志）",
+            key="errors.step.queryFailed",
+        )
     finally:
         try:
             conn.close()
@@ -2294,6 +2443,7 @@ async def _run_pg_query(
         raise AppError(
             ErrorCode.BAD_REQUEST,
             "postgres 数据源需要 asyncpg 驱动（pyproject 已声明，请安装依赖）",
+            key="errors.step.missingAsyncpgDriver",
         )
     timeout_s = max(0.1, min(timeout_ms or 5000, 30_000) / 1000)
     target = f"datasource={datasource.id}({datasource.host}:{datasource.port}/{datasource.database_name})"
@@ -2312,7 +2462,12 @@ async def _run_pg_query(
         )
     except asyncio.TimeoutError:
         logger.warning("数据源连接超时（%ss）：%s", timeout_s, target)
-        raise AppError(ErrorCode.BAD_REQUEST, f"连接数据源超时（{timeout_s}s）")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"连接数据源超时（{timeout_s}s）",
+            key="errors.step.connectTimeout",
+            params={"p1": str(timeout_s)},
+        )
     except AppError:
         raise
     except Exception as e:  # noqa: BLE001 —— 原文只进日志（P1-2 脱敏）
@@ -2328,7 +2483,10 @@ async def _run_pg_query(
                 "数据源查询超时（%ss）：%s sql=%s", timeout_s, target, log_safe(clean_sql)
             )
             raise AppError(
-                ErrorCode.BAD_REQUEST, f"查询超时（{timeout_s}s），请优化 SQL 或调大 timeout_ms"
+                ErrorCode.BAD_REQUEST,
+                f"查询超时（{timeout_s}s），请优化 SQL 或调大 timeout_ms",
+                key="errors.step.queryTimeoutHint",
+                params={"p1": str(timeout_s)},
             )
         # 2026-09-30：100 → 1000，同上一处（规格 §6.1 的「连带点」两处都要改）
         sliced = list(records)[: (max_rows or 1000)]
@@ -2340,7 +2498,11 @@ async def _run_pg_query(
             "数据源查询执行失败：%s sql=%s err=%s: %s",
             target, log_safe(clean_sql), type(e).__name__, log_safe(e, 300),
         )
-        raise AppError(ErrorCode.BAD_REQUEST, "查询执行失败（详情见服务端日志）")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "查询执行失败（详情见服务端日志）",
+            key="errors.step.queryFailed",
+        )
     finally:
         try:
             await conn.close()
@@ -2548,7 +2710,11 @@ async def _run_sqlite_query(
             "数据源查询执行失败：%s sql=%s err=%s: %s",
             target, log_safe(clean_sql), type(e).__name__, log_safe(e, 300),
         )
-        raise AppError(ErrorCode.BAD_REQUEST, "查询执行失败（详情见服务端日志）")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "查询执行失败（详情见服务端日志）",
+            key="errors.step.queryFailed",
+        )
 
 
 async def run_redis_query(
@@ -2567,14 +2733,24 @@ async def run_redis_query(
     try:
         parts = shlex.split(command or "")
     except ValueError:
-        raise AppError(ErrorCode.BAD_REQUEST, "redis 命令解析失败（引号不配对）")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "redis 命令解析失败（引号不配对）",
+            key="errors.step.redisParseFailed",
+        )
     if not parts:
-        raise AppError(ErrorCode.BAD_REQUEST, "redis 命令不能为空（如 GET user:1）")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "redis 命令不能为空（如 GET user:1）",
+            key="errors.step.redisCommandEmpty",
+        )
     cmd = parts[0].upper()
     if cmd not in _REDIS_READONLY_CMDS:
         raise AppError(
             ErrorCode.BAD_REQUEST,
             f"redis 仅允许只读命令（{cmd} 已拒绝）；可用：GET/HGETALL/LRANGE/SMEMBERS/ZRANGE/TTL 等",
+            key="errors.step.redisCommandDenied",
+            params={"p1": str(cmd)},
         )
     timeout_s = max(0.1, min(timeout_ms or 5000, 30_000) / 1000)
     target = f"datasource={datasource.id}(redis:{datasource.host}:{datasource.port or 6379})"
@@ -2584,6 +2760,7 @@ async def run_redis_query(
         raise AppError(
             ErrorCode.BAD_REQUEST,
             "redis 数据源需要 redis 驱动（pyproject 已声明，请安装依赖）",
+            key="errors.step.missingRedisDriver",
         )
     try:
         password = None
@@ -2612,7 +2789,12 @@ async def run_redis_query(
         raise
     except asyncio.TimeoutError:
         logger.warning("redis 查询超时（%ss）：%s cmd=%s", timeout_s, target, cmd)
-        raise AppError(ErrorCode.BAD_REQUEST, f"查询超时（{timeout_s}s）")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"查询超时（{timeout_s}s）",
+            key="errors.step.queryTimeout",
+            params={"p1": str(timeout_s)},
+        )
     except Exception as e:  # noqa: BLE001 —— 原文只进日志（P1-2 脱敏）
         logger.warning("redis 查询失败：%s cmd=%s err=%s: %s", target, cmd, type(e).__name__, e)
         raise _masked_db_error()
@@ -2641,6 +2823,7 @@ def _normalize_headers(raw: Any) -> dict[str, str] | None:
         raise AppError(
             ErrorCode.BAD_REQUEST,
             "http_headers 必须是对象（{\"头名\": \"值\"}）",
+            key="errors.step.httpHeadersNotObject",
         )
     out: dict[str, str] = {}
     for k, v in raw.items():
@@ -2680,6 +2863,8 @@ def _http_request_sync(
         raise AppError(
             ErrorCode.BAD_REQUEST,
             f"http_url 不合法或指向私网地址{resolved}（复用 mock 引擎 SSRF 防护）",
+            key="errors.step.httpUrlInvalidReason",
+            params={"p1": str(resolved)},
         )
     method = (op.http_method or "GET").upper()
     headers = _normalize_headers(op.http_headers) or {}
@@ -2694,9 +2879,19 @@ def _http_request_sync(
         try:
             ip = _socket.gethostbyname(parsed.hostname)
         except OSError:
-            raise AppError(ErrorCode.BAD_REQUEST, f"域名无法解析：{parsed.hostname}")
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"域名无法解析：{parsed.hostname}",
+                key="errors.ssrf.unresolvedHost",
+                params={"p1": str(parsed.hostname)},
+            )
         if _is_private(ip) and not private_pin_allowed(ip, parsed.hostname):
-            raise AppError(ErrorCode.BAD_REQUEST, f"http_url 指向私网地址 {ip}（SSRF 防护）")
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"http_url 指向私网地址 {ip}（SSRF 防护）",
+                key="errors.step.httpUrlPrivateAddress",
+                params={"p1": str(ip)},
+            )
         netloc = ip if parsed.port is None else f"{ip}:{parsed.port}"
         eff_url = _urlunparse(
             (parsed.scheme, netloc, parsed.path, parsed.params, parsed.query, parsed.fragment)
@@ -2723,7 +2918,10 @@ def _http_request_sync(
             op.name, op.id, method, redact_url(url), type(e).__name__, e,
         )
         raise AppError(
-            ErrorCode.BAD_REQUEST, f"接口请求失败：{type(e).__name__}: {e}"
+            ErrorCode.BAD_REQUEST,
+            f"接口请求失败：{type(e).__name__}: {e}",
+            key="errors.step.httpRequestFailed",
+            params={"p1": str(type(e).__name__), "p2": str(e)},
         )
     except Exception as e:  # noqa: BLE001 —— 未知异常转 400 + 完整堆栈进日志
         # 同上：这条日志带的是同一个 url，一起脱敏避免「失败 warning 干净、
@@ -2733,7 +2931,10 @@ def _http_request_sync(
             op.name, op.id, method, redact_url(url),
         )
         raise AppError(
-            ErrorCode.BAD_REQUEST, f"接口请求执行异常：{type(e).__name__}: {e}"
+            ErrorCode.BAD_REQUEST,
+            f"接口请求执行异常：{type(e).__name__}: {e}",
+            key="errors.step.httpRequestError",
+            params={"p1": str(type(e).__name__), "p2": str(e)},
         )
     norm = _normalize(resp)
     # body 便于 JSONPath：合法 JSON 用对象，否则放原始文本
@@ -2776,6 +2977,7 @@ async def run_http_request(
         raise AppError(
             ErrorCode.BAD_REQUEST,
             "http_url 不合法或指向私网地址（复用 mock 引擎 SSRF 防护）",
+            key="errors.step.httpUrlInvalid",
         )
     # 计划在**异步侧**备：取资产字节要 await，而 _http_request_sync 是同步的
     plan = await build_http_body_plan(op, session)
@@ -2900,7 +3102,11 @@ async def _load_gate_preset(session: Any, ds: DataSource) -> Any | None:
         return None
     preset = await session.get(DataSourcePreset, preset_id)
     if preset is None:
-        raise AppError(ErrorCode.FORBIDDEN, "引用的数据源预设不存在或已删除")
+        raise AppError(
+            ErrorCode.FORBIDDEN,
+            "引用的数据源预设不存在或已删除",
+            key="errors.step.presetMissing",
+        )
     return preset
 
 
@@ -2919,6 +3125,8 @@ async def _require_project_grant(session: Any, project: Any, ds: Any, preset: An
         raise AppError(
             ErrorCode.FORBIDDEN,
             f"预设「{preset.name}」未授权或已禁用，请联系管理员",
+            key="errors.datasource.presetUnauthorized",
+            params={"p1": str(preset.name)},
         )
 
 
@@ -2937,6 +3145,8 @@ async def _require_user_grant(
         raise AppError(
             ErrorCode.FORBIDDEN,
             f"预设「{preset.name}」需要个人授权，请联系管理员为你开通",
+            key="errors.step.presetNeedsGrant",
+            params={"p1": str(preset.name)},
         )
     if getattr(user, "is_admin", False) or project.owner_id == user.id:
         return
@@ -2951,6 +3161,8 @@ async def _require_user_grant(
         raise AppError(
             ErrorCode.FORBIDDEN,
             f"预设「{preset.name}」需要个人授权，请联系管理员为你开通",
+            key="errors.step.presetNeedsGrant",
+            params={"p1": str(preset.name)},
         )
 
 
@@ -3069,11 +3281,18 @@ async def execute_operation(
     if op.op_type == "db_query":
         if datasource is None:
             raise AppError(
-                ErrorCode.BAD_REQUEST, f"操作 {op.name!r} 引用的数据源不存在"
+                ErrorCode.BAD_REQUEST,
+                f"操作 {op.name!r} 引用的数据源不存在",
+                key="errors.step.operationDatasourceMissing",
+                params={"p1": repr(op.name)},
             )
         if bool(getattr(op, "is_write", False)):
             if getattr(datasource, "preset_id", None) is not None:
-                raise AppError(ErrorCode.BAD_REQUEST, "写入操作仅允许自建源")
+                raise AppError(
+                    ErrorCode.BAD_REQUEST,
+                    "写入操作仅允许自建源",
+                    key="errors.bankVar.writeOnlySelfBuilt",
+                )
             return await run_db_write(
                 datasource, op.sql_text or "", eff_timeout_ms, binds
             )
@@ -3083,7 +3302,12 @@ async def execute_operation(
     if op.op_type == "http_request":
         return await run_http_request(
             op, timeout_ms=timeout_ms, session=session)
-    raise AppError(ErrorCode.BAD_REQUEST, f"未知操作类型 {op.op_type!r}")
+    raise AppError(
+        ErrorCode.BAD_REQUEST,
+        f"未知操作类型 {op.op_type!r}",
+        key="errors.bankOp.unknownType",
+        params={"p1": repr(op.op_type)},
+    )
 
 
 def mask_step_value(value: Any) -> str | None:
@@ -3189,7 +3413,12 @@ async def execute_steps_detailed(
                 entry["error"] = e.message
                 out.append(entry)
                 # REQ-020：必填步骤失败带上操作名，调用方一眼定位
-                raise AppError(e.code_enum, f"{phase}步骤#{i + 1}「{op.name}」失败：{e.message}")
+                raise AppError(
+                    e.code_enum,
+                    f"{phase}步骤#{i + 1}「{op.name}」失败：{e.message}",
+                    key="errors.step.stepFailed",
+                    params={"p1": str(phase), "p2": str(i + 1), "p3": str(op.name), "p4": str(e.message)},
+                )
             entry["status"] = "skipped"
             entry["error"] = e.message
             out.append(entry)

@@ -213,6 +213,8 @@ async def create_datasource(
             raise AppError(
                 ErrorCode.FORBIDDEN,
                 f"预设「{preset.name}」未授权或已禁用，请联系管理员",
+                key="errors.datasource.presetUnauthorized",
+                params={"p1": str(preset.name)},
             )
     ds = DataSource(
         project_id=project.id,
@@ -239,6 +241,7 @@ async def create_datasource(
         raise AppError(
             ErrorCode.BAD_REQUEST,
             "数据源保存失败：名称重复或字段不满足数据库约束",
+            key="errors.datasource.saveFailed",
         ) from exc
     await session.refresh(ds)
     return _ds_read(ds)
@@ -259,7 +262,11 @@ async def update_datasource(
     data = payload.model_dump(exclude_unset=True)
     if _is_follow_ds(ds):
         if any(k != "is_enabled" for k in data):
-            raise AppError(ErrorCode.BAD_REQUEST, FOLLOW_READONLY_MSG)
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                FOLLOW_READONLY_MSG,
+                key="errors.bankVar.systemFollowReadOnly",
+            )
     elif (
         getattr(ds, "preset_id", None) is not None
         and "preset_id" in data
@@ -268,6 +275,7 @@ async def update_datasource(
         raise AppError(
             ErrorCode.BAD_REQUEST,
             "快照行不允许更换预设引用（preset_id 只读），如需跟随新预设请新建数据源",
+            key="errors.bankVar.presetIdReadOnly",
         )
     if "db_type" in data:
         # 更新同走白名单（400 口径与建源一致）
@@ -281,6 +289,7 @@ async def update_datasource(
         raise AppError(
             ErrorCode.BAD_REQUEST,
             "数据源保存失败：名称重复或字段不满足数据库约束",
+            key="errors.datasource.saveFailed",
         ) from exc
     await session.refresh(ds)
     return _ds_read(ds)
@@ -340,19 +349,34 @@ def _validate_operation_payload(
     if op_type == "db_query":
         if datasource_id is None:
             raise AppError(
-                ErrorCode.BAD_REQUEST, "db_query 操作必须选择数据银行中的数据源"
+                ErrorCode.BAD_REQUEST,
+                "db_query 操作必须选择数据银行中的数据源",
+                key="errors.bankOp.dbQueryNeedsBankDatasource",
             )
         if not sql_text:
-            raise AppError(ErrorCode.BAD_REQUEST, "db_query 操作必须提供 SQL")
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "db_query 操作必须提供 SQL",
+                key="errors.bankOp.dbQueryNeedsSql",
+            )
         if is_write:
             validate_write_sql(sql_text)
         else:
             validate_readonly_sql(sql_text)
     elif op_type == "http_request":
         if not http_url:
-            raise AppError(ErrorCode.BAD_REQUEST, "http_request 操作必须提供 http_url")
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "http_request 操作必须提供 http_url",
+                key="errors.bankOp.httpNeedsUrl",
+            )
     else:  # pragma: no cover —— Literal 已挡
-        raise AppError(ErrorCode.BAD_REQUEST, f"未知操作类型 {op_type!r}")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"未知操作类型 {op_type!r}",
+            key="errors.bankOp.unknownType",
+            params={"p1": repr(op_type)},
+        )
 
 
 async def _reject_write_on_preset_source(
@@ -364,7 +388,11 @@ async def _reject_write_on_preset_source(
         return
     ds = await _get_project_datasource(session, project, datasource_id)
     if ds.preset_id is not None:
-        raise AppError(ErrorCode.BAD_REQUEST, "写入操作仅允许自建源")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "写入操作仅允许自建源",
+            key="errors.bankVar.writeOnlySelfBuilt",
+        )
 
 
 async def _get_project_operation(
@@ -572,11 +600,20 @@ async def test_jsonpath(
     try:
         data = _json.loads(body.sample)
     except (ValueError, TypeError):
-        raise AppError(ErrorCode.BAD_REQUEST, "样例不是合法 JSON")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "样例不是合法 JSON",
+            key="errors.bankOp.sampleNotJson",
+        )
     try:
         expr = jsonpath_parse(body.path)
     except (JsonPathLexerError, JsonPathParserError, Exception):
-        raise AppError(ErrorCode.BAD_REQUEST, f"非法 JSONPath：{body.path}")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"非法 JSONPath：{body.path}",
+            key="errors.bankOp.badJsonPath",
+            params={"p1": str(body.path)},
+        )
     try:
         # ⚠️ 丢线程（第 25 轮"派生可执行物"排查）：JSONPath 也是用户输入派生的
         # 执行物 —— `$..*` 在 1MB 样例上会明显占 CPU。它不是正则（无回溯爆炸），
@@ -585,7 +622,12 @@ async def test_jsonpath(
             lambda: [m.value for m in expr.find(data)]
         )
     except Exception as e:
-        raise AppError(ErrorCode.BAD_REQUEST, f"求值失败：{e}")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"求值失败：{e}",
+            key="errors.bankOp.evalFailed",
+            params={"p1": str(e)},
+        )
     hint = None
     if body.regex:
         # 诊断要在**过滤之前**的原始值上判：字面量不在原值里，
@@ -715,7 +757,11 @@ async def create_operation(
         except ValueError as e:
             raise AppError(ErrorCode.BAD_REQUEST, str(e))
     if payload.is_write is None:
-        raise AppError(ErrorCode.BAD_REQUEST, "写入开关只接受 true 或 false")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "写入开关只接受 true 或 false",
+            key="errors.bankVar.writeToDbNotBool",
+        )
     _validate_operation_payload(
         payload.op_type, payload.datasource_id, payload.sql_text, payload.http_url,
         bool(payload.is_write),
@@ -758,7 +804,11 @@ async def update_operation(
             raise AppError(ErrorCode.BAD_REQUEST, str(e))
     data = payload.model_dump(exclude_unset=True)
     if "is_write" in data and data["is_write"] is None:
-        raise AppError(ErrorCode.BAD_REQUEST, "写入开关只接受 true 或 false")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "写入开关只接受 true 或 false",
+            key="errors.bankVar.writeToDbNotBool",
+        )
     # P2-6b：显式传 null 的 NOT NULL 列（timeout_ms/max_rows）直接 setattr 会 500；
     # 丢弃此类 null（= 不修改），与"缺省=不修改"语义一致
     for k in ("timeout_ms", "max_rows"):
@@ -912,6 +962,8 @@ def _require_binds(sql: str, binds: dict[str, Any] | None) -> None:
         raise AppError(
             ErrorCode.BAD_REQUEST,
             f"SQL 含绑定占位（{'、'.join(others)}），需在 request_ctx 中提供请求上下文",
+            key="errors.bankOp.sqlBindingNeedsCtx",
+            params={"p1": str('、'.join(others))},
         )
 
 
@@ -957,7 +1009,11 @@ async def run_operation(
     datasource = None
     if op.op_type == "db_query":
         if op.datasource_id is None:
-            raise AppError(ErrorCode.BAD_REQUEST, "db_query 操作必须选择数据源")
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "db_query 操作必须选择数据源",
+                key="errors.bankOp.dbQueryNeedsDatasource",
+            )
         datasource = await _get_project_datasource(session, project, op.datasource_id)
         await check_datasource_project_access(session, project, datasource)
         datasource = await resolve_datasource(session, datasource)
@@ -967,7 +1023,11 @@ async def run_operation(
         if bool(getattr(op, "is_write", False)) and getattr(
             datasource, "preset_id", None
         ) is not None:
-            raise AppError(ErrorCode.BAD_REQUEST, "写入操作仅允许自建源")
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "写入操作仅允许自建源",
+                key="errors.bankVar.writeOnlySelfBuilt",
+            )
         _require_binds(op.sql_text or "", binds)
         result: Any = await execute_operation(op, datasource, binds)
     else:
@@ -1262,13 +1322,21 @@ async def preview_operation(
     # 根本不允许写的源，会先回一句点名占位的 400（test_preview_write_guard_before_binds）。
     if body.op_type == "db_query" and body.is_write:
         if body.datasource_id is None:
-            raise AppError(ErrorCode.BAD_REQUEST, "请先选择数据源")
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "请先选择数据源",
+                key="errors.bankOp.datasourceEmpty",
+            )
         # 授权在占位检查之前（位置承重，见 _require_binds 的 docstring）
         ds = await _get_project_datasource(session, project, body.datasource_id)
         await check_datasource_project_access(session, project, ds)
         ds = await resolve_datasource(session, ds)
         if getattr(ds, "preset_id", None) is not None:
-            raise AppError(ErrorCode.BAD_REQUEST, "写入操作仅允许自建源")
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "写入操作仅允许自建源",
+                key="errors.bankVar.writeOnlySelfBuilt",
+            )
         _require_binds(body.sql_text or "", body.request_ctx or None)
 
         # 票据必须同时绑 SQL 与**执行上下文**（数据源 + 绑定参数 + 写标志）。
@@ -1283,7 +1351,12 @@ async def preview_operation(
                 is_write=True,
             )
             if not ok:
-                raise AppError(ErrorCode.CONFLICT, f"确认失败：{why}")
+                raise AppError(
+                    ErrorCode.CONFLICT,
+                    f"确认失败：{why}",
+                    key="errors.bankOp.confirmFailed",
+                    params={"p1": str(why)},
+                )
             result: Any = await execute_operation(
                 op_fields, ds, body.request_ctx or None)
             # capture_values 在 execute_operation **之后** —— 顺序是承重的，
@@ -1337,9 +1410,17 @@ async def preview_operation(
     datasource = None
     if body.op_type == "db_query":
         if body.datasource_id is None:
-            raise AppError(ErrorCode.BAD_REQUEST, "请先选择数据源")
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "请先选择数据源",
+                key="errors.bankOp.datasourceEmpty",
+            )
         if not body.sql_text or not body.sql_text.strip():
-            raise AppError(ErrorCode.BAD_REQUEST, "请先填写 SQL")
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "请先填写 SQL",
+                key="errors.bankOp.sqlEmpty",
+            )
         ds = await _get_project_datasource(session, project, body.datasource_id)
         # ↓ 授权在占位检查之前。bank.py:_require_binds 的 docstring 写着
         #   「位置承重：必须排在授权 403 / 写守卫 400 之后——未授权调用方不该
@@ -1349,7 +1430,11 @@ async def preview_operation(
         _require_binds(body.sql_text, body.request_ctx or None)
     else:
         if not body.http_url or not body.http_url.strip():
-            raise AppError(ErrorCode.BAD_REQUEST, "请先填写 URL")
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "请先填写 URL",
+                key="errors.bankOp.urlEmpty",
+            )
 
     # session 必须传：binary / form-data 的文件字段要读资产字节（0047）。
     # 漏传的后果不是「按 raw 发」，而是 build_http_body_plan 里 AttributeError
@@ -1404,13 +1489,21 @@ async def bank_op_count(
     """
     op = await _get_project_operation(session, project, body.op_id)
     if op.op_type != "db_query" or op.datasource_id is None:
-        raise AppError(ErrorCode.BAD_REQUEST, "仅数据库查询操作支持行数预览")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "仅数据库查询操作支持行数预览",
+            key="errors.bankOp.previewOnlyDbQuery",
+        )
     ds = await _get_project_datasource(session, project, op.datasource_id)
     await check_datasource_project_access(session, project, ds)
     eff = await resolve_datasource(session, ds)
     if bool(getattr(op, "is_write", False)):
         if getattr(eff, "preset_id", None) is not None:
-            raise AppError(ErrorCode.BAD_REQUEST, "写入操作仅允许自建源")
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "写入操作仅允许自建源",
+                key="errors.bankVar.writeOnlySelfBuilt",
+            )
         count_sql, clamp = derive_count_sql(op.sql_text or "")
     else:
         clean = validate_readonly_sql(op.sql_text or "")
@@ -1483,6 +1576,8 @@ def _store_refused_error(name: str, value: str) -> AppError:
         ErrorCode.BAD_REQUEST,
         f"变量「{name}」的值没能存进数据库：值{value_size_facts(value)}，"
         f"单值上限 {VALUE_MAX_BYTES} 字节",
+        key="errors.bankVar.valueTooLarge",
+        params={"p1": str(name), "p2": str(value_size_facts(value)), "p3": str(VALUE_MAX_BYTES)},
     )
 
 
@@ -1688,6 +1783,8 @@ async def list_variables(
             raise AppError(
                 ErrorCode.BAD_REQUEST,
                 f"来源筛选只支持 {' / '.join(VARIABLE_SOURCES)}，收到 {want!r}",
+                key="errors.bankVar.badOriginFilter",
+                params={"p1": str(' / '.join(VARIABLE_SOURCES)), "p2": repr(want)},
             )
         if want == SOURCE_MANUAL:
             where.append(BankVariable.source == SOURCE_MANUAL)
@@ -1699,12 +1796,15 @@ async def list_variables(
         raise AppError(
             ErrorCode.BAD_REQUEST,
             f"作用域筛选只支持 global / interface，收到 {want_scope!r}",
+            key="errors.bankVar.badScopeFilter",
+            params={"p1": repr(want_scope)},
         )
     if want_scope == "interface":
         if api_id is None:
             raise AppError(
                 ErrorCode.BAD_REQUEST,
                 "查询接口级变量必须显式传 api_id（scope=interface 不带 api_id 无处可查）",
+                key="errors.bankVar.interfaceQueryNeedsApiId",
             )
         where.append(_interface_scope_clause(api_id))
     else:
@@ -1712,6 +1812,8 @@ async def list_variables(
             raise AppError(
                 ErrorCode.BAD_REQUEST,
                 f"api_id={api_id} 只在 scope=interface 时可用；查项目级变量不要传 api_id",
+                key="errors.bankVar.apiIdOnlyForInterface",
+                params={"p1": str(api_id)},
             )
         where.append(_project_scope_clause())
     total = int(
@@ -1834,6 +1936,8 @@ async def _require_project_api(session, project, api_id: int) -> None:
         raise AppError(
             ErrorCode.NOT_FOUND,
             f"接口 {api_id} 不存在或不属于本项目，无法挂接口级变量",
+            key="errors.bankVar.apiForeign",
+            params={"p1": str(api_id)},
         )
 
 
@@ -1879,6 +1983,7 @@ async def create_variable(
                 ErrorCode.BAD_REQUEST,
                 "接口级变量必须指定 api_id（缺了它会落进项目级的唯一槽位，"
                 "既撞已有的同名项目级变量、又会被项目变量页当成项目级变量列出来）",
+                key="errors.bankVar.interfaceNeedsApiId",
             )
         await _require_project_api(session, project, payload.api_id)
     elif payload.api_id is not None:
@@ -1886,6 +1991,8 @@ async def create_variable(
             ErrorCode.BAD_REQUEST,
             f"项目级变量不接受 api_id（收到 {payload.api_id}）；"
             "要建接口级变量请传 scope='interface'",
+            key="errors.bankVar.projectScopeRejectsApiId",
+            params={"p1": str(payload.api_id)},
         )
     exists = (
         await session.execute(
@@ -1902,6 +2009,8 @@ async def create_variable(
             ErrorCode.CONFLICT,
             f"变量 {payload.name!r} 已存在"
             f"（{'接口级' if payload.scope == 'interface' else '项目级'}），请直接编辑",
+            key="errors.bankVar.exists",
+            params={"p1": repr(payload.name), "p2": str('接口级' if payload.scope == 'interface' else '项目级')},
         )
     _reject_oversize_value(payload.name, payload.value)
     var = BankVariable(project_id=project.id, **payload.model_dump())
@@ -1915,6 +2024,8 @@ async def create_variable(
             ErrorCode.CONFLICT,
             f"变量 {payload.name!r} 已存在"
             f"（{'接口级' if payload.scope == 'interface' else '项目级'}），请直接编辑",
+            key="errors.bankVar.exists",
+            params={"p1": repr(payload.name), "p2": str('接口级' if payload.scope == 'interface' else '项目级')},
         )
     except DataError:
         # 列装不下（实测驱动抛的是 DataError(1406)，不是 IntegrityError ——
@@ -1962,7 +2073,12 @@ async def update_variable(
         )
     ).scalar_one_or_none()
     if var is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"变量 {var_id} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"变量 {var_id} 不存在",
+            key="errors.bankVar.notFound",
+            params={"p1": str(var_id)},
+        )
     changes = payload.model_dump(exclude_unset=True)
     # 名字可能要改，报错用**生效后**的名字，用户才知道是哪个变量超了。
     # 先取出来（不要留到 except 里再读 var.name：rollback 会让对象过期，
@@ -1970,7 +2086,11 @@ async def update_variable(
     effective_name = payload.name or var.name
     if "name" in changes and changes["name"] is None:
         # 显式 name=null 会被 NOT NULL 列拒绝并误报 409——转为 422
-        raise AppError(ErrorCode.BAD_REQUEST, "变量名不能为空")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "变量名不能为空",
+            key="errors.bankVar.nameRequired",
+        )
     _reject_oversize_value(effective_name, payload.value)
 
     # ---- scope ↔ api_id 一致性（与 create 同一套判据，见函数 docstring）----
@@ -1993,6 +2113,7 @@ async def update_variable(
                 ErrorCode.BAD_REQUEST,
                 "接口级变量必须指定 api_id（缺了它会落进项目级的唯一槽位，"
                 "既撞已有的同名项目级变量、又会被项目变量页当成项目级变量列出来）",
+                key="errors.bankVar.interfaceNeedsApiId",
             )
         await _require_project_api(session, project, new_api_id)
     else:
@@ -2001,6 +2122,8 @@ async def update_variable(
                 ErrorCode.BAD_REQUEST,
                 f"项目级变量不接受 api_id（收到 {new_api_id}）；"
                 "要挂到接口下请传 scope='interface'",
+                key="errors.bankVar.projectScopeRejectsApiIdAttach",
+                params={"p1": str(new_api_id)},
             )
         # 降级成项目级必须**把槽位也搬回 0 号**：只改 scope 不改 api_id 会留下
         # 一行「global 却占着某接口槽位」的脏数据（api_key 仍按 api_id 算）。
@@ -2020,6 +2143,8 @@ async def update_variable(
             ErrorCode.CONFLICT,
             f"变量 {effective_name!r} 已存在"
             f"（{'接口级' if new_scope == 'interface' else '项目级'}），请直接编辑",
+            key="errors.bankVar.exists",
+            params={"p1": repr(effective_name), "p2": str('接口级' if new_scope == 'interface' else '项目级')},
         )
 
     for key, value in changes.items():
@@ -2033,7 +2158,11 @@ async def update_variable(
     except IntegrityError:
         # 改名撞上已有名（0014 唯一约束）——与 create 的 409 对称
         await session.rollback()
-        raise AppError(ErrorCode.CONFLICT, "变量名已存在，请换一个名称")
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "变量名已存在，请换一个名称",
+            key="errors.bankVar.nameTaken",
+        )
     except DataError:
         # 同 create：数据库拒收写入 → 中文 400，不 500 逃逸
         await session.rollback()
@@ -2098,6 +2227,11 @@ async def delete_variable(project: ProjectWriteDep, session: SessionDep, var_id:
         )
     ).scalar_one_or_none()
     if var is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"变量 {var_id} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"变量 {var_id} 不存在",
+            key="errors.bankVar.notFound",
+            params={"p1": str(var_id)},
+        )
     await session.delete(var)
     await session.commit()

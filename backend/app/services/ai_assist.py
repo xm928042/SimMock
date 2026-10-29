@@ -200,7 +200,12 @@ async def _pinned_post(client: "httpx.AsyncClient", url: str, **kwargs: Any):
     host = parsed.hostname or ""
     ips = await _asyncio.to_thread(_resolve_ips, host)
     if not ips:
-        raise AppError(ErrorCode.BAD_REQUEST, f"域名无法解析：{host}")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"域名无法解析：{host}",
+            key="errors.ssrf.unresolvedHost",
+            params={"p1": str(host)},
+        )
     private = [str(ip) for ip in ips if _ip_is_private(ip)]
     from app.services.system_settings import is_ai_private_allowed
 
@@ -208,6 +213,8 @@ async def _pinned_post(client: "httpx.AsyncClient", url: str, **kwargs: Any):
         raise AppError(
             ErrorCode.BAD_REQUEST,
             f"{host} 解析到 {private[0]}（私网/环回地址，SSRF 防护）",
+            key="errors.ssrf.privateAddress",
+            params={"p1": str(host), "p2": str(private[0])},
         )
     # 显式代理下 httpcore 用 CONNECT 目标 IP 做 TLS server_hostname，会忽略
     # sni_hostname 扩展（httpcore/_async/http_proxy.py），此时只能交回原
@@ -234,7 +241,12 @@ async def _pinned_get(client: "httpx.AsyncClient", url: str, **kwargs: Any):
     host = parsed.hostname or ""
     ips = await _asyncio.to_thread(_resolve_ips, host)
     if not ips:
-        raise AppError(ErrorCode.BAD_REQUEST, f"域名无法解析：{host}")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"域名无法解析：{host}",
+            key="errors.ssrf.unresolvedHost",
+            params={"p1": str(host)},
+        )
     private = [str(ip) for ip in ips if _ip_is_private(ip)]
     from app.services.system_settings import is_ai_private_allowed
 
@@ -242,6 +254,8 @@ async def _pinned_get(client: "httpx.AsyncClient", url: str, **kwargs: Any):
         raise AppError(
             ErrorCode.BAD_REQUEST,
             f"{host} 解析到 {private[0]}（私网/环回地址，SSRF 防护）",
+            key="errors.ssrf.privateAddress",
+            params={"p1": str(host), "p2": str(private[0])},
         )
     if parsed.scheme == "https" and getattr(client, "_mockapi_via_proxy", False):
         return await client.get(url, **kwargs)
@@ -1433,9 +1447,14 @@ async def generate_sql(
             ErrorCode.BAD_REQUEST,
             "AI 助手未启用：请在「数据银行 → AI 配置」添加并激活 AI 供应商配置"
             "（或在部署环境配置 MOCKAPI_AI_* 环境变量）",
+            key="errors.ai.assistDisabledBank",
         )
     if not intent or not intent.strip():
-        raise AppError(ErrorCode.BAD_REQUEST, "intent 不能为空")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "intent 不能为空",
+            key="errors.ai.intentRequired",
+        )
     max_attempts = max(1, min(max_attempts, 5))
 
     schema = await _fetch_schema_digest(session, datasource)
@@ -2436,6 +2455,8 @@ def _client_for(proxy_url: str | None, timeout_s: int) -> "httpx.AsyncClient":
                 ErrorCode.BAD_REQUEST,
                 f"出口代理地址无效（须以 http:// 或 https:// 开头）：{proxy[:60]}。"
                 "请检查 AI 配置的出口代理、系统设置全局代理或 MOCKAPI_AI_PROXY_URL 环境变量",
+                key="errors.ai.badProxyUrl",
+                params={"p1": str(proxy[:60])},
             )
         transport = httpx.AsyncHTTPTransport(proxy=proxy)
         client = httpx.AsyncClient(transport=transport, timeout=timeout_s)
@@ -2455,10 +2476,18 @@ def _client_for(proxy_url: str | None, timeout_s: int) -> "httpx.AsyncClient":
 def _extract_anthropic_content(data: Any) -> str:
     """Anthropic /messages：content[] 中 type=text 块拼接。"""
     if not isinstance(data, dict):
-        raise AppError(ErrorCode.BAD_REQUEST, "AI 服务响应格式异常：响应体不是 JSON 对象")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "AI 服务响应格式异常：响应体不是 JSON 对象",
+            key="errors.ai.badResponseNotObject",
+        )
     blocks = data.get("content")
     if not isinstance(blocks, list):
-        raise AppError(ErrorCode.BAD_REQUEST, "AI 服务响应格式异常：缺少 content 数组")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "AI 服务响应格式异常：缺少 content 数组",
+            key="errors.ai.badResponseNoContentArray",
+        )
     parts = [
         b.get("text", "")
         for b in blocks
@@ -2466,14 +2495,22 @@ def _extract_anthropic_content(data: Any) -> str:
     ]
     text = "".join(parts).strip()
     if not text:
-        raise AppError(ErrorCode.BAD_REQUEST, "AI 服务响应缺少文本内容（content 中无 text 块）")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "AI 服务响应缺少文本内容（content 中无 text 块）",
+            key="errors.ai.emptyTextAnthropic",
+        )
     return text
 
 
 def _extract_responses_content(data: Any) -> str:
     """OpenAI /responses：output[] → message → output_text 拼接，兼容易 output_text 聚合字段。"""
     if not isinstance(data, dict):
-        raise AppError(ErrorCode.BAD_REQUEST, "AI 服务响应格式异常：响应体不是 JSON 对象")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "AI 服务响应格式异常：响应体不是 JSON 对象",
+            key="errors.ai.badResponseNotObject",
+        )
     parts: list[str] = []
     output = data.get("output")
     if isinstance(output, list):
@@ -2492,7 +2529,11 @@ def _extract_responses_content(data: Any) -> str:
         parts.append(agg)
     text = "".join(parts).strip()
     if not text:
-        raise AppError(ErrorCode.BAD_REQUEST, "AI 服务响应缺少文本内容（output 中无文本块）")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "AI 服务响应缺少文本内容（output 中无文本块）",
+            key="errors.ai.emptyTextResponses",
+        )
     return text
 
 
@@ -2529,12 +2570,27 @@ def validate_ai_base_url(value: str, field: str = "AI 服务地址") -> str:
 
     v = str(value or "").strip()
     if not v:
-        raise AppError(ErrorCode.BAD_REQUEST, f"{field}不能为空（或全空白）")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"{field}不能为空（或全空白）",
+            key="errors.ai.fieldRequired",
+            params={"p1": str(field)},
+        )
     parsed = urlparse(v)
     if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
-        raise AppError(ErrorCode.BAD_REQUEST, f"{field}必须是 http(s) URL")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"{field}必须是 http(s) URL",
+            key="errors.ai.fieldNotHttpUrl",
+            params={"p1": str(field)},
+        )
     if parsed.username or parsed.password:
-        raise AppError(ErrorCode.BAD_REQUEST, f"{field}不能包含账号密码")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"{field}不能包含账号密码",
+            key="errors.ai.fieldHasCredentials",
+            params={"p1": str(field)},
+        )
     return v
 
 
@@ -2691,15 +2747,25 @@ def _extract_chat_content(data: Any) -> str:
     - message 为 null / content 为 null（tool_calls 场景）→ None 下游 .strip() 崩
     """
     if not isinstance(data, dict):
-        raise AppError(ErrorCode.BAD_REQUEST, "AI 服务响应格式异常：响应体不是 JSON 对象")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "AI 服务响应格式异常：响应体不是 JSON 对象",
+            key="errors.ai.badResponseNotObject",
+        )
     try:
         content = data["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError) as e:
-        raise AppError(ErrorCode.BAD_REQUEST, f"AI 服务响应格式异常：{e}")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"AI 服务响应格式异常：{e}",
+            key="errors.ai.badResponse",
+            params={"p1": str(e)},
+        )
     if not isinstance(content, str) or not content.strip():
         raise AppError(
             ErrorCode.BAD_REQUEST,
             "AI 服务响应缺少文本内容（choices[0].message.content 为空或非文本）",
+            key="errors.ai.emptyTextChat",
         )
     return content
 
@@ -2757,6 +2823,8 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
         raise AppError(
             ErrorCode.BAD_REQUEST,
             f"AI 服务地址不可用：{reason}（base_url={settings.base_url}）",
+            key="errors.ai.endpointUnavailableWithBase",
+            params={"p1": str(reason), "p2": str(settings.base_url)},
         )
     last_status = 0
     last_text = ""
@@ -2916,7 +2984,12 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
                         "AI 上游 200 但响应体非 JSON：model=%s url=%s err=%s",
                         settings.model, url, e,
                     )
-                    raise AppError(ErrorCode.BAD_REQUEST, f"AI 服务响应格式异常：{e}")
+                    raise AppError(
+                        ErrorCode.BAD_REQUEST,
+                        f"AI 服务响应格式异常：{e}",
+                        key="errors.ai.badResponse",
+                        params={"p1": str(e)},
+                    )
                 if _is_truncated_for(api_format, data):
                     logger.warning(
                         "AI 回复被 max_tokens 截断（finish_reason=length）：model=%s url=%s",
@@ -2932,6 +3005,8 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
                         "AI 回复因 max_tokens 上限被截断（finish_reason=length），"
                         f"无法构成完整 JSON——当前预算：{_cur}。"
                         "可在 AI 配置里调大该配置的 token 预算，或简化需求/分步生成",
+                        key="errors.ai.truncatedByMaxTokens",
+                        params={"p1": str(_cur)},
                     )
                 _last_usage.set(data.get("usage") or {})
                 _last_model.set(str(data.get("model") or settings.model or ""))
@@ -2953,6 +3028,7 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
                         "AI 输出陷入重复（同一段内容反复生成），已中止。"
                         "这通常是需求描述有歧义或触发了模型的退化生成 —— "
                         "请把需求写得更具体，或分步生成",
+                        key="errors.ai.outputRepetition",
                     )
                 reasoning = None
                 if api_format == "openai_chat":
@@ -3246,9 +3322,14 @@ async def assist(
             ErrorCode.BAD_REQUEST,
             "AI 助手未启用：请在「项目设置 → AI 与数据」添加 AI 供应商配置"
             "（或在部署环境配置 MOCKAPI_AI_* 环境变量）",
+            key="errors.ai.assistDisabledProject",
         )
     if not intent or not intent.strip():
-        raise AppError(ErrorCode.BAD_REQUEST, "intent 不能为空")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "intent 不能为空",
+            key="errors.ai.intentRequired",
+        )
     mode = mode if mode in ("json", "text") else "json"
     max_attempts = max(1, min(max_attempts, 5))
 
