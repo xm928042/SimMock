@@ -191,6 +191,70 @@ TS 注释根本不进去，它在告诉下一个人一个不存在的约束）�
   （拆弹窗？链到手册？），超出 i18n 范畴，**defer**。
 - **P2-3 已复核为不存在**：locale 11 处全是 `Try It`；手册侧 13 处小写已在 P2-4 修掉。
 
+### 第三轮审计闭环（2026-10-29 深夜，subagent 复审 8 个 commit）
+
+第三轮审的是**第一轮修复本身**（不是原始缺陷），提了 8 条：2×P1 + 6×P2。
+逐条复现后确认的与**证伪**的分开记 —— 这一轮最有价值的发现是
+「审计给的论证是错的，但结论仍然对」，以及「我自己在修复中造出的新缺陷」。
+
+| # | 审计称 | 我的复现 | 处置 |
+|---|---|---|---|
+| P1-A | Try It 守卫漏反引号引用 | **部分证伪**：漏判真实存在，但"反引号是本仓库最主流引用写法"这个论证是错的 —— 实测手册里 `` `Try It` `` 反引号引用 **0 处**（双引号 2 / 弯引号 5 / 裸写 24） | 不接受它的修法（只加反引号）。改为**穷举后补全集**：`["”`」]` + `[→:]` + `[A-Z]` + `**`。双向穷举该抓 7/7、该放 6/6 |
+| P1-B | glossary 的「匹配条件 = Match Rule」是自创译名 | **属实**：`Match Rule` 在 en locales 只出现 2 次且**全在注释里**（apiDetail:15 / logs:89），消息值 0 处使用；用户可见的实际是 `Match conditions`（locales 9 / 手册 19） | 改 glossary + 那 2 条被它带偏的注释 |
+| P2-A | `54e4f8d` message 丢了 glossary 补提交说明 | 属实（`git rev-parse` 两树相同可证） | **defer**：改写历史需干净工作区，而当前有并行会话的未提交改动 |
+| P2-B | `datasource` vs `Data Source` 一词/两词漂移 | **计数不准确**：审计说 21 处，那含 key 名。按 flatten 后的**消息值**重数是 **17 处**，全在 errors.ts | 收敛 17 处（见下方 P1 级教训） |
+| P2-C | 「路人 = Public Viewer」第二条自创译名 | 属实：manual 两侧都是「路人 / Passer-by」，`Public Viewer` 全仓 0 处 | 改 glossary |
+| P2-D | `Response stub` 是 glossary 未登记的第三种词形 | 属实：手册 18 处 / locales 2 处，glossary 只提了另两种 | glossary 补登记为同一概念的第三种长度 |
+| P2-E | 数组守卫顶层数组理论缺口 | 属实但**不可达**（`MessageSchema` 类型推导会挡下） | defer |
+| P2-F | `--experimental-strip-types` 不做类型检查 | 属实，非本次改动引入 | defer |
+
+**这一轮我自己造出的缺陷（比审计发现的更值得记）**：
+
+收敛 datasource 时我第一版用整行正则替换，把**对象键** `datasource: {`
+改成了 `data source: {`。那会让 `errors.datasource.notFound` 的所有调用方
+瞬间失效 —— 而后端有 6 处 `key="errors.bankOp.dbQueryNeedsBankDatasource"`
+这类引用。`git checkout` 回滚后改为只改字符串字面量内部，并用 python 提取
+diff 两侧 key 名集合比对，确认 17 个 key 一字未动。
+教训：**grep 全文计数会把 key 名算进去，按它决策就会改错地方**；
+以及"只改值不改键"必须靠**作用域**（字面量内部）保证，不能靠细心。
+
+新建 `frontend/scripts/glossary-bans.test.mts`（7 条断言）。glossary 第 3 行
+自称「locale key 与手册共用同一套译名」，但这句话此前**没有任何机制保证** ——
+正是两条自创译名能发生、还能被抄进注释去指导别人的原因。守卫读 glossary
+新增的「禁用译名」节（单一真源，不手抄第二份）。
+
+写它时踩的坑，两个都已在代码注释里留档：
+
+1. **分拣谓词写错，错杀一条真禁令**。用 `includes('（')` 分"有条件/无条件"，
+   实测它把 `datasource（一词）`（括号里只是形态标注）和
+   `endpoint（指「接口」时）`（括号里是条件说明）归成同一类，错杀前者 ——
+   `一` 也是中文。改为 glossary 显式 `` `@conditional` `` 前缀。
+2. **两套正则对同一 term 给出相反结论 → 假绿**。bans 与 NOT_MECHANICAL
+   各写一套正则，捕获范围不同，于是"它确实未被扫描"这条断言对一条
+   **正在被扫描**的词通过。改为单次遍历共用谓词。
+3. **解析范围靠列数运气**。我把「守卫覆盖面」表加在禁令节内，实测没被
+   误读 —— 但那是因为它恰好两列、而禁令正则要求三列。补成三列就会把
+   `| datasource | … | … |` 当成一条禁令，报出一个长得像"有人写了禁用词"
+   的红，把修的人引去改文案。改为只解析该节第一个连续表格块。
+
+变异验证（8 例，每条先备份再变异、grep 确认落盘、看退出码、再恢复）：
+该拦 5/5 红（datasource / datasources 复数 / Match Rule / Folder /
+Public Viewer）；该放 3/3 绿（正确拼写 / mock endpoint / 注释里引用禁令）。
+另测覆盖面表补成三列 → 仍绿（证明解析收窄生效）。
+
+**一个方法论错误**：我第一版变异脚本用 shell 函数包退出码逻辑，
+`$?` 在子 shell `echo` 之后失效，导致 6 个用例全部误报"假绿"
+（包括本该放行的对照组）。改成 python 脚本直接看 `returncode` 才对。
+与 [[pipe-swallows-exit-code-before-commit]] 同族：**退出码在被别的命令
+覆盖后就不可信了**。
+
+**第三轮 defer 的四项**（均不影响产物，诚实记录）：P2-A `54e4f8d` message
+丢 glossary 补提交说明（改写历史需干净工作区，当前有并行会话未提交改动）；
+P2-E 数组守卫顶层数组理论缺口（被 `MessageSchema` 类型推导挡住，不可达）；
+P2-F `--experimental-strip-types` 不做类型检查，`scripts/` 下类型错误无人看守
+（非本次引入）；手册 36 处 `datasource` 一词拼写（手册正文词形无人守，
+需逐句改 36 处英文，与 typeset 那批一起做，已记入 glossary「守卫覆盖面」节）。
+
 ### 手册排版（typeset 前置评估）
 
 手册的"排版"在渲染层，不在 markdown 源：`ManualDrawer.vue` 用 marked 渲染，
