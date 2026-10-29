@@ -19,7 +19,7 @@ import hashlib
 import json
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.ai_action import AIAction
@@ -504,6 +504,157 @@ async def undo_sql_operation(
             return False, "目标操作已被删除，无法撤销"
         op.sql_text = (action.snapshot_before or {}).get("sql_text")
 
+    action.status = "undone"
+    from datetime import datetime, timezone
+
+    action.undone_at = datetime.now(timezone.utc)
+    await session.flush()
+    return True, None
+
+
+# ---------------------------------------------------------------------------
+# C6：创建项目（账户级能力，project_id=NULL）
+# ---------------------------------------------------------------------------
+
+_C6_FIELDS = frozenset({
+    "code", "name", "description", "is_public", "creating",
+})
+_CODE_RE = r"^[a-zA-Z0-9_-]+$"
+
+
+def build_project_payload(
+    *,
+    code: str,
+    name: str,
+    description: str | None = None,
+    is_public: bool = False,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """构造 C6 载荷：code/name 校验与 POST /projects 的 schema 同口径。
+
+    缺字段的「收集」在路由层（表单状态），这里拿到的一定是最终表单值——
+    不猜值（brief 明文）。
+    """
+    import re
+
+    if not (3 <= len(code) <= 50 and re.fullmatch(_CODE_RE, code)):
+        raise ValueError(
+            "项目编码需 3-50 个字符，仅允许字母数字下划线连字符"
+        )
+    if not (1 <= len(name) <= 100):
+        raise ValueError("项目名称需 1-100 个字符")
+    base: dict[str, Any] = {
+        "code": code,
+        "name": name,
+        "description": description,
+        "is_public": is_public,
+        "creating": True,
+    }
+    return filter_payload({**(extra or {}), **base}, set(_C6_FIELDS))
+
+
+async def confirm_and_create_project(
+    session: AsyncSession,
+    *,
+    user,
+    conversation_id: int,
+    payload: dict[str, Any],
+    token: str | None,
+) -> tuple[bool, str | None, int | None]:
+    """C6 执行：create 授权（project_id=NULL）→ 票据 → 查重 → 建行 →
+    applied 行。审计由调用方 write_audit 承担（与 POST /projects 同表）。
+
+    返回 ``(ok, err, action_id)``；项目 id 在 action.target_id。
+    """
+    if not await check_grant(
+        session, user_id=user.id, conversation_id=conversation_id,
+        project_id=None, capability="project", action="create",
+    ):
+        return False, "本会话未获得创建项目授权，请先授权", None
+
+    from app.models.project import Project
+
+    code = payload.get("code")
+    existing = (await session.execute(
+        select(Project).where(Project.code == code).limit(1)
+    )).scalars().first()
+    if existing is not None:
+        return False, f"项目编码 {code} 已存在", None
+
+    token_ok, why = await verify_token(
+        session, token, c4_payload_digest(payload), None,
+        {"account": user.id}, True,
+    )
+    if not token_ok:
+        return False, why, None
+
+    project = Project(
+        code=code,
+        name=payload["name"],
+        description=payload.get("description"),
+        is_public=bool(payload.get("is_public", False)),
+        owner_id=user.id,
+    )
+    session.add(project)
+    await session.flush()
+    action = AIAction(
+        user_id=user.id, conversation_id=conversation_id,
+        project_id=None, capability="project",
+        action_type="applied", status="applied",
+        target_type="project", target_id=project.id,
+        payload_digest=c4_payload_digest(payload),
+        payload=filter_payload(payload, set(_C6_FIELDS)),
+        snapshot_before=None,
+        snapshot_after={"code": code, "name": payload["name"],
+                        "project_id": project.id},
+    )
+    session.add(action)
+    await session.flush()
+    return True, None, action.id
+
+
+async def undo_project_create(
+    session: AsyncSession,
+    *,
+    user,
+    conversation_id: int,
+    action_id: int,
+) -> tuple[bool, str | None]:
+    """C6 撤销：删掉本次新建的项目（一次性）。
+
+    归属校验同 load_action_for_undo，但项目级动作 project_id=None，
+    用 (user, conversation) 二元组定位。项目被建后有人往里加了数据
+    （接口/成员）→ 仍可撤销（项目是本次动作创建的整对象），但通过
+    cascade 删除走正规清理，不是裸 DELETE。
+    """
+    action, why = await load_action_for_undo(
+        session, user=user, conversation_id=conversation_id,
+        project_id=None, action_id=action_id,
+    )
+    if action is None:
+        return False, why
+    if action.target_type != "project":
+        return False, "撤销目标不是项目创建动作"
+
+    from app.models.project import Project
+    from app.services.cascade import cascade_delete_projects
+
+    project_id = action.target_id
+    project = (await session.execute(
+        select(Project).where(Project.id == project_id).limit(1)
+    )).scalars().first()
+    if project is None:
+        action.status = "undone"
+        return False, "项目已被删除，无需再次撤销"
+    # 已有真实数据（别人开始用了）→ 不静默清掉，交给人处理
+    from app.models.api import Api
+
+    n_apis = (await session.execute(
+        select(func.count()).select_from(Api).where(Api.project_id == project_id)
+    )).scalar_one()
+    if n_apis > 0:
+        return False, "项目已有接口数据，请手动确认后删除（避免误删）"
+    await cascade_delete_projects(session, [project_id])
     action.status = "undone"
     from datetime import datetime, timezone
 
