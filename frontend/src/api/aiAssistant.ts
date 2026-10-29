@@ -124,6 +124,192 @@ export async function getAssistantConfig(): Promise<AssistantConfig> {
   return res.data
 }
 
+// ---------------------------------------------------------------------------
+// 写操作动作（Task 7 确认卡）
+//
+// 契约（backend/app/routers/ai_assistant.py）：载荷由**服务端**构造——客户端
+// 只传表单值 / 目标 ID / conversation_id，绝不传 project_id 给 apply（C4/C6）；
+// C7 delete 的 project_id 是目标键的一部分（与 preview 同源）。
+// 票据（confirm_token）由前端向 confirm_token.issue 的调用方（预留的签发
+// 面板）取得——本层只负责携带。
+// ---------------------------------------------------------------------------
+
+/** 授权卡确认：签发本会话的代办授权（幂等）。 */
+export async function grantAssistantAction(args: {
+  conversation_id: number
+  project_id: number | null
+  capability: string
+  action: string
+}): Promise<{ granted: boolean }> {
+  const res = await api.post(`${BASE}/actions/grant`, args)
+  return res.data
+}
+
+/** C4 预览：未授权返回 requires_grant=true（不给摘要，授权卡在前）。 */
+export async function previewTemplateApply(args: {
+  example_id: number
+  conversation_id: number
+  response_body: string
+}): Promise<TemplatePreview> {
+  const res = await api.post(
+    `${BASE}/actions/examples/${args.example_id}/preview`, args,
+  )
+  return res.data
+}
+
+/** C4/C5 apply：服务端构造载荷 + confirm_token。 */
+export async function applyTemplateAction(args: {
+  example_id: number
+  conversation_id: number
+  response_body: string
+  confirm_token: string
+}): Promise<ActionApplyResult> {
+  const res = await api.post(
+    `${BASE}/actions/examples/${args.example_id}/apply`, args,
+  )
+  return res.data
+}
+
+/** C6 预览：表单摘要（未授权 requires_grant）。 */
+export async function previewProjectCreate(args: {
+  conversation_id: number
+  code: string
+  name: string
+  description?: string | null
+}): Promise<ProjectPreview> {
+  const res = await api.post(`${BASE}/actions/projects/preview`, args)
+  return res.data
+}
+
+/** C6 apply。 */
+export async function applyProjectAction(args: {
+  conversation_id: number
+  code: string
+  name: string
+  description?: string | null
+  confirm_token: string
+}): Promise<ActionApplyResult & { project_id: number | null }> {
+  const res = await api.post(`${BASE}/actions/projects/apply`, args)
+  return res.data
+}
+
+/** C7 影响范围预览（D10：清单 + 计数 + 可恢复性）。 */
+export async function previewDeleteTargets(args: {
+  conversation_id: number
+  project_id: number
+  target_type: string
+  target_ids: number[]
+}): Promise<DeleteImpact> {
+  const res = await api.post(`${BASE}/actions/delete/preview`, args)
+  return res.data
+}
+
+/** C7 apply：每次删除都要新票据（D8）。 */
+export async function applyDeleteAction(args: {
+  conversation_id: number
+  project_id: number
+  target_type: string
+  target_ids: number[]
+  names: string[] | null
+  confirm_token: string
+}): Promise<ActionApplyResult> {
+  const res = await api.post(`${BASE}/actions/delete/apply`, args)
+  return res.data
+}
+
+/**
+ * 签发确认票据：客户端只传载荷标识 + preview 给的摘要；服务端重构载荷
+ * 比对后签发（摘要不一致拒签——票据只绑定服务端确认过的载荷）。
+ */
+export async function issueConfirmToken(args: {
+  conversation_id: number
+  kind: 'template' | 'project' | 'delete'
+  example_id?: number
+  response_body?: string
+  code?: string
+  name?: string
+  description?: string | null
+  project_id?: number | null
+  target_type?: string
+  target_ids?: number[]
+  names?: string[] | null
+  payload_digest: string
+}): Promise<{ token: string; expires_in: number }> {
+  const res = await api.post(`${BASE}/actions/confirm-token`, args)
+  return res.data
+}
+
+/** 一次性撤销（按 action 行的 capability 服务端分派）。 */
+export async function undoAssistantAction(args: {
+  action_id: number
+  conversation_id: number
+}): Promise<{ undone: boolean }> {
+  const res = await api.post(`${BASE}/actions/${args.action_id}/undo`, {
+    conversation_id: args.conversation_id,
+  })
+  return res.data
+}
+
+/** C4 预览响应：未授权只有 requires_grant。 */
+export interface TemplatePreview {
+  requires_grant: boolean
+  payload_digest?: string
+  target?: { example_id: number; name: string; project_id: number }
+  before?: string | null
+  after?: string | null
+}
+
+/** C6 预览响应。 */
+export interface ProjectPreview {
+  requires_grant: boolean
+  payload_digest?: string
+  form?: { code: string; name: string; description?: string | null }
+}
+
+/** C7 影响范围（与后端 deletion_impact_preview 同形）。 */
+export interface DeleteImpact {
+  /** 服务端构造的载荷摘要：签票时原样回传，服务端重构比对。 */
+  payload_digest?: string
+  targets: {
+    id: number
+    type: string
+    name: string
+    example_count?: number
+    variable_count?: number
+    api_count?: number
+  }[]
+  recoverable: boolean
+}
+
+/** apply 成功响应；action_id 是撤销按钮的凭据。 */
+export interface ActionApplyResult {
+  applied: boolean
+  action_id: number
+}
+
+/**
+ * 消息上挂的确认卡状态（store 层持有，ActionCard 按 kind 渲染）。
+ * grant/diff/delete 三种待确认形态 + applied 收尾态。
+ */
+export interface ActionCardState {
+  kind: 'grant' | 'diff' | 'delete' | 'applied'
+  capability?: string
+  action?: string
+  example_id?: number
+  code?: string
+  name?: string
+  description?: string | null
+  before?: string | null
+  after?: string | null
+  project_id?: number | null
+  target_type?: string
+  target_ids?: number[]
+  names?: string[] | null
+  targets?: DeleteImpact['targets']
+  recoverable?: boolean
+  action_id?: number
+}
+
 /**
  * 处理一条完整事件。返回 `true` 表示应当中止读取（帧损坏，流已不可信）。
  *

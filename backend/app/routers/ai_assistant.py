@@ -521,7 +521,6 @@ async def issue_confirm_token(
                 target_type=payload.target_type,
                 target_ids=payload.target_ids,
                 project_id=payload.project_id,
-                names=payload.names,
             )
         except ValueError as exc:
             raise AppError(ErrorCode.BAD_REQUEST, str(exc),
@@ -571,6 +570,15 @@ async def preview_delete(
             ErrorCode.BAD_REQUEST, str(exc),
             key="errors.aiAssistant.deleteTypeRejected",
         ) from exc
+    # 载荷摘要一并下发：签票时客户端回传它，服务端重构比对（同 C4/C6）。
+    # names 不进 preview 摘要（此时还没有名称快照）——签票与 apply 都按
+    # 「无 names」构造，执行前重读的名称比对独立于票据摘要（D15 第 3 道）。
+    built = build_delete_payload(
+        target_type=payload.target_type,
+        target_ids=payload.target_ids,
+        project_id=payload.project_id,
+    )
+    impact["payload_digest"] = c4_payload_digest(built)
     return impact
 
 

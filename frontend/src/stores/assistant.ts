@@ -12,10 +12,20 @@ import { defineStore } from 'pinia'
 import { reactive, ref } from 'vue'
 
 import {
+  applyDeleteAction,
+  applyProjectAction,
+  applyTemplateAction,
   fetchAssistantMessages,
   getAssistantConfig,
+  grantAssistantAction,
+  issueConfirmToken,
   listAssistantConversations,
+  previewDeleteTargets,
+  previewProjectCreate,
+  previewTemplateApply,
   streamAssistant,
+  undoAssistantAction,
+  type ActionCardState,
   type AssistantCitation,
   type AssistantConfig,
   type AssistantContext,
@@ -39,6 +49,8 @@ export interface ChatItem {
    */
   error: string | null
   pending: boolean
+  /** 非空 = 这条消息上挂着确认卡（授权/diff/删除影响），渲染层按 kind 出卡。 */
+  action: ActionCardState | null
 }
 
 function toChatItem(m: AssistantMessage): ChatItem {
@@ -51,6 +63,7 @@ function toChatItem(m: AssistantMessage): ChatItem {
     navigate: meta.navigate ?? null,
     error: meta.error ?? null,
     pending: false,
+    action: null,
   }
 }
 
@@ -155,6 +168,7 @@ export const useAssistantStore = defineStore('assistant', () => {
       navigate: null,
       error: null,
       pending: false,
+      action: null,
     })
     // 必须是 reactive 对象：直接 push 裸对象后改局部变量不会触发更新
     const reply = reactive<ChatItem>({
@@ -165,6 +179,7 @@ export const useAssistantStore = defineStore('assistant', () => {
       navigate: null,
       error: null,
       pending: true,
+      action: null,
     })
     messages.value.push(reply)
 
@@ -211,6 +226,147 @@ export const useAssistantStore = defineStore('assistant', () => {
     return reply.error === null
   }
 
+  /**
+   * 挂确认卡到某条消息（或最后一条助手消息）。卡片是渲染层的唯一动作
+   * 来源——消息文本里即使出现 JSON，也不当指令执行（Task 7 brief 第 1 条）。
+   */
+  function attachAction(action: ActionCardState | null, msgIndex?: number): void {
+    const idx = msgIndex ?? messages.value.length - 1
+    const item = messages.value[idx]
+    if (item) item.action = action
+  }
+
+  /** 授权卡「同意」：签发本会话授权；成功返回 true（上层据此继续流程）。 */
+  async function grantAction(card: ActionCardState): Promise<boolean> {
+    if (conversationId.value === null) return false
+    try {
+      await grantAssistantAction({
+        conversation_id: conversationId.value,
+        project_id: card.project_id ?? null,
+        capability: card.capability ?? '',
+        action: card.action ?? 'update',
+      })
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * diff 卡「确认执行」（C4/C5）：preview 拿摘要 → 票据 → apply。
+   * 任何一步失败都把卡片留在原地（票据/授权没消费掉之前用户可重试），
+   * 错误文案写回卡片所在消息。
+   */
+  async function applyTemplateCard(card: ActionCardState): Promise<'applied' | 'expired' | 'failed'> {
+    if (conversationId.value === null || !card.example_id) return 'failed'
+    try {
+      const prev = await previewTemplateApply({
+        example_id: card.example_id,
+        conversation_id: conversationId.value,
+        response_body: card.after ?? '',
+      })
+      if (prev.requires_grant) return 'failed'
+      const tokenRes = await issueConfirmToken({
+        conversation_id: conversationId.value,
+        kind: 'template',
+        example_id: card.example_id,
+        response_body: card.after ?? '',
+        payload_digest: prev.payload_digest ?? '',
+      })
+      const res = await applyTemplateAction({
+        example_id: card.example_id,
+        conversation_id: conversationId.value,
+        response_body: card.after ?? '',
+        confirm_token: tokenRes.token,
+      })
+      card.kind = 'applied'
+      card.action_id = res.action_id
+      return 'applied'
+    } catch {
+      return 'failed'
+    }
+  }
+
+  /** C6 确认卡「确认」：preview → 票据 → apply。 */
+  async function applyProjectCard(card: ActionCardState): Promise<'applied' | 'expired' | 'failed'> {
+    if (conversationId.value === null || !card.code) return 'failed'
+    try {
+      const prev = await previewProjectCreate({
+        conversation_id: conversationId.value,
+        code: card.code, name: card.name ?? '',
+        description: card.description ?? null,
+      })
+      if (prev.requires_grant) return 'failed'
+      const tokenRes = await issueConfirmToken({
+        conversation_id: conversationId.value,
+        kind: 'project',
+        code: card.code,
+        name: card.name ?? '',
+        description: card.description ?? null,
+        payload_digest: prev.payload_digest ?? '',
+      })
+      const res = await applyProjectAction({
+        conversation_id: conversationId.value,
+        code: card.code, name: card.name ?? '',
+        description: card.description ?? null,
+        confirm_token: tokenRes.token,
+      })
+      card.kind = 'applied'
+      card.action_id = res.action_id
+      return 'applied'
+    } catch {
+      return 'failed'
+    }
+  }
+
+  /** C7 删除卡「确认」：preview（影响范围+摘要）→ 票据 → apply。 */
+  async function applyDeleteCard(card: ActionCardState): Promise<'applied' | 'expired' | 'failed'> {
+    if (conversationId.value === null || !card.target_type || !card.target_ids) return 'failed'
+    try {
+      const prev = await previewDeleteTargets({
+        conversation_id: conversationId.value,
+        project_id: card.project_id ?? 0,
+        target_type: card.target_type,
+        target_ids: card.target_ids,
+      })
+      const tokenRes = await issueConfirmToken({
+        conversation_id: conversationId.value,
+        kind: 'delete',
+        project_id: card.project_id ?? 0,
+        target_type: card.target_type,
+        target_ids: card.target_ids,
+        payload_digest: prev.payload_digest ?? '',
+      })
+      const res = await applyDeleteAction({
+        conversation_id: conversationId.value,
+        project_id: card.project_id ?? 0,
+        target_type: card.target_type,
+        target_ids: card.target_ids,
+        names: card.names ?? null,
+        confirm_token: tokenRes.token,
+      })
+      card.kind = 'applied'
+      card.action_id = res.action_id
+      return 'applied'
+    } catch {
+      return 'failed'
+    }
+  }
+
+  /** 一次性撤销（applied 卡上的撤销按钮）。 */
+  async function undoAction(card: ActionCardState): Promise<boolean> {
+    if (conversationId.value === null || !card.action_id) return false
+    try {
+      await undoAssistantAction({
+        action_id: card.action_id,
+        conversation_id: conversationId.value,
+      })
+      return true
+    } catch {
+      return false
+    }
+  }
+
   return {
     open,
     context,
@@ -228,5 +384,11 @@ export const useAssistantStore = defineStore('assistant', () => {
     refreshConfig,
     stop,
     send,
+    attachAction,
+    grantAction,
+    applyTemplateCard,
+    applyProjectCard,
+    applyDeleteCard,
+    undoAction,
   }
 })

@@ -1,0 +1,286 @@
+<!--
+  助手确认卡（Task 7）：授权卡 / diff 卡 / 删除影响卡三种形态。
+
+  设计口径（spec §7.4 / D10 / D15）：
+  - 授权卡：写清「以你的身份做什么」（grantBody），同意后走 store 签发。
+  - diff 卡：before/after 并排展示，确认执行 = 带票据 apply。
+  - 删除卡：具体清单 + 影响范围计数 + 不可恢复提示（D10 三要素齐全），
+    确认按钮按 destructive 语义着色。
+  - 已执行态给一次性撤销按钮；撤销失败（人改过目标）明确说明。
+  - 所有文案走 i18n（组件零中文硬编码，守卫 scripts/ai-assistant-actions.test.mts）。
+
+  组件只负责展示与派发事件；执行/撤销/签发都在 store（动作方法负责
+  装载摘要、签票据、处理失败文案），保持组件可被别的容器复用。
+-->
+<template>
+  <div class="ai-card" :class="`ai-card--${card.kind}`" role="group">
+    <!-- 授权卡 -->
+    <template v-if="card.kind === 'grant'">
+      <p class="ai-card-title">
+        <el-icon><Key /></el-icon>{{ t('aiAssistant.actionGrantTitle') }}
+      </p>
+      <p class="ai-card-body">{{ t('aiAssistant.actionGrantBody') }}</p>
+      <div class="ai-card-acts">
+        <button type="button" class="ai-btn ai-btn--primary" @click="emit('grant')">
+          {{ t('aiAssistant.actionGrantAllow') }}
+        </button>
+        <button type="button" class="ai-btn" @click="emit('cancel')">
+          {{ t('aiAssistant.actionCancel') }}
+        </button>
+      </div>
+    </template>
+
+    <!-- diff 卡（C4/C5 模板变更） -->
+    <template v-else-if="card.kind === 'diff'">
+      <p class="ai-card-title">
+        <el-icon><Document /></el-icon>{{ t('aiAssistant.actionDiffTitle') }}
+      </p>
+      <div class="ai-diff">
+        <div class="ai-diff-pane">
+          <span class="ai-diff-label">{{ t('aiAssistant.actionBefore') }}</span>
+          <pre class="ai-diff-code">{{ card.before }}</pre>
+        </div>
+        <div class="ai-diff-pane">
+          <span class="ai-diff-label ai-diff-label--after">{{ t('aiAssistant.actionAfter') }}</span>
+          <pre class="ai-diff-code">{{ card.after }}</pre>
+        </div>
+      </div>
+      <div class="ai-card-acts">
+        <button type="button" class="ai-btn ai-btn--primary" @click="emit('confirm')">
+          {{ t('aiAssistant.actionConfirm') }}
+        </button>
+        <button type="button" class="ai-btn" @click="emit('cancel')">
+          {{ t('aiAssistant.actionCancel') }}
+        </button>
+      </div>
+    </template>
+
+    <!-- 删除影响卡（C7） -->
+    <template v-else-if="card.kind === 'delete'">
+      <p class="ai-card-title ai-card-title--danger">
+        <el-icon><WarningFilled /></el-icon>{{ t('aiAssistant.actionDeleteTitle') }}
+      </p>
+      <ul class="ai-del-list">
+        <li v-for="tg in card.targets" :key="tg.id">
+          <span class="ai-del-name">{{ tg.name }}</span>
+          <span class="ai-del-meta">
+            {{ impactLine(tg) }}
+          </span>
+        </li>
+      </ul>
+      <p class="ai-card-impact">
+        {{ t('aiAssistant.actionImpact') }}：
+        <span class="ai-impact-recover">{{ recoverText }}</span>
+      </p>
+      <p class="ai-card-warning">{{ t('aiAssistant.actionIrrecoverable') }}</p>
+      <div class="ai-card-acts">
+        <button type="button" class="ai-btn ai-btn--danger" @click="emit('confirm')">
+          {{ t('aiAssistant.actionConfirm') }}
+        </button>
+        <button type="button" class="ai-btn" @click="emit('cancel')">
+          {{ t('aiAssistant.actionCancel') }}
+        </button>
+      </div>
+    </template>
+
+    <!-- 已执行：一次性撤销 -->
+    <template v-else-if="card.kind === 'applied'">
+      <p class="ai-card-ok">
+        <el-icon><CircleCheck /></el-icon>{{ t('aiAssistant.actionApplied') }}
+      </p>
+      <button type="button" class="ai-btn" @click="emit('undo')">
+        {{ t('aiAssistant.actionUndo') }}
+      </button>
+    </template>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { CircleCheck, Document, Key, WarningFilled } from '@element-plus/icons-vue'
+
+/**
+ * 确认卡的三种形态 + 已执行态。字段与后端 preview 响应同形：
+ * - grant：签发授权所需五元组（前端展示用不到 capability/action，但 emit('grant')
+ *   时上层要从 card 上取）。
+ * - diff：before/after 原文（模板 JSON，等宽展示）。
+ * - delete：目标清单 + 计数 + 可恢复性。
+ * - applied：apply 成功后的收尾卡（带撤销）。
+ */
+export interface ActionCardModel {
+  kind: 'grant' | 'diff' | 'delete' | 'applied'
+  capability?: string
+  action?: string
+  example_id?: number
+  code?: string
+  name?: string
+  description?: string | null
+  before?: string | null
+  after?: string | null
+  targets?: { id: number; type: string; name: string; example_count?: number; variable_count?: number; api_count?: number }[]
+  recoverable?: boolean
+  action_id?: number
+}
+
+const props = defineProps<{ card: ActionCardModel }>()
+const emit = defineEmits<{
+  (e: 'confirm'): void
+  (e: 'cancel'): void
+  (e: 'grant'): void
+  (e: 'undo'): void
+}>()
+
+const { t } = useI18n()
+
+/** 删除卡单行影响摘要：示例数 / 变量数 / 接口数（有多少报多少）。 */
+function impactLine(tg: NonNullable<ActionCardModel['targets']>[number]): string {
+  const parts: string[] = []
+  if (tg.example_count) parts.push(t('aiAssistant.actionExamples', { n: tg.example_count }))
+  if (tg.variable_count) parts.push(t('aiAssistant.actionVariables', { n: tg.variable_count }))
+  if (tg.api_count) parts.push(t('aiAssistant.actionApis', { n: tg.api_count }))
+  return parts.join(' · ')
+}
+
+const recoverText = computed(() =>
+  props.card.recoverable
+    ? t('aiAssistant.actionRecoverable')
+    : t('aiAssistant.actionRecoverableFalse'),
+)
+</script>
+
+<style scoped>
+.ai-card {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--mp-color-border);
+  border-radius: var(--mp-radius-md);
+  background: var(--mp-color-bg-page);
+  font-size: 12px;
+}
+.ai-card--delete {
+  border-color: var(--mp-color-danger);
+}
+.ai-card-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px;
+  font-weight: 600;
+  color: var(--mp-color-text-primary);
+}
+.ai-card-title--danger {
+  color: var(--mp-color-danger);
+}
+.ai-card-body {
+  margin: 0 0 8px;
+  color: var(--mp-color-text-regular);
+  line-height: 1.6;
+}
+.ai-card-acts {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.ai-btn {
+  padding: 4px 12px;
+  border: 1px solid var(--mp-color-border);
+  border-radius: var(--mp-radius-sm);
+  background: var(--mp-color-bg-card);
+  color: var(--mp-color-text-regular);
+  font-size: 12px;
+  cursor: pointer;
+}
+.ai-btn:hover {
+  border-color: var(--mp-color-primary);
+  color: var(--mp-color-primary);
+}
+.ai-btn--primary {
+  border-color: var(--mp-color-primary);
+  background: var(--mp-color-primary);
+  color: #fff;
+}
+.ai-btn--primary:hover {
+  background: var(--mp-color-primary-hover);
+  color: #fff;
+}
+.ai-btn--danger {
+  border-color: var(--mp-color-danger);
+  background: var(--mp-color-danger);
+  color: #fff;
+}
+.ai-btn--danger:hover {
+  filter: brightness(0.95);
+  color: #fff;
+}
+.ai-diff {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.ai-diff-pane {
+  min-width: 0;
+}
+.ai-diff-label {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 11px;
+  color: var(--mp-color-text-secondary);
+}
+.ai-diff-label--after {
+  color: var(--mp-color-primary);
+}
+.ai-diff-code {
+  margin: 0;
+  padding: 6px;
+  max-height: 140px;
+  overflow: auto;
+  border: 1px solid var(--mp-color-border-light);
+  border-radius: var(--mp-radius-sm);
+  background: var(--mp-color-bg-card);
+  font-family: var(--mp-font-mono, monospace);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ai-del-list {
+  margin: 0 0 8px;
+  padding-left: 18px;
+  color: var(--mp-color-text-regular);
+  line-height: 1.7;
+}
+.ai-del-name {
+  font-weight: 500;
+}
+.ai-del-meta {
+  margin-left: 6px;
+  color: var(--mp-color-text-secondary);
+  font-size: 11px;
+}
+.ai-card-impact {
+  margin: 0 0 4px;
+  color: var(--mp-color-text-regular);
+}
+.ai-impact-recover {
+  color: var(--mp-color-danger);
+}
+.ai-card-warning {
+  margin: 0 0 4px;
+  color: var(--mp-color-danger);
+  font-weight: 500;
+}
+.ai-card-ok {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+  color: var(--mp-color-success, var(--mp-color-primary));
+}
+
+@media (max-width: 560px) {
+  .ai-diff {
+    grid-template-columns: 1fr;
+  }
+}
+</style>

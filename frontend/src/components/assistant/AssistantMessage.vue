@@ -35,6 +35,15 @@
       </button>
 
       <p v-if="message.error !== null" class="ai-error">{{ errorText }}</p>
+
+      <ActionCard
+        v-if="message.action"
+        :card="message.action"
+        @confirm="emit('action-confirm', message.action)"
+        @cancel="emit('action-cancel', message.action)"
+        @grant="emit('action-grant', message.action)"
+        @undo="emit('action-undo', message.action)"
+      />
     </div>
   </div>
 </template>
@@ -45,11 +54,17 @@ import { useI18n } from 'vue-i18n'
 import { Right } from '@element-plus/icons-vue'
 
 import type { ChatItem } from '@/stores/assistant'
+import type { ActionCardState } from '@/api/aiAssistant'
+import ActionCard from './ActionCard.vue'
 
 const props = defineProps<{ message: ChatItem }>()
 const emit = defineEmits<{
   (e: 'open-manual', anchor: string): void
   (e: 'navigate', route: string): void
+  (e: 'action-confirm', card: ActionCardState): void
+  (e: 'action-cancel', card: ActionCardState): void
+  (e: 'action-grant', card: ActionCardState): void
+  (e: 'action-undo', card: ActionCardState): void
 }>()
 
 const { t } = useI18n()

@@ -66,6 +66,10 @@
           :message="m"
           @open-manual="openManual"
           @navigate="onNavigate"
+          @action-confirm="(card) => void onActionConfirm(card, m)"
+          @action-cancel="onActionCancel"
+          @action-grant="(card) => void onActionGrant(card, m)"
+          @action-undo="(card) => void onActionUndo(card, m)"
         />
       </div>
 
@@ -104,7 +108,7 @@ import { ChatDotRound, Clock, Close, Plus } from '@element-plus/icons-vue'
 import AssistantMessage from '@/components/assistant/AssistantMessage.vue'
 import { useAssistantStore } from '@/stores/assistant'
 import { isNavigationIntent } from '@/utils/assistantIntents'
-import type { AssistantContext } from '@/api/aiAssistant'
+import type { ActionCardState, AssistantContext } from '@/api/aiAssistant'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -193,6 +197,44 @@ function onNavigate(name: string) {
 
 function onSelectConversation(id: number) {
   void store.selectConversation(id)
+}
+
+// ---------------------------------------------------------------------------
+// 确认卡事件 → store 动作（Task 7）。卡片是消息上的数据（ChatItem.action），
+// 执行结果写回同一张卡：applied（带撤销）/ 失败留在原地可重试。
+// ---------------------------------------------------------------------------
+
+/** 按能力分派确认执行；结果写回卡片。 */
+async function onActionConfirm(card: ActionCardState, msg: { action: ActionCardState | null }): Promise<void> {
+  const kind = card.kind
+  if (kind === 'diff') {
+    await store.applyTemplateCard(card)
+  } else if (kind === 'delete') {
+    await store.applyDeleteCard(card)
+  }
+  // card 是 reactive 的（挂在对应对上），方法内部已把 kind 改为 applied
+  void msg
+}
+
+function onActionCancel(card: ActionCardState, msg?: { action: ActionCardState | null }): void {
+  // 取消 = 放弃本次动作（spec §7.4：明确说明已放弃 + 手动路径）。
+  // 卡片从消息上摘掉，正文消息仍在（历史可查）。
+  const target = msg ?? undefined
+  if (target) target.action = null
+}
+
+async function onActionGrant(card: ActionCardState, msg: { action: ActionCardState | null }): Promise<void> {
+  const ok = await store.grantAction(card)
+  if (ok) {
+    // 授权成功：授权卡摘掉；后续流程由用户继续对话驱动（生成 → diff 卡）
+    msg.action = null
+  }
+}
+
+async function onActionUndo(card: ActionCardState, msg: { action: ActionCardState | null }): Promise<void> {
+  const ok = await store.undoAction(card)
+  if (ok) msg.action = null  // 撤销成功：收尾卡也摘掉
+  // 撤销失败（人改过目标/已撤销）保留卡片，错误由 toast 提示（apply 端点 409 文案）
 }
 
 function goSettings() {
