@@ -1798,7 +1798,10 @@ async def mock_entry(
         error_payload = {
             "error": "pre_steps_failed",
             # 对外脱敏：只给通用文案与错误码，细节（数据源名/内部路径）留在调用日志
+            # 2026-10-30 i18n：message_key 给前端翻译用，中文 message 原样保留
+            #   （外部 API 消费者与 knowledge_for_error() 都读它）
             "message": "前置步骤执行失败，详情见调用日志或到数据银行试运行对应操作",
+            "message_key": "errors.mock.preStepFailedGeneric",
             "code": pre_steps_error.code,
             "api_id": result.api.id,
             "example_id": example.id,
@@ -1811,6 +1814,7 @@ async def mock_entry(
         error_payload = {
             "error": "post_steps_failed",
             "message": "后置步骤执行失败，详情见调用日志",
+            "message_key": "errors.mock.postStepFailedGeneric",
             "code": post_steps_error.code,
             "api_id": result.api.id,
             "example_id": example.id,

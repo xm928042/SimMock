@@ -669,13 +669,13 @@ async function onBatchDelete() {
     if (res.failed.length === 0) {
       ElMessage.success(t('projectVars.batchDeleted', { n: res.deleted.length }))
     } else if (res.deleted.length === 0) {
-      ElMessage.error(t('projectVars.batchNoneDeleted', { list: res.failed.map((f) => `#${f.id} ${f.reason}`).join(t('common.sep.semicolon')) }))
+      ElMessage.error(t('projectVars.batchNoneDeleted', { list: res.failed.map((f) => `#${f.id} ${f.reason_key ? t(f.reason_key) : f.reason}`).join(t('common.sep.semicolon')) }))
     } else {
       ElMessage.warning(
         t('projectVars.batchPartial', {
           del: res.deleted.length,
           fail: res.failed.length,
-          list: res.failed.map((f) => `#${f.id} ${f.reason}`).join(t('common.sep.semicolon')),
+          list: res.failed.map((f) => `#${f.id} ${f.reason_key ? t(f.reason_key) : f.reason}`).join(t('common.sep.semicolon')),
         }),
       )
     }

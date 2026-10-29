@@ -137,6 +137,7 @@ export default {
     interfaceQueryNeedsApiId: "Querying interface-level variables requires an explicit api_id (scope=interface without api_id has nothing to query)",
     nameRequired: "The variable name cannot be empty",
     nameTaken: "That variable name already exists — choose another",
+    notFoundShort: "The variable does not exist",
     notFound: "Variable {p1} does not exist",
     presetIdReadOnly: "A snapshot row cannot change its preset reference (preset_id is read-only); create a new data source to follow a new preset",
     projectScopeRejectsApiId: "Project-level variables do not accept api_id (got {p1}); pass scope='interface' to create an interface-level variable",
@@ -269,6 +270,8 @@ export default {
   mock: {
     postStepFailed: "Post-step execution failed: {p1}",
     preStepFailed: "Pre-step execution failed: {p1}",
+    postStepFailedGeneric: "The post-steps failed — see the call log for details",
+    preStepFailedGeneric: "The pre-steps failed — see the call log, or run the operation in the data bank to try it out",
   },
   openapi: {
     badVersion: "Only OpenAPI 3.x is supported; got openapi={p1}",

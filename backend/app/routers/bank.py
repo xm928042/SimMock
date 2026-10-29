@@ -2259,7 +2259,11 @@ async def batch_delete_variables(
             )
         ).scalar_one_or_none()
         if var is None:
-            failed.append({"id": var_id, "reason": "变量不存在"})
+            # ⚠️ 2026-10-30 i18n：reason 中文原文保留（ProjectVarsView 把它拼进
+            #   ElMessage.error，中文界面要看原文），同时给 reason_key 让英文界面
+            #   能译。这里不是 AppError 通道，是 dict 直出，所以键随行内联。
+            failed.append({"id": var_id, "reason": "变量不存在",
+                           "reason_key": "errors.bankVar.notFoundShort"})
             continue
         await session.delete(var)
         await session.commit()

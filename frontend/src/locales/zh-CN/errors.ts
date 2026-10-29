@@ -140,6 +140,7 @@ export default {
     interfaceQueryNeedsApiId: "查询接口级变量必须显式传 api_id（scope=interface 不带 api_id 无处可查）",
     nameRequired: "变量名不能为空",
     nameTaken: "变量名已存在，请换一个名称",
+    notFoundShort: "变量不存在",
     notFound: "变量 {p1} 不存在",
     presetIdReadOnly: "快照行不允许更换预设引用（preset_id 只读），如需跟随新预设请新建数据源",
     projectScopeRejectsApiId: "项目级变量不接受 api_id（收到 {p1}）；要建接口级变量请传 scope='interface'",
@@ -272,6 +273,8 @@ export default {
   mock: {
     postStepFailed: "后置步骤执行异常：{p1}",
     preStepFailed: "前置步骤执行异常：{p1}",
+    postStepFailedGeneric: "后置步骤执行失败，详情见调用日志",
+    preStepFailedGeneric: "前置步骤执行失败，详情见调用日志或到数据银行试运行对应操作",
   },
   openapi: {
     badVersion: "仅支持 OpenAPI 3.x，收到 openapi={p1}",

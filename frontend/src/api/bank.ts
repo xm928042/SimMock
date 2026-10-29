@@ -524,7 +524,8 @@ export function deleteVariable(projectId: number, id: number) {
 /** 批量删除的逐条结果。变量的失败原因只可能是「不存在 / 已被删」。 */
 export interface BankVariableBatchDeleteResult {
   deleted: number[]
-  failed: { id: number; reason: string }[]
+  /** reason 的中文原文（保留给知识库与中文界面）；reason_key 是它的 i18n 键 */
+  failed: { id: number; reason: string; reason_key?: string }[]
 }
 
 /** 批量删除变量（后端逐条删、逐条记账，不整批原子）。 */
