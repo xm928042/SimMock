@@ -34,10 +34,23 @@ const KEY_RE = /^[a-z][a-zA-Z0-9]*(\.[a-z][a-zA-Z0-9_]*)+$/
 const PARAM_RE = /\{([a-zA-Z_][a-zA-Z0-9_]*)\}/g
 const CJK_RE = /[㐀-䶿一-鿿豈-﫿]/
 
+const arrayValues: string[] = []
+/* 数组**不许出现在目录里**：vue-i18n 的消息必须是 `key → string`。
+   原先这里对数组走 else 分支的 String(v)，实测产出
+     ['<x>','plain',42,,,{}] → "<x>,plain,42,,,[object Object]"
+   即数组被悄悄拼成逗号串、对象元素变成 [object Object] ——
+   这是未定义行为：谁加一个数组值，please / HTML 两个守卫都对它半失明
+   （[object Object] 里什么关键词都没有），而 parity 断言还会因为它
+   "是个字符串"而放行。2026-10-29 对抗审计 P1-2 实测确认，
+   当时全仓 0 个数组值，所以没有实际影响，但不能留着这个陷阱。 */
 function flatten(obj: Record<string, unknown>, prefix = '', out = new Map<string, Leaf>()) {
   for (const [k, v] of Object.entries(obj)) {
     const key = prefix ? `${prefix}.${k}` : k
-    if (v && typeof v === 'object' && !Array.isArray(v)) {
+    if (Array.isArray(v)) {
+      arrayValues.push(key)
+      continue
+    }
+    if (v && typeof v === 'object') {
       flatten(v as Record<string, unknown>, key, out)
     } else {
       out.set(key, String(v))
@@ -69,6 +82,11 @@ const emptyZh = zhKeys.filter((k) => zh.get(k) === '')
 const emptyEn = enKeys.filter((k) => enFlat.get(k) === '')
 yes(emptyZh.length === 0, `中文无空文案（${emptyZh.length} 条）`, emptyZh.join(', '))
 yes(emptyEn.length === 0, `英文无空文案（${emptyEn.length} 条）`, emptyEn.join(', '))
+
+/* 数组值：flatten 现在显式跳过并记名（原先 String() 成逗号串，
+   见 flatten 上方注释）。这里必须真的断言，否则收集了不用 = 没收集。 */
+yes(arrayValues.length === 0, `目录无数组值（${arrayValues.length} 条，vue-i18n 消息须为字符串）`,
+  arrayValues.slice(0, 10).join(', '))
 
 const paramMismatch: string[] = []
 for (const key of zhKeys) {

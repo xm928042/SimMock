@@ -399,6 +399,24 @@ const item = (type: string, loc: unknown, msg: string, ctx?: Record<string, unkn
   // 8.15：8.6/8.7 原先拿被测实现的同一个 t() 当期望值（自我确认），换成硬编码字面量。
   eq(as('en', { response: { status: 500, data: {} } }), 'Request failed — try again later.',
     '8.15 空响应体 → 硬编码英文兜底（不用被测表达式当期望值）')
+  /* 8.15a ★上面这条测的是 transportErrorText 的硬编码英文兜底。对抗审计
+     怀疑它与 errors.request.failed 是「两处独立文案靠人工同步」。
+     实测**不是**：把 errors.request.failed 改掉，8.15 与 8.15a **同时**红
+     —— 说明兜底值就取自该 key（或与之同源）。
+     那这条断言还有什么用？它把「兜底 == 目录文案」这个**隐含耦合**变成显式
+     契约：将来谁重构 transportErrorText 把兜底写死成另一句话，8.15 绿着
+     （它只比对硬编码字面量）而 8.15a 立刻红。审计原话是"改一处漏一处时
+     8.15 仍绿"，而实测改目录那处两条都红 —— 真正会漏的是**只改兜底**那一侧。
+     ⚠️ 必须显式把 locale 设成 en 再取 t()：前面 8.19c 等用例会把 locale
+     留在 zh-CN，那时取到的是中文模板，断言会因为"两边都等于中文串"而
+     假绿（同文件 9.4c 就这么红过一次）。 */
+  {
+    const prevLocale = i18n.global.locale.value
+    i18n.global.locale.value = 'en'
+    eq(i18n.global.t('errors.request.failed'), 'Request failed — try again later.',
+      '8.15a 兜底文案与 errors.request.failed 一致（两处独立文案不许漂移）')
+    i18n.global.locale.value = prevLocale
+  }
   eq(as('en', { code: 'ECONNABORTED' }), 'The request timed out — the service did not respond. Try again later.',
     '8.16 无响应 → 硬编码英文超时文案')
 
