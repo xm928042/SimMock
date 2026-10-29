@@ -5,7 +5,7 @@
  *   cd frontend && node --experimental-strip-types scripts/error-text.test.mts
  * 预期末行「N 条断言全部通过」，退出码 0。整组跑：cd frontend && npm test
  *
- * ============================= 断言清单（8 组 / 111 条）============================
+ * ============================= 断言清单（8 组 / 118 条）============================
  *   1) 区间类 type（12，★含 422 事故 less_than_equal 与 ge 越界）
  *   2) 缺失 / 类型 / 长度（24）
  *   3) 取值域与多余参数（9，★含多条拼接与超 3 条截断）
@@ -13,7 +13,8 @@
  *   5) 未知 type 走兜底（9，★★本文件的核心：不得出现任何英文引擎原文）
  *   6) 脏数据与容器形态（18）
  *   7) 传输层错误（14，★★超时事故：`timeout of 30000ms exceeded` 曾整句弹出）
- *   8) message_key 链路（8，★★P3 收口：英文界面必须出英文，不是中文 message）
+ *   8) message_key 链路（15，★★P3 收口：英文界面必须出英文，不是中文 message）
+      —— 含 params 形状（数组/Date/嵌套对象）、有键无 params、渲染为空回退
  *
  * 各组条数与下面的 `// ---- N) …（条数）----` 一律对得上，改断言时同步改这两处。
  * 编号在组内连续递增。
@@ -322,6 +323,15 @@ const item = (type: string, loc: unknown, msg: string, ctx?: Record<string, unkn
  */
 {
   const prev = i18n.global.locale.value
+  /* 探针键：8.14 / 8.18 需要「te() 为真但渲染为空串」的键。真目录里没有空文案
+     （locales-parity 的 emptyZh/emptyEn 守着），所以运行时注入。必须在本组**之内**、
+     用例之前注入 —— 曾经放在组外，用例跑的时候键还不存在，te() 为假，
+     两条断言实际走的是回退分支，等于没测到目标逻辑（变异验证时全绿才发现）。 */
+  // 键名必须与下面用例里的 message_key **逐字相同**（含 `errors.` 前缀）——
+  // 曾经少写了前缀，te() 恒为假，8.14/8.18 实际测的是回退分支（变异验证时
+  // 全绿才发现：断言通过不等于断言在测它声称的东西）。
+  i18n.global.mergeLocaleMessage('en', { errors: { __probeEmpty: '', __probeEmpty2: '' } })
+  i18n.global.mergeLocaleMessage('zh-CN', { errors: { __probeEmpty: '', __probeEmpty2: '' } })
   const as = (locale: string, error: unknown) => {
     i18n.global.locale.value = locale
     return userFacingErrorText(error)
@@ -343,8 +353,58 @@ const item = (type: string, loc: unknown, msg: string, ctx?: Record<string, unkn
   const weird = { response: { status: 404, data: { message: '接口不存在', message_key: 'errors.api.notFound', params: 'not-an-object' } } }
   const out = as('en', weird)
   yes(typeof out === 'string' && out.length > 0 && !out.includes('{p'), '8.8 params 非对象 → 不炸、不放 {p} 原文')
+
+  // ---- 8.9–8.15：审计补强（2026-10-29 对抗审计）----
+  // 8.9–8.11：params 形状。数组/Date/嵌套对象都被 `typeof === 'object'` 放过，
+  //   于是参数被静默吞掉（渲染出 "API  does not exist" 双空格），嵌套对象更会被
+  //   JSON.stringify 进用户可见文案。判据：结果里**既没有双空格也没有 { 与 nested**。
+  //   params 形态不合法时的正确行为是**整条回退中文 message**，而不是拿一个
+  //   残缺的英文模板硬渲染（`API  does not exist` 这种双空格残句比中文更糟：
+  //   它看起来像渲染成功了，用户会以为接口真的叫「API」）。
+  //   所以判据是「结果等于 message」，不是「结果不含双空格」。
+  const ARRAY_P = { response: { status: 404, data: { message: '接口不存在', message_key: 'errors.api.notFound', params: ['12', 'x'] } } }
+  eq(as('en', ARRAY_P), '接口不存在', '8.9 ★数组 params → 整条回退 message（不出双空格残句）')
+  const DATE_P = { response: { status: 404, data: { message: '接口不存在', message_key: 'errors.api.notFound', params: new Date(0) } } }
+  eq(as('en', DATE_P), '接口不存在', '8.10 ★Date params → 同上')
+  const NEST_P = { response: { status: 404, data: { message: '接口不存在', message_key: 'errors.api.notFound', params: { p1: { nested: 1 } } } } }
+  eq(as('en', NEST_P), '接口不存在', '8.11 ★嵌套对象 params → 同上（不把结构塞进文案）')
+
+  // 8.12：有键**无 params**。后端 206 处这样的调用点（deps.py 等）。
+  //   少了这条，「键命中需 params 存在」这个变异是绿的 —— 一旦有人那么改，
+  //   那 206 处会在英文界面集体退回中文而测试全绿。
+  const NOPARAM = { response: { status: 403, data: { message: '你不是该项目成员', message_key: 'errors.project.notMember' } } }
+  eq(as('en', NOPARAM), 'You are not a member of this project', '8.12 ★有键无 params → 仍按键渲染（覆盖后端 206 处调用点）')
+  eq(as('zh-CN', NOPARAM), '你不是该项目成员', '8.13 有键无 params：中文侧同样按键')
+
+  // 8.14：键命中但渲染为空 → 必须回退 message，不能让真实错误被最泛的兜底盖掉。
+  //   今天目录里无空串（locales-parity 的 emptyZh/emptyEn 守着），所以这条是
+  //   防回归：谁把某条英文文案清空，这里立刻红，而不是线上把错误吞成
+  //   「请求失败，请稍后再试」。
+  const EMPTYKEY = { response: { status: 400, data: { message: '真实的中文错误：接口 12 不存在', message_key: 'errors.__probeEmpty' } } }
+  eq(as('en', EMPTYKEY), '真实的中文错误：接口 12 不存在', '8.14 ★键渲染为空 → 回退 message（不吞真实错误）')
+
+  // 8.15：8.6/8.7 原先拿被测实现的同一个 t() 当期望值（自我确认），换成硬编码字面量。
+  eq(as('en', { response: { status: 500, data: {} } }), 'Request failed — please try again later.',
+    '8.15 空响应体 → 硬编码英文兜底（不用被测表达式当期望值）')
+  eq(as('en', { code: 'ECONNABORTED' }), 'The request timed out — the service did not respond. Try again later.',
+    '8.16 无响应 → 硬编码英文超时文案')
+
+  // 8.17：`Object.create({p1:'POLLUTED'})` —— 键在**原型链**上而不在自有键上。
+  //   `usableParams` 用 Object.entries 只收自有键，所以这个 p1 不参与渲染；
+  //   判据是「渲染结果里不出现 POLLUTED」。少了原型检查，跨 realm 对象/Date
+  //   也会走到这里（M4 变异下这条是绿的，说明原先没守住）。
+  const PROTO_P = { response: { status: 404, data: { message: '接口不存在', message_key: 'errors.api.notFound', params: Object.create({ p1: 'POLLUTED' }) } } }
+  const proto = as('en', PROTO_P)
+  yes(!proto.includes('POLLUTED'), `8.17 ★原型链上的 params 不参与渲染（实际 ${JSON.stringify(proto)}）`)
+
+  // 8.18：键命中但**当前语言**那条文案是空串 → 回退 message。
+  //   实现里是 `text.trim() ? text : message`；把 trim 判空去掉（M2 变异）时，
+  //   这条会红 —— 它守的是「别让真实错误被最泛的兜底盖掉」。
+  const EMPTY_CUR = { response: { status: 400, data: { message: '真实的中文错误：令牌已过期', message_key: 'errors.__probeEmpty2' } } }
+  eq(as('en', EMPTY_CUR), '真实的中文错误：令牌已过期', '8.18 ★键渲染空串 → 回退 message（trim 判空有效）')
   i18n.global.locale.value = prev
 }
+
 
 console.log(fails ? `\n${pass} 条断言：${pass} 通过, ${fails} 失败` : `\n${pass} 条断言全部通过`)
 process.exit(fails ? 1 : 0)

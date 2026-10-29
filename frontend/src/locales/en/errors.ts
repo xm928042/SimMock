@@ -231,6 +231,9 @@ export default {
     tooManyMatches: "The bundle contains too many match regexes (over {p1}) — split the import",
     tooManyRegexApis: "The bundle contains too many regex APIs (over {p1}) — split the import",
   },
+  internal: {
+    unexpected: "Internal server error — please try again later",
+  },
   log: {
     apiMissing: "The API linked to this log no longer exists",
     cleanupRunning: "A log-cleanup job is already running — please try again later",

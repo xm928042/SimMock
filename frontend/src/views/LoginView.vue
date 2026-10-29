@@ -108,6 +108,7 @@
 </template>
 
 <script setup lang="ts">
+import { userFacingErrorText } from '@/utils/errorText'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -242,7 +243,10 @@ async function onSubmit() {
     const detail = data?.detail
     // 422 detail 是数组（含 input 回显的 password_cipher，绝不能直接渲染）：
     // 只取第一条的人话 msg，去掉 pydantic 的 "Value error, " 前缀
-    let msg: string = data?.message || ''
+    // 先走全局链（message_key → message → detail → 传输层 → 兜底），
+    // 再叠登录页特有的两步：公钥轮换判定、以及**绝不再回退 err.message**
+    // （那是 axios 英文引擎原文，会出现在左侧终端里）。
+    let msg: string = userFacingErrorText(err) || data?.message || ''
     if (!msg) {
       if (typeof detail === 'string') msg = detail
       else if (Array.isArray(detail)) msg = detail[0]?.msg ?? ''
@@ -250,7 +254,7 @@ async function onSubmit() {
     msg = msg.replace(/^Value error, /, '')
     // 公钥轮换的兜底（正常走 withFreshPubkey 自动重试，用户基本看不到）
     if (msg.includes('key_id')) msg = t('auth.login.timeout')
-    if (!msg) msg = err?.message || t('auth.login.failed')
+    if (!msg) msg = t('auth.login.failed')
     // 失败：输入区轻微抖动，
     // 左侧终端回填这次拦截的真实信息（唯一的文字反馈通道，不回显任何凭证）
     triggerShake()

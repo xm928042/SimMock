@@ -500,6 +500,7 @@ import {
   type DSPresetPayload,
 } from '@/api/aiProviders'
 import { confirmAction } from '@/utils/confirm'
+import { userFacingErrorText } from '@/utils/errorText'
 import {
   boolDraft as draftBool,
   describeSkip,
@@ -577,7 +578,7 @@ async function load() {
     // 不同步的话 onTabChange 的回滚会指向一个已经不存在的 Tab。
     prevTab.value = activeTab.value
   } catch (e: any) {
-    ElMessage.error(e?.response?.data?.message || t('settings.loadFailed'))
+    ElMessage.error(userFacingErrorText(e) || t('settings.loadFailed'))
   } finally {
     loading.value = false
   }
@@ -678,8 +679,7 @@ async function onClearProvKey() {
     provDialogVisible.value = false
     providers.value = (await listAIProviders()).data
   } catch (e: unknown) {
-    const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
-    ElMessage.error(msg || t('settings.clearFailed'))
+    ElMessage.error(userFacingErrorText(e) || t('settings.clearFailed'))
   } finally {
     provSaving.value = false
   }
@@ -790,7 +790,7 @@ async function onSaveTab(g: { items: SystemSettingItem[] }) {
         delete drafts.value[step.item.key]
         ok++
       } catch (e: any) {
-        failed.push(t('settings.stepFailed', { label: step.item.label, message: e?.response?.data?.message || t('settings.saveFailed') }))
+        failed.push(t('settings.stepFailed', { label: step.item.label, message: userFacingErrorText(e) || t('settings.saveFailed') }))
       }
     }
   } finally {
@@ -1024,7 +1024,7 @@ async function refreshUserGrants() {
     projectMembers.value = ms.data ?? []
     userGrants.value = gs.data ?? []
   } catch (e: unknown) {
-    const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
+    const msg = userFacingErrorText(e)
     ElMessage.error(msg || t('settings.membersLoadFailed'))
   }
 }
@@ -1036,7 +1036,7 @@ async function onGrantUser(row: ProjectMember) {
     ElMessage.success(t('settings.userGranted', { name: row.username }))
     await refreshUserGrants()
   } catch (e: unknown) {
-    const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
+    const msg = userFacingErrorText(e)
     ElMessage.error(msg || t('settings.grantFailed'))
   } finally {
     userGrantSaving.value = false
@@ -1059,7 +1059,7 @@ async function onRevokeUser(row: ProjectMember) {
     ElMessage.success(t('settings.userRevoked'))
     await refreshUserGrants()
   } catch (e: unknown) {
-    const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
+    const msg = userFacingErrorText(e)
     ElMessage.error(msg || t('settings.revokeFailed'))
   } finally {
     userGrantSaving.value = false
@@ -1190,7 +1190,7 @@ async function onSaveAllow() {
     await load()
     ElMessage.success(t('settings.allowSaved', { n: allowlistCount.value }))
   } catch (e: unknown) {
-    const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
+    const msg = userFacingErrorText(e)
     ElMessage.error(msg || t('settings.saveFailed'))
   } finally {
     allowSaving.value = false

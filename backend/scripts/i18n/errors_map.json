@@ -981,6 +981,11 @@
    "en": "The bundle contains too many regex APIs (over {p1}) — split the import"
   },
   {
+   "template": "服务器内部错误，请稍后再试",
+   "key": "errors.internal.unexpected",
+   "en": "Internal server error — please try again later"
+  },
+  {
    "template": "日志关联的接口不存在",
    "key": "errors.log.apiMissing",
    "en": "The API linked to this log no longer exists"

@@ -91,4 +91,12 @@ ENTRIES = [
     # ---- token / settings ----
     ("Token {} 不存在", "errors.token.notFound", "Token {p1} does not exist"),
     ("未知的配置项：{}", "errors.setting.unknownKey", "Unknown setting: {p1}"),
+
+    # ---- internal（500 兜底，见 app/errors.py 的 _catch_unhandled）----
+    # 这条**不在** AppError 调用点里，`iter_sites()` 扫不到它，所以必须手写。
+    # 漏了它，英文界面最后一道错误（服务器内部错误）就是中文 —— 与设计 §6.2
+    # 「英文下不出现中文错误」正面冲突，且 error-key-coverage 只读本目录生成的
+    # errors_map.json，结构上看不见手写键，必须有守卫盯着（test_error_keys.py）。
+    ("服务器内部错误，请稍后再试", "errors.internal.unexpected",
+     "Internal server error — please try again later"),
 ]

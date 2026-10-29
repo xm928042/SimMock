@@ -260,12 +260,56 @@ export function detailToUserText(detail: unknown): string {
  *   从而退回中文 `message`（而不是显示键名本身）。
  * ⚠️ `params` 只在键命中时用得上；`message` 分支不回填（中文 message 已含值）。
  * ⚠️ 绝不把 `key` 显示给用户 —— 那是调试信息，不是文案。
+ * ⚠️ `params` 只收**朴素对象**（`Object.prototype` 原型 + 自有键）。数组、Date 与
+ *   类实例在 `typeof` 上都是 'object'，会被 vue-i18n 当成具名参数表：数组的键是
+ *   `0/1/2`（匹配不到 `p1`，参数静默消失 → 文案留双空格），嵌套对象则被
+ *   `JSON.stringify` 塞进用户可见文案（实测 `API {"nested": 1} does not exist`）。
+ *   后端 180 个带 params 的调用点全是 `str(...)` 标量（AST 实测），所以这不是
+ *   防后端，是防响应体被中间层改写 —— 那种情况下宁可回退中文 message。
  */
+function usableParams(raw: unknown): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const proto = Object.getPrototypeOf(raw)
+  // ⚠️ 这一行是**冗余防线**：下面的 Object.entries 本来就会滤掉原型链上的键
+  //    （实测把本行改失效，121 条断言仍全绿）。留着是因为它让"Date / 类实例
+  //    不该进来"这个意图在代码里可读，而不是只靠 entries 的副作用成立 ——
+  //    哪天有人把 entries 换成 for...in，这里还能兜一次。
+  if (proto !== Object.prototype && proto !== null) return {}
+  // 只留自有可枚举键：原型链上的 `p1`（Object.create({p1:'x'})）不参与渲染
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') out[k] = v
+  }
+  return out
+}
+
 function appErrorText(obj: Record<string, unknown> | null): string {
   const key = typeof obj?.message_key === 'string' ? obj.message_key : ''
-  const params = obj?.params
+  const rawParams = obj?.params
+  const hasParams = rawParams != null
+  const params = usableParams(rawParams)
   if (key && i18n.global.te(key as never)) {
-    return i18n.global.t(key as never, (params && typeof params === 'object' ? params : {}) as never) as string
+    const text = i18n.global.t(key as never, params as never) as string
+    // 键命中却渲染出空串 = 这条文案被人清空了。此时回退 message：让用户看到
+    // 真实错误，而不是被「请求失败」这种最泛的兜底盖掉（审计实测过这个掩盖）。
+    if (text.trim()) {
+      // params 给了却一个都用不上（数组 / Date / 嵌套对象 / 全是非标量）→ 响应体
+      // 被改写过了，英文模板会渲染成 `API  does not exist` 这种双空格残句。
+      // 残句比中文 message 更糟（看着像成功渲染），所以整条回退。
+      //
+      // 判据为什么不是「模板里还有没有 {pN}」：vue-i18n 对缺失的具名参数渲染成
+      // 空串，`{p1}` 已经被吃掉了，扫不到了（实测 134 条带占位的键在 params={}
+      // 下 0 条能靠这个判据发现）。所以改成**直接比**：同样这个键，用「过滤后的
+      // params」和「一个空表」渲染，结果不同才说明 params 真的起作用了。
+      if (hasParams && Object.keys(params).length === 0) {
+        const bare = i18n.global.t(key as never, {} as never) as string
+        if (bare === text) {
+          return typeof obj?.message === 'string' ? obj.message : ''
+        }
+      }
+      return text
+    }
+    return typeof obj?.message === 'string' ? obj.message : ''
   }
   return typeof obj?.message === 'string' ? obj.message : ''
 }

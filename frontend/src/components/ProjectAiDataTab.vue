@@ -325,6 +325,7 @@
 </template>
 
 <script setup lang="ts">
+import { userFacingErrorText } from '@/utils/errorText'
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
@@ -584,7 +585,7 @@ async function onToggleSystemEnabled(row: AIConfigItem, v: boolean) {
     await updateAIBinding(props.projectId, row.id, { is_enabled: v } as Partial<AIBindingPayload>)
     ElMessage.success(v ? t('projects.ai.systemEnabled') : t('projects.ai.systemDisabled'))
   } catch (e: unknown) {
-    const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
+    const msg = userFacingErrorText(e)
     ElMessage.error(msg || t('projects.ai.systemToggleForbidden'))
   }
   await reload()

@@ -235,6 +235,9 @@ export default {
     tooManyMatches: "导入包内 matches 正则过多（超过 {p1} 条），请拆分导入",
     tooManyRegexApis: "导入包内 regex 接口过多（超过 {p1} 个），请拆分导入",
   },
+  internal: {
+    unexpected: "服务器内部错误，请稍后再试",
+  },
   log: {
     apiMissing: "日志关联的接口不存在",
     cleanupRunning: "已有日志清理任务在运行，请稍后重试",
