@@ -127,3 +127,37 @@ frontend/src/utils/errorText.ts:184  case 'value_error': return ownMessage(item.
 - 顺序：先做 2 个高频文件（project.py 19 条 + api.py 13 条），
   验证不回归后再铺开；每批配「zh 值 = 后端原文」的静态守卫（照本轮
   test_ai_source_disabled_reason_keys_exist 的写法）。
+
+---
+
+## 六·补：P1 第 6 项 defer 方案的可行性实测（2026-10-30 下午）
+
+原方案写「内部抛 `PydanticCustomError(error_type=code, message_template=zh, ctx=params)`」。
+**这条技术路径实测可行**，且发现一个原方案没写的关键约束：
+
+```
+$ python3 -c "…field_validator 抛 PydanticCustomError('my_code','我的中文文案 {v}',{'v':1})…"
+errors: [{'type': 'my_code', 'loc': ('x',), 'msg': '我的中文文案 1',
+          'input': 1, 'ctx': {'v': 1}}]
+```
+
+三点结论（pydantic 2.9.2 实测）：
+
+1. `type` 确实变成自定义码，且 `app/errors.py:132` 的 422 handler 原样保留
+   `detail` 的 `type` / `loc` / `ctx` —— 前端拿得到码与原始参数。
+2. **`msg` 已被 pydantic 插值**（上面是 `我的中文文案 1`，不是模板）。
+   所以前端**不能**把 `msg` 当模板用；`ownMessage(item.msg)` 那类「原文透传」
+   的回落仍可用（中文能过 `ENGINE_TEXT_RE`），但它给的是中文。
+3. 因此前端按键渲染时，模板占位名必须与 `PydanticCustomError` 的 **`ctx` 键名**
+   一致（`{v}` ↔ `ctx={'v':1}`），不是 `{p1}/{p2}`。这与 `errors_map.json` 的
+   `{}`→`{pN}` 规范是**两套命名**，下一轮要么统一占位规范，要么在
+   `errorText.ts` 里做一层 ctx→pN 的映射。**建议统一占位规范**：让
+   `errors.schema.*` 也用 `{p1}/{p2}`，`raise_i18n` 内部把 kwargs 按序转成
+   `pN` 再传给 `PydanticCustomError` 的 ctx —— 这样能继续复用
+   `build_map.py` 的占位一致性校验。
+
+另：`errors.py:150` 剥 `"Value error, "` 前缀的判据钉在 `type == "value_error"`。
+改用 `PydanticCustomError` 后 `type` 不再是 `value_error`，那段剥前缀逻辑对
+新码自然失效（不剥、也不需要剥）—— 但**存量**用裸 `ValueError` 的调用点在
+迁移完成前仍走老路径，两套会并存一段时间，`error-text.test.mts` 里钉
+`type` 与 msg 关系的断言要按批次更新，不能一次性改。
