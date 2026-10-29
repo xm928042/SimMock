@@ -809,42 +809,61 @@ async def test_c7_apply_rejected_for_removed_member_with_valid_token(session):
     assert row is not None, "非成员不得删除任何数据"
 
 
-async def test_c6_apply_audit_project_id_is_null(session):
-    """C-3：C6 apply 的审计行 project_id 必须 IS NULL（新项目还没有 id 时
-    传 0 会静默落脏数据——0 不是任何项目的 id，按项目过滤的审计视图永远
-    挂不上这行）。"""
-    owner, _ = await _seed_owner(session, "t7c3aud")
+async def test_c6_apply_audit_attaches_to_created_project(session):
+    """C-3 复验（实测裁决）：成功路径的审计行挂新项目真实 id。
+
+    reviewer C-3 的主场景（'正常路径落 0'）经实测不成立：
+    confirm_and_create_project flush 后 target_id 已是新项目 id，or 0
+    不触发。修复（or 0 → 透传）保留的目的是堵 action is None 边界
+    （此时写 0 是脏数据，NULL 才正确）。
+    """
+    owner, _ = await _seed_owner(session, "t7c3b")
     conv = await _conv(session, owner, None)
     from app.services.confirm_token import issue as issue_token
 
-    form = {"code": "t7c3real", "name": "外键口径"}
+    form = {"code": "t7c3realb", "name": "对账口径"}
     async with _client() as c:
         await c.post(
             "/api/v1/ai/assistant/actions/grant",
             json={"conversation_id": conv.id, "project_id": None,
                   "capability": "project", "action": "create"},
-            headers=_bearer("t7c3aud"),
+            headers=_bearer("t7c3b"),
         )
         r = await c.post(
             "/api/v1/ai/assistant/actions/projects/preview",
             json={"conversation_id": conv.id, **form},
-            headers=_bearer("t7c3aud"),
+            headers=_bearer("t7c3b"),
         )
         digest = r.json()["payload_digest"]
         token = issue_token(digest, None, {"account": owner.id}, True)
         r = await c.post(
             "/api/v1/ai/assistant/actions/projects/apply",
             json={"conversation_id": conv.id, **form, "confirm_token": token},
-            headers=_bearer("t7c3aud"),
+            headers=_bearer("t7c3b"),
         )
         assert r.status_code == 200, r.text[:300]
+        new_pid = r.json()["project_id"]
+        assert isinstance(new_pid, int) and new_pid > 0
     from sqlalchemy import text as _text
 
     row = (await session.execute(
         _text("SELECT project_id FROM mockplat_audit_logs "
               "WHERE resource_type='project' AND action='create' "
+              "AND resource_name='对账口径' "
               "ORDER BY id DESC LIMIT 1")
     )).mappings().first()
     assert row is not None
-    assert row["project_id"] is None, (
-        f"C6 审计行 project_id 必须 NULL，实际 {row['project_id']}")
+    assert row["project_id"] == new_pid, (
+        f"成功路径审计必须挂新项目 id {new_pid}，实际 {row['project_id']}")
+
+
+def test_c6_apply_audit_no_or_zero_coercion():
+    """C-3 静态守卫：审计调用不得写 project_id=project_id or 0。
+
+    成功路径 target_id 已是真 id（or 0 不触发），但 action is None 时
+    or 0 会把 None 转 0 落脏数据。该行为面无法用集成测试触发（get
+    刚 flush 的 id 实际不会 None），用源码静态断言钉住。
+    """
+    src = open("app/routers/ai_assistant.py").read()
+    assert "project_id or 0" not in src, (
+        "C6 审计不得用 or 0 把 None 压成 0（脏数据）；必须 None 透传")
