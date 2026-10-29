@@ -53,6 +53,29 @@ yes(/defineProps<\{\s*message:/.test(bubbleCode), 'AssistantMessage 通过 props
 yes(/citations/.test(bubbleCode), 'AssistantMessage 渲染 citations')
 yes(/navigate/.test(bubbleCode), 'AssistantMessage 渲染 navigate')
 
+console.log('\n== 超长输入与草稿归还 ==')
+// 后端已改成截断继续（不再 422），但用户粘一段长文时仍要看得见「被截了」，
+// 否则他以为整段都发给了模型。maxlength + show-word-limit 是 el-input 里
+// 唯一能让人当场看见的机制。
+yes(/:maxlength="MESSAGE_LIMIT"/.test(dockCode), '输入框带上限（超出部分当场可见）')
+yes(/show-word-limit/.test(dockCode), '输入框显示字数')
+// 发送失败（网络断、后端拒）时正文必须还回输入框：用户刚粘进来的一大段，
+// 不该因为一次失败就没了。
+yes(/const ok = await store\.send\(text\)/.test(dockCode), 'submit 等发送结果再收尾')
+yes(
+  /if \(!ok && !draft\.value\) draft\.value = text/.test(dockCode),
+  '发送失败把草稿还回输入框（且不覆盖用户在等待期间新打的字）',
+)
+// 前后端各有一个上限，漂移了就会「前端允许发、后端偷偷截」——用户发完
+// 才发现模型没看到后半段。直接读后端源码对账，不让两个数字各写各的。
+const feLimit = dockCode.match(/const MESSAGE_LIMIT = (\d+)/)?.[1]
+const beLimit = read('../backend/app/services/ai_assistant/prompt.py')
+  .match(/^MESSAGE_LIMIT = (\d+)/m)?.[1]
+yes(
+  !!feLimit && feLimit === beLimit,
+  `前端上限与后端 prompt.MESSAGE_LIMIT 一致（前端 ${feLimit} / 后端 ${beLimit}）`,
+)
+
 console.log('\n== 双语文案 ==')
 const zhKeys = Object.keys(zhAssistant).sort()
 const enKeys = Object.keys(enAssistant).sort()

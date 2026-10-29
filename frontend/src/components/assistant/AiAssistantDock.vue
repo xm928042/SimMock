@@ -81,6 +81,8 @@
           type="textarea"
           :rows="2"
           resize="none"
+          :maxlength="MESSAGE_LIMIT"
+          show-word-limit
           :placeholder="t('aiAssistant.placeholder')"
           @keydown.enter.exact.prevent="submit"
         />
@@ -115,6 +117,15 @@ const draft = ref('')
 const bodyEl = ref<HTMLElement | null>(null)
 const inputRef = ref<{ focus?: () => void } | null>(null)
 
+/**
+ * 单条消息的字符上限，必须与后端 `prompt.MESSAGE_LIMIT` 一致
+ * （守卫 scripts/ai-assistant-dock.test.mts 直接读后端源码对账）。
+ *
+ * 后端会按同一个数截断，所以超出的部分即使发出去也到不了模型 ——
+ * 在前端挡住，用户当场看得见被截了，而不是发完才发现答案对不上。
+ */
+const MESSAGE_LIMIT = 4000
+
 const configLine = computed(() => {
   const cfg = store.config
   if (!cfg?.configured) return ''
@@ -137,11 +148,14 @@ function toggle() {
   void store.openAssistant(currentContext())
 }
 
-function submit() {
+async function submit() {
   const text = draft.value
   if (!canSend.value) return
   draft.value = ''
-  void store.send(text)
+  const ok = await store.send(text)
+  // 没发出去（网络断 / 后端拒）就把正文还回输入框：用户刚粘进来的一大段，
+  // 不该因为一次失败就没了。只在输入框仍为空时还，避免盖掉等待期间新打的字。
+  if (!ok && !draft.value) draft.value = text
 }
 
 function onNavigate(name: string) {

@@ -41,7 +41,10 @@ class ConversationRead(BaseModel):
 
 class AssistantStreamRequest(BaseModel):
     conversation_id: int | None = None
-    message: str = Field(min_length=1, max_length=8000)
+    # 不设上限：用户粘一段长文提问是常态，而 runner 的 text[:MESSAGE_LIMIT]
+    # 与提示词的 USER_CONTENT_LIMIT 已经接得住。在这里 422 只会让用户看到
+    # 一条通用错误（FastAPI 的 detail 是数组，前端读不出文案），草稿还没了。
+    message: str = Field(min_length=1)
     locale: str = "zh-CN"
     context: dict[str, Any] = Field(default_factory=dict)
 

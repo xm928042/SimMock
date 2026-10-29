@@ -63,3 +63,36 @@ async def test_config_reports_not_configured(session):
         r = await c.get("/api/v1/ai/assistant/config", headers=_bearer("alice"))
     assert r.status_code == 200
     assert r.json()["configured"] is False
+
+
+async def test_overlong_message_is_truncated_not_rejected(session):
+    """超长消息要截断继续，不能 422。
+
+    `runner` 本来就有 `text[:MESSAGE_LIMIT]`、提示词也有 `USER_CONTENT_LIMIT`，
+    完全接得住长输入。原先路由上的 `max_length=8000` 把它变成 422，而
+    FastAPI 的 422 `detail` 是数组，前端只认字符串 → 用户看到一条通用
+    「AI 请求失败」，且草稿在发送前已被清空，正文直接没了。
+    """
+    await _seed(session)
+    long_text = "前置步骤怎么配 " * 2000   # 16000 字，超原上限一倍
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        async with c.stream(
+            "POST", "/api/v1/ai/assistant/stream",
+            json={"message": long_text, "locale": "zh-CN", "context": {}},
+            headers=_bearer("alice"),
+        ) as r:
+            assert r.status_code == 200, f"超长消息被拒：{r.status_code}"
+            body = (await r.aread()).decode()
+    assert "event: done" in body
+
+
+async def test_empty_message_is_still_rejected(session):
+    """去掉上限不等于放开空消息。"""
+    await _seed(session)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        r = await c.post(
+            "/api/v1/ai/assistant/stream",
+            json={"message": "", "locale": "zh-CN", "context": {}},
+            headers=_bearer("alice"),
+        )
+    assert r.status_code == 422

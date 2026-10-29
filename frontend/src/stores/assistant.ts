@@ -128,9 +128,15 @@ export const useAssistantStore = defineStore('assistant', () => {
     sending.value = false
   }
 
-  async function send(text: string): Promise<void> {
+  /**
+   * 发送一条消息，返回**是否真的拿到了回答**。
+   *
+   * 返回值给面板用：没发出去时它要把正文还回输入框，否则用户刚粘进来的
+   * 一大段就随着一次网络抖动没了。
+   */
+  async function send(text: string): Promise<boolean> {
     const content = text.trim()
-    if (!content || sending.value) return
+    if (!content || sending.value) return false
 
     sending.value = true
     messages.value.push({
@@ -194,6 +200,7 @@ export const useAssistantStore = defineStore('assistant', () => {
       controller = null
       sending.value = false
     }
+    return reply.error === null
   }
 
   return {
