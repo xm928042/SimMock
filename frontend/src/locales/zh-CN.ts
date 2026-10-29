@@ -17,6 +17,7 @@ import assets from './zh-CN/assets.ts'
 import workbench from './zh-CN/workbench.ts'
 import tryit from './zh-CN/try.ts'
 import bankOp from './zh-CN/bankOp.ts'
+import exampleEditor from './zh-CN/exampleEditor.ts'
 import apiDetail from './zh-CN/apiDetail.ts'
 
 const zhCN = {
@@ -33,6 +34,7 @@ const zhCN = {
   workbench,
   try: tryit,
   bankOp,
+  exampleEditor,
   apiDetail,
 }
 

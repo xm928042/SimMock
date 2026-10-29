@@ -17,7 +17,6 @@
   "src/components/workbench/CodeTemplateCard.vue": 1,
   "src/components/workbench/DataBankDrawer.vue": 32,
   "src/components/workbench/DirectoryTree.vue": 7,
-  "src/components/workbench/ExampleEditor.vue": 142,
   "src/components/workbench/FallbackKvList.vue": 1,
   "src/components/workbench/FunctionLibrary.vue": 15,
   "src/components/workbench/KvEditor.vue": 2,

@@ -14,25 +14,25 @@
   <div class="example-editor">
     <header class="ee-meta">
       <el-form :inline="true" :model="form" class="meta-form" size="small" :disabled="readonly">
-        <el-form-item label="名称">
+        <el-form-item :label="t('common.field.name')">
           <el-input v-model="form.name" class="meta-name-input" />
         </el-form-item>
-        <el-form-item label="状态码">
+        <el-form-item :label="t('exampleEditor.statusCode')">
           <el-autocomplete
             v-model="form.status_code"
             :fetch-suggestions="statusCodeSuggestions"
-            placeholder="输入或选择"
+            :placeholder="t('exampleEditor.statusPlaceholder')"
             style="width: 100px"
             value-key="value"
             @select="(item: any) => { form.status_code = Number(item.value) }"
           >
             <template #default="{ item }">
               <span style="font-weight: 600">{{ item.value }}</span>
-              <span style="color: #909399; margin-left: 8px; font-size: 12px">{{ item.label }}</span>
+              <span style="color: var(--mp-color-text-placeholder); margin-left: 8px; font-size: 12px">{{ item.label }}</span>
             </template>
           </el-autocomplete>
         </el-form-item>
-        <el-form-item label="延迟">
+        <el-form-item :label="t('exampleEditor.delay')">
           <div class="delay-row">
             <el-select
               v-model="form.delay_strategy"
@@ -40,9 +40,9 @@
               style="width: 96px; flex: 0 0 auto"
               @change="onDelayStrategyChange"
             >
-              <el-option label="无延时" value="none" />
-              <el-option label="固定延时" value="fixed" />
-              <el-option label="随机延时" value="random_range" />
+              <el-option :label="t('exampleEditor.delayNone')" value="none" />
+              <el-option :label="t('exampleEditor.delayFixed')" value="fixed" />
+              <el-option :label="t('exampleEditor.delayRandom')" value="random_range" />
             </el-select>
             <span class="delay-gap"></span>
             <!-- 固定：单输入 ms -->
@@ -53,7 +53,7 @@
                 :max="600000"
                 size="small"
                 class="delay-num"
-                placeholder="毫秒"
+                :placeholder="t('exampleEditor.msPlaceholder')"
               />
               <span class="delay-unit">ms</span>
             </template>
@@ -65,7 +65,7 @@
                 :max="600000"
                 size="small"
                 class="delay-num"
-                placeholder="下限"
+                :placeholder="t('exampleEditor.minPlaceholder')"
               />
               <span class="delay-sep">~</span>
               <el-input-number
@@ -74,10 +74,10 @@
                 :max="600000"
                 size="small"
                 class="delay-num"
-                placeholder="上限"
+                :placeholder="t('exampleEditor.maxPlaceholder')"
               />
               <span class="delay-unit">ms</span>
-              <el-tooltip content="一键填入弱网典型值 800 ~ 3000ms" placement="top">
+              <el-tooltip :content="t('exampleEditor.weakPresetTip')" placement="top">
                 <el-button v-if="!readonly" :icon="Timer" link type="primary" class="delay-preset" @click="applyWeakNetworkPreset" />
               </el-tooltip>
             </template>
@@ -86,9 +86,9 @@
       </el-form>
       <!-- 第 58 轮：「试一试」放在**顶部字段行右侧** —— 四个页签下都点得到，
            且不会像放在页签行那样挤掉页签/卡片的宽度（实测会挡住「后置步骤」）。 -->
-      <el-tooltip content="试一试：自动预填匹配条件与模板所需参数，再发送真实请求" placement="top">
+      <el-tooltip :content="t('exampleEditor.tryTip')" placement="top">
         <el-button size="small" class="ee-meta-try" @click="onOpenTry">
-          <el-icon><cpu /></el-icon><span class="btn-text">试一试</span>
+          <el-icon><cpu /></el-icon><span class="btn-text">{{ t('exampleEditor.tryBtn') }}</span>
         </el-button>
       </el-tooltip>
     </header>
@@ -96,7 +96,7 @@
     <div class="ee-body">
       <section class="ee-left">
         <el-tabs v-model="activeTop" class="ee-tabs">
-          <el-tab-pane label="匹配条件" name="match" :lazy="true">
+          <el-tab-pane :label="t('exampleEditor.matchTab')" name="match" :lazy="true">
         <!-- 路由匹配条件 -->
         <section class="ee-card ee-card-dark ee-card-match">
           <!-- 第 56 轮：标题行重排。
@@ -106,15 +106,15 @@
                ② 说明行 = 独占一行的小字。 -->
           <div class="ee-card-head">
             <div class="ee-card-title-row">
-              <span class="ee-card-title-text">路由匹配条件</span>
+              <span class="ee-card-title-text">{{ t('exampleEditor.matchModeTitle') }}</span>
               <!-- 原生 <select> 的下拉面板在 macOS 上不吃 color-scheme，仍是白底，
                    所以换成 el-select + 深色 popper（.ee-dark-popper）。 -->
               <el-select
                 v-model="matchMode" class="ee-mode-sel" size="small" :disabled="readonly"
-                popper-class="ee-dark-popper" aria-label="匹配模式" :title="MATCH_MODE_HINT"
+                popper-class="ee-dark-popper" :aria-label="t('exampleEditor.matchModeAria')" :title="MATCH_MODE_HINT"
               >
-                <el-option label="全部满足" value="all" />
-                <el-option label="任一满足" value="any" />
+                <el-option :label="t('exampleEditor.matchAll')" value="all" />
+                <el-option :label="t('exampleEditor.matchAny')" value="any" />
               </el-select>
               <!-- 靠右用外层 span 兜底：help-icon 自己的 .ee-card-help 带 margin-left:6px，
                    直接给它加类会被那条同特异性规则盖掉（实测 ? 仍贴着下拉）。 -->
@@ -125,16 +125,18 @@
               </span>
             </div>
             <p class="ee-card-hint ee-card-hint--block">
-              按左侧模式路由，空条件兜底；字面比对，变量仅着色预览，去试一试验证
+              {{ t('exampleEditor.matchModeHint') }}
             </p>
           </div>
           <p v-if="pathTemplateUnderExact" class="ee-match-warn" data-testid="path-template-warn">
-            ⚠ 当前「路由匹配」不是<strong>路径参数</strong>（精确 / 包含 / 正则都不会解析 <code>{…}</code>）：
-            路径里的占位符会被当成字面量，Path 条件也不会生效（请求通常 404）。
-            请把上方「路由匹配」改成<strong>路径参数</strong>后保存。
+            <i18n-t keypath="exampleEditor.pathTemplateWarn" tag="span">
+              <template #strong1><strong>{{ t('exampleEditor.pathParamStrong') }}</strong></template>
+              <template #strong2><strong>{{ t('exampleEditor.pathParamStrong') }}</strong></template>
+              <template #code><code>{…}</code></template>
+            </i18n-t>
           </p>
           <!-- 第 53 轮：分段控件 → 下划线页签（与「试一试」「响应」同构；计数用固定宽高徽标占位） -->
-          <div class="ee-sub-tabs" role="tablist" aria-label="匹配条件分组">
+          <div class="ee-sub-tabs" role="tablist" :aria-label="t('exampleEditor.matchGroupAria')">
             <button
               v-for="o in matchSegOptions" :key="o.value" type="button" role="tab"
               :id="`ee-match-tab-${o.value}`" :aria-controls="`ee-match-pane-${o.value}`"
@@ -156,13 +158,13 @@
           :aria-labelledby="`ee-match-tab-headers`"
         >
           <div class="ee-match-group">
-            <div v-if="!matchConditions.headers.length" class="ee-match-empty">暂无 Header 条件，不限制请求头</div>
+            <div v-if="!matchConditions.headers.length" class="ee-match-empty">{{ t('exampleEditor.emptyHeaders') }}</div>
             <table v-else class="ee-match-tbl">
               <colgroup>
                 <col style="width: 32px" /><col style="width: 30%" /><col style="width: 92px" /><col /><col style="width: 96px" />
               </colgroup>
               <thead>
-                <tr><th></th><th>key</th><th>运算符</th><th>value</th><th></th></tr>
+                <tr><th></th><th>key</th><th>{{ t('exampleEditor.operator') }}</th><th>value</th><th></th></tr>
               </thead>
               <tbody>
                 <MatchCondRow
@@ -171,7 +173,7 @@
                   :item="item"
                   :readonly="readonly"
                   key-mode="autocomplete"
-                  key-placeholder="Header 名（联想）"
+                  :key-placeholder="t('exampleEditor.keyHeaderPH')"
                   :suggestions="headerNameSuggestions"
                   :interface-vars="captureVarNames"
                   :interface-var-sources="interfaceVarSources" :global-var-sources="globalVarSources"
@@ -181,7 +183,7 @@
                 />
               </tbody>
             </table>
-            <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('headers')">+ 新增</el-button>
+            <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('headers')">{{ t('exampleEditor.addRow') }}</el-button>
           </div>
           </div>
 
@@ -191,13 +193,13 @@
           :aria-labelledby="`ee-match-tab-query`"
         >
           <div class="ee-match-group">
-            <div v-if="!matchConditions.query.length" class="ee-match-empty">暂无 Query 条件，不限制查询参数</div>
+            <div v-if="!matchConditions.query.length" class="ee-match-empty">{{ t('exampleEditor.emptyQuery') }}</div>
             <table v-else class="ee-match-tbl">
               <colgroup>
                 <col style="width: 32px" /><col style="width: 30%" /><col style="width: 92px" /><col /><col style="width: 96px" />
               </colgroup>
               <thead>
-                <tr><th></th><th>key</th><th>运算符</th><th>value</th><th></th></tr>
+                <tr><th></th><th>key</th><th>{{ t('exampleEditor.operator') }}</th><th>value</th><th></th></tr>
               </thead>
               <tbody>
                 <MatchCondRow
@@ -206,7 +208,7 @@
                   :item="item"
                   :readonly="readonly"
                   key-mode="input"
-                  key-placeholder="Query 参数名"
+                  :key-placeholder="t('exampleEditor.keyQueryPH')"
                   :interface-vars="captureVarNames"
                   :interface-var-sources="interfaceVarSources" :global-var-sources="globalVarSources"
                   :project-id="props.projectId || 0"
@@ -215,7 +217,7 @@
                 />
               </tbody>
             </table>
-            <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('query')">+ 新增</el-button>
+            <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('query')">{{ t('exampleEditor.addRow') }}</el-button>
           </div>
           </div>
 
@@ -225,13 +227,13 @@
           :aria-labelledby="`ee-match-tab-path`"
         >
           <div v-if="hasPathParams" class="ee-match-group">
-            <div v-if="!matchConditions.path.length" class="ee-match-empty">暂无 Path 条件，不限制路径参数（{{ apiPathParams.join('、') }}）</div>
+            <div v-if="!matchConditions.path.length" class="ee-match-empty">{{ t('exampleEditor.emptyPath', { list: apiPathParams.join(t('common.sep.list')) }) }}</div>
             <table v-else class="ee-match-tbl">
               <colgroup>
                 <col style="width: 32px" /><col style="width: 30%" /><col style="width: 92px" /><col /><col style="width: 96px" />
               </colgroup>
               <thead>
-                <tr><th></th><th>key</th><th>运算符</th><th>value</th><th></th></tr>
+                <tr><th></th><th>key</th><th>{{ t('exampleEditor.operator') }}</th><th>value</th><th></th></tr>
               </thead>
               <tbody>
                 <MatchCondRow
@@ -240,7 +242,7 @@
                   :item="item"
                   :readonly="readonly"
                   key-mode="autocomplete"
-                  key-placeholder="路径参数名"
+                  :key-placeholder="t('exampleEditor.keyPathPH')"
                   :suggestions="pathParamSuggestions"
                   :interface-vars="captureVarNames"
                   :interface-var-sources="interfaceVarSources" :global-var-sources="globalVarSources"
@@ -250,12 +252,12 @@
                 />
               </tbody>
             </table>
-            <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('path')">+ 新增</el-button>
+            <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('path')">{{ t('exampleEditor.addRow') }}</el-button>
           </div>
-          <div v-else class="ee-match-empty">当前接口无路径参数</div>
+          <div v-else class="ee-match-empty">{{ t('exampleEditor.noPathParams') }}</div>
           <!-- Path 组隐藏但有存量条件：只提示不生效（不自动删，防误伤；逐条用行尾删除键清理） -->
           <div v-show="hasHiddenPathConditions" class="ee-body-hidden-warn">
-            <span>当前接口 path 里没有 {"{param}"} 占位，此处 {{ matchConditions.path.length }} 条 Path 条件会导致匹配失败</span>
+            <span>{{ t('exampleEditor.hiddenPathWarn', { param: '{param}', n: matchConditions.path.length }) }}</span>
           </div>
           </div>
 
@@ -265,13 +267,13 @@
           :aria-labelledby="`ee-match-tab-body`"
         >
           <div v-if="canHaveBody" class="ee-match-group">
-            <div v-if="!matchConditions.body.length" class="ee-match-empty">暂无 Body 条件，不限制请求体</div>
+            <div v-if="!matchConditions.body.length" class="ee-match-empty">{{ t('exampleEditor.emptyBody') }}</div>
             <table v-else class="ee-match-tbl">
               <colgroup>
                 <col style="width: 32px" /><col style="width: 30%" /><col style="width: 92px" /><col /><col style="width: 96px" />
               </colgroup>
               <thead>
-                <tr><th></th><th>key</th><th>运算符</th><th>value</th><th></th></tr>
+                <tr><th></th><th>key</th><th>{{ t('exampleEditor.operator') }}</th><th>value</th><th></th></tr>
               </thead>
               <tbody>
                 <MatchCondRow
@@ -280,8 +282,8 @@
                   :item="item"
                   :readonly="readonly"
                   key-mode="input"
-                  key-placeholder="字段路径：JSON 点号 / 表单 key / XML 标签 / $raw 整文"
-                  :key-title="'Body 字段路径：JSON 点号访问嵌套（user.address.city），数组下标（items[0]），也支持 JSONPath（$.data.id）；表单 body 直接写 key 名；XML 写标签路径（order.id，属性用 @id）；纯文本用 $raw 对整个原文做包含/正则匹配'"
+                  :key-placeholder="t('exampleEditor.keyBodyPH')"
+                  :key-title="t('exampleEditor.keyBodyTitle')"
                   :interface-vars="captureVarNames"
                   :interface-var-sources="interfaceVarSources" :global-var-sources="globalVarSources"
                   :project-id="props.projectId || 0"
@@ -290,12 +292,12 @@
                 />
               </tbody>
             </table>
-            <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('body')">+ 新增</el-button>
+            <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('body')">{{ t('exampleEditor.addRow') }}</el-button>
           </div>
-          <div v-else class="ee-match-empty">当前接口一般不带请求体</div>
+          <div v-else class="ee-match-empty">{{ t('exampleEditor.noBody') }}</div>
           <!-- Body 组隐藏但有存量条件：只提示不生效（不自动删，防误伤；逐条用行尾删除键清理） -->
           <div v-show="hasHiddenBodyConditions" class="ee-body-hidden-warn">
-            <span>{{ (apiMethod || 'GET').toUpperCase() }} 请求一般不带 body，此处 {{ matchConditions.body.length }} 条 Body 条件会导致匹配失败</span>
+            <span>{{ t('exampleEditor.hiddenBodyWarn', { method: (apiMethod || 'GET').toUpperCase(), n: matchConditions.body.length }) }}</span>
           </div>
           </div>
 
@@ -311,13 +313,13 @@
           -->
         </section>
           </el-tab-pane>
-          <el-tab-pane label="响应" name="resp" :lazy="true">
+          <el-tab-pane :label="t('exampleEditor.respTab')" name="resp" :lazy="true">
         <!-- 响应模板 Code 卡：头部（格式下拉 + 5 图标）→ 编辑器 → 内嵌预览 -->
         <code-template-card :preview-collapsed="previewCollapsed" @toggle-preview="onTogglePreview">
           <template #format>
             <!-- 第 55 轮：响应头 / 响应体 的页签**收进卡头部**，两个分区合成一张卡
                  （原来它们是卡外的一组页签 + 两张各自独立的卡）。 -->
-            <div class="ee-sub-tabs ee-sub-tabs--in-card" role="tablist" aria-label="响应分区">
+            <div class="ee-sub-tabs ee-sub-tabs--in-card" role="tablist" :aria-label="t('exampleEditor.respSegAria')">
               <button
                 v-for="o in respSegOptions" :key="o.value" type="button" role="tab"
                 :id="`ee-resp-tab-${o.value}`" :aria-controls="`ee-resp-pane-${o.value}`"
@@ -341,14 +343,14 @@
             <el-select
               v-if="activeResp === 'b'"
               v-model="responseFormat" class="ee-dark-sel" size="small" :disabled="readonly"
-              popper-class="ee-dark-popper" aria-label="响应体格式"
+              popper-class="ee-dark-popper" :aria-label="t('exampleEditor.respFormatAria')"
               @change="onFormatChange"
             >
               <el-option label="JSON" value="json" />
               <el-option label="XML" value="xml" />
               <el-option label="HTML" value="html" />
               <el-option label="Text" value="text" />
-              <el-option label="资源" value="asset" />
+              <el-option :label="t('exampleEditor.formatAsset')" value="asset" />
             </el-select>
             <!-- tpl-asset-delivery:begin -->
             <!-- 模板级「预览 / 下载」覆盖，三段：跟随资源库 | 预览 | 下载。
@@ -392,8 +394,8 @@
                      前缀判定会把 `image/svg+xml` 放进来，而 nosniff 只禁止浏览器
                      「纠正 CT」、不禁止它按 CT 执行 SVG 里的 `<script>` ——
                      预览卡渲染在平台自己的域名下，那就是存储型 XSS。 -->
-                <el-radio-button value="inline" :disabled="deliveryPreviewDisabled">预览</el-radio-button>
-                <el-radio-button value="attachment">下载</el-radio-button>
+                <el-radio-button value="inline" :disabled="deliveryPreviewDisabled">{{ t('exampleEditor.deliveryPreview') }}</el-radio-button>
+                <el-radio-button value="attachment">{{ t('exampleEditor.deliveryDownload') }}</el-radio-button>
               </el-radio-group>
               <!-- 禁用必须给出「为什么」：只给一个点不动的按钮，用户只能猜。 -->
               <span v-if="deliveryDisabledNote" class="tpl-delivery-note">{{ deliveryDisabledNote }}</span>
@@ -407,13 +409,13 @@
             <snippet-menu v-if="!readonly && activeResp === 'b'" @insert="onInsertSnippet" />
             <el-tooltip
               v-if="!readonly && activeResp === 'b'"
-              :content="isBinaryFormat ? BINARY_FORMAT_HINT : 'AI 助手：用自然语言生成响应模板'"
+              :content="isBinaryFormat ? BINARY_FORMAT_HINT : t('exampleEditor.aiTooltip')"
               placement="top"
             >
               <span class="ee-code-action-wrap">
                 <el-button
                   size="small" link class="ee-code-action" :disabled="isBinaryFormat"
-                  :class="{ 'ai-btn-notify': aiRunning }" aria-label="AI 助手"
+                  :class="{ 'ai-btn-notify': aiRunning }" :aria-label="t('exampleEditor.aiAria')"
                   @click="aiVisible = true"
                 >
                   <el-icon><chat-dot-round /></el-icon>
@@ -425,19 +427,19 @@
             </el-tooltip>
             <el-tooltip
               v-if="!readonly && activeResp === 'b'"
-              content="函数库：查看可用模板函数，点「插入」到光标处；可当场试运行" placement="top"
+              :content="t('exampleEditor.funcLibTip')" placement="top"
             >
-              <el-button size="small" link class="ee-code-action" aria-label="函数库" @click="functionVisible = true">
+              <el-button size="small" link class="ee-code-action" :aria-label="t('exampleEditor.funcLibAria')" @click="functionVisible = true">
                 <el-icon><magic-stick /></el-icon>
               </el-button>
             </el-tooltip>
-            <el-tooltip content="历史版本：查看最近 50 版修改记录，可查看/回滚" placement="top">
-              <el-button size="small" link class="ee-code-action" aria-label="历史版本" @click="openVersions">
+            <el-tooltip :content="t('exampleEditor.versionsTip')" placement="top">
+              <el-button size="small" link class="ee-code-action" :aria-label="t('exampleEditor.versionsAria')" @click="openVersions">
                 <el-icon><clock /></el-icon>
               </el-button>
             </el-tooltip>
-            <el-tooltip content="评论：和同事讨论这个模板" placement="top">
-              <el-button size="small" link class="ee-code-action" aria-label="评论" @click="openComments">
+            <el-tooltip :content="t('exampleEditor.commentsTip')" placement="top">
+              <el-button size="small" link class="ee-code-action" :aria-label="t('exampleEditor.commentsAria')" @click="openComments">
                 <el-icon><chat-line-square /></el-icon>
               </el-button>
             </el-tooltip>
@@ -457,24 +459,24 @@
                  按 JSON/XML 去美化只会破坏它），所以禁用并说明原因。
                  tooltip 的 content 用动态绑定，否则禁用时用户看到的是
                  一个「为什么点不动」但没解释的灰按钮。 -->
-            <el-tooltip v-if="!readonly && activeResp === 'b'" :content="isBinaryFormat ? BINARY_FORMAT_HINT : '格式化'" placement="top">
+            <el-tooltip v-if="!readonly && activeResp === 'b'" :content="isBinaryFormat ? BINARY_FORMAT_HINT : t('common.action.format')" placement="top">
               <span class="ee-code-action-wrap">
                 <el-button size="small" link class="ee-code-action" :disabled="isBinaryFormat" @click="onFormatBody()">
                   <el-icon><brush /></el-icon>
                 </el-button>
               </span>
             </el-tooltip>
-            <el-tooltip v-if="activeResp === 'b'" content="复制模板全文" placement="top">
+            <el-tooltip v-if="activeResp === 'b'" :content="t('exampleEditor.copyTplTip')" placement="top">
               <el-button size="small" link class="ee-code-action" data-testid="tpl-copy-btn" @click="onCopyTemplate">
                 <el-icon><document-copy /></el-icon>
               </el-button>
             </el-tooltip>
-            <el-tooltip v-if="activeResp === 'b'" content="放大：大窗口编辑模板" placement="top">
+            <el-tooltip v-if="activeResp === 'b'" :content="t('exampleEditor.expandTplTip')" placement="top">
               <el-button size="small" link class="ee-code-action" data-testid="tpl-expand-btn" @click="expandVisible = true">
                 <el-icon><full-screen /></el-icon>
               </el-button>
             </el-tooltip>
-            <el-tooltip v-if="activeResp === 'b'" content="自动换行：开/关（状态自动记忆）" placement="top">
+            <el-tooltip v-if="activeResp === 'b'" :content="t('exampleEditor.wrapTip')" placement="top">
               <el-button
                 size="small" link class="ee-code-action" :class="{ 'is-wrap-on': wrapOn }"
                 data-testid="tpl-wrap-btn" :aria-pressed="wrapOn ? 'true' : 'false'" @click="toggleWrap"
@@ -490,9 +492,9 @@
               aria-labelledby="ee-resp-tab-h"
             >
               <div class="ee-card-title ee-card-title--in-card">
-                响应头
-                <span class="ee-card-hint">附加在该响应模板上的 HTTP 头</span>
-                <help-icon tip="查看手册：响应头" anchor="response-headers" />
+                {{ t('exampleEditor.respHeaders') }}
+                <span class="ee-card-hint">{{ t('exampleEditor.respHeadersHint') }}</span>
+                <help-icon :tip="t('exampleEditor.respHeadersHelp')" anchor="response-headers" />
               </div>
               <kv-editor label="" :model-value="(form.response_headers as any) || {}" :readonly="readonly" :vars-enabled="true" :interface-vars="captureVarNames" :interface-var-sources="interfaceVarSources" :global-var-sources="globalVarSources" :request-ctx="requestCtx" :project-id="props.projectId || 0" :locked-keys="isBinaryFormat ? CONTENT_TYPE_LOCK : []" :locked-hint="CONTENT_TYPE_LOCK_HINT" @update:model-value="form.response_headers = $event" />
             </div>
@@ -531,7 +533,7 @@
                 :project-id="props.projectId || 0"
                 :example-id="form.id ?? null"
                 :dirty="hasUnsavedChanges()"
-                :alt="`响应预览 #${form.id}`"
+                :alt="t('exampleEditor.imgAlt', { id: form.id })"
               />
             </div>
             <div v-else class="preview-output">
@@ -539,28 +541,30 @@
               <body-preview-box v-else-if="preview?.ok && responseFormat === 'xml'" :text="preview.output || ''" format="xml" />
               <body-preview-box v-else-if="preview?.ok && responseFormat === 'html'" :text="preview.output || ''" format="xml">
                 <template #head>
-                  <span class="preview-html-label">源码</span>
-                  <button type="button" class="preview-html-open" @click="openPreviewNewWindow">预览</button>
+                  <span class="preview-html-label">{{ t('exampleEditor.srcLabel') }}</span>
+                  <button type="button" class="preview-html-open" @click="openPreviewNewWindow">{{ t('exampleEditor.previewLabel') }}</button>
                 </template>
               </body-preview-box>
               <body-preview-box v-else-if="preview?.ok" :text="preview.output || ''" format="text" />
               <div v-else-if="preview?.error" class="preview-error">
                 <el-alert type="error" :closable="false" show-icon>
                   <template #title>{{ preview!.error!.message }}</template>
-                  <p v-if="preview!.error!.path" class="err-path">位置：{{ preview!.error!.path }}</p>
+                  <p v-if="preview!.error!.path" class="err-path">{{ t('exampleEditor.errPath', { path: preview!.error!.path }) }}</p>
                 </el-alert>
               </div>
-              <div v-else class="preview-empty">预览加载中…</div>
+              <div v-else class="preview-empty">{{ t('exampleEditor.previewLoading') }}</div>
               <!-- F4：warning 级校验文本出口（琥珀色小字；error 行沿用上方 inline 红字，两者可共存）。
                    放分支之外：preview ok 但 validate 有 warning 时同样需要出口。 -->
               <!-- 被抑制的「模板文本不是合法 JSON」误报：给一个文本出口，
                    否则用户完全不知道原始文本其实不是合法 JSON（审计建议 3）。 -->
               <p v-if="suppressedParseCount > 0" class="preview-suppressed" data-testid="preview-suppressed-hint">
-                原始文本不是合法 JSON（含引号外的 <code>${…}</code>），已按 JSON 正常渲染。
+                <i18n-t keypath="exampleEditor.suppressedParse" tag="span">
+                  <template #code><code>${…}</code></template>
+                </i18n-t>
               </p>
-              <ul v-if="warningIssues.length" class="preview-warns" aria-label="校验提醒">
+              <ul v-if="warningIssues.length" class="preview-warns" :aria-label="t('exampleEditor.warnListAria')">
                 <li v-for="(w, idx) in warningIssues" :key="`${w.code}-${idx}`">
-                  <span v-if="w.line" class="warn-loc">第 {{ w.line }} 行</span>
+                  <span v-if="w.line" class="warn-loc">{{ t('exampleEditor.lineNo', { n: w.line }) }}</span>
                   <span class="warn-msg">{{ w.message }}</span>
                   <span v-if="w.path" class="warn-path">@ {{ w.path }}</span>
                 </li>
@@ -570,13 +574,13 @@
 
           <!-- 预览标题行右侧的放大按钮（图标）：不随预览内容滚动 -->
           <template v-if="activeResp === 'b'" #preview-actions>
-            <el-tooltip :content="previewZoomed ? '收起放大' : '放大预览'" placement="top">
+            <el-tooltip :content="previewZoomed ? t('exampleEditor.zoomOut') : t('exampleEditor.zoomIn')" placement="top">
               <!-- 用 el-button link + .ee-code-action，与卡片头部那排图标完全同款；
                    裸 <button> 会带上浏览器默认的 2px 边框和灰底（实测 rgb(239,239,239)）。 -->
               <el-button
                 ref="previewZoomBtnRef"
                 size="small" link class="ee-code-action"
-                :aria-label="previewZoomed ? '收起放大预览' : '放大预览'"
+                :aria-label="previewZoomed ? t('exampleEditor.zoomOutAria') : t('exampleEditor.zoomInAria')"
                 @click="previewZoomed = !previewZoomed"
               >
                 <el-icon><full-screen /></el-icon>
@@ -588,12 +592,12 @@
         <!-- 放大后的预览：独立浮层（标题栏 + 内容），与编辑器的「放大编辑」同形 -->
         <!-- 遮罩：点空白处关闭（用户反馈"不能点击旁边关闭"） -->
         <div v-if="previewZoomed" class="preview-modal-mask" @click.self="previewZoomed = false">
-        <div class="preview-modal" role="dialog" aria-modal="true" aria-label="实时预览（放大）" tabindex="-1" ref="previewModalRef" @click.stop>
+        <div class="preview-modal" role="dialog" aria-modal="true" :aria-label="t('exampleEditor.livePreviewZoomed')" tabindex="-1" ref="previewModalRef" @click.stop>
           <div class="preview-modal__head">
-            <span>实时预览</span>
+            <span>{{ t('exampleEditor.livePreview') }}</span>
             <button
               type="button" class="preview-modal__close"
-              title="关闭（Esc）" aria-label="关闭预览（Esc）"
+              :title="t('exampleEditor.closeEsc')" :aria-label="t('exampleEditor.closePreviewEsc')"
               data-testid="preview-modal-close" @click="previewZoomed = false"
             >
               <el-icon><close /></el-icon>
@@ -603,7 +607,7 @@
             <div v-if="isBinaryFormat" class="preview-output">
               <image-preview-card
                 :project-id="props.projectId || 0" :example-id="form.id ?? null"
-                :dirty="hasUnsavedChanges()" :alt="`响应预览 #${form.id}`"
+                :dirty="hasUnsavedChanges()" :alt="t('exampleEditor.imgAlt', { id: form.id })"
               />
             </div>
             <div v-else class="preview-output">
@@ -611,8 +615,8 @@
               <body-preview-box v-else-if="preview?.ok && responseFormat === 'xml'" :text="preview.output || ''" format="xml" />
               <body-preview-box v-else-if="preview?.ok && responseFormat === 'html'" :text="preview.output || ''" format="xml">
                 <template #head>
-                  <span class="preview-html-label">源码</span>
-                  <button type="button" class="preview-html-open" @click="openPreviewNewWindow">预览</button>
+                  <span class="preview-html-label">{{ t('exampleEditor.srcLabel') }}</span>
+                  <button type="button" class="preview-html-open" @click="openPreviewNewWindow">{{ t('exampleEditor.previewLabel') }}</button>
                 </template>
               </body-preview-box>
               <body-preview-box v-else-if="preview?.ok" :text="preview.output || ''" format="text" />
@@ -621,7 +625,7 @@
                   <template #title>{{ preview!.error!.message }}</template>
                 </el-alert>
               </div>
-              <div v-else class="preview-empty">预览加载中…</div>
+              <div v-else class="preview-empty">{{ t('exampleEditor.previewLoading') }}</div>
             </div>
           </div>
         </div>
@@ -632,14 +636,14 @@
              fixed 全屏遮罩，视觉与交互不变。 -->
         <!-- 与「实时预览放大」同一口径：88vw × 84vh，点遮罩/✕ 都能关 -->
         <el-dialog
-          v-model="expandVisible" title="响应模板（放大编辑）" width="88%" top="8vh"
+          v-model="expandVisible" :title="t('exampleEditor.expandDlgTitle')" width="88%" top="8vh"
           destroy-on-close class="ee-expand-dark" @opened="onExpandOpened"
         >
           <!-- 放大框里的工具条：格式化 / 自动换行。
                与卡内那排图标同一套动作（onFormatBody / toggleWrap），
                原来放大后这两件事就做不了了。 -->
           <div class="ee-expand-bar">
-            <el-tooltip v-if="!readonly" :content="isBinaryFormat ? BINARY_FORMAT_HINT : '格式化'" placement="top">
+            <el-tooltip v-if="!readonly" :content="isBinaryFormat ? BINARY_FORMAT_HINT : t('common.action.format')" placement="top">
               <el-button
                 size="small" link class="ee-code-action" data-testid="tpl-expand-format-btn"
                 :disabled="isBinaryFormat" @click="onFormatBody()"
@@ -647,7 +651,7 @@
                 <el-icon><brush /></el-icon>
               </el-button>
             </el-tooltip>
-            <el-tooltip content="自动换行：开/关（状态自动记忆）" placement="top">
+            <el-tooltip :content="t('exampleEditor.wrapTip')" placement="top">
               <el-button
                 size="small" link class="ee-code-action" :class="{ 'is-wrap-on': wrapOn }"
                 data-testid="tpl-expand-wrap-btn" :aria-pressed="wrapOn ? 'true' : 'false'" @click="toggleWrap"
@@ -661,7 +665,7 @@
           </el-tab-pane>
           <el-tab-pane name="pre" :lazy="true">
             <template #label>
-              <span>前置步骤({{ (props.apiPreSteps || []).length }})</span>
+              <span>{{ t('exampleEditor.preSteps', { n: (props.apiPreSteps || []).length }) }}</span>
             </template>
         <ApiStepsPane kind="pre" :steps="props.apiPreSteps" :bank-ops="bankOps" :can-edit="!readonly"
           :results="stepTestResults.pre" :testing-step-idx="testingStepIdx.pre"
@@ -669,7 +673,7 @@
           </el-tab-pane>
           <el-tab-pane name="post" :lazy="true">
             <template #label>
-              <span>后置步骤({{ (props.apiPostSteps || []).length }})</span>
+              <span>{{ t('exampleEditor.postSteps', { n: (props.apiPostSteps || []).length }) }}</span>
             </template>
         <ApiStepsPane kind="post" :steps="props.apiPostSteps" :bank-ops="bankOps" :can-edit="!readonly"
           :results="stepTestResults.post" :testing-step-idx="testingStepIdx.post"
@@ -679,9 +683,9 @@
       </section>
     </div>
 
-    <el-dialog v-model="diffVisible" :title="`版本对比 v${diffBase} → v${diffTarget}`" width="820px" append-to-body>
+    <el-dialog v-model="diffVisible" :title="t('exampleEditor.diffTitle', { base: diffBase, target: diffTarget })" width="820px" append-to-body>
       <el-table :data="diffRows" size="small" v-loading="diffLoading" max-height="460">
-        <el-table-column prop="field" label="字段" width="180" />
+        <el-table-column prop="field" :label="t('exampleEditor.diffField')" width="180" />
         <el-table-column :label="`v${diffBase}`" min-width="280">
           <template #default="{ row }"><pre class="diff-cell">{{ prettyDiff(row.base) }}</pre></template>
         </el-table-column>
@@ -689,26 +693,26 @@
           <template #default="{ row }"><pre class="diff-cell">{{ prettyDiff(row.target) }}</pre></template>
         </el-table-column>
       </el-table>
-      <el-empty v-if="!diffLoading && !diffRows.length" description="两个版本没有差异" :image-size="64" />
+      <el-empty v-if="!diffLoading && !diffRows.length" :description="t('exampleEditor.diffEmpty')" :image-size="64" />
     </el-dialog>
 
-    <el-drawer v-model="commentsVisible" title="模板评论" size="420px" append-to-body>
+    <el-drawer v-model="commentsVisible" :title="t('exampleEditor.commentsTitle')" :size="commentsDrawerSize" append-to-body>
       <div v-loading="commentsLoading" class="cmt-list">
         <div v-for="c in comments" :key="c.id" class="cmt-item">
           <div class="cmt-head">
-            <span class="cmt-user">{{ c.username || '已注销用户' }}</span>
+            <span class="cmt-user">{{ c.username || t('exampleEditor.deletedUser') }}</span>
             <span class="cmt-time">{{ formatTime(c.created_at) }}</span>
-            <el-button v-if="c.can_delete" link type="danger" size="small" @click="removeComment(c.id)">删除</el-button>
+            <el-button v-if="c.can_delete" link type="danger" size="small" @click="removeComment(c.id)">{{ t('common.action.delete') }}</el-button>
           </div>
           <div class="cmt-body">{{ c.body }}</div>
         </div>
-        <el-empty v-if="!commentsLoading && !comments.length" description="还没有评论" :image-size="64" />
+        <el-empty v-if="!commentsLoading && !comments.length" :description="t('exampleEditor.noComments')" :image-size="64" />
       </div>
       <div class="cmt-editor">
         <el-input v-model="commentDraft" type="textarea" :rows="3" maxlength="4000"
-          show-word-limit placeholder="写下修改建议、边界值或验收结论…" />
+          show-word-limit :placeholder="t('exampleEditor.commentPlaceholder')" />
         <el-button type="primary" size="small" :loading="commentPosting" :disabled="!commentDraft.trim()" @click="postComment">
-          发表评论
+          {{ t('exampleEditor.postComment') }}
         </el-button>
       </div>
     </el-drawer>
@@ -730,7 +734,7 @@
     />
     <el-dialog
       v-model="versionsVisible"
-      title="历史版本（保留最近 50 版）"
+      :title="t('exampleEditor.versionsTitle')"
       width="760px"
       append-to-body
     >
@@ -739,44 +743,44 @@
            否则表格横向溢出、底部出滚动条。也不加 fixed="right"，
            不溢出时固定列只会在「操作」左侧多一道阴影竖线 -->
       <el-table :data="versions" size="small" v-loading="versionsLoading" max-height="420">
-          <el-table-column prop="version_no" label="版本" width="68">
+          <el-table-column prop="version_no" :label="t('exampleEditor.verVersion')" width="68">
             <template #default="{ row }">
               <el-tag size="small" :type="row.version_no === versions[0]?.version_no ? 'success' : 'info'">
                 v{{ row.version_no }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="来源" width="88">
+          <el-table-column :label="t('exampleEditor.verSource')" width="88">
             <template #default="{ row }">
               <el-tag size="small" :type="sourceTagType(row.source)">{{ sourceLabel(row.source) }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column prop="created_by_name" label="操作人" width="92" />
-          <el-table-column label="时间" width="150">
+          <el-table-column prop="created_by_name" :label="t('exampleEditor.verAuthor')" width="92" />
+          <el-table-column :label="t('exampleEditor.verTime')" width="150">
             <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
           </el-table-column>
-          <el-table-column prop="status_code" label="状态码" width="68" />
-          <el-table-column prop="body_chars" label="正文字符" width="74" />
-          <el-table-column label="操作" width="160">
+          <el-table-column prop="status_code" :label="t('exampleEditor.statusCode')" width="68" />
+          <el-table-column prop="body_chars" :label="t('exampleEditor.verBodyChars')" width="74" />
+          <el-table-column :label="t('common.actions')" width="160">
             <template #default="{ row }">
-              <el-button link size="small" type="primary" @click="viewVersion(row.version_no)">查看</el-button>
-              <el-button v-if="hasPrevVersion(row.version_no)" link size="small" @click="openDiff(row.version_no - 1, row.version_no)">对比</el-button>
-              <el-button v-if="!readonly" link size="small" type="warning" @click="onRollback(row.version_no)">回滚</el-button>
+              <el-button link size="small" type="primary" @click="viewVersion(row.version_no)">{{ t('exampleEditor.verView') }}</el-button>
+              <el-button v-if="hasPrevVersion(row.version_no)" link size="small" @click="openDiff(row.version_no - 1, row.version_no)">{{ t('exampleEditor.verDiff') }}</el-button>
+              <el-button v-if="!readonly" link size="small" type="warning" @click="onRollback(row.version_no)">{{ t('exampleEditor.verRollback') }}</el-button>
             </template>
           </el-table-column>
         </el-table>
-        <div class="ver-hint">回滚即保存并记版本，可再次回滚</div>
+        <div class="ver-hint">{{ t('exampleEditor.verHint') }}</div>
       </template>
       <template v-else>
         <div class="ver-detail-head">
-          <el-button link size="small" @click="versionDetail = null">← 返回列表</el-button>
+          <el-button link size="small" @click="versionDetail = null">{{ t('exampleEditor.verBack') }}</el-button>
           <span class="ver-detail-title">
             v{{ versionDetail.version_no }} · {{ sourceLabel(versionDetail.source) }} ·
             {{ formatTime(versionDetail.created_at) }} · {{ versionDetail.created_by_name || '-' }}
           </span>
         </div>
         <div class="ver-detail-meta">
-          <el-tag size="small">状态码 {{ versionDetail.snapshot.status_code ?? '-' }}</el-tag>
+          <el-tag size="small">{{ t('exampleEditor.verStatusCode', { v: versionDetail.snapshot.status_code ?? '-' }) }}</el-tag>
           <el-tag v-if="versionDetail.snapshot.response_format" size="small" type="success">
             {{ versionDetail.snapshot.response_format }}
           </el-tag>
@@ -789,29 +793,29 @@
     <!-- AI 覆盖前的并排对比：与响应预览同一套行号树 -->
     <el-dialog
       v-model="aiCompareVisible"
-      title="应用前确认"
+      :title="t('exampleEditor.aiCompareTitle')"
       width="720px"
       append-to-body
       @close="resolveAiCompare(false)"
     >
       <template v-if="aiCompare">
         <p class="ai-compare-hint">
-          当前模板 {{ countLines(aiCompare.old) }} 行 → AI 生成 {{ countLines(aiCompare.gen) }} 行，确认覆盖？
+          {{ t('exampleEditor.aiCompareHint', { old: countLines(aiCompare.old), gen: countLines(aiCompare.gen) }) }}
         </p>
         <div class="ai-compare-pair">
           <div class="ai-compare-col">
-            <div class="ai-compare-label">当前模板</div>
+            <div class="ai-compare-label">{{ t('exampleEditor.aiCompareOld') }}</div>
             <body-preview-box :text="cutForCompare(aiCompare.old)" format="auto" />
           </div>
           <div class="ai-compare-col">
-            <div class="ai-compare-label">AI 生成</div>
+            <div class="ai-compare-label">{{ t('exampleEditor.aiCompareGen') }}</div>
             <body-preview-box :text="cutForCompare(aiCompare.gen)" format="auto" />
           </div>
         </div>
       </template>
       <template #footer>
-        <el-button @click="resolveAiCompare(false)">取消</el-button>
-        <el-button type="primary" @click="resolveAiCompare(true)">确认覆盖</el-button>
+        <el-button @click="resolveAiCompare(false)">{{ t('common.action.cancel') }}</el-button>
+        <el-button type="primary" @click="resolveAiCompare(true)">{{ t('exampleEditor.aiCompareConfirm') }}</el-button>
       </template>
     </el-dialog>
     <try-runner
@@ -865,7 +869,9 @@
 </template>
 
 <script setup lang="ts">
+import { useDrawerSize } from '@/composables/useDrawerSize'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch, inject, nextTick } from 'vue'
+import { useI18n } from 'vue-i18n'
 // ⚠️ 图标必须逐个 import：本仓没有 `app.component()` 全局注册图标（main.ts 只装
 // ElementPlus 本体），模板里写一个没 import 的标签（如曾经的 `<close />`）Vue 只会
 // 打一条 resolveComponent 警告并**渲染成空**——按钮还在 DOM 里但 0 宽 0 高，
@@ -948,6 +954,8 @@ import BankOpDialog from './BankOpDialog.vue'
  * 传入 heading id 可定位到手册相应小节；传空则打开首页。
  */
 const openManual = inject<(anchor?: string) => void>('openManual', () => {})
+
+const { t } = useI18n()
 
 const props = defineProps<{
   modelValue: ApiExample
@@ -1118,14 +1126,14 @@ function toggleWrap() {
 async function onCopyTemplate() {
   const body = form.response_body || ''
   if (!body.trim()) {
-    ElMessage.warning('模板为空')
+    ElMessage.warning(t('exampleEditor.tplEmpty'))
     return
   }
   try {
     await copyToClipboard(body)
-    ElMessage.success('已复制模板')
+    ElMessage.success(t('exampleEditor.tplCopied'))
   } catch {
-    ElMessage.error('复制失败，请手动复制')
+    ElMessage.error(t('common.copy.failed'))
   }
 }
 
@@ -1134,7 +1142,7 @@ async function onCopyTemplate() {
 function openPreviewNewWindow() {
   const html = preview.value?.output || ''
   if (!html.trim()) {
-    ElMessage.warning('暂无可预览的页面')
+    ElMessage.warning(t('exampleEditor.noPreviewPage'))
     return
   }
   const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }))
@@ -1143,7 +1151,7 @@ function openPreviewNewWindow() {
   const w = window.open(url, '_blank')
   if (!w) {
     URL.revokeObjectURL(url)
-    ElMessage.error('新窗口被浏览器拦截，请允许弹出窗口后重试')
+    ElMessage.error(t('exampleEditor.popupBlocked'))
     return
   }
   try {
@@ -1199,9 +1207,9 @@ const tryRisks = computed<string[]>(() => {
   const risks: string[] = []
   const nSteps = (form.pre_steps || []).length
     + (props.apiPreSteps || []).length + (props.apiPostSteps || []).length
-  if (nSteps > 0) risks.push(`含 ${nSteps} 个前后置步骤（查库/外呼将真实执行）`)
+  if (nSteps > 0) risks.push(t('exampleEditor.riskSteps', { n: nSteps }))
   if (/\bhttp_(get|post)\s*\(/.test(form.response_body || '')) {
-    risks.push('模板调用 http_ 函数（真实外部请求）')
+    risks.push(t('exampleEditor.riskHttpFn'))
   }
   return risks
 })
@@ -1334,7 +1342,7 @@ async function onTestStep(phase: 'pre' | 'post', opId: number, stepIdx: number) 
   if (!pid || props.readonly) return
   const op = bankOps.value.find((o) => o.id === opId)
   if (!op) {
-    ElMessage.warning(`操作 #${opId} 不存在或已被删除`)
+    ElMessage.warning(t('exampleEditor.opMissing', { id: opId }))
     return
   }
   // 参数化操作先采集 request_ctx（试运行没有真实请求），写操作再过红框
@@ -1355,7 +1363,7 @@ async function onTestStep(phase: 'pre' | 'post', opId: number, stepIdx: number) 
   } catch (e: any) {
     const ms = Math.round(performance.now() - t0)
     // 只取错误首句：axios 拦截器已经弹过 toast，这里不再整页倾倒
-    const msg = e?.response?.data?.message || e?.message || '试运行失败'
+    const msg = e?.response?.data?.message || e?.message || t('exampleEditor.stepRunFailed')
     upsertResult(phase, buildStepTestFailure(op, stepIdx, ms, msg))
   } finally {
     testingStepIdx.value = { ...testingStepIdx.value, [phase]: null }
@@ -1387,7 +1395,7 @@ function onEditStepOp(opId: number) {
   if (props.readonly) return
   const row = (bankOps.value || []).find((o) => o.id === opId)
   if (!row) {
-    ElMessage.warning(`操作 #${opId} 不存在或已被删除`)
+    ElMessage.warning(t('exampleEditor.opMissing', { id: opId }))
     loadBankOps()
     return
   }
@@ -1410,7 +1418,7 @@ onMounted(() => {
  */
 async function onAiApply(template: string, mode: 'editor' | 'try' | 'save') {
   if (props.readonly && mode !== 'editor') {
-    ElMessage.warning('公开项目仅项目成员可编辑')
+    ElMessage.warning(t('exampleEditor.readonlyMember'))
     return
   }
   // REQ-052：try/save 会落库，先并排预览 diff 再覆盖（editor 模式仅填入不确认）
@@ -1420,20 +1428,20 @@ async function onAiApply(template: string, mode: 'editor' | 'try' | 'save') {
   }
   onResponseBodyChange(template)
   if (mode === 'editor') {
-    ElMessage.success('已填入编辑器，未保存需手动保存')
+    ElMessage.success(t('exampleEditor.aiFilledEditor'))
     return
   }
   try {
     await onSave({ silent: true, source: 'ai_apply' }) // 版本历史里标记「AI 应用」
   } catch {
-    ElMessage.error('保存失败已填入编辑器，检查表单再试')
+    ElMessage.error(t('exampleEditor.aiSaveFailed'))
     return
   }
   if (mode === 'try') {
     onOpenTry()
-    ElMessage.success('已保存并打开试一试，点「测试发送」验证新模板')
+    ElMessage.success(t('exampleEditor.aiSavedTry'))
   } else {
-    ElMessage.success('已填入并保存')
+    ElMessage.success(t('exampleEditor.aiFilledSaved'))
   }
 }
 
@@ -1456,8 +1464,8 @@ function resolveAiCompare(apply: boolean) {
 
 /** 沿用原口径：单侧超 1500 字截断，避免超长模板把弹窗撑爆 */
 const COMPARE_LIMIT = 1500
-function cutForCompare(t: string): string {
-  return t.length > COMPARE_LIMIT ? t.slice(0, COMPARE_LIMIT) + '\n……（已截断）' : t
+function cutForCompare(text: string): string {
+  return text.length > COMPARE_LIMIT ? text.slice(0, COMPARE_LIMIT) + t('exampleEditor.truncatedSuffix') : text
 }
 function countLines(t: string): number {
   return t.split('\n').length
@@ -1658,14 +1666,8 @@ const hasHiddenBodyConditions = computed(() =>
   !canHaveBody.value && condCount(matchConditions.value.body) > 0,
 )
 /** 匹配模式的完整口径（下拉 title + 帮助图标）——语义容易误解，写死一处 */
-const MATCH_MODE_HINT =
-  '全部满足（AND）：每条条件都要满足；任一满足（OR）：四组里任意一条满足即可（跨分组混合计数）'
-const MATCH_MODE_DETAIL =
-  '全部满足（AND）：Header / Query / Path / Body 里**每一条**声明条件都要满足。\n' +
-  '任一满足（OR）：四组条件**混在一起**计数，**任意一条**满足即可 —— ' +
-  '不是「Header 全部满足」或「Query 全部满足」再取或。\n' +
-  '例：Header 有 a=1、b=2，Query 有 c=3；任一满足下只要 a=1 成立就命中（不必 b、c 也成立）。\n' +
-  '空条件兜底；字面比对，变量仅着色预览。详见手册：响应模板级匹配条件。'
+const MATCH_MODE_HINT = computed(() => t('exampleEditor.matchModeHintLong'))
+const MATCH_MODE_DETAIL = computed(() => t('exampleEditor.matchModeDetail'))
 
 /** 路由模式：all=全部满足（默认），any=任一满足 */
 const matchMode = computed<'all' | 'any'>({
@@ -1747,8 +1749,8 @@ watch(matchSegOptions, (opts) => {
 })
 /** 响应子切换选项（响应头带计数） */
 const respSegOptions = computed<{ label: string; count: number; value: 'h' | 'b' }[]>(() => [
-  { label: '响应头', count: respHeaderCount.value, value: 'h' },
-  { label: '响应体', count: 0, value: 'b' },
+  { label: t('exampleEditor.segHeaders'), count: respHeaderCount.value, value: 'h' },
+  { label: t('exampleEditor.segBody'), count: 0, value: 'b' },
 ])
 
 // 编辑器实例引用：函数库插入片段时用 editorRef.value?.insert(text)；
@@ -1948,16 +1950,20 @@ function refillTryCtx(mode: 'merge' | 'overwrite') {
   if (mode === 'overwrite') {
     const changed: string[] = []
     for (const [k, v] of Object.entries(next.headers || {})) {
-      if (beforeH[k] !== v) changed.push(`头:${k}`)
+      if (beforeH[k] !== v) changed.push(t('exampleEditor.headerChangeItem', { key: k }))
     }
     for (const [k, v] of Object.entries(next.query || {})) {
-      if (beforeQ[k] !== v) changed.push(`参:${k}`)
+      if (beforeQ[k] !== v) changed.push(t('exampleEditor.queryChangeItem', { key: k }))
     }
     ElMessage.success(
-      changed.length ? `已覆盖重填，改动：${changed.slice(0, 8).join('、')}${changed.length > 8 ? '…' : ''}` : '已重填，无改动',
+      changed.length
+        ? t('exampleEditor.refillChanged', {
+          list: changed.slice(0, 8).join(t('common.sep.list')) + (changed.length > 8 ? '…' : ''),
+        })
+        : t('exampleEditor.refillNoChange'),
     )
   } else {
-    ElMessage.success('已按当前模板补缺重填')
+    ElMessage.success(t('exampleEditor.refillFilled'))
   }
 }
 
@@ -2038,6 +2044,15 @@ async function openDiff(baseNo: number, targetNo: number) {
 
 // ===== 评论（WP10） =====
 const commentsVisible = ref(false)
+/**
+ * 模板评论抽屉宽度：桌面 420px（内容是评论列表，不需要更宽），窄屏 92%。
+ * 2026-10-28 从写死 size="420px" 改为 useDrawerSize —— 这是全仓唯一写死 **px**
+ * 的抽屉，实测 390px 视口下宽 420px、**超出视口 30px**（theme.css 的
+ * .el-drawer max-width 兜底也在这轮补上，双保险）。
+ * 为什么桌面值不是百分比：评论抽屉内容窄（作者 + 时间 + 正文），
+ * 1440px 屏给它 64% 会是 920px 的空旷抽屉；固定 px 更适合它。
+ * 但窄屏必须换成百分比 —— px 在 390px 视口没有意义。 */
+const commentsDrawerSize = useDrawerSize('420px', '92%')
 const comments = ref<ProjectComment[]>([])
 const commentsLoading = ref(false)
 const commentPosting = ref(false)
@@ -2073,14 +2088,14 @@ async function postComment() {
     await createComment(projectId, { body, example_id: exampleId })
     commentDraft.value = ''
     await loadComments()
-    ElMessage.success('评论已发表')
+    ElMessage.success(t('exampleEditor.commentPosted'))
   } finally {
     commentPosting.value = false
   }
 }
 
 async function removeComment(id: number) {
-  if (!(await confirmAction('确定删除这条评论？'))) return
+  if (!(await confirmAction(t('exampleEditor.commentDeleteConfirm')))) return
   try {
     await deleteComment(id)
     comments.value = comments.value.filter((c) => c.id !== id)
@@ -2122,8 +2137,8 @@ async function onRollback(no: number) {
   if (props.readonly) return
   if (
     !(await confirmAction(
-      `回滚到版本 v${no}？回滚会立即保存并记一条「回滚」版本（错误修改仍在历史中，可再次回滚）。`,
-      '回滚确认',
+      t('exampleEditor.rollbackConfirm', { no }),
+      t('exampleEditor.rollbackTitle'),
     ))
   ) {
     return
@@ -2136,20 +2151,21 @@ async function onRollback(no: number) {
     savedSnapshot = snapshotOf(toRaw(form)) // 回滚即保存态，后续对比以此为准
     versionDetail.value = null
     versionsVisible.value = false
-    ElMessage.success(`已回滚到 v${no} 并保存`)
+    ElMessage.success(t('exampleEditor.rolledBack', { no }))
   } finally {
     versionsLoading.value = false
   }
 }
 
-const _SOURCE_LABELS: Record<string, string> = {
-  create: '创建',
-  manual: '手动保存',
-  ai_apply: 'AI 应用',
-  rollback: '回滚',
+const SOURCE_KEY: Record<string, string> = {
+  create: 'exampleEditor.srcCreate',
+  manual: 'exampleEditor.srcManual',
+  ai_apply: 'exampleEditor.srcAi',
+  rollback: 'exampleEditor.srcRollback',
 }
 function sourceLabel(s: string): string {
-  return _SOURCE_LABELS[s] || s
+  const key = SOURCE_KEY[s]
+  return key ? t(key) : s
 }
 function sourceTagType(s: string): string {
   return ({ create: 'info', manual: '', ai_apply: 'success', rollback: 'warning' })[s] || 'info'
@@ -2209,9 +2225,9 @@ const responseFormat = ref('json')
 const isBinaryFormat = computed(() => responseFormat.value === 'asset')
 
 /** 格式化 / AI 助手在资源格式下的统一提示文案（两处引用同一个常量，别各写一遍） */
-const BINARY_FORMAT_HINT = '资源格式的正文是 asset:<资源ID> 引用，不做格式化'
+const BINARY_FORMAT_HINT = computed(() => t('exampleEditor.binaryFormatHint'))
 
-const CONTENT_TYPE_LOCK_HINT = '资源格式下 Content-Type 由所引用资源的字节内容决定，此处填写不会生效'
+const CONTENT_TYPE_LOCK_HINT = computed(() => t('exampleEditor.contentTypeLockHint'))
 
 /**
  * 正文形态与所选格式对不上时的提示。
@@ -2237,13 +2253,11 @@ const assetPickerVisible = ref(false)
  */
 function onAssetPicked(a: Asset) {
   form.response_body = `asset:${a.id}`
-  ElMessage.success(`已引用资源 #${a.id}`)
+  ElMessage.success(t('exampleEditor.assetReferenced', { id: a.id }))
 }
 
 /** 按钮上的提示：说清「点了会发生什么」。 */
-const assetPickHint = computed(
-  () => '从资源库选素材，往正文插入 asset:<资源ID>（引用，不限大小）',
-)
+const assetPickHint = computed(() => t('exampleEditor.assetPickHint'))
 
 /* ---------------------------------------------------------------------------
  * 模板级「预览 / 下载」覆盖（asset_delivery，2026-10-09）
@@ -2350,10 +2364,10 @@ watch([referencedAssetId, () => props.projectId], loadReferencedAsset, { immedia
 /** 资源库那一级当前的 delivery 的中文名，取不到时如实说「未知」而不是假装知道。 */
 const libraryDeliveryText = computed(() => {
   const a = referencedAsset.value
-  if (!a) return '未知'
-  return a.delivery === 'attachment' ? '下载' : '预览'
+  if (!a) return t('exampleEditor.unknown')
+  return a.delivery === 'attachment' ? t('exampleEditor.deliveryDownload') : t('exampleEditor.deliveryPreview')
 })
-const inheritDeliveryLabel = computed(() => `跟随资源库（当前：${libraryDeliveryText.value}）`)
+const inheritDeliveryLabel = computed(() => t('exampleEditor.inheritFollow', { cur: libraryDeliveryText.value }))
 
 /**
  * url 型（`kind === 'url'`）：运行时固定 302 跳转，delivery **完全不起作用** ——
@@ -2391,21 +2405,21 @@ const deliveryPreviewDisabled = computed(() => deliveryControlDisabled.value || 
  * 而「我明明拖了预览为什么不生效」正是要避免的误报。
  */
 const deliveryDisabledNote = computed(() => {
-  if (deliveryIsUrlKind.value) return '外部链接固定跳转，不受预览/下载影响'
-  if (props.readonly) return '只读模式下不可修改'
+  if (deliveryIsUrlKind.value) return t('exampleEditor.noteUrlKind')
+  if (props.readonly) return t('exampleEditor.noteReadonly')
   if (referencedAsset.value && !deliveryIsBitmap.value) {
-    return `「${referencedAsset.value.mime || '未知类型'}」不是位图，运行时一律强制下载，预览不生效`
+    return t('exampleEditor.noteNotBitmap', { mime: referencedAsset.value.mime || t('exampleEditor.mimeUnknown') })
   }
-  if (refState.value === 'loading') return '正在读取所引用资源…'
-  if (refState.value === 'error') return '读取所引用资源失败，预览/下载判断暂不可用'
-  if (refState.value === 'idle') return '正文还不是合法的 asset:<资源ID> 引用，取到资源后才能判断'
+  if (refState.value === 'loading') return t('exampleEditor.noteRefLoading')
+  if (refState.value === 'error') return t('exampleEditor.noteRefError')
+  if (refState.value === 'idle') return t('exampleEditor.noteRefIdle')
   // ⚠️ 2026-10-09 浏览器实测补的分支：接口查得到、但**返回空集**。
   // 那只有两种情形 —— 资源不存在，或**它不属于当前项目**（`listAssets` 带的是
   // 项目 id，跨项目的资源在这里查不到，运行时同样取不到）。
   // 走到这里 referencedAsset 是 null 而状态是 ready，所以上面那几条都不匹配 ——
   // 没有这一句的话，界面会给一个**点不动又不解释**的「预览」，用户无从判断
   // 是自己写错了 id，还是这条引用压根不成立。
-  if (!referencedAsset.value) return '引用的资源不存在或不属于当前项目，预览/下载判断不可用'
+  if (!referencedAsset.value) return t('exampleEditor.noteRefMissing')
   return ''
 })
 
@@ -2534,12 +2548,15 @@ function onFormatBody(opts: { silent?: boolean } = {}) {
   const notify = {
     success: (msg: string) => { if (!silent) ElMessage.success(msg) },
     warning: (msg: string) => { if (!silent) ElMessage.warning(msg) },
-    error: (msg: string) => { if (silent) console.warn("[ExampleEditor] 自动格式化：", msg); else ElMessage.error(msg) },
+    error: (msg: string) => {
+      if (silent) console.warn(t('exampleEditor.logAutoFormat', { msg }))
+      else ElMessage.error(msg)
+    },
   }
   const body = form.response_body || ''
   const fmt = responseFormat.value
   if (!body.trim()) {
-    notify.warning('模板为空')
+    notify.warning(t('exampleEditor.tplEmpty'))
     return
   }
   try {
@@ -2561,21 +2578,21 @@ function onFormatBody(opts: { silent?: boolean } = {}) {
         }
       }
       form.response_body = result
-      notify.success('已格式化')
+      notify.success(t('exampleEditor.formatted'))
     } else if (fmt === 'xml') {
       // 复用 formatXml：叶子节点合并一行，不断开 <code>0</code> 这类行内元素
       form.response_body = formatXml(body)
-      notify.success('已格式化')
+      notify.success(t('exampleEditor.formatted'))
     } else if (fmt === 'html') {
       // 复用 formatXml（含 HTML 空元素处理）：叶子节点合并一行
       form.response_body = formatXml(body)
-      notify.success('已格式化')
+      notify.success(t('exampleEditor.formatted'))
     } else {
       form.response_body = body.trim()
-      notify.success('已格式化')
+      notify.success(t('exampleEditor.formatted'))
     }
   } catch (e: any) {
-    notify.error(`格式化失败：${e?.message || e}`)
+    notify.error(t('exampleEditor.formatFailed', { detail: e?.message || e }))
   }
 }
 
@@ -2585,7 +2602,7 @@ function onFormatBody(opts: { silent?: boolean } = {}) {
  * 同时把完整 reason 打到控制台，便于排查偶发的请求失败。
  */
 function previewRejectError(reason: any): { code: string; message: string; path?: string | null } {
-  console.error('[ExampleEditor] 预览请求被拒绝', reason)
+  console.error(t('exampleEditor.logPreviewRejected'), reason)
   const status = reason?.response?.status
   const data = reason?.response?.data
   const detail = data?.detail
@@ -2599,10 +2616,12 @@ function previewRejectError(reason: any): { code: string; message: string; path?
     detailMsg ||
     (typeof data === 'string' ? data : '') ||
     reason?.message ||
-    '未知原因'
+    t('exampleEditor.unknownReason')
   return {
     code: 'request_failed',
-    message: status ? `预览请求失败（HTTP ${status}）：${msg}` : `预览请求失败：${msg}`,
+    message: status
+      ? t('exampleEditor.previewFailedHttp', { status, msg })
+      : t('exampleEditor.previewFailed', { msg }),
   }
 }
 
@@ -2708,7 +2727,7 @@ async function runPreview() {
     preview.value = {
       ok: false,
       mode: 'auto',
-      error: { code: 'request_failed', message: '预览接口请求失败' },
+      error: { code: 'request_failed', message: t('exampleEditor.previewApiFailed') },
     }
   } finally {
     // 在途计数递减（N6-4）：无论成功/失败/提前 return 都要减
@@ -2746,7 +2765,7 @@ function syncCombinedMarkers(
   }
   const markers: LocalMarker[] = validateIssues.map((i) => ({
     severity: i.level === 'warning' ? 'warning' : 'error',
-    message: (i.line ? `第 ${i.line} 行 ` : '') + i.message + (i.path ? `  @ ${i.path}` : ''),
+    message: (i.line ? t('exampleEditor.lineNo', { n: i.line }) + ' ' : '') + i.message + (i.path ? `  @ ${i.path}` : ''),
     line: i.line ?? undefined,
     column: i.column ?? undefined,
     endLine: i.end_line ?? undefined,
@@ -2793,7 +2812,7 @@ function syncCombinedMarkers(
   if (isBinaryFormat.value && refState.value === 'ready' && !referencedAsset.value) {
     visible.push({
       severity: 'error',
-      message: '引用的资源不存在或已被删除，真跑会 500',
+      message: t('exampleEditor.assetMissingMarker'),
       code: 'invalid_asset_body',
     } as MarkerForEditor)
   }
@@ -2806,7 +2825,7 @@ function syncCombinedMarkers(
     const errCount = visible.filter((m) => m.severity === 'error').length
     if (errCount > 0) {
       ElMessage.warning({
-        message: `刚才保存的模板仍有 ${errCount} 处错误，真跑可能失败，请按编辑器红线修正`,
+        message: t('exampleEditor.savedWithErrors', { n: errCount }),
         duration: 5000,
       })
     }
@@ -2825,7 +2844,7 @@ function applyMarkersToEditors() {
 
 async function onSave(opts: { silent?: boolean; source?: 'manual' | 'ai_apply' } = {}) {
   if (props.readonly) {
-    ElMessage.warning('公开项目仅项目成员可编辑')
+    ElMessage.warning(t('exampleEditor.readonlyMember'))
     return
   }
   saving.value = true
@@ -2851,17 +2870,17 @@ async function onSave(opts: { silent?: boolean; source?: 'manual' | 'ai_apply' }
     // silent：被「保存并试一试/填入并保存」等复合动作复用时不弹本提示，
     // 由调用方弹一个带完整语义的提示（避免双弹窗，2026-08-31 用户反馈）
     if (!opts.silent) {
-      ElMessage.success(`模板「${form.name || ''}」已保存`)
+      ElMessage.success(t('exampleEditor.tplSaved', { name: form.name || '' }))
       // 审计 Q2：保存**不拦**坏模板（允许存草稿是刻意的），但至少要提醒 ——
       // 否则用户看到"已保存"以为没问题，真跑才 500。
       const errCount = lastMarkers.value.filter((m) => m.severity === 'error').length
       if (previewTimer || previewInFlight.value > 0) {
         // 结果还没回来：不要用陈旧计数（粘贴后立刻保存是常见路径）
         pendingSaveTpl.value = savedTplSnapshot
-        ElMessage.info({ message: '正在校验最新模板，结果稍后看编辑器红线', duration: 3000 })
+        ElMessage.info({ message: t('exampleEditor.checkingLatest'), duration: 3000 })
       } else if (errCount > 0) {
         ElMessage.warning({
-          message: `模板仍有 ${errCount} 处错误，已保存；真跑可能失败，请按编辑器红线修正`,
+          message: t('exampleEditor.savedStillErrors', { n: errCount }),
           duration: 5000,
         })
       }
@@ -3051,7 +3070,7 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   flex-wrap: wrap;
   row-gap: 8px;
   padding: 6px 12px;
-  border-bottom: 1px solid #ebeef5;
+  border-bottom: 1px solid var(--mp-color-border-light);
   overflow: hidden;
 }
 
@@ -3081,7 +3100,7 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   flex-direction: column;
 }
 
-.ee-right { border-left: 1px solid #ebeef5; }
+.ee-right { border-left: 1px solid var(--mp-color-border-light); }
 
 /* 模板级「预览/下载」三段控件（仅资源格式出现，紧跟格式单选组之后）。
  * 竖线分隔 + 一点左间距：不加的话它会和格式 tab 糊成一条 8 连段的按钮墙，
@@ -3092,7 +3111,7 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   gap: 8px;
   margin-left: 10px;
   padding-left: 10px;
-  border-left: 1px solid #dcdfe6;
+  border-left: 1px solid var(--mp-color-border);
   vertical-align: middle;
 }
 /* 三段控件字号比格式 tab 再小一档：它是更细一级的设置，不该与格式 tab 抢眼。 */
@@ -3101,7 +3120,7 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
  * 而「为什么点不动」正是用户此刻最需要的信息。 */
 .tpl-delivery-note {
   font-size: 11px;
-  color: #909399;
+  color: var(--mp-color-text-secondary);
   line-height: 1.4;
   max-width: 260px;
 }
@@ -3129,14 +3148,14 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   font: inherit;
   font-size: 13px;
   font-weight: 600;
-  color: #606266;
+  color: var(--mp-color-text-regular);
   padding: 6px 12px;
   border-radius: 6px 6px 0 0;
   display: inline-flex;
   align-items: center;
   gap: 6px;
 }
-.ee-sub-tab:hover { color: #303133; }
+.ee-sub-tab:hover { color: var(--mp-color-text-primary); }
 .ee-sub-tab.is-on {
   color: var(--mp-color-primary, #2563eb);
   border-bottom-color: var(--mp-color-primary, #2563eb);
@@ -3151,9 +3170,9 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   padding: 0 5px;
   font-size: 11px;
   font-weight: 600;
-  color: #909399;
-  background: #f0f2f5;
-  border: 1px solid #e4e7ed;
+  color: var(--mp-color-text-secondary);
+  background: var(--mp-color-bg-soft);
+  border: 1px solid var(--mp-color-border);
   border-radius: 999px;
   line-height: 1;
 }
@@ -3179,7 +3198,7 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 }
 /* 卡内标题（响应头）：深色卡上要浅字。
    用复合选择器提高特异性 —— 只写 .ee-card-title--in-card 与 .ee-card-title 同级，
-   而后者在样式表里更靠后，会把它盖回去（实测标题仍是 #303133，深底上看不见）。 */
+   而后者在样式表里更靠后，会把它盖回去（实测标题仍是 var(--mp-color-text-primary)，深底上看不见）。 */
 .ee-card-title.ee-card-title--in-card { color: #e8e8e8; margin-bottom: 8px; }
 .ee-card-title.ee-card-title--in-card .ee-card-hint { color: #8a8a8a; }
 /* 响应头面板现在在深色卡内，原来挂在 .ee-card-dark 下的深色口径要跟过来 */
@@ -3267,7 +3286,7 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   transition: background-color 0.15s, color 0.15s;
 }
 .preview-modal__close:hover { color: #ffffff; background: rgba(255, 255, 255, 0.1); }
-.preview-modal__close:focus-visible { outline: 2px solid #409eff; outline-offset: 1px; }
+.preview-modal__close:focus-visible { outline: 2px solid var(--mp-color-primary); outline-offset: 1px; }
 .preview-modal__body {
   flex: 1;
   min-height: 0;
@@ -3523,7 +3542,7 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   display: inline-block;
   width: 1px;
   height: 16px;
-  background: #e4e7ed;
+  background: var(--mp-color-border);
   margin: 0 2px;
 }
 
@@ -3568,14 +3587,14 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   margin-left: auto;
 }
 
-.preview-html-label { font-size: 12px; color: #909399; }
+.preview-html-label { font-size: 12px; color: var(--mp-color-text-secondary); }
 .preview-html-open { background: none; border: 0; color: #9cdcfe; cursor: pointer; font-size: 12px; padding: 4px 6px; border-radius: 4px; }
 .preview-html-open:hover { color: #fff; background: rgba(255,255,255,.08); }
 .preview-empty {
   flex: 1;
-  color: #909399;
+  color: var(--mp-color-text-secondary);
   font-size: 13px;
-  border: 1px dashed #ebeef5;
+  border: 1px dashed var(--mp-color-border-light);
   border-radius: 4px;
   display: flex;
   align-items: center;
@@ -3587,7 +3606,7 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
    EP alert 默认 13px 在深色编辑器下方偏大、显得突兀（2026-10-12 用户反馈）。 */
 .preview-error :deep(.el-alert__title) { font-size: 12px; line-height: 1.5; }
 .preview-error :deep(.el-alert__content) { font-size: 12px; }
-.err-path { margin: 4px 0 0; font-size: 12px; color: #606266; }
+.err-path { margin: 4px 0 0; font-size: 12px; color: var(--mp-color-text-regular); }
 
 /* F4：warning 级校验文本出口——预览条内琥珀色小字，与 error 红字共存 */
 .preview-warns {
@@ -3602,7 +3621,7 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   flex-wrap: wrap;
   align-items: baseline;
   gap: 6px;
-  color: #e6a23c;
+  color: var(--mp-chip-template);
 }
 .preview-warns .warn-loc { font-weight: 600; }
 .preview-warns .warn-path { color: #a8abb2; }
@@ -3633,7 +3652,7 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 
 .ee-extra {
   margin-top: 12px;
-  border: 1px dashed #ebeef5;
+  border: 1px dashed var(--mp-color-border-light);
   padding: 6px 10px;
   border-radius: 4px;
 }
@@ -3649,7 +3668,7 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
      而「响应 / 前置 / 后置」是 10px（它们的内容卡没有上边距）—— 四个页签切换时
      卡片起始位置不一致。统一交给 `.el-tabs__header` 的 margin-bottom 提供间距。 */
   margin-top: 0;
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--mp-color-border-light);
   border-radius: 4px;
   padding: 10px 12px;
   background: #fafbfc;
@@ -3691,7 +3710,7 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 .ee-card-dark .ee-match-tbl td { border-color: #3e3e3e; }
 .ee-card-dark :deep(.mcr-td) { border-color: #3e3e3e; }
 .ee-card-dark :deep(.mcr-del) { color: #9ca3af; }
-/* 「Aa 忽略大小写」是个自绘 button（浅色底 #fff / 边 #dcdfe6），深色卡里要跟着变 */
+/* 「Aa 忽略大小写」是个自绘 button（浅色底 #fff / 边 var(--mp-color-border)），深色卡里要跟着变 */
 .ee-card-dark :deep(.ci-toggle) {
   background: #262626;
   border-color: #3e3e3e;
@@ -3703,7 +3722,7 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   border-color: #3f5a6b;
   color: #9cdcfe;
 }
-/* 响应头的 KvEditor：表头 #fafafa / 单元格线 #ebeef5 / 锁行 #f5f7fa 都要换深 */
+/* 响应头的 KvEditor：表头 #fafafa / 单元格线 var(--mp-color-border-light) / 锁行 #f5f7fa 都要换深 */
 .ee-card-dark :deep(.kv-table),
 .ee-card-dark :deep(.kv-table th),
 .ee-card-dark :deep(.kv-table td) { border-color: #3e3e3e; }
@@ -3732,7 +3751,7 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   gap: 8px;
   font-weight: 600;
   font-size: 13px;
-  color: #303133;
+  color: var(--mp-color-text-primary);
   margin-bottom: 6px;
 }
 .ee-card-help {
@@ -3748,7 +3767,7 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 .ee-card-hint {
   font-weight: normal;
   font-size: 12px;
-  color: #909399;
+  color: var(--mp-color-text-secondary);
   flex: 1;
 }
 .ee-match-result {
@@ -3757,7 +3776,7 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 .ee-match-actual {
   margin-top: 4px;
   font-size: 12px;
-  color: #606266;
+  color: var(--mp-color-text-regular);
 }
 
 /* F2 已清理：.ee-issues 死 CSS 随校验面板删除（模板内已无引用） */
@@ -3767,14 +3786,14 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   margin-top: 12px;
   padding: 10px 12px 4px;
   background: #f7f9fc;
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--mp-color-border-light);
   border-radius: 8px;
 }
 .ee-match-group + .ee-match-group {
   margin-top: 10px;
 }
 /* 匹配条件表：与响应头 KvEditor 的 .kv-table 同一套框线语言
- * （border-collapse + 每格 1px solid #ebeef5 + 表头 #fafafa）。
+ * （border-collapse + 每格 1px solid var(--mp-color-border-light) + 表头 #fafafa）。
  * 列宽由 <colgroup> 声明，配 table-layout: fixed，列宽不随内容跳。
  * 这里只管 table/th：<tr>/<td> 的样式在 MatchCondRow.vue（.mcr-*）——
  * 那些元素由子组件渲染，本组件的 scoped 规则够不到。
@@ -3801,11 +3820,11 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   background: #fff;
 }
 .ee-match-tbl th {
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--mp-color-border-light);
   padding: 3px 4px;
   background: #fafafa;
   font-weight: 500;
-  color: #606266;
+  color: var(--mp-color-text-regular);
   text-align: left;
 }
 .ee-match-add {
@@ -3831,7 +3850,7 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   margin-top: 10px;
   padding: 8px 12px;
   font-size: 12px;
-  color: #e6a23c;
+  color: var(--mp-chip-template);
   background: #fdf6ec;
   border: 1px solid #faecd8;
   border-radius: 8px;
@@ -3841,21 +3860,21 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 }
 
 .ee-match-help {
-  color: #c0c4cc;
+  color: var(--mp-color-text-secondary);
   cursor: help;
   font-size: 14px;
   margin-left: 4px;
 }
 .ee-match-help:hover {
-  color: #409eff;
+  color: var(--mp-color-primary);
 }
 .ee-match-op-help {
-  color: #c0c4cc;
+  color: var(--mp-color-text-secondary);
   cursor: help;
   font-size: 13px;
 }
 .ee-match-op-help:hover {
-  color: #409eff;
+  color: var(--mp-color-primary);
 }
 
 /* 延迟策略 UI：现代化紧凑布局
@@ -3885,12 +3904,12 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   min-width: 0;
 }
 .delay-sep {
-  color: #c0c4cc;
+  color: var(--mp-color-text-secondary);
   font-size: 13px;
   margin: 0 4px;
 }
 .delay-unit {
-  color: #909399;
+  color: var(--mp-color-text-secondary);
   font-size: 12px;
   margin-left: 6px;
 }
@@ -3939,10 +3958,10 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   color: var(--el-text-color-secondary);
 }
 /* AI 覆盖前的并排对比（两栏等宽，行号天然对齐） */
-.ai-compare-hint { margin: 0 0 8px; font-size: 13px; color: #303133; }
+.ai-compare-hint { margin: 0 0 8px; font-size: 13px; color: var(--mp-color-text-primary); }
 .ai-compare-pair { display: flex; gap: 8px; }
 .ai-compare-col { flex: 1; min-width: 0; }
-.ai-compare-label { margin-bottom: 4px; font-size: 12px; font-weight: 600; color: #606266; }
+.ai-compare-label { margin-bottom: 4px; font-size: 12px; font-weight: 600; color: var(--mp-color-text-regular); }
 /* AI 助手按钮提醒（有未读新结果时）：红色边框+底色脉冲，比呼吸更凸显 */
 @keyframes ai-btn-alert {
   0%, 100% {
@@ -3958,6 +3977,11 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   border-color: var(--el-color-danger);
   animation: ai-btn-alert 1.2s infinite ease-in-out;
 }
+/* 与 AiAssistDrawer 同一条理由：infinite 动画在 prefers-reduced-motion 下要停。
+   保留 border-color（静态的未读信号），只停动画。 */
+@media (prefers-reduced-motion: reduce) {
+  .ai-btn-notify { animation: none; }
+}
 /* REQ-051：AI 状态灯 */
 .ai-dot {
   display: inline-block;
@@ -3967,9 +3991,9 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   margin-left: 4px;
   flex-shrink: 0;
 }
-.ai-dot.on { background: #67c23a; }
-.ai-dot.off { background: #c0c4cc; }
-.tpl-b64-howto-lead { margin: 0; color: #c0c4cc; }
+.ai-dot.on { background: var(--mp-chip-get); }
+.ai-dot.off { background: var(--mp-color-text-secondary); }
+.tpl-b64-howto-lead { margin: 0; color: var(--mp-color-text-secondary); }
 .tpl-b64-howto-sub { margin: 6px 0 0; color: #808080; }
 
 /* ---- 第 70 轮：四类卡片统一「撑满一屏」（放最后，同特异性后写生效） ----
@@ -4259,7 +4283,7 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   margin: 6px 0 0;
   font-size: 12px;
   line-height: 1.5;
-  color: #e6a23c;
+  color: var(--mp-chip-template);
 }
 .preview-suppressed code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
