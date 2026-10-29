@@ -3,7 +3,6 @@
   "src/components/AuditDiff.vue": 10,
   "src/components/GlobalSearch.vue": 5,
   "src/components/LoginBg3D.vue": 2,
-  "src/components/ProjectAiDataTab.vue": 94,
   "src/components/common/AiPanelShell.vue": 9,
   "src/components/common/BodyPreviewBox.vue": 1,
   "src/components/common/CodeExpandDialog.vue": 4,

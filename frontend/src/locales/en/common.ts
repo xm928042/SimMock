@@ -19,6 +19,8 @@ export default {
     search: 'Search',
     reset: 'Reset',
     retry: 'Retry',
+    setDefault: 'Set as default',
+    deleted: 'Deleted',
   },
   state: {
     loading: 'Loading…',
@@ -26,6 +28,8 @@ export default {
     disabled: 'Disabled',
     public: 'Public',
     private: 'Private',
+    enabled: 'Enabled',
+    default: 'Default',
   },
   count: {
     items: '{n} item | {n} items',
@@ -34,6 +38,10 @@ export default {
   unsavedCount: '{n} unsaved | {n} unsaved',
   noChanges: 'No changes',
   actions: 'Actions',
+  field: {
+    name: 'Name',
+    notes: 'Notes',
+  },
   copy: {
     success: 'Mock endpoint copied',
     failed: 'Copy failed — please copy manually',

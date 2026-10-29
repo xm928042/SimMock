@@ -8,26 +8,26 @@
 <template>
   <div class="ai-data-tab" :class="{ 'hide-nav': hideNav }">
     <el-tabs v-model="innerTab">
-      <el-tab-pane label="AI 队列" name="ai">
+      <el-tab-pane :label="t('projects.ai.tab')" name="ai">
         <div class="member-toolbar">
           <el-button v-if="!readonly" type="primary" size="small" @click="openAiDialog()">
-            <el-icon><plus /></el-icon>新建本项目配置
+            <el-icon><plus /></el-icon>{{ t('projects.ai.newConfig') }}
           </el-button>
-          <span class="form-tip">本项目配置自行维护 Key；系统授权为管理员授权的系统配置，只读使用。解析顺序：手动指定 &gt; 默认 &gt; 本项目启用行（优先级排序，坏行顺延）&gt; 被授系统行 &gt; 环境变量。</span>
+          <span class="form-tip">{{ t('projects.ai.intro') }}</span>
         </div>
         <div v-if="aiUsage && aiUsage.calls > 0" class="form-tip" style="margin-bottom: 10px">
-          近 {{ aiUsage.days }} 天 AI 调用 {{ aiUsage.calls }} 次，消耗 {{ aiUsage.total_tokens.toLocaleString() }} tokens，成本 ${{ aiUsage.cost_usd.toFixed(4) }}。
+          {{ t('projects.ai.usage', { days: aiUsage.days, calls: aiUsage.calls, tokens: aiUsage.total_tokens.toLocaleString(), cost: aiUsage.cost_usd.toFixed(4) }) }}
         </div>
-        <div class="ai-section-title">本项目配置</div>
+        <div class="ai-section-title">{{ t('projects.ai.projectSection') }}</div>
         <div class="cfg-list">
           <div v-for="row in projectAiConfigs" :key="row.id" class="cfg-card">
             <div class="cfg-top">
               <span class="cfg-dot" :class="{ on: row.is_enabled ?? true }" aria-hidden="true"></span>
               <span class="cfg-name" :title="row.name">{{ row.name }}</span>
-              <el-tag v-if="row.id === defaultAiBindingId" size="small" type="success">默认</el-tag>
+              <el-tag v-if="row.id === defaultAiBindingId" size="small" type="success">{{ t('common.state.default') }}</el-tag>
               <span class="cfg-spacer"></span>
               <label class="cfg-switch">
-                <span>启用</span>
+                <span>{{ t('common.state.enabled') }}</span>
                 <el-switch
                   size="small"
                   :model-value="row.is_enabled ?? true"
@@ -36,27 +36,27 @@
                 />
               </label>
               <span class="cfg-actions">
-                <el-tooltip content="测试连通" placement="top" :show-after="300">
-                  <el-button link size="small" :icon="Connection" :loading="testingAiId === row.id" aria-label="测试连通" @click="onTestAi(row)" />
+                <el-tooltip :content="t('projects.ai.test')" placement="top" :show-after="300">
+                  <el-button link size="small" :icon="Connection" :loading="testingAiId === row.id" :aria-label="t('projects.ai.test')" @click="onTestAi(row)" />
                 </el-tooltip>
-                <el-tooltip v-if="!readonly" content="编辑" placement="top" :show-after="300">
-                  <el-button link type="primary" size="small" :icon="Edit" aria-label="编辑" @click="openAiDialog(row)" />
+                <el-tooltip v-if="!readonly" :content="t('common.action.edit')" placement="top" :show-after="300">
+                  <el-button link type="primary" size="small" :icon="Edit" :aria-label="t('common.action.edit')" @click="openAiDialog(row)" />
                 </el-tooltip>
-                <el-tooltip v-if="!readonly" content="复制为新配置" placement="top" :show-after="300">
-                  <el-button link type="primary" size="small" :icon="CopyDocument" aria-label="复制" @click="onCloneAi(row)" />
+                <el-tooltip v-if="!readonly" :content="t('projects.ai.clone')" placement="top" :show-after="300">
+                  <el-button link type="primary" size="small" :icon="CopyDocument" :aria-label="t('common.action.copy')" @click="onCloneAi(row)" />
                 </el-tooltip>
                 <el-button
                   v-if="!readonly && row.id !== defaultAiBindingId"
                   link type="success" size="small" @click="onSetDefaultAi(row)"
-                >设为默认</el-button>
-                <el-tooltip v-if="!readonly" content="删除" placement="top" :show-after="300">
-                  <el-button link type="danger" size="small" :icon="Delete" aria-label="删除" @click="onDeleteAi(row)" />
+                >{{ t('common.action.setDefault') }}</el-button>
+                <el-tooltip v-if="!readonly" :content="t('common.action.delete')" placement="top" :show-after="300">
+                  <el-button link type="danger" size="small" :icon="Delete" :aria-label="t('common.action.delete')" @click="onDeleteAi(row)" />
                 </el-tooltip>
               </span>
             </div>
             <div
               class="cfg-meta"
-              :title="`${row.model} · ${row.base_url} · ${protoLabel(row.api_format)} · 优先级 ${row.priority ?? 0}`"
+              :title="t('projects.ai.configTitle', { model: row.model, url: row.base_url, protocol: protoLabel(row.api_format), priority: row.priority ?? 0 })"
             >
               <span class="cfg-meta-item cfg-meta-model">{{ row.model }}</span>
               <span class="cfg-meta-sep" aria-hidden="true">·</span>
@@ -64,10 +64,10 @@
               <span class="cfg-meta-sep" aria-hidden="true">·</span>
               <span class="cfg-meta-fixed">{{ protoLabel(row.api_format) }}</span>
               <span class="cfg-meta-sep" aria-hidden="true">·</span>
-              <span class="cfg-meta-fixed">优先级 {{ row.priority ?? 0 }}</span>
+              <span class="cfg-meta-fixed">{{ t('projects.ai.priority', { n: row.priority ?? 0 }) }}</span>
               <span class="cfg-meta-sep" aria-hidden="true">·</span>
               <span class="cfg-think">
-                <span>思考</span>
+                <span>{{ t('projects.ai.thinking') }}</span>
                 <el-switch
                   v-if="row.thinking_meta?.supported"
                   size="small"
@@ -75,24 +75,24 @@
                   :disabled="readonly"
                   @change="(v: boolean) => onToggleThinking(row, !v)"
                 />
-                <span v-else-if="row.thinking_meta && !row.thinking_meta.supported" class="ai-no-think">不支持</span>
-                <span v-else class="ai-no-think">自动探测</span>
+                <span v-else-if="row.thinking_meta && !row.thinking_meta.supported" class="ai-no-think">{{ t('projects.ai.thinkUnsupported') }}</span>
+                <span v-else class="ai-no-think">{{ t('projects.ai.thinkAuto') }}</span>
               </span>
             </div>
           </div>
-          <el-empty v-if="!projectAiConfigs.length" description="暂无本项目配置，点“新建本项目配置”添加" :image-size="72" />
+          <el-empty v-if="!projectAiConfigs.length" :description="t('projects.ai.emptyProject')" :image-size="72" />
         </div>
-        <div class="ai-section-title">系统授权<span class="ai-section-sub">被授系统配置自动列出，只读</span></div>
+        <div class="ai-section-title">{{ t('projects.ai.systemSection') }}<span class="ai-section-sub">{{ t('projects.ai.systemSub') }}</span></div>
         <div class="cfg-list">
           <div v-for="row in systemAiConfigs" :key="row.id" class="cfg-card">
             <div class="cfg-top">
               <span class="cfg-dot" :class="{ on: row.is_enabled ?? true }" aria-hidden="true"></span>
               <span class="cfg-name" :title="row.name">{{ row.name }}</span>
-              <el-tag size="small" type="warning">系统授权</el-tag>
-              <el-tag v-if="row.id === defaultAiBindingId" size="small" type="success">默认</el-tag>
+              <el-tag size="small" type="warning">{{ t('projects.ai.systemTag') }}</el-tag>
+              <el-tag v-if="row.id === defaultAiBindingId" size="small" type="success">{{ t('common.state.default') }}</el-tag>
               <span class="cfg-spacer"></span>
-              <label class="cfg-switch" title="启用状态可在项目侧调整">
-                <span>启用</span>
+              <label class="cfg-switch" :title="t('projects.ai.systemEnableHint')">
+                <span>{{ t('common.state.enabled') }}</span>
                 <el-switch
                   size="small"
                   :model-value="row.is_enabled ?? true"
@@ -104,7 +104,7 @@
                 <el-button
                   v-if="!readonly && row.id !== defaultAiBindingId"
                   link type="success" size="small" @click="onSetDefaultAi(row)"
-                >设为默认</el-button>
+                >{{ t('common.action.setDefault') }}</el-button>
               </span>
             </div>
             <div
@@ -117,30 +117,30 @@
               <span class="cfg-meta-sep" aria-hidden="true">·</span>
               <span class="cfg-meta-fixed">{{ protoLabel(row.api_format) }}</span>
               <span class="cfg-meta-sep" aria-hidden="true">·</span>
-              <span class="cfg-meta-fixed">内容由系统维护</span>
+              <span class="cfg-meta-fixed">{{ t('projects.ai.systemFixed') }}</span>
             </div>
           </div>
-          <el-empty v-if="!systemAiConfigs.length" description="暂无被授系统配置，如需使用请联系管理员授权" :image-size="72" />
+          <el-empty v-if="!systemAiConfigs.length" :description="t('projects.ai.emptySystem')" :image-size="72" />
         </div>
       </el-tab-pane>
 
-      <el-tab-pane label="数据源" name="datasources">
+      <el-tab-pane :label="t('projects.ds.tab')" name="datasources">
         <div class="member-toolbar">
           <el-button v-if="!readonly" type="primary" size="small" @click="openDsDialog()">
-            <el-icon><plus /></el-icon>新建数据源
+            <el-icon><plus /></el-icon>{{ t('projects.ds.new') }}
           </el-button>
-          <span class="form-tip">数据库连接配置；密码加密存储、永不回显；系统跟随行只读（启用与默认可调）。</span>
+          <span class="form-tip">{{ t('projects.ds.intro') }}</span>
         </div>
         <div class="cfg-list">
           <div v-for="row in datasources" :key="row.id" class="cfg-card">
             <div class="cfg-top">
               <span class="cfg-dot" :class="{ on: row.is_enabled ?? true }" aria-hidden="true"></span>
               <span class="cfg-name" :title="row.name">{{ row.name }}</span>
-              <el-tag v-if="row.preset_id" size="small" type="warning">系统</el-tag>
-              <el-tag v-if="row.id === defaultDatasourceId" size="small" type="success">默认</el-tag>
+              <el-tag v-if="row.preset_id" size="small" type="warning">{{ t('projects.ds.systemTag') }}</el-tag>
+              <el-tag v-if="row.id === defaultDatasourceId" size="small" type="success">{{ t('common.state.default') }}</el-tag>
               <span class="cfg-spacer"></span>
-              <label v-if="row.preset_id" class="cfg-switch" title="系统跟随行只读（请联系管理员）；启用与默认可在项目侧调整">
-                <span>跟随</span>
+              <label v-if="row.preset_id" class="cfg-switch" :title="t('projects.ds.followTitle')">
+                <span>{{ t('projects.ds.follow') }}</span>
                 <el-switch
                   size="small"
                   :model-value="!!row.follow_preset"
@@ -149,7 +149,7 @@
                 />
               </label>
               <label class="cfg-switch">
-                <span>启用</span>
+                <span>{{ t('common.state.enabled') }}</span>
                 <el-switch
                   size="small"
                   :model-value="row.is_enabled ?? true"
@@ -158,21 +158,21 @@
                 />
               </label>
               <span class="cfg-actions">
-                <el-tooltip content="测试连接" placement="top" :show-after="300">
-                  <el-button link size="small" :icon="Connection" :loading="testingId === row.id" aria-label="测试连接" @click="onTestDs(row)" />
+                <el-tooltip :content="t('projects.ds.test')" placement="top" :show-after="300">
+                  <el-button link size="small" :icon="Connection" :loading="testingId === row.id" :aria-label="t('projects.ds.test')" @click="onTestDs(row)" />
                 </el-tooltip>
-                <el-tooltip v-if="!readonly" content="编辑" placement="top" :show-after="300">
-                  <el-button link type="primary" size="small" :icon="Edit" :aria-label="isFollowDs(row) ? '查看' : '编辑'" @click="openDsDialog(row)" />
+                <el-tooltip v-if="!readonly" :content="t('common.action.edit')" placement="top" :show-after="300">
+                  <el-button link type="primary" size="small" :icon="Edit" :aria-label="isFollowDs(row) ? t('projects.ds.view') : t('common.action.edit')" @click="openDsDialog(row)" />
                 </el-tooltip>
-                <el-tooltip v-if="!readonly && !isFollowDs(row)" content="复制为新数据源" placement="top" :show-after="300">
-                  <el-button link type="primary" size="small" :icon="CopyDocument" aria-label="复制" @click="onCloneDs(row)" />
+                <el-tooltip v-if="!readonly && !isFollowDs(row)" :content="t('projects.ds.clone')" placement="top" :show-after="300">
+                  <el-button link type="primary" size="small" :icon="CopyDocument" :aria-label="t('common.action.copy')" @click="onCloneDs(row)" />
                 </el-tooltip>
                 <el-button
                   v-if="!readonly && row.id !== defaultDatasourceId"
                   link type="success" size="small" @click="onSetDefaultDs(row)"
-                >设为默认</el-button>
-                <el-tooltip v-if="!readonly && !isFollowDs(row)" content="删除" placement="top" :show-after="300">
-                  <el-button link type="danger" size="small" :icon="Delete" aria-label="删除" @click="onDeleteDs(row)" />
+                >{{ t('common.action.setDefault') }}</el-button>
+                <el-tooltip v-if="!readonly && !isFollowDs(row)" :content="t('common.action.delete')" placement="top" :show-after="300">
+                  <el-button link type="danger" size="small" :icon="Delete" :aria-label="t('common.action.delete')" @click="onDeleteDs(row)" />
                 </el-tooltip>
               </span>
             </div>
@@ -193,134 +193,132 @@
               </template>
             </div>
           </div>
-          <el-empty v-if="!datasources.length" description="暂无数据源" :image-size="72" />
+          <el-empty v-if="!datasources.length" :description="t('projects.ds.empty')" :image-size="72" />
         </div>
       </el-tab-pane>
     </el-tabs>
 
     <!-- AI 配置编辑对话框（本项目配置：Key 写一次，新建/复制时必填，编辑不改 Key） -->
-    <el-dialog v-model="aiDialogVisible" :title="aiForm.isClone ? '复制本项目配置' : aiForm.id ? '编辑本项目配置' : '新建本项目配置'" width="560px" append-to-body :close-on-click-modal="false">
+    <el-dialog v-model="aiDialogVisible" :title="aiForm.isClone ? t('projects.ai.dialogClone') : aiForm.id ? t('projects.ai.dialogEdit') : t('projects.ai.dialogNew')" width="560px" append-to-body :close-on-click-modal="false">
       <el-form :model="aiForm" label-width="90px" size="small">
-        <el-form-item label="名称" required>
-          <el-input v-model="aiForm.name" maxlength="100" placeholder="如：DeepSeek 主力 / 通义千问" />
+        <el-form-item :label="t('common.field.name')" required>
+          <el-input v-model="aiForm.name" maxlength="100" :placeholder="t('projects.ai.namePlaceholder')" />
         </el-form-item>
-        <el-form-item label="API 地址" required>
-          <el-input v-model="aiForm.base_url" placeholder="https://api.example.com/v1（与供应商文档中的 API Base URL 一致）" />
+        <el-form-item :label="t('projects.ai.fieldBaseUrl')" required>
+          <el-input v-model="aiForm.base_url" :placeholder="t('projects.ai.baseUrlPlaceholder')" />
         </el-form-item>
         <el-form-item v-if="!aiForm.id || aiForm.isClone" label="API Key" required>
           <el-input v-model="aiForm.api_key" type="password" show-password
-            placeholder="必填；落库加密、永不回显" />
-          <span v-if="aiForm.isClone" class="db-hint">复制不带旧 Key，必须重新填写</span>
+            :placeholder="t('projects.ai.keyPlaceholder')" />
+          <span v-if="aiForm.isClone" class="db-hint">{{ t('projects.ai.cloneKeyHint') }}</span>
         </el-form-item>
-        <el-form-item label="模型" required>
-          <el-input v-model="aiForm.model" placeholder="供应商文档中的模型名" />
+        <el-form-item :label="t('projects.ai.fieldModel')" required>
+          <el-input v-model="aiForm.model" :placeholder="t('projects.ai.modelPlaceholder')" />
         </el-form-item>
-        <el-form-item label="协议类型" required>
+        <el-form-item :label="t('projects.ai.fieldProtocol')" required>
           <el-select v-model="aiForm.api_format" style="width: 100%">
-            <el-option label="OpenAI 对话（/chat/completions，默认）" value="openai_chat" />
-            <el-option label="Anthropic 原生（/messages，Claude 直连）" value="anthropic" />
-            <el-option label="OpenAI Responses（/responses）" value="openai_responses" />
+            <el-option :label="t('projects.ai.protocolOpenaiOption')" value="openai_chat" />
+            <el-option :label="t('projects.ai.protocolAnthropicOption')" value="anthropic" />
+            <el-option :label="t('projects.ai.protocolResponsesOption')" value="openai_responses" />
           </el-select>
-          <span class="db-hint">协议决定路径与鉴权头，须与地址一致</span>
+          <span class="db-hint">{{ t('projects.ai.protocolHint') }}</span>
         </el-form-item>
-        <el-form-item v-if="aiForm.api_format === 'openai_chat' || !aiForm.api_format" label="连通测试">
+        <el-form-item v-if="aiForm.api_format === 'openai_chat' || !aiForm.api_format" :label="t('projects.ai.fieldProbe')">
           <el-select v-model="aiForm.probe_mode" style="width: 100%">
-            <el-option label="自动（先免费 /models，不行再对话探测）" value="auto" />
-            <el-option label="仅模型列表（只 GET /models，不消耗 token）" value="models" />
-            <el-option label="仅对话探测（跳过 /models，消耗约 1 token）" value="chat" />
+            <el-option :label="t('projects.ai.probeAutoOption')" value="auto" />
+            <el-option :label="t('projects.ai.probeModelsOption')" value="models" />
+            <el-option :label="t('projects.ai.probeChatOption')" value="chat" />
           </el-select>
-          <span class="db-hint">仅测所填地址，须含版本段</span>
+          <span class="db-hint">{{ t('projects.ai.probeHint') }}</span>
         </el-form-item>
-        <el-form-item label="出口代理">
-          <el-input v-model="aiForm.proxy_url" placeholder="http://127.0.0.1:7890（选填，需代理或走网关时填写）" />
-          <span class="db-hint">留空用全局默认代理</span>
+        <el-form-item :label="t('projects.ai.fieldProxy')">
+          <el-input v-model="aiForm.proxy_url" :placeholder="t('projects.ai.proxyPlaceholder')" />
+          <span class="db-hint">{{ t('projects.ai.proxyHint') }}</span>
         </el-form-item>
-        <el-form-item label="超时(秒)">
+        <el-form-item :label="t('projects.ai.fieldTimeout')">
           <el-input-number v-model="aiForm.timeout_s" :min="5" :max="300" :step="5" />
         </el-form-item>
         <!-- token 预算（2026-10-13）：AI 生成回复的 max_tokens 基准。
              留空 = **不限制**（用模型自己的输出上限）。填了就把生成压到那个数。
              ⚠️ 上界 200000；思考模型的思考 token 也计入这个预算。 -->
-        <el-form-item label="Token预算">
+        <el-form-item :label="t('projects.ai.fieldBudget')">
           <el-input-number v-model="aiForm.max_tokens" :min="256" :max="200000" :step="1000"
-            controls-position="right" placeholder="留空=不限制" />
-          <span class="db-hint" style="margin-left:8px">
-            生成回复的 token 上限；留空=不限制（模型用自己的上限）
-          </span>
+            controls-position="right" :placeholder="t('projects.ai.budgetPlaceholder')" />
+          <span class="db-hint" style="margin-left:8px">{{ t('projects.ai.budgetHint') }}</span>
         </el-form-item>
-        <el-form-item label="输入单价">
+        <el-form-item :label="t('projects.ai.fieldInputPrice')">
           <el-input-number v-model="aiForm.input_price_per_1m" :min="0" :max="1000000" :precision="4" :step="0.1"
-            controls-position="right" placeholder="美元/百万 token" />
-          <span class="db-hint" style="margin-left:8px">留空=不计成本；用于用量看板</span>
+            controls-position="right" :placeholder="t('projects.ai.pricePlaceholder')" />
+          <span class="db-hint" style="margin-left:8px">{{ t('projects.ai.priceHint') }}</span>
         </el-form-item>
-        <el-form-item label="输出单价">
+        <el-form-item :label="t('projects.ai.fieldOutputPrice')">
           <el-input-number v-model="aiForm.output_price_per_1m" :min="0" :max="1000000" :precision="4" :step="0.1"
-            controls-position="right" placeholder="美元/百万 token" />
+            controls-position="right" :placeholder="t('projects.ai.pricePlaceholder')" />
         </el-form-item>
-        <el-form-item label="优先级">
+        <el-form-item :label="t('projects.ai.fieldPriority')">
           <el-input-number v-model="aiForm.priority" :min="0" :max="999" />
-          <span class="db-hint" style="margin-left:8px">越小越优先，故障自动顺延</span>
+          <span class="db-hint" style="margin-left:8px">{{ t('projects.ai.priorityHint') }}</span>
         </el-form-item>
-        <el-form-item label="启用">
+        <el-form-item :label="t('projects.ai.fieldEnabled')">
           <el-switch v-model="aiForm.is_enabled" />
         </el-form-item>
-        <el-form-item label="备注">
+        <el-form-item :label="t('common.field.notes')">
           <el-input v-model="aiForm.remark" type="textarea" :rows="2" maxlength="500" />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button size="small" @click="aiDialogVisible = false">取消</el-button>
-        <el-button size="small" type="primary" :loading="saving" @click="onSaveAi">保存</el-button>
+        <el-button size="small" @click="aiDialogVisible = false">{{ t('common.action.cancel') }}</el-button>
+        <el-button size="small" type="primary" :loading="saving" @click="onSaveAi">{{ t('common.action.save') }}</el-button>
       </template>
     </el-dialog>
 
     <!-- 数据源编辑对话框（密码写一次：仅新建/复制时填写，编辑态无密码框；系统跟随行只读：查看模式全部禁用、隐藏保存） -->
-    <el-dialog v-model="dsDialogVisible" :title="isViewingDsFollow ? '查看数据源' : dsForm.id ? '编辑数据源' : dsForm.isClone ? '复制数据源' : '新建数据源'" width="520px" append-to-body :close-on-click-modal="false">
+    <el-dialog v-model="dsDialogVisible" :title="isViewingDsFollow ? t('projects.ds.dialogView') : dsForm.id ? t('projects.ds.dialogEdit') : dsForm.isClone ? t('projects.ds.dialogClone') : t('projects.ds.dialogNew')" width="520px" append-to-body :close-on-click-modal="false">
       <el-form :model="dsForm" label-width="90px" size="small">
-        <el-form-item label="名称" required>
+        <el-form-item :label="t('common.field.name')" required>
           <el-input v-model="dsForm.name" :disabled="isViewingDsFollow" maxlength="100" />
         </el-form-item>
-        <el-form-item v-if="!dsForm.id" label="系统预设">
-          <el-select v-model="dsPresetId" placeholder="选择预设自动填连接信息（可选）" clearable style="width: 100%" @change="onPickDsPreset">
-            <el-option v-for="p in dsPresets" :key="p.id" :value="p.id" :label="`${p.name}（${p.db_type}）`" />
+        <el-form-item v-if="!dsForm.id" :label="t('projects.ds.fieldPreset')">
+          <el-select v-model="dsPresetId" :placeholder="t('projects.ds.presetPlaceholder')" clearable style="width: 100%" @change="onPickDsPreset">
+            <el-option v-for="p in dsPresets" :key="p.id" :value="p.id" :label="t('projects.ds.presetOption', { name: p.name, type: p.db_type })" />
           </el-select>
-          <span class="db-hint">必填，预设在系统设置→数据源维护，密码另填</span>
+          <span class="db-hint">{{ t('projects.ds.presetHint') }}</span>
         </el-form-item>
-        <el-form-item label="类型">
+        <el-form-item :label="t('projects.ds.fieldType')">
           <el-select v-model="dsForm.db_type" :disabled="isViewingDsFollow" @change="onDsTypeChange">
             <el-option label="MySQL" value="mysql" />
             <el-option label="PostgreSQL" value="postgres" />
-            <el-option label="SQLite（本地文件）" value="sqlite" />
-            <el-option label="Redis（只读命令）" value="redis" />
+            <el-option :label="t('projects.ds.typeSqlite')" value="sqlite" />
+            <el-option :label="t('projects.ds.typeRedis')" value="redis" />
           </el-select>
         </el-form-item>
-        <el-form-item label="主机" required>
+        <el-form-item :label="t('projects.ds.fieldHost')" required>
           <el-input v-model="dsForm.host" :disabled="isViewingDsFollow" placeholder="127.0.0.1" />
         </el-form-item>
-        <el-form-item v-if="dsForm.db_type !== 'sqlite'" label="端口" required>
+        <el-form-item v-if="dsForm.db_type !== 'sqlite'" :label="t('projects.ds.fieldPort')" required>
           <el-input-number v-model="dsForm.port" :disabled="isViewingDsFollow" :min="1" :max="65535" />
         </el-form-item>
-        <el-form-item :label="dsForm.db_type === 'redis' ? '库编号' : '数据库'" required>
+        <el-form-item :label="dsForm.db_type === 'redis' ? t('projects.ds.fieldDbIndex') : t('projects.ds.fieldDatabase')" required>
           <el-input v-model="dsForm.database_name" :disabled="isViewingDsFollow"
-            :placeholder="dsForm.db_type === 'redis' ? '0（db index）' : dsForm.db_type === 'sqlite' ? '/data/app.db 或 :memory:' : ''" />
+            :placeholder="dsForm.db_type === 'redis' ? t('projects.ds.dbIndexPlaceholder') : dsForm.db_type === 'sqlite' ? t('projects.ds.sqlitePathPlaceholder') : ''" />
         </el-form-item>
-        <el-form-item v-if="dsForm.db_type !== 'sqlite'" label="用户名" :required="dsForm.db_type !== 'redis'">
-          <el-input v-model="dsForm.username" :disabled="isViewingDsFollow" :placeholder="dsForm.db_type === 'redis' ? '无密码可留空' : ''" />
+        <el-form-item v-if="dsForm.db_type !== 'sqlite'" :label="t('projects.ds.fieldUsername')" :required="dsForm.db_type !== 'redis'">
+          <el-input v-model="dsForm.username" :disabled="isViewingDsFollow" :placeholder="dsForm.db_type === 'redis' ? t('projects.ds.redisNoPassword') : ''" />
         </el-form-item>
-        <el-form-item v-if="(!dsForm.id || dsForm.isClone) && dsForm.db_type !== 'sqlite'" label="密码" :required="!dsForm.id && dsForm.db_type !== 'redis'">
+        <el-form-item v-if="(!dsForm.id || dsForm.isClone) && dsForm.db_type !== 'sqlite'" :label="t('projects.ds.fieldPassword')" :required="!dsForm.id && dsForm.db_type !== 'redis'">
           <el-input v-model="dsForm.password" :disabled="isViewingDsFollow" type="password" show-password
-            :placeholder="dsForm.db_type === 'redis' ? '无密码留空' : '必填，加密保存不回显'" />
-          <span v-if="dsForm.isClone" class="db-hint">复制不带旧密码，必须重新填写</span>
+            :placeholder="dsForm.db_type === 'redis' ? t('projects.ds.redisPasswordPlaceholder') : t('projects.ds.passwordPlaceholder')" />
+          <span v-if="dsForm.isClone" class="db-hint">{{ t('projects.ds.clonePasswordHint') }}</span>
         </el-form-item>
-        <el-form-item label="备注">
+        <el-form-item :label="t('common.field.notes')">
           <el-input v-model="dsForm.description" :disabled="isViewingDsFollow" type="textarea" :rows="2" maxlength="500" />
         </el-form-item>
         <el-alert v-if="isViewingDsFollow" type="info" :closable="false" show-icon
-          title="系统跟随行只读，启用与默认可在卡片调整；内容变更请联系管理员" />
+          :title="t('projects.ds.followHint')" />
       </el-form>
       <template #footer>
-        <el-button size="small" @click="dsDialogVisible = false">取消</el-button>
-        <el-button v-if="!isViewingDsFollow" size="small" type="primary" :loading="saving" @click="onSaveDs">保存</el-button>
+        <el-button size="small" @click="dsDialogVisible = false">{{ t('common.action.cancel') }}</el-button>
+        <el-button v-if="!isViewingDsFollow" size="small" type="primary" :loading="saving" @click="onSaveDs">{{ t('common.action.save') }}</el-button>
       </template>
     </el-dialog>
   </div>
@@ -329,6 +327,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { useI18n } from 'vue-i18n'
 import { encryptField, withFreshPubkey } from '@/api/crypto'
 import { confirmAction } from '@/utils/confirm'
 import { Connection, CopyDocument, Delete, Edit, Plus } from '@element-plus/icons-vue'
@@ -372,6 +371,8 @@ const emit = defineEmits<{
   (e: 'changed'): void
 }>()
 
+const { t } = useI18n()
+
 const innerTab = ref<'ai' | 'datasources'>(props.initialTab ?? 'ai')
 const aiConfigs = ref<AIConfigItem[]>([])
 const datasources = ref<DataSource[]>([])
@@ -382,7 +383,7 @@ const testingAiId = ref<number | null>(null)
 function protoLabel(fmt?: string) {
   if (fmt === 'anthropic') return 'Anthropic'
   if (fmt === 'openai_responses') return 'Responses'
-  return 'OpenAI 对话'
+  return t('projects.ai.protocolOpenai')
 }
 
 const dsPresets = ref<DSPreset[]>([])
@@ -430,7 +431,7 @@ const aiForm = ref<Partial<AIBindingPayload> & {
 function openAiDialog(row?: AIConfigItem) {
   if (row) {
     if (isSystemRow(row)) {
-      ElMessage.warning('系统授权行只读，内容变更请联系管理员')
+      ElMessage.warning(t('projects.ai.readonlySystemRow'))
       return
     }
     aiForm.value = {
@@ -461,12 +462,12 @@ function openAiDialog(row?: AIConfigItem) {
 /** 复制为新配置：克隆非秘密字段，Key 必填重填（旧 Key 永不复制） */
 function onCloneAi(row: AIConfigItem) {
   if (isSystemRow(row)) {
-    ElMessage.warning('系统授权行只读，内容变更请联系管理员')
+    ElMessage.warning(t('projects.ai.readonlySystemRow'))
     return
   }
   aiForm.value = {
     isClone: true,
-    name: `${row.name}（副本）`,
+    name: t('projects.ai.clonedName', { name: row.name }),
     base_url: row.base_url,
     api_key: '',
     model: row.model,
@@ -491,7 +492,7 @@ function isFollowDs(row: DataSource): boolean {
 async function onSetDefaultAi(row: AIConfigItem) {
   if (props.readonly) return
   await updateProject(props.projectId, { default_ai_binding_id: row.id })
-  ElMessage.success(`已设「${row.name}」为默认 AI 源`)
+  ElMessage.success(t('projects.ai.setDefault', { name: row.name }))
   await reload()
   emit('changed')
 }
@@ -499,20 +500,20 @@ async function onSetDefaultAi(row: AIConfigItem) {
 async function onToggleThinking(row: AIConfigItem, disable: boolean) {
   if (props.readonly) return
   if (isSystemRow(row)) {
-    ElMessage.warning('系统授权行只读，内容变更请联系管理员')
+    ElMessage.warning(t('projects.ai.readonlySystemRow'))
     return
   }
   const meta = { ...(row.thinking_meta || {}), preferred: disable ? 'off' : 'on' }
   await updateAIBinding(props.projectId, row.id, { thinking_meta: meta } as Partial<AIBindingPayload>)
   row.thinking_meta = meta
-  ElMessage.success(disable ? '已关闭思考模式（提速）' : '已开启思考模式')
+  ElMessage.success(disable ? t('projects.ai.thinkingOff') : t('projects.ai.thinkingOn'))
 }
 
 /** AI 行启用开关（卡片式布局用，与表格版状态列同语义） */
 async function onToggleAiEnabled(row: AIConfigItem, v: boolean) {
   if (props.readonly) return
   await updateAIBinding(props.projectId, row.id, { is_enabled: v } as Partial<AIBindingPayload>)
-  ElMessage.success(v ? 'AI 配置已启用' : 'AI 配置已禁用（解析时跳过）')
+  ElMessage.success(v ? t('projects.ai.enabledMsg') : t('projects.ai.disabledMsg'))
   await reload()
   emit('changed')
 }
@@ -532,7 +533,7 @@ async function onSaveAi() {
   const f = aiForm.value
   // 新建/复制本项目配置：Key 必填（写一次，落库加密、永不回显）；编辑不改 Key
   if ((!f.id || f.isClone) && !((f.api_key as string | undefined) || '').trim()) {
-    ElMessage.warning('请填写 API Key（落库加密、永不回显）')
+    ElMessage.warning(t('projects.ai.keyRequired'))
     return
   }
   saving.value = true
@@ -567,7 +568,7 @@ async function onSaveAi() {
         await createAIBinding(props.projectId, payload as unknown as AIBindingPayload)
       }
     })
-    ElMessage.success('AI 配置已保存')
+    ElMessage.success(t('projects.ai.saved'))
     aiDialogVisible.value = false
     await reload()
     emit('changed')
@@ -581,10 +582,10 @@ async function onToggleSystemEnabled(row: AIConfigItem, v: boolean) {
   if (props.readonly) return
   try {
     await updateAIBinding(props.projectId, row.id, { is_enabled: v } as Partial<AIBindingPayload>)
-    ElMessage.success(v ? '系统授权行已启用' : '已禁用，解析时跳过')
+    ElMessage.success(v ? t('projects.ai.systemEnabled') : t('projects.ai.systemDisabled'))
   } catch (e: unknown) {
     const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
-    ElMessage.error(msg || '系统授权行为只读，启用状态不可调整')
+    ElMessage.error(msg || t('projects.ai.systemToggleForbidden'))
   }
   await reload()
   emit('changed')
@@ -592,30 +593,34 @@ async function onToggleSystemEnabled(row: AIConfigItem, v: boolean) {
 
 async function onTestAi(row: AIConfigItem) {
   if (isSystemRow(row)) {
-    ElMessage.warning('系统授权行不可在项目侧测试')
+    ElMessage.warning(t('projects.ai.cannotTestSystem'))
     return
   }
   testingAiId.value = row.id
   try {
     const { data } = await testAIBinding(props.projectId, row.id)
     if (data.ok) {
-      const models = data.models.length ? `，可用模型（前 ${data.models.length} 个）：${data.models.join('、')}` : ''
-      ElMessage.success(`连通成功（${data.url}）${models}`)
+      const models = data.models.length
+        ? t('projects.ai.testModels', { n: data.models.length, models: data.models.join(t('projects.ai.modelSep')) })
+        : ''
+      ElMessage.success(t('projects.ai.testSuccess', { url: data.url }) + models)
     } else {
       const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
       const item = row as unknown as { api_format: string; probe_mode: string }
       const protoText = protoLabel(item.api_format)
-      const modeText = item.probe_mode === 'models' ? '仅模型列表' : item.probe_mode === 'chat' ? '仅对话探测' : '自动'
+      const modeText = item.probe_mode === 'models'
+        ? t('projects.ai.probeModels')
+        : item.probe_mode === 'chat' ? t('projects.ai.probeChat') : t('projects.ai.probeAuto')
       const tried = (data.tried || []).filter(Boolean)
       const html = [
-        `<div>${esc(data.detail || '连通失败').replace(/\n/g, '<br>')}</div>`,
-        `<div style="margin-top:8px" class="db-hint">协议：${protoText}；探测方式：${modeText}（可在编辑配置里切换）</div>`,
-        data.url ? `<div style="margin-top:8px">测试地址：<code>${esc(data.url)}</code></div>` : '',
+        `<div>${esc(data.detail || t('projects.ai.testFailed')).replace(/\n/g, '<br>')}</div>`,
+        `<div style="margin-top:8px" class="db-hint">${t('projects.ai.testDetailFooter', { protocol: protoText, mode: modeText })}</div>`,
+        data.url ? `<div style="margin-top:8px">${t('projects.ai.testAddress', { url: '<code>' + esc(data.url) + '</code>' })}</div>` : '',
         tried.length
-          ? `<div style="margin-top:8px">已尝试：<br>${tried.map((t) => `• <code>${esc(t)}</code>`).join('<br>')}</div>`
+          ? `<div style="margin-top:8px">${t('projects.ai.testTried')}<br>${tried.map((x) => `• <code>${esc(x)}</code>`).join('<br>')}</div>`
           : '',
       ].join('')
-      ElMessageBox.alert(html, `「${row.name}」连通失败`, {
+      ElMessageBox.alert(html, t('projects.ai.testFailedTitle', { name: row.name }), {
         type: 'error',
         dangerouslyUseHTMLString: true,
         customStyle: { width: '560px', maxWidth: '90vw' },
@@ -629,12 +634,12 @@ async function onTestAi(row: AIConfigItem) {
 async function onDeleteAi(row: AIConfigItem) {
   if (props.readonly) return
   if (isSystemRow(row)) {
-    ElMessage.warning('系统授权行只读，内容变更请联系管理员')
+    ElMessage.warning(t('projects.ai.readonlySystemRow'))
     return
   }
-  if (!(await confirmAction(`删除 AI 配置「${row.name}」？队列将顺延到下一个启用的配置。`, '删除确认'))) return
+  if (!(await confirmAction(t('projects.ai.deleteConfirm', { name: row.name }), t('projects.ai.deleteTitle')))) return
   await deleteAIBinding(props.projectId, row.id)
-  ElMessage.success('已删除')
+  ElMessage.success(t('projects.ai.deleted'))
   await reload()
   emit('changed')
 }
@@ -678,13 +683,13 @@ const isViewingDsFollow = computed(() =>
 /** 复制为模板：克隆连接参数，密码必填重填（旧密码永不复制），脱离跟随 */
 function onCloneDs(row: DataSource) {
   if (isFollowDs(row)) {
-    ElMessage.warning('系统跟随行只读，请联系管理员')
+    ElMessage.warning(t('projects.ds.readonlyFollow'))
     return
   }
   dsPresetId.value = null
   dsForm.value = {
     isClone: true,
-    name: `${row.name}（副本）`,
+    name: t('projects.ds.clonedName', { name: row.name }),
     db_type: row.db_type, host: row.host, port: row.port,
     database_name: row.database_name, username: row.username,
     password: '', description: row.description,
@@ -697,18 +702,18 @@ function onCloneDs(row: DataSource) {
 async function onToggleDsFollow(row: DataSource, v: boolean) {
   if (props.readonly) return
   if (isFollowDs(row)) {
-    ElMessage.warning('系统跟随行只读，请联系管理员')
+    ElMessage.warning(t('projects.ds.readonlyFollow'))
     return
   }
   await updateDataSource(props.projectId, row.id, { follow_preset: v })
-  ElMessage.success(v ? '已开启跟随预设更新' : '已转为独立快照')
+  ElMessage.success(v ? t('projects.ds.followOn') : t('projects.ds.followOff'))
   await reload()
   emit('changed')
 }
 async function onToggleDsEnabled(row: DataSource, v: boolean) {
   if (props.readonly) return
   await updateDataSource(props.projectId, row.id, { is_enabled: v })
-  ElMessage.success(v ? '数据源已启用' : '数据源已禁用（切换器跳过）')
+  ElMessage.success(v ? t('projects.ds.enabledMsg') : t('projects.ds.disabledMsg'))
   await reload()
   emit('changed')
 }
@@ -717,20 +722,20 @@ async function onToggleDsEnabled(row: DataSource, v: boolean) {
 async function onSetDefaultDs(row: DataSource) {
   if (props.readonly) return
   await updateProject(props.projectId, { default_datasource_id: row.id })
-  ElMessage.success(`已设「${row.name}」为默认数据源`)
+  ElMessage.success(t('projects.ds.setDefault', { name: row.name }))
   await reload()
   emit('changed')
 }
 
 const DS_DEFAULT_PORTS: Record<string, number | null> = { mysql: 3306, postgres: 5432, redis: 6379, sqlite: null }
 function onDsTypeChange() {
-  const t = dsForm.value.db_type || 'mysql'
-  dsForm.value.port = DS_DEFAULT_PORTS[t] ?? undefined as unknown as number
-  if (t === 'sqlite') {
+  const dbType = dsForm.value.db_type || 'mysql'
+  dsForm.value.port = DS_DEFAULT_PORTS[dbType] ?? undefined as unknown as number
+  if (dbType === 'sqlite') {
     dsForm.value.host = dsForm.value.host || 'localhost'
     dsForm.value.username = dsForm.value.username || '-'
     dsForm.value.password = '-'
-  } else if (t === 'redis' && !dsForm.value.id) {
+  } else if (dbType === 'redis' && !dsForm.value.id) {
     dsForm.value.username = dsForm.value.username || ''
   }
 }
@@ -738,7 +743,7 @@ function onDsTypeChange() {
 async function onSaveDs() {
   if (props.readonly) return
   if (isViewingDsFollow.value) {
-    ElMessage.warning('系统跟随行只读，请联系管理员')
+    ElMessage.warning(t('projects.ds.readonlyFollow'))
     return
   }
   saving.value = true
@@ -766,7 +771,7 @@ async function onSaveDs() {
         await createDataSource(props.projectId, f as Required<DataSourcePayload>)
       }
     })
-    ElMessage.success('数据源已保存')
+    ElMessage.success(t('projects.ds.saved'))
     dsDialogVisible.value = false
     await reload()
     emit('changed')
@@ -778,12 +783,12 @@ async function onSaveDs() {
 async function onDeleteDs(row: DataSource) {
   if (props.readonly) return
   if (isFollowDs(row)) {
-    ElMessage.warning('系统跟随行只读，请联系管理员')
+    ElMessage.warning(t('projects.ds.readonlyFollow'))
     return
   }
-  if (!(await confirmAction(`删除数据源「${row.name}」？引用它的操作将缺少数据源（执行时会失败），可重新编辑绑定。`, '删除确认'))) return
+  if (!(await confirmAction(t('projects.ds.deleteConfirm', { name: row.name }), t('projects.ds.deleteTitle')))) return
   await deleteDataSource(props.projectId, row.id)
-  ElMessage.success('已删除')
+  ElMessage.success(t('projects.ds.deleted'))
   await reload()
   emit('changed')
 }
@@ -792,8 +797,8 @@ async function onTestDs(row: DataSource) {
   testingId.value = row.id
   try {
     const { data } = await testDataSource(props.projectId, row.id)
-    if (data.ok) ElMessage.success('连接成功')
-    else ElMessage.error(`连接失败：${JSON.stringify(data.detail)}`)
+    if (data.ok) ElMessage.success(t('projects.ds.testOk'))
+    else ElMessage.error(t('projects.ds.testFail', { detail: JSON.stringify(data.detail) }))
   } finally {
     testingId.value = null
   }

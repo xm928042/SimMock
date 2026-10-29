@@ -21,6 +21,8 @@ export default {
     search: '查询',
     reset: '重置',
     retry: '重试',
+    setDefault: '设为默认',
+    deleted: '已删除',
   },
   state: {
     loading: '加载中…',
@@ -28,6 +30,8 @@ export default {
     disabled: '已禁用',
     public: '公开',
     private: '私有',
+    enabled: '启用',
+    default: '默认',
   },
   count: {
     items: '{n} 条',
@@ -36,6 +40,10 @@ export default {
   unsavedCount: '{n} 项未保存',
   noChanges: '暂无改动',
   actions: '操作',
+  field: {
+    name: '名称',
+    notes: '备注',
+  },
   copy: {
     success: 'Mock 端点已复制',
     failed: '复制失败，请手动复制',
