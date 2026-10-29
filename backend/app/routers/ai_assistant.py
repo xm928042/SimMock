@@ -20,8 +20,17 @@ from app.deps import get_current_user
 from app.models.ai_config import AIConfig
 from app.models.user import User
 from app.services.ai_assist import resolve_ai_settings
+from app.deps import assert_member_strict, load_project_or_404
 from app.services.ai_assistant import conversations as conv_service
+from app.services.ai_assistant.authorize import check_grant
+from app.services.ai_assistant.write_actions import (
+    build_template_payload,
+    c4_payload_digest,
+    confirm_and_apply_template,
+    undo_template_apply,
+)
 from app.services.ai_assistant.runner import run_assistant_turn
+from app.errors import AppError, ErrorCode
 
 router = APIRouter(prefix="/ai/assistant", tags=["ai-assistant"])
 
@@ -176,3 +185,205 @@ async def delete_conversation(
     await conv_service.delete_global_conversation(
         session, conversation_id=conversation_id, user_id=current_user.id,
     )
+
+
+# ---------------------------------------------------------------------------
+# 写操作动作端点（P2 Task 3：C4 响应模板的 preview / apply / undo）
+#
+# 契约：客户端只传 conversation_id + response_body；载荷由服务端构造
+# （example_id 来自路径、project_id 来自模板归属）——授权键与目标键同源，
+# 客户端没有任何缝隙把「授权的项目」和「写入的目标」错位（D15）。
+# ---------------------------------------------------------------------------
+
+
+class TemplateApplyRequest(BaseModel):
+    conversation_id: int
+    response_body: str = Field(min_length=1, max_length=2_000_000)
+    confirm_token: str | None = None
+
+
+class UndoRequest(BaseModel):
+    conversation_id: int
+
+
+async def _conversation_of(
+    session: AsyncSession, conversation_id: int, user: User,
+):
+    """装载会话并确认归属；不存在/不是你的都按 404（不泄露存在性）。"""
+    conv = await conv_service.get_owned_conversation(
+        session, conversation_id=conversation_id, user_id=user.id,
+    )
+    if conv is None:
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            "会话不存在",
+            key="errors.aiAssistant.conversationNotFound",
+        )
+    return conv
+
+
+@router.post("/actions/examples/{example_id}/preview")
+async def preview_template_apply(
+    example_id: int,
+    payload: TemplateApplyRequest,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> dict:
+    """C4 预览：算载荷摘要 + diff 材料；未授权返回 requires_grant。"""
+    conv = await _conversation_of(session, payload.conversation_id, current_user)
+    ex = (await session.execute(
+        text("SELECT api_id FROM mockplat_api_examples WHERE id = :id"),
+        {"id": example_id},
+    )).first() if False else None
+    from app.models.example import ApiExample as _Ex
+    from sqlalchemy import select as _select
+
+    ex = (await session.execute(
+        _select(_Ex).where(_Ex.id == example_id).limit(1)
+    )).scalars().first()
+    if ex is None:
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            "目标模板不存在",
+            key="errors.example.notFound",
+        )
+    from sqlalchemy import select as _sel
+
+    from app.models.api import Api as _Api
+
+    api = (await session.execute(
+        _sel(_Api).where(_Api.id == ex.api_id).limit(1)
+    )).scalars().first()
+    if api is None:
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            "目标接口不存在",
+            key="errors.api.notFound",
+        )
+    project = await load_project_or_404(session, api.project_id)
+    await assert_member_strict(session, project, current_user)
+
+    granted = await check_grant(
+        session, user_id=current_user.id, conversation_id=conv.id,
+        project_id=project.id, capability="response_template", action="update",
+    )
+    if not granted:
+        return {"requires_grant": True}
+    built = build_template_payload(
+        example_id=ex.id, project_id=project.id,
+        response_body=payload.response_body,
+    )
+    return {
+        "requires_grant": False,
+        "payload_digest": c4_payload_digest(built),
+        "target": {"example_id": ex.id, "name": ex.name,
+                   "project_id": project.id},
+        "before": ex.response_body,
+        "after": payload.response_body,
+    }
+
+
+@router.post("/actions/examples/{example_id}/apply")
+async def apply_template(
+    example_id: int,
+    payload: TemplateApplyRequest,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> dict:
+    """C4 接受执行：两道门 + 载荷构造 + 服务层校验全走 write_actions。"""
+    conv = await _conversation_of(session, payload.conversation_id, current_user)
+    from sqlalchemy import select as _sel
+
+    from app.models.api import Api as _Api
+    from app.models.example import ApiExample as _Ex
+
+    ex = (await session.execute(
+        _sel(_Ex).where(_Ex.id == example_id).limit(1)
+    )).scalars().first()
+    if ex is None:
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            "目标模板不存在",
+            key="errors.example.notFound",
+        )
+    api = (await session.execute(
+        _sel(_Api).where(_Api.id == ex.api_id).limit(1)
+    )).scalars().first()
+    if api is None:
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            "目标接口不存在",
+            key="errors.api.notFound",
+        )
+    project = await load_project_or_404(session, api.project_id)
+    await assert_member_strict(session, project, current_user)
+
+    built = build_template_payload(
+        example_id=ex.id, project_id=project.id,
+        response_body=payload.response_body,
+    )
+    ok, err, action_id = await confirm_and_apply_template(
+        session, user=current_user, conversation_id=conv.id,
+        project_id=project.id, payload=built, token=payload.confirm_token,
+    )
+    if not ok:
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            err or "执行被拒绝",
+            key="errors.aiAssistant.applyRejected",
+        )
+    # AI 代办的业务审计：与人类保存同一张审计表，username 前缀区分来源（M2）
+    from app.services.audit_writer import write_audit
+
+    await write_audit(
+        session,
+        project_id=project.id,
+        user=f"ai:{current_user.username}"[:50],
+        action="update",
+        resource_type="example",
+        resource_id=ex.id,
+        resource_name=ex.name,
+        snapshot_before={"response_body": ex.response_body,
+                         "via": "ai_assistant"},
+        snapshot_after={"response_body": payload.response_body,
+                        "via": "ai_assistant"},
+    )
+    await session.commit()
+    return {"action_id": action_id, "applied": True}
+
+
+@router.post("/actions/{action_id}/undo")
+async def undo_action(
+    action_id: int,
+    payload: UndoRequest,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> dict:
+    """一次性撤销：归属校验（user/conversation/project）在服务层。"""
+    conv = await _conversation_of(session, payload.conversation_id, current_user)
+    # 项目归属取自动作行本身：请求方无需（也不允许）指定项目
+    from sqlalchemy import select as _sel
+
+    from app.models.ai_action import AIAction as _AA
+
+    action = (await session.execute(
+        _sel(_AA).where(_AA.id == action_id).limit(1)
+    )).scalars().first()
+    if action is None or action.conversation_id != conv.id or action.user_id != current_user.id:
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            "撤销目标不存在或不属于当前会话",
+            key="errors.aiAssistant.undoNotFound",
+        )
+    ok, err = await undo_template_apply(
+        session, user=current_user, conversation_id=conv.id,
+        project_id=action.project_id, action_id=action_id,
+    )
+    if not ok:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            err or "撤销被拒绝",
+            key="errors.aiAssistant.undoRejected",
+        )
+    await session.commit()
+    return {"undone": True}
