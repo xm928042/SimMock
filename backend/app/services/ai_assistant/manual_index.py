@@ -19,6 +19,7 @@ _HEADING_RE = re.compile(r"^(#{2,4})\s+(.+?)\s*#*\s*$")
 _SLUG_RE = re.compile(r"[\(（]([a-zA-Z0-9_-]+)[\)）]")
 _TOKEN_SPLIT = re.compile(r"[\s,，。;；:：、!！?？/\\()（）\[\]【】`\"'“”‘’]+")
 _NON_SLUG_RE = re.compile(r"[^\w一-龥-]", re.UNICODE)
+_CJK_RE = re.compile(r"[一-龥]")
 
 
 @dataclass(frozen=True)
@@ -108,7 +109,15 @@ def search_manual(query: str, locale: str = "zh-CN", limit: int = 3) -> list[Man
     for idx, section in enumerate(_sections(locale)):
         title = section.title.lower()
         body = section.body.lower()
-        score = sum(title.count(t) * 3 + body.count(t) for t in tokens)
+        score = 0
+        for token in tokens:
+            # 中文没有空格：整句会被切成一个长 token（「前置步骤怎么配」），
+            # 直接 count 永远命中不了。含中文的长 token 改用二元组累计。
+            if len(token) > 2 and _CJK_RE.search(token):
+                grams = {token[i:i + 2] for i in range(len(token) - 1)}
+                score += sum(title.count(g) * 2 + body.count(g) for g in grams)
+            else:
+                score += title.count(token) * 3 + body.count(token)
         if phrase in title or phrase in body:
             score += 10
         if score > 0:

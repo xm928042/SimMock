@@ -1,0 +1,162 @@
+"""一次助手回合：路由 → 检索/查询 → 模型 → 落库 → 用量。
+
+配置解析按「动作目标」走（设计 D19）：
+- 查接口 = 有项目目标 → 项目链；
+- 问手册 / 列项目 / 跳转 = 无项目目标 → 个人可用的系统配置。
+"""
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.ai_config import AIConfig
+from app.models.ai_conversation import AIConversation, AIMessage
+from app.models.user import User
+from app.services.ai_assist import (
+    _call_llm, get_last_usage, resolve_ai_settings,
+)
+from app.services.ai_assistant.capabilities import plan_capability
+from app.services.ai_assistant.conversations import (
+    create_global_conversation, get_owned_conversation,
+)
+from app.services.ai_assistant.manual_index import search_manual
+from app.services.ai_assistant.prompt import MESSAGE_LIMIT, build_messages
+from app.services.ai_assistant.query import query_apis, query_projects
+from app.services.ai_usage import record_usage
+
+logger = logging.getLogger(__name__)
+
+TITLE_LIMIT = 50
+ERROR_NOT_CONFIGURED = "ai_not_configured"
+ERROR_LLM_FAILED = "llm_failed"
+
+
+@dataclass
+class AssistantTurn:
+    conversation_id: int
+    answer: str = ""
+    citations: list[dict[str, Any]] = field(default_factory=list)
+    navigate: dict[str, Any] | None = None
+    ai_config_id: int | None = None
+    model: str = ""
+    error: str | None = None
+
+
+async def _persist(
+    session: AsyncSession, conv: AIConversation, *,
+    answer: str, meta: dict[str, Any],
+) -> AIMessage:
+    message = AIMessage(
+        conversation_id=conv.id, role="assistant",
+        content=answer, meta=meta,
+    )
+    session.add(message)
+    conv.updated_at = datetime.now(timezone.utc)
+    await session.commit()
+    await session.refresh(message)
+    return message
+
+
+async def run_assistant_turn(
+    session: AsyncSession,
+    user: User,
+    *,
+    conversation_id: int | None,
+    message: str,
+    locale: str,
+    context: dict[str, Any] | None = None,
+) -> AssistantTurn:
+    ctx = context or {}
+    text = message or ""
+
+    if conversation_id is None:
+        conv = await create_global_conversation(
+            session, user_id=user.id, title=text.strip()[:TITLE_LIMIT],
+        )
+    else:
+        conv = await get_owned_conversation(
+            session, conversation_id=conversation_id, user_id=user.id,
+        )
+
+    session.add(AIMessage(
+        conversation_id=conv.id, role="user",
+        content=text[:MESSAGE_LIMIT], context=ctx or None,
+    ))
+    await session.commit()
+
+    plan = plan_capability(text, ctx)
+    sections = []
+    query_result: list[dict[str, Any]] | None = None
+    navigate: dict[str, Any] | None = None
+    target_project_id: int | None = None
+
+    if plan.capability == "manual_answer":
+        sections = search_manual(plan.args.get("query", text), locale)
+    elif plan.capability == "query_projects":
+        query_result = await query_projects(
+            session, user, plan.args.get("keyword", text),
+        )
+    elif plan.capability == "query_apis":
+        target_project_id = plan.args.get("project_id")
+        query_result = await query_apis(
+            session, user, target_project_id, plan.args.get("keyword", text),
+        )
+    elif plan.capability == "navigate":
+        navigate = {"route": plan.args.get("route")}
+
+    turn = AssistantTurn(conversation_id=conv.id, navigate=navigate)
+
+    if navigate is not None:
+        # 导航不需要模型：前端按 route 直接跳，文案走 i18n
+        await _persist(session, conv, answer="", meta={"navigate": navigate})
+        return turn
+
+    settings = await resolve_ai_settings(session, target_project_id, user=user)
+    if settings is None:
+        turn.error = ERROR_NOT_CONFIGURED
+        await _persist(session, conv, answer="", meta={"error": turn.error})
+        return turn
+
+    turn.ai_config_id = settings.ai_config_id
+    turn.model = settings.model
+    turn.citations = [
+        {"anchor": s.anchor, "title": s.title, "locale": locale}
+        for s in sections
+    ]
+
+    messages = build_messages(
+        message=text, locale=locale, context=ctx,
+        sections=sections, query_result=query_result,
+    )
+    try:
+        answer = await _call_llm(settings, messages)
+    except Exception:  # noqa: BLE001 - 上游/网络异常都要转成可展示的错误码
+        logger.exception("助手回合调用模型失败 conv=%s", conv.id)
+        turn.error = ERROR_LLM_FAILED
+        await _persist(session, conv, answer="", meta={"error": turn.error})
+        return turn
+
+    turn.answer = answer
+    meta = {
+        "citations": turn.citations,
+        "ai_config_id": turn.ai_config_id,
+        "model": turn.model,
+    }
+    await _persist(session, conv, answer=answer, meta=meta)
+
+    cfg: AIConfig | None = None
+    if turn.ai_config_id is not None:
+        cfg = await session.get(AIConfig, turn.ai_config_id)
+    await record_usage(
+        session,
+        project_id=target_project_id,
+        user_id=user.id,
+        model=turn.model,
+        usage=get_last_usage(),
+        cfg=cfg,
+    )
+    return turn
