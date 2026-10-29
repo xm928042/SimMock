@@ -110,6 +110,14 @@ export const useAssistantStore = defineStore('assistant', () => {
     open.value = false
   }
 
+  /**
+   * 页面切换后更新上下文，但**不**清空会话（D2 会话跟着人走）。
+   * 面板全局唯一，只在打开时取一次上下文会让后续提问还打在上一页的项目上。
+   */
+  function updateContext(next: AssistantContext): void {
+    context.value = next
+  }
+
   /** 用户主动断开：清空当前会话，下一次发送由后端新建（标题取首条消息）。 */
   function newChat(): void {
     if (sending.value) stop()
@@ -213,6 +221,7 @@ export const useAssistantStore = defineStore('assistant', () => {
     sending,
     openAssistant,
     closeAssistant,
+    updateContext,
     newChat,
     selectConversation,
     refreshConversations,

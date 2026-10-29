@@ -151,6 +151,13 @@ function toggle() {
   void store.openAssistant(currentContext())
 }
 
+// 上下文随页面更新（spec D3）：会话不丢，但提问打向当前这一页。
+// 只在打开面板时取一次的话，从项目 A 切到项目 B 后问「这个接口」仍查 A。
+watch(
+  () => route.fullPath,
+  () => store.updateContext(currentContext()),
+)
+
 async function submit() {
   const text = draft.value
   if (!canSend.value) return

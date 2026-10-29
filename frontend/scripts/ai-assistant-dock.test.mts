@@ -88,6 +88,13 @@ yes(/provide\(['"]openPersonalAiSettings['"]/.test(appCode),
   'App.vue 提供 openPersonalAiSettings')
 yes(/<PersonalAiSettings\b/.test(appCode), 'App.vue 挂载个人配置对话框')
 
+console.log('\n== 上下文随页面更新（spec D3）==')
+// 面板是全局的、切页面不丢会话（D2），所以「打开时取一次上下文」不够：
+// 在项目 A 打开面板，再导航到项目 B 的接口页，问「这个接口的入参」时必须
+// 带 B 的 project_id / api_id，否则查询打向 A。
+yes(/watch\(\s*\(\)\s*=>\s*route\.fullPath/.test(dockCode), 'watch 路由变化')
+yes(/updateContext\(currentContext\(\)\)/.test(dockCode), '路由变化时更新 store 上下文')
+
 console.log('\n== 双语文案 ==')
 const zhKeys = Object.keys(zhAssistant).sort()
 const enKeys = Object.keys(enAssistant).sort()
