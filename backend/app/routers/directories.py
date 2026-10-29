@@ -60,7 +60,7 @@ async def _get_directory_or_404(
             ErrorCode.NOT_FOUND,
             f"目录 {directory_id} 不存在",
             key="errors.directory.notFound",
-            params={"p1": directory_id},
+            params={"p1": str(directory_id)},
         )
     return directory
 
@@ -94,7 +94,7 @@ async def _ensure_same_project_parent(
             ErrorCode.BAD_REQUEST,
             f"父目录 {parent_id} 不存在",
             key="errors.directory.parentMissing",
-            params={"p1": parent_id},
+            params={"p1": str(parent_id)},
         )
     if parent.project_id != project_id:
         raise AppError(
@@ -156,7 +156,7 @@ async def _ensure_no_duplicate_name(
             ErrorCode.CONFLICT,
             f"同级目录已存在同名 '{name}'",
             key="errors.directory.nameTaken",
-            params={"p1": name},
+            params={"p1": str(name)},
         )
 
 

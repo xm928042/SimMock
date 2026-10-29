@@ -127,7 +127,7 @@ async def revoke_token(
             ErrorCode.NOT_FOUND,
             f"Token {token_id} 不存在",
             key="errors.token.notFound",
-            params={"p1": token_id},
+            params={"p1": str(token_id)},
         )
     tok.revoked = True
     await session.commit()

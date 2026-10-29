@@ -308,7 +308,7 @@ async def template_rate_limit(
             ErrorCode.BAD_REQUEST,
             f"模板限流配置无效：{e}",
             key="errors.rateLimit.badConfig",
-            params={"p1": e},
+            params={"p1": str(e)},
         ) from e
     if not allowed:
         raise AppError(

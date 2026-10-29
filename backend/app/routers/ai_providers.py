@@ -150,7 +150,12 @@ async def _get_system_config(session: AsyncSession, config_id: int) -> AIConfig:
             AIConfig.id == config_id, AIConfig.scope == "system")
     )).scalar_one_or_none()
     if p is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"AI 系统配置 {config_id} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"AI 系统配置 {config_id} 不存在",
+            key="errors.ai.systemConfigMissing",
+            params={"p1": str(config_id)},
+        )
     return p
 
 
@@ -330,7 +335,7 @@ async def grant_provider(session: SessionDep, admin: AdminDep,
                 ErrorCode.NOT_FOUND,
                 f"项目 {pid} 不存在",
                 key="errors.project.notFound",
-                params={"p1": pid},
+                params={"p1": str(pid)},
             )
         g = (await session.execute(
             select(AIConfigGrant).where(
@@ -371,6 +376,7 @@ async def grant_provider(session: SessionDep, admin: AdminDep,
                     raise AppError(
                         ErrorCode.CONFLICT,
                         "授权写入冲突，请刷新后重试",
+                        key="errors.grant.writeConflict",
                     )
             else:
                 g = candidate
@@ -405,7 +411,11 @@ async def revoke_grant(session: SessionDep, admin: AdminDep,
         )
     )).scalar_one_or_none()
     if g is None:
-        raise AppError(ErrorCode.NOT_FOUND, "该授权不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            "该授权不存在",
+            key="errors.grant.notFound",
+        )
     user_grants = (await session.execute(
         select(AIConfigUserGrant).where(
             AIConfigUserGrant.system_config_id == provider_id,
@@ -508,7 +518,7 @@ async def grant_users(session: SessionDep, admin: AdminDep,
             ErrorCode.NOT_FOUND,
             f"项目 {payload.project_id} 不存在",
             key="errors.project.notFound",
-            params={"p1": payload.project_id},
+            params={"p1": str(payload.project_id)},
         )
     out: list[AIUserGrantRead] = []
     for uid in dict.fromkeys(payload.user_ids):
@@ -520,7 +530,7 @@ async def grant_users(session: SessionDep, admin: AdminDep,
                 ErrorCode.NOT_FOUND,
                 f"用户 {uid} 不存在",
                 key="errors.user.notFound",
-                params={"p1": uid},
+                params={"p1": str(uid)},
             )
         g = (await session.execute(
             select(AIConfigUserGrant).where(
@@ -565,6 +575,7 @@ async def grant_users(session: SessionDep, admin: AdminDep,
                     raise AppError(
                         ErrorCode.CONFLICT,
                         "授权写入冲突，请刷新后重试",
+                        key="errors.grant.writeConflict",
                     )
             else:
                 g = candidate
@@ -588,7 +599,11 @@ async def revoke_user_grant(session: SessionDep, admin: AdminDep,
         )
     )).scalar_one_or_none()
     if g is None:
-        raise AppError(ErrorCode.NOT_FOUND, "该用户授权不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            "该用户授权不存在",
+            key="errors.grant.userGrantMissing",
+        )
     pid, uid = g.project_id, g.user_id
     await session.delete(g)
     await write_audit(
@@ -643,6 +658,7 @@ async def test_provider(session: SessionDep, _: AdminDep,
             raise AppError(
                 ErrorCode.BAD_REQUEST,
                 "该系统配置未保存托管 Key：请在本次测试中提供 Key，或先保存托管 Key",
+                key="errors.ai.managedKeyMissing",
             )
         try:
             api_key = decrypt_secret(stored)
@@ -650,6 +666,7 @@ async def test_provider(session: SessionDep, _: AdminDep,
             raise AppError(
                 ErrorCode.BAD_REQUEST,
                 "该系统配置托管 Key 密文无效，请重新保存托管 Key 后再测",
+                key="errors.ai.managedKeyCipherInvalid",
             )
     proxy = await _effective_proxy_url(session, p.proxy_url)
     return await test_connectivity(

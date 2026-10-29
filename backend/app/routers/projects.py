@@ -43,7 +43,7 @@ async def create_project(
             ErrorCode.CONFLICT,
             f"项目编码 {body.code} 已存在",
             key="errors.project.codeExists",
-            params={"p1": body.code},
+            params={"p1": str(body.code)},
         )
 
     project = Project(
@@ -274,7 +274,7 @@ async def update_project(
                 f"可用值见 GET /api/v1/template/faker/locales"
                 f"（共 {len(faker_locales.ALL_LOCALES)} 个）",
                 key="errors.project.unsupportedFakerLocale",
-                params={"p1": repr(loc), "p2": len(faker_locales.ALL_LOCALES)},
+                params={"p1": repr(loc), "p2": str(len(faker_locales.ALL_LOCALES))},
             )
     if "default_ai_binding_id" in update_data:
         bid = update_data["default_ai_binding_id"]
@@ -324,14 +324,14 @@ async def update_project(
                     ErrorCode.BAD_REQUEST,
                     f"默认 AI 源「{row.name}」已禁用，请先启用",
                     key="errors.project.defaultAiSourceDisabled",
-                    params={"p1": row.name},
+                    params={"p1": str(row.name)},
                 )
             if not _row_hosted(row):
                 raise AppError(
                     ErrorCode.BAD_REQUEST,
                     f"默认 AI 源「{row.name}」暂无可用 Key，不可设为默认",
                     key="errors.project.defaultAiSourceNoKey",
-                    params={"p1": row.name},
+                    params={"p1": str(row.name)},
                 )
     if "default_datasource_id" in update_data:
         dsid = update_data["default_datasource_id"]
@@ -355,7 +355,7 @@ async def update_project(
                     ErrorCode.BAD_REQUEST,
                     f"默认数据源「{ds.name}」已禁用，请先启用",
                     key="errors.project.defaultDatasourceDisabled",
-                    params={"p1": ds.name},
+                    params={"p1": str(ds.name)},
                 )
     for key, value in update_data.items():
         setattr(project, key, value)

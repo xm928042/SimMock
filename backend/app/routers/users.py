@@ -110,7 +110,7 @@ async def create_user(
             ErrorCode.CONFLICT,
             f"用户 {body.username} 已存在",
             key="errors.user.exists",
-            params={"p1": body.username},
+            params={"p1": str(body.username)},
         )
 
     new_user = User(
@@ -178,7 +178,7 @@ async def admin_reset_password(
             ErrorCode.NOT_FOUND,
             f"用户 {user_id} 不存在",
             key="errors.user.notFound",
-            params={"p1": user_id},
+            params={"p1": str(user_id)},
         )
 
     target.password_hash = hash_password(body.new_password)
@@ -210,7 +210,7 @@ async def admin_update_user(
             ErrorCode.NOT_FOUND,
             f"用户 {user_id} 不存在",
             key="errors.user.notFound",
-            params={"p1": user_id},
+            params={"p1": str(user_id)},
         )
 
     # 通过 model_dump(exclude_unset=True) 区分「未传字段」与「显式传 None」
@@ -338,7 +338,7 @@ async def delete_user(
             ErrorCode.NOT_FOUND,
             f"用户 {user_id} 不存在",
             key="errors.user.notFound",
-            params={"p1": user_id},
+            params={"p1": str(user_id)},
         )
 
     if target.is_admin:

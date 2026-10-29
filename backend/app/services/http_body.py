@@ -147,7 +147,7 @@ def _rows(raw: Any) -> list[HttpFormRow]:
                 ErrorCode.BAD_REQUEST,
                 f"第 {i + 1} 个字段的配置不合法，请到编辑弹窗里修正后重试",
                 key="errors.body.badField",
-                params={"p1": i + 1},
+                params={"p1": str(i + 1)},
             ) from e
     return out
 
@@ -208,5 +208,5 @@ async def build_http_body_plan(
         ErrorCode.BAD_REQUEST,
         f"不支持的正文格式：{fmt}",
         key="errors.body.unsupportedFormat",
-        params={"p1": fmt},
+        params={"p1": str(fmt)},
     )

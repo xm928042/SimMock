@@ -45,7 +45,7 @@ async def update_setting(key: str, payload: SystemSettingUpdate, session: Sessio
             ErrorCode.BAD_REQUEST,
             f"未知的配置项：{key}",
             key="errors.setting.unknownKey",
-            params={"p1": key},
+            params={"p1": str(key)},
         )
     if payload.value is True:
         raw = "true"

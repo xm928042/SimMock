@@ -94,6 +94,8 @@ def _reject_body_conds_on_bodiless_method(method: str, match_body: Any) -> None:
         ErrorCode.BAD_REQUEST,
         f"{(method or '').upper()} 请求一般不带 body，Body 条件永不命中；"
         "请先清除 Body 条件，或把接口改为 POST/PUT/PATCH 后再配。",
+        key="errors.example.bodyCondOnMethod",
+        params={"p1": str((method or '').upper())},
     )
 
 
@@ -106,7 +108,7 @@ async def _get_api_or_404(session: AsyncSession, api_id: int) -> Api:
             ErrorCode.NOT_FOUND,
             f"API {api_id} 不存在",
             key="errors.api.notFound",
-            params={"p1": api_id},
+            params={"p1": str(api_id)},
         )
     return api
 
@@ -121,7 +123,12 @@ async def _get_example_or_404(
         stmt = stmt.with_for_update()
     ex = (await session.execute(stmt)).scalar_one_or_none()
     if ex is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"响应模板 {example_id} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"响应模板 {example_id} 不存在",
+            key="errors.example.notFound",
+            params={"p1": str(example_id)},
+        )
     return ex
 
 
@@ -308,17 +315,31 @@ async def update_example(
                 raw = raw[2:].strip()
             expected = raw.strip('"').strip()
             if not expected:
-                raise AppError(ErrorCode.BAD_REQUEST, "If-Match 不能为空")
+                raise AppError(
+                    ErrorCode.BAD_REQUEST,
+                    "If-Match 不能为空",
+                    key="errors.example.ifMatchRequired",
+                )
             if not (expected.isascii() and expected.isdigit()):
-                raise AppError(ErrorCode.BAD_REQUEST, "If-Match 版本号必须是数字")
+                raise AppError(
+                    ErrorCode.BAD_REQUEST,
+                    "If-Match 版本号必须是数字",
+                    key="errors.example.ifMatchNotNumeric",
+                )
         current_rev = int(latest_rev or 0)
         if expected is not None and expected != str(current_rev):
             raise AppError(
                 ErrorCode.CONFLICT,
                 f"模板已被他人修改（当前版本 {current_rev}，提交版本 {expected}），请刷新后重试",
+                key="errors.example.versionConflict",
+                params={"p1": str(current_rev), "p2": str(expected)},
             )
     if source not in ("manual", "ai_apply"):
-        raise AppError(ErrorCode.BAD_REQUEST, "source 仅支持 manual / ai_apply")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "source 仅支持 manual / ai_apply",
+            key="errors.example.badSource",
+        )
     _reject_body_conds_on_bodiless_method(api.method, body.match_body)
     try:
         await asyncio.to_thread(
@@ -344,6 +365,8 @@ async def update_example(
                 f"响应体 {len(body.response_body)} 字符超过上限 "
                 f"{MAX_RESPONSE_BODY_CHARS} 字符；存量模板未修改可原样保存，"
                 "修改时请精简到上限以内",
+                key="errors.example.bodyTooLarge",
+                params={"p1": str(len(body.response_body)), "p2": str(MAX_RESPONSE_BODY_CHARS)},
             )
     if "response_headers" in provided and body.response_headers is not None:
         header_size = response_headers_size(body.response_headers)
@@ -356,6 +379,8 @@ async def update_example(
                 f"响应头总大小 {header_size} 字节超过上限 "
                 f"{MAX_RESPONSE_HEADERS_BYTES} 字节（256KB）；存量模板未修改"
                 "可原样保存，修改时请精简响应头",
+                key="errors.example.headersTooLarge",
+                params={"p1": str(header_size), "p2": str(MAX_RESPONSE_HEADERS_BYTES)},
             )
 
     # 写回字段（仅传入字段才覆盖）
@@ -549,7 +574,7 @@ async def get_example_version(
             ErrorCode.NOT_FOUND,
             f"版本 {version_no} 不存在",
             key="errors.example.versionMissing",
-            params={"p1": version_no},
+            params={"p1": str(version_no)},
         )
     username = (
         await session.execute(select(User.username).where(User.id == v.created_by))
@@ -590,7 +615,11 @@ async def diff_example_versions(
     ).scalars().all()
     by_no = {v.version_no: v for v in rows}
     if base_no not in by_no or target_no not in by_no:
-        raise AppError(ErrorCode.NOT_FOUND, "版本不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            "版本不存在",
+            key="errors.example.versionNotFound",
+        )
     left = by_no[base_no].snapshot or {}
     right = by_no[target_no].snapshot or {}
     changes = []

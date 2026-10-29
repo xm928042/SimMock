@@ -92,7 +92,7 @@ async def add_member(
             ErrorCode.NOT_FOUND,
             f"用户 {body.username} 不存在",
             key="errors.user.notFound",
-            params={"p1": body.username},
+            params={"p1": str(body.username)},
         )
 
     # 不允许把自己（owner）再加为 member
@@ -117,7 +117,7 @@ async def add_member(
             ErrorCode.CONFLICT,
             f"用户 {body.username} 已经是项目成员",
             key="errors.member.alreadyMember",
-            params={"p1": body.username},
+            params={"p1": str(body.username)},
         )
 
     member = ProjectMember(

@@ -324,7 +324,10 @@ def _safe_int(value: Any, field: str) -> int:
         return int(value)
     except (TypeError, ValueError):
         raise AppError(
-            ErrorCode.BAD_REQUEST, f"字段 {field} 必须是整数，收到 {value!r}"
+            ErrorCode.BAD_REQUEST,
+            f"字段 {field} 必须是整数，收到 {value!r}",
+            key="errors.import.fieldNotInt",
+            params={"p1": str(field), "p2": repr(value)},
         )
 
 
@@ -334,27 +337,47 @@ def _validate_payload(payload: dict[str, Any]) -> None:
 
     if not isinstance(payload, dict):
         raise AppError(
-            ErrorCode.BAD_REQUEST, "导入内容必须是 JSON 对象"
+            ErrorCode.BAD_REQUEST,
+            "导入内容必须是 JSON 对象",
+            key="errors.import.notObject",
         )
     # REQ-046：超限秒拒（10MB / 2000 接口），防大包超时 OOM。
     # 2026-10-22 P3-3：按 UTF-8 字节而不是字符数计 —— 中文包 3 倍字节，
     # 按字符算会让 30MB 的包过闸；前端 `file.size` 本来就是字节，口径对齐。
     if len(_json.dumps(payload, ensure_ascii=False).encode("utf-8")) > 10 * 1024 * 1024:
-        raise AppError(ErrorCode.BAD_REQUEST, "导入包超过 10MB 上限，请拆分后导入")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "导入包超过 10MB 上限，请拆分后导入",
+            key="errors.import.tooLarge",
+        )
     apis = payload.get("apis")
     if apis is not None and not isinstance(apis, list):
-        raise AppError(ErrorCode.BAD_REQUEST, "apis 字段必须是数组")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "apis 字段必须是数组",
+            key="errors.import.apisNotArray",
+        )
     if isinstance(apis, list) and len(apis) > 2000:
-        raise AppError(ErrorCode.BAD_REQUEST, "单次导入接口数超过 2000 上限，请拆分后导入")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "单次导入接口数超过 2000 上限，请拆分后导入",
+            key="errors.import.tooManyApis",
+        )
     sv = payload.get("schema_version")
     if sv not in SUPPORTED_IMPORT_SCHEMA_VERSIONS:
         raise AppError(
             ErrorCode.BAD_REQUEST,
             f"不支持的 schema_version={sv}，支持 {sorted(SUPPORTED_IMPORT_SCHEMA_VERSIONS)}",
+            key="errors.import.badSchemaVersion",
+            params={"p1": str(sv), "p2": str(sorted(SUPPORTED_IMPORT_SCHEMA_VERSIONS))},
         )
     dirs = payload.get("directories")
     if dirs is not None and not isinstance(dirs, list):
-        raise AppError(ErrorCode.BAD_REQUEST, "directories 字段必须是数组")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "directories 字段必须是数组",
+            key="errors.import.dirsNotArray",
+        )
 
 
 def _validate_api_steps(
@@ -377,6 +400,8 @@ def _validate_api_steps(
         raise AppError(
             ErrorCode.BAD_REQUEST,
             f"接口 {method} {path} 的 {field} 非法（须为元素含 op_id 的列表，上限 10）",
+            key="errors.import.badStepList",
+            params={"p1": str(method), "p2": str(path), "p3": str(field)},
         )
     for idx, s in enumerate(steps, start=1):
         t = s.get("timeout_ms")
@@ -387,6 +412,8 @@ def _validate_api_steps(
                 ErrorCode.BAD_REQUEST,
                 f"接口 {method} {path} 的 {field} 第 {idx} 步 timeout_ms 非法"
                 "（需为 100~30000 之间的整数毫秒）",
+                key="errors.import.badStepTimeout",
+                params={"p1": str(method), "p2": str(path), "p3": str(field), "p4": str(idx)},
             )
     return steps
 
@@ -577,7 +604,11 @@ async def import_project(
     """
     project, actor, scopes = auth
     if "write" not in scopes:
-        raise AppError(ErrorCode.FORBIDDEN, "该 Token 为只读，不可导入")
+        raise AppError(
+            ErrorCode.FORBIDDEN,
+            "该 Token 为只读，不可导入",
+            key="errors.import.readOnlyToken",
+        )
     _validate_payload(body.data)
     return await _execute_import(
         session, project, actor, body.data, body.conflict_strategy or "rename"
@@ -607,7 +638,11 @@ async def _execute_import(
     # 1. 先把声明的目录全部建好（即使没有 API 挂在上面也尊重声明，方便迁移空目录）
     for raw in directories:
         if not isinstance(raw, str):
-            raise AppError(ErrorCode.BAD_REQUEST, "directories 元素必须是字符串")
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "directories 元素必须是字符串",
+                key="errors.import.dirNotString",
+            )
         await _ensure_directory(
             session, project.id, raw, dir_cache, dirs_created
         )
@@ -650,13 +685,19 @@ async def _execute_import(
 
     for entry in apis:
         if not isinstance(entry, dict):
-            raise AppError(ErrorCode.BAD_REQUEST, "apis 元素必须是对象")
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "apis 元素必须是对象",
+                key="errors.import.apiNotObject",
+            )
         method = (entry.get("method") or "").upper()
         path = entry.get("path")
         if not method or not isinstance(path, str) or not path.startswith("/"):
             raise AppError(
                 ErrorCode.BAD_REQUEST,
                 f"非法 API 条目：{entry!r}",
+                key="errors.import.badApiEntry",
+                params={"p1": repr(entry)},
             )
         conflicted = path in taken.get(method, set())
         if conflicted and strategy == "skip":
@@ -734,12 +775,16 @@ async def _execute_import(
             raise AppError(
                 ErrorCode.BAD_REQUEST,
                 f"接口 {method} 的 path 超过 255 字符（{len(unique_path)}）",
+                key="errors.import.pathTooLong",
+                params={"p1": str(method), "p2": str(len(unique_path))},
             )
         match_type = entry.get("match_type") or "exact"
         if match_type not in ("exact", "template", "contains", "regex"):
             raise AppError(
                 ErrorCode.BAD_REQUEST,
                 f"接口 {method} {path} 的 match_type 非法：{match_type!r}",
+                key="errors.import.badMatchType",
+                params={"p1": str(method), "p2": str(path), "p3": repr(match_type)},
             )
         try:
             if match_type == "regex":
@@ -752,13 +797,20 @@ async def _execute_import(
                         ErrorCode.BAD_REQUEST,
                         f"导入包内 regex 接口过多（超过 {_REGEX_PATH_TRIAL_BUDGET} 个），"
                         "请拆分导入",
+                        key="errors.import.tooManyRegexApis",
+                        params={"p1": str(_REGEX_PATH_TRIAL_BUDGET)},
                     )
                 await asyncio.to_thread(validate_regex_path, unique_path)
                 path_trial_budget[0] -= 1
             elif match_type == "template":
                 validate_template_path(unique_path)
         except ValueError as e:
-            raise AppError(ErrorCode.BAD_REQUEST, f"接口 {method} {path}：{e}")
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"接口 {method} {path}：{e}",
+                key="errors.import.badApi",
+                params={"p1": str(method), "p2": str(path), "p3": str(e)},
+            )
         api = Api(
             project_id=project.id,
             directory_id=directory_id,
@@ -780,7 +832,9 @@ async def _execute_import(
         for ex_raw in entry.get("examples") or []:
             if not isinstance(ex_raw, dict):
                 raise AppError(
-                    ErrorCode.BAD_REQUEST, "examples 元素必须是对象"
+                    ErrorCode.BAD_REQUEST,
+                    "examples 元素必须是对象",
+                    key="errors.import.exampleNotObject",
                 )
             # 结构化校验：status_code/delay_strategy/response_format 等字段
             # 统一走 Pydantic（与创建接口同规则），非法值返回 400 并定位字段，
@@ -795,6 +849,8 @@ async def _execute_import(
                 raise AppError(
                     ErrorCode.BAD_REQUEST,
                     f"example 「{ex_raw.get('name') or '默认响应'}」字段不合法：{loc}",
+                    key="errors.import.badExampleField",
+                    params={"p1": str(ex_raw.get('name') or '默认响应'), "p2": str(loc)},
                 )
             # matches 正则落库校验（与创建/更新接口同规则，R2 红队 D1）
             try:
@@ -811,6 +867,8 @@ async def _execute_import(
                     ErrorCode.BAD_REQUEST,
                     f"导入包内 matches 正则过多（超过 {_MATCH_TRIAL_BUDGET} 条），"
                     "请拆分导入",
+                    key="errors.import.tooManyMatches",
+                    params={"p1": str(_MATCH_TRIAL_BUDGET)},
                 )
             ex = ApiExample(
                 api_id=api.id,
@@ -849,6 +907,8 @@ async def _execute_import(
                 raise AppError(
                     ErrorCode.BAD_REQUEST,
                     f"接口 {method} {path} 的模板「{ex.name}」：{e}",
+                    key="errors.import.badStub",
+                    params={"p1": str(method), "p2": str(path), "p3": str(ex.name), "p4": str(e)},
                 ) from e
             ex.upstream_refs = refs_to_column(_refs)
             ex._upstream_refs_precomputed = True
@@ -931,15 +991,26 @@ def openapi_to_native(spec: dict[str, Any]) -> dict[str, Any]:
     - 每个接口带一个默认模板：优先取首个 2xx JSON 的 example/schema 样例
     """
     if not isinstance(spec, dict):
-        raise AppError(ErrorCode.BAD_REQUEST, "OpenAPI 内容必须是 JSON 对象")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "OpenAPI 内容必须是 JSON 对象",
+            key="errors.openapi.notObject",
+        )
     ver = str(spec.get("openapi") or "")
     if not ver.startswith("3."):
         raise AppError(
-            ErrorCode.BAD_REQUEST, f"仅支持 OpenAPI 3.x，收到 openapi={ver or '缺失'}"
+            ErrorCode.BAD_REQUEST,
+            f"仅支持 OpenAPI 3.x，收到 openapi={ver or '缺失'}",
+            key="errors.openapi.badVersion",
+            params={"p1": str(ver or '缺失')},
         )
     paths = spec.get("paths")
     if not isinstance(paths, dict) or not paths:
-        raise AppError(ErrorCode.BAD_REQUEST, "OpenAPI 缺少 paths 或为空")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "OpenAPI 缺少 paths 或为空",
+            key="errors.openapi.noPaths",
+        )
     apis: list[dict[str, Any]] = []
     for path, item in paths.items():
         if not isinstance(path, str) or not path.startswith("/") or not isinstance(item, dict):
@@ -987,7 +1058,11 @@ def openapi_to_native(spec: dict[str, Any]) -> dict[str, Any]:
                 }
             )
     if not apis:
-        raise AppError(ErrorCode.BAD_REQUEST, "OpenAPI 中没有可导入的接口")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "OpenAPI 中没有可导入的接口",
+            key="errors.openapi.noOperations",
+        )
     return {"schema_version": 1, "directories": [], "apis": apis}
 
 
@@ -1008,7 +1083,11 @@ async def import_openapi(
     """OpenAPI 3 导入：转原生载荷后走同一执行内核（含冲突策略与审计）。"""
     project, actor, scopes = auth
     if "write" not in scopes:
-        raise AppError(ErrorCode.FORBIDDEN, "该 Token 为只读，不可导入")
+        raise AppError(
+            ErrorCode.FORBIDDEN,
+            "该 Token 为只读，不可导入",
+            key="errors.import.readOnlyToken",
+        )
     data = openapi_to_native(body.spec)
     _validate_payload(data)
     return await _execute_import(

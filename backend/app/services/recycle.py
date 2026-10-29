@@ -130,7 +130,7 @@ async def restore_example_from_snapshot(
                 ErrorCode.BAD_REQUEST,
                 f"原 API {api_id} 已不存在，请先还原对应 API",
                 key="errors.recycle.apiGone",
-                params={"p1": api_id},
+                params={"p1": str(api_id)},
             )
     # 第 31 轮：还原同样是"复制已存数据"，静态体检 + 响亮日志
     from app.services.copy_guard import warn_unsafe_copy

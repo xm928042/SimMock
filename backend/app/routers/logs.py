@@ -271,7 +271,7 @@ async def get_log_detail(
             ErrorCode.NOT_FOUND,
             f"日志 {log_id} 不存在",
             key="errors.log.notFound",
-            params={"p1": log_id},
+            params={"p1": str(log_id)},
         )
 
     if log.project_id is not None:
@@ -286,7 +286,7 @@ async def get_log_detail(
             ErrorCode.NOT_FOUND,
             f"日志 {log_id} 不存在",
             key="errors.log.notFound",
-            params={"p1": log_id},
+            params={"p1": str(log_id)},
         )
     return log
 
@@ -314,7 +314,7 @@ async def log_to_example(
             ErrorCode.NOT_FOUND,
             f"日志 {log_id} 不存在",
             key="errors.log.notFound",
-            params={"p1": log_id},
+            params={"p1": str(log_id)},
         )
     if log.api_id is None:
         raise AppError(

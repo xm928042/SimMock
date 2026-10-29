@@ -149,7 +149,12 @@ async def _get_project_datasource(
         )
     ).scalar_one_or_none()
     if ds is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"数据源 {ds_id} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"数据源 {ds_id} 不存在",
+            key="errors.datasource.notFound",
+            params={"p1": str(ds_id)},
+        )
     return ds
 
 
@@ -191,7 +196,12 @@ async def create_datasource(
             select(DataSourcePreset).where(DataSourcePreset.id == preset_id)
         )).scalar_one_or_none()
         if preset is None:
-            raise AppError(ErrorCode.NOT_FOUND, f"数据源预设 {preset_id} 不存在")
+            raise AppError(
+                ErrorCode.NOT_FOUND,
+                f"数据源预设 {preset_id} 不存在",
+                key="errors.datasourcePreset.notFound",
+                params={"p1": str(preset_id)},
+            )
         grant = (await session.execute(
             select(DataSourcePresetGrant).where(
                 DataSourcePresetGrant.preset_id == preset_id,
@@ -368,7 +378,12 @@ async def _get_project_operation(
         )
     ).scalar_one_or_none()
     if op is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"操作 {op_id} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"操作 {op_id} 不存在",
+            key="errors.bankOp.notFound",
+            params={"p1": str(op_id)},
+        )
     return op
 
 

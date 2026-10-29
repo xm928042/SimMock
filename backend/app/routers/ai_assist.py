@@ -266,7 +266,12 @@ async def _get_cfg(session: AsyncSession, cfg_id: int) -> AIConfig:
         await session.execute(select(AIConfig).where(AIConfig.id == cfg_id))
     ).scalar_one_or_none()
     if cfg is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"AI 配置 {cfg_id} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"AI 配置 {cfg_id} 不存在",
+            key="errors.ai.configMissing",
+            params={"p1": str(cfg_id)},
+        )
     return cfg
 
 
@@ -385,10 +390,20 @@ async def _get_binding(session: AsyncSession, project_id: int, binding_id: int) 
         )
     ).scalar_one_or_none()
     if cfg is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"项目 AI 配置 {binding_id} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"项目 AI 配置 {binding_id} 不存在",
+            key="errors.ai.projectConfigMissing",
+            params={"p1": str(binding_id)},
+        )
     if cfg.scope == "project":
         if cfg.project_id != project_id:
-            raise AppError(ErrorCode.NOT_FOUND, f"项目 AI 配置 {binding_id} 不存在")
+            raise AppError(
+                ErrorCode.NOT_FOUND,
+                f"项目 AI 配置 {binding_id} 不存在",
+                key="errors.ai.projectConfigMissing",
+                params={"p1": str(binding_id)},
+            )
         return cfg
     if cfg.scope == "system":
         grant = (await session.execute(
@@ -398,9 +413,19 @@ async def _get_binding(session: AsyncSession, project_id: int, binding_id: int) 
             )
         )).scalar_one_or_none()
         if grant is None:
-            raise AppError(ErrorCode.NOT_FOUND, f"项目 AI 配置 {binding_id} 不存在")
+            raise AppError(
+                ErrorCode.NOT_FOUND,
+                f"项目 AI 配置 {binding_id} 不存在",
+                key="errors.ai.projectConfigMissing",
+                params={"p1": str(binding_id)},
+            )
         return cfg
-    raise AppError(ErrorCode.NOT_FOUND, f"项目 AI 配置 {binding_id} 不存在")
+    raise AppError(
+        ErrorCode.NOT_FOUND,
+        f"项目 AI 配置 {binding_id} 不存在",
+        key="errors.ai.projectConfigMissing",
+        params={"p1": str(binding_id)},
+    )
 
 
 # 系统授权行只读（项目侧）：scope=system 的被授行；内容锁定，用量保留
@@ -443,7 +468,12 @@ async def _assert_proxy_outbound(proxy: str | None) -> None:
 
     ok, reason = await _check_outbound_url(proxy)
     if not ok:
-        raise AppError(ErrorCode.BAD_REQUEST, f"出口代理不可用：{reason}")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"出口代理不可用：{reason}",
+            key="errors.ai.proxyUnavailable",
+            params={"p1": str(reason)},
+        )
 
 
 @router.post("/projects/{project_id}/ai-bindings", response_model=AIConfigRead,
@@ -461,9 +491,17 @@ async def create_ai_binding(session: SessionDep, project: ProjectWriteDep,
     await _assert_proxy_outbound(proxy)
     api_key = (payload.api_key or "").strip()
     if not api_key:
-        raise AppError(ErrorCode.BAD_REQUEST, "API Key 不能为空（新建本项目配置必填）")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "API Key 不能为空（新建本项目配置必填）",
+            key="errors.ai.keyRequiredOnCreate",
+        )
     if not (payload.model or "").strip():
-        raise AppError(ErrorCode.BAD_REQUEST, "模型名不能为空")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "模型名不能为空",
+            key="errors.ai.modelRequired",
+        )
     cfg = AIConfig(
         scope="project", project_id=project.id,
         name=payload.name, base_url=base_url,
@@ -500,7 +538,11 @@ async def update_ai_binding(session: SessionDep, project: ProjectWriteDep,
     data = payload.model_dump(exclude_unset=True)
     if _is_system_row(cfg):
         if any(k != "is_enabled" for k in data):
-            raise AppError(ErrorCode.BAD_REQUEST, FOLLOW_READONLY_MSG)
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                FOLLOW_READONLY_MSG,
+                key="errors.ai.systemGrantReadOnly",
+            )
         # 显式 null 视为未传（缺省不动），与其它字段口径一致
         if "is_enabled" in data and data["is_enabled"] is None:
             data.pop("is_enabled")
@@ -512,7 +554,11 @@ async def update_ai_binding(session: SessionDep, project: ProjectWriteDep,
                 )
             )).scalar_one_or_none()
             if grant is None:
-                raise AppError(ErrorCode.NOT_FOUND, "该授权不存在")
+                raise AppError(
+                    ErrorCode.NOT_FOUND,
+                    "该授权不存在",
+                    key="errors.grant.notFound",
+                )
             grant.is_enabled = bool(data["is_enabled"])
             await session.commit()
             await session.refresh(cfg)
@@ -532,6 +578,7 @@ async def update_ai_binding(session: SessionDep, project: ProjectWriteDep,
         raise AppError(
             ErrorCode.BAD_REQUEST,
             "API Key 不支持直接修改，轮换请复制新建（旧 Key 永不复制）",
+            key="errors.ai.keyImmutable",
         )
     # 丢弃密文通道残留，不落库
     data.pop("api_key", None)
@@ -558,7 +605,11 @@ async def update_ai_binding(session: SessionDep, project: ProjectWriteDep,
 async def delete_ai_binding(session: SessionDep, project: ProjectWriteDep, binding_id: int):
     cfg = await _get_binding(session, project.id, binding_id)
     if _is_system_row(cfg):
-        raise AppError(ErrorCode.BAD_REQUEST, FOLLOW_READONLY_MSG)
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            FOLLOW_READONLY_MSG,
+            key="errors.ai.systemGrantReadOnly",
+        )
     # 删默认指针指向它的项目默认（同表 FK SET NULL 兜底外再显式清，不只依赖 FK）
     from app.models.project import Project as _Project
 
@@ -591,6 +642,8 @@ async def test_ai_binding(session: SessionDep, project: ProjectWriteDep,
         raise AppError(
             ErrorCode.FORBIDDEN,
             f"配置「{cfg.name}」的 Key 由系统托管，项目侧不支持单独连通测试",
+            key="errors.ai.systemKeyNoProbe",
+            params={"p1": str(cfg.name)},
         )
     try:
         api_key = _dec(cfg.api_key_enc or "")
@@ -598,11 +651,15 @@ async def test_ai_binding(session: SessionDep, project: ProjectWriteDep,
         raise AppError(
             ErrorCode.BAD_REQUEST,
             f"AI 配置「{cfg.name}」密文无效（加密密钥已变更？），请复制新建并填写 Key",
+            key="errors.ai.configCipherInvalid",
+            params={"p1": str(cfg.name)},
         )
     if not api_key.strip():
         raise AppError(
             ErrorCode.BAD_REQUEST,
             f"AI 配置「{cfg.name}」无可用 Key，请复制新建并填写 Key",
+            key="errors.ai.configNoKey",
+            params={"p1": str(cfg.name)},
         )
     proxy = await _effective_proxy_url(session, getattr(cfg, "proxy_url", None))
     await _assert_proxy_outbound(proxy)
@@ -660,6 +717,8 @@ async def _load_history(
         raise AppError(
             ErrorCode.NOT_FOUND,
             f"AI 会话 {conversation_id} 不存在（或类型不匹配：模板/SQL 会话不通用）",
+            key="errors.ai.conversationMissingOrWrongKind",
+            params={"p1": str(conversation_id)},
         )
     msgs = (
         await session.execute(
@@ -861,7 +920,11 @@ async def get_ai_conversation_messages(
         )
     ).scalar_one_or_none()
     if conv is None:
-        raise AppError(ErrorCode.NOT_FOUND, "AI 会话不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            "AI 会话不存在",
+            key="errors.ai.conversationNotFound",
+        )
     # 取最新 200 条再正序返回（升序 limit 会截走最新消息，AI 最新回复不可见）
     msgs = (
         await session.execute(
@@ -906,7 +969,11 @@ async def delete_ai_conversation(
         )
     ).scalar_one_or_none()
     if conv is None:
-        raise AppError(ErrorCode.NOT_FOUND, "AI 会话不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            "AI 会话不存在",
+            key="errors.ai.conversationNotFound",
+        )
     await session.execute(
         delete(AIMessage).where(AIMessage.conversation_id == conv.id)
     )
@@ -942,7 +1009,11 @@ async def bind_ai_conversation(
             AIConversation.project_id == project.id,
         ))).scalar_one_or_none()
     if conv is None:
-        raise AppError(ErrorCode.NOT_FOUND, "AI 会话不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            "AI 会话不存在",
+            key="errors.ai.conversationNotFound",
+        )
     if payload.op_id is not None:
         op_row = (await session.execute(
             select(BankOperation).where(
@@ -950,7 +1021,12 @@ async def bind_ai_conversation(
                 BankOperation.project_id == project.id,
             ))).scalar_one_or_none()
         if op_row is None:
-            raise AppError(ErrorCode.NOT_FOUND, f"操作 {payload.op_id} 不存在")
+            raise AppError(
+                ErrorCode.NOT_FOUND,
+                f"操作 {payload.op_id} 不存在",
+                key="errors.bankOp.notFound",
+                params={"p1": str(payload.op_id)},
+            )
         conv.op_id = payload.op_id
     await session.commit()
     return {"id": conv.id, "op_id": conv.op_id}
@@ -965,17 +1041,29 @@ async def probe_thinking_endpoint(
     """手动探测某配置的思考开关支持（首次使用时也会自动触发）。"""
     cfg = await session.get(AIConfig, cfg_id)
     if cfg is None:
-        raise AppError(ErrorCode.NOT_FOUND, "AI 配置不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            "AI 配置不存在",
+            key="errors.ai.configNotFound",
+        )
     # 越权修复（2026-09-13）：此前任意登录用户可探测任意配置；现与连通测试同口径
     if not await _can_manage(session, user, cfg):
-        raise AppError(ErrorCode.FORBIDDEN, "没有探测该 AI 配置的权限")
+        raise AppError(
+            ErrorCode.FORBIDDEN,
+            "没有探测该 AI 配置的权限",
+            key="errors.ai.probeForbidden",
+        )
     from app.services.secret_box import decrypt_secret
     from app.services.thinking_probe import probe_thinking
 
     try:
         key = decrypt_secret(cfg.api_key_enc or "")
     except ValueError:
-        raise AppError(ErrorCode.BAD_REQUEST, "API Key 密文无效，请重新保存")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "API Key 密文无效，请重新保存",
+            key="errors.ai.keyCipherInvalid",
+        )
     if not key.strip():
         raise AppError(
             ErrorCode.BAD_REQUEST,
@@ -1299,7 +1387,12 @@ async def sql_assist(
         )
     ).scalar_one_or_none()
     if ds is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"数据源 {payload.datasource_id} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"数据源 {payload.datasource_id} 不存在",
+            key="errors.datasource.notFound",
+            params={"p1": str(payload.datasource_id)},
+        )
     # 2026-09-29 修复：op_id 落库前必须做与 PATCH 同口径的归属校验，
     # 否则跨项目 op_id 经此入口直接落库，PATCH 的双重校验被架空（IDOR）。
     # 前置到 LLM 调用之前：非法 op 直接 404，不浪费一次生成。
@@ -1312,7 +1405,12 @@ async def sql_assist(
                 BankOperation.project_id == project.id,
             ))).scalar_one_or_none()
         if op_row is None:
-            raise AppError(ErrorCode.NOT_FOUND, f"操作 {payload.op_id} 不存在")
+            raise AppError(
+                ErrorCode.NOT_FOUND,
+                f"操作 {payload.op_id} 不存在",
+                key="errors.bankOp.notFound",
+                params={"p1": str(payload.op_id)},
+            )
     conv: AIConversation | None = None
     history: list[dict[str, str]] = []
     if payload.conversation_id:

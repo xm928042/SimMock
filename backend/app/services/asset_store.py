@@ -359,14 +359,14 @@ async def load_asset_payload(
             ErrorCode.BAD_REQUEST,
             f"资源 {row.name} 是外部链接，不保存文件内容，不能作为请求体",
             key="errors.asset.urlKindHasNoBytes",
-            params={"p1": row.name},
+            params={"p1": str(row.name)},
         )
     if not row.content_b64:
         raise AppError(
             ErrorCode.BAD_REQUEST,
             f"资源 {row.name} 没有可发送的文件内容",
             key="errors.asset.noBytes",
-            params={"p1": row.name},
+            params={"p1": str(row.name)},
         )
     try:
         raw = decode_asset(row.content_b64)
@@ -375,7 +375,7 @@ async def load_asset_payload(
             ErrorCode.BAD_REQUEST,
             f"资源 {row.name} 的内容无法解码：{e}",
             key="errors.asset.undecodable",
-            params={"p1": row.name, "p2": e},
+            params={"p1": str(row.name), "p2": str(e)},
         ) from e
     return raw, row.mime, row.filename
 

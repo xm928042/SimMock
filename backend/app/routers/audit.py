@@ -387,7 +387,7 @@ async def _restore_api(
                 ErrorCode.NOT_FOUND,
                 f"API {log.resource_id} 已不存在，无法还原 update",
                 key="errors.audit.apiGoneForUpdate",
-                params={"p1": log.resource_id},
+                params={"p1": str(log.resource_id)},
             )
         before_dict = ApiRead.model_validate(api).model_dump(mode="json")
         for k, v in snapshot.items():
@@ -409,7 +409,7 @@ async def _restore_api(
         ErrorCode.BAD_REQUEST,
         f"action={log.action} 不支持还原",
         key="errors.audit.actionNotRestorable",
-        params={"p1": log.action},
+        params={"p1": str(log.action)},
     )
 
 
@@ -435,7 +435,7 @@ async def _restore_example(
                 ErrorCode.NOT_FOUND,
                 f"响应模板 {log.resource_id} 已不存在",
                 key="errors.audit.stubGone",
-                params={"p1": log.resource_id},
+                params={"p1": str(log.resource_id)},
             )
         before_dict = ExampleRead.model_validate(example).model_dump(mode="json")
         for k, v in snapshot.items():
@@ -469,7 +469,7 @@ async def _restore_example(
         ErrorCode.BAD_REQUEST,
         f"action={log.action} 不支持还原",
         key="errors.audit.actionNotRestorable",
-        params={"p1": log.action},
+        params={"p1": str(log.action)},
     )
 
 
@@ -495,7 +495,7 @@ async def _restore_directory(
                 ErrorCode.NOT_FOUND,
                 f"目录 {log.resource_id} 已不存在",
                 key="errors.audit.directoryGone",
-                params={"p1": log.resource_id},
+                params={"p1": str(log.resource_id)},
             )
         before_dict = DirectoryRead.model_validate(directory).model_dump(mode="json")
         directory.name = snapshot.get("name") or directory.name
@@ -525,7 +525,7 @@ async def _restore_directory(
         ErrorCode.BAD_REQUEST,
         f"action={log.action} 不支持还原",
         key="errors.audit.actionNotRestorable",
-        params={"p1": log.action},
+        params={"p1": str(log.action)},
     )
 
 
@@ -556,7 +556,7 @@ async def restore_audit_log(
             ErrorCode.NOT_FOUND,
             f"审计日志 {audit_id} 不存在",
             key="errors.audit.notFound",
-            params={"p1": audit_id},
+            params={"p1": str(audit_id)},
         )
 
     if log.resource_type not in _RESTORABLE_TYPES:
@@ -564,7 +564,7 @@ async def restore_audit_log(
             ErrorCode.BAD_REQUEST,
             f"resource_type={log.resource_type} 不支持还原（仅支持 {sorted(_RESTORABLE_TYPES)}）",
             key="errors.audit.typeNotRestorable",
-            params={"p1": log.resource_type, "p2": sorted(_RESTORABLE_TYPES)},
+            params={"p1": str(log.resource_type), "p2": str(sorted(_RESTORABLE_TYPES))},
         )
     if log.action == "create":
         raise AppError(
@@ -598,7 +598,7 @@ async def restore_audit_log(
             f"这条审计的改前快照里 {listed} 过大已被截断，无法完整还原。"
             "如需还原，请直接改当前内容或重新保存一次（会记一条完整的新审计）",
             key="errors.audit.snapshotTruncated",
-            params={"p1": listed},
+            params={"p1": str(listed)},
         )
 
     if log.resource_type == "project":

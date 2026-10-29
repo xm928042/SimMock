@@ -122,3 +122,37 @@ def test_parse_accept_language(header, expected):
 def test_default_example_name_follows_locale():
     assert default_example_name("en") == "Untitled"
     assert default_example_name("zh-CN") == "默认响应"
+
+
+# ---------------------------------------------------------------------------
+# params 只能是 JSON 原始值（spec §6.2）
+# ---------------------------------------------------------------------------
+
+
+def test_params_values_are_always_str_or_repr_wrapped():
+    """`params` 的每个值都必须写成 `str(...)` / `repr(...)`。
+
+    实测事故：port.py 把 `ValueError` 实例当 p1 塞进 params，handler 在
+    `json.dumps` 处 TypeError → **500 逃逸**，用户看到的是「服务器内部错误」，
+    而真实原因是导入内容不合法。f-string 的 `{x}` 语义就是 `str(x)`，
+    包一层渲染不变；这条守卫把「以后有人又直接塞对象」钉死。
+    """
+    import ast
+    from pathlib import Path
+
+    app_dir = Path(__file__).resolve().parent.parent / "app"
+    offenders: list[str] = []
+    for path in sorted(app_dir.rglob("*.py")):
+        src = path.read_text()
+        tree = ast.parse(src)
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and getattr(node.func, "id", None) == "AppError"):
+                continue
+            for kw in node.keywords:
+                if kw.arg != "params" or not isinstance(kw.value, ast.Dict):
+                    continue
+                for value in kw.value.values:
+                    text = (ast.get_source_segment(src, value) or "").strip()
+                    if not text.startswith(("str(", "repr(")):
+                        offenders.append(f"{path.name}:{node.lineno} {text[:40]}")
+    assert offenders == [], "params 里有未包 str()/repr() 的值：" + "; ".join(offenders[:5])

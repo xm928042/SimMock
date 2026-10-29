@@ -173,8 +173,12 @@ def _rebuild_call(src: str, lines: list[str], call: ast.Call,
     kw_texts = [ast.get_source_segment(src, k) or "" for k in call.keywords if k.arg]
     parts = [*arg_texts, *kw_texts, f"key={json.dumps(key)}"]
     if slots:
+        # 每个插值都 `str(...)`：params 必须是 JSON 可序列化的原始值（spec §6.2），
+        # 异常对象 / ORM 实例塞进去会让 handler 在 json.dumps 处 TypeError → 500
+        # （实测踩过：port.py 把 ValueError 当 p1）。f-string 的 `{x}` 语义就是
+        # str(x)（无格式说明时），所以渲染逐字节不变。
         pairs = ", ".join(
-            f'"{f"p{i + 1}"}": {("repr(" + s["expr"] + ")") if s["repr"] else s["expr"]}'
+            f'"{f"p{i + 1}"}": {("repr(" + s["expr"] + ")") if s["repr"] else ("str(" + s["expr"] + ")")}'
             for i, s in enumerate(slots)
         )
         parts.append(f"params={{{pairs}}}")
@@ -211,6 +215,47 @@ def cmd_apply(args: argparse.Namespace) -> int:
         path.write_text(src)
         print(f"{path.relative_to(APP.parent)}: {len(items)} 处")
     print(f"共改 {changed} 处")
+    return 0
+
+
+def cmd_normalize(args: argparse.Namespace) -> int:
+    """把既有 params 的每个值都包成 str(...)（已是 repr/str 的跳过）。
+
+    params 只允许 JSON 原始值；f-string 的 `{x}` 就是 str(x)，包一层不改变渲染。
+    已应用过旧版工具的调用点用这个补齐，避免"新站点安全、老站点仍是对象"。
+    """
+    changed = 0
+    for path in sorted(APP.rglob("*.py")):
+        src = path.read_text()
+        tree = ast.parse(src)
+        targets = []
+        for n in ast.walk(tree):
+            if not (isinstance(n, ast.Call) and getattr(n.func, "id", None) == "AppError"):
+                continue
+            for kw in n.keywords:
+                if kw.arg != "params" or not isinstance(kw.value, ast.Dict):
+                    continue
+                for value in kw.value.values:
+                    if value is None:
+                        continue
+                    text = ast.get_source_segment(src, value) or ""
+                    if text.startswith(("str(", "repr(")):
+                        continue
+                    targets.append((path, value))
+        if not targets:
+            continue
+        lines = src.splitlines(keepends=True)
+        edits = []
+        for _, value in targets:
+            start = _char_index(lines, value.lineno, value.col_offset)
+            end = _char_index(lines, value.end_lineno, value.end_col_offset or 0)
+            edits.append((start, end, ast.get_source_segment(src, value)))
+        for start, end, text in sorted(edits, reverse=True):
+            src = src[:start] + f"str({text})" + src[end:]
+            changed += 1
+        path.write_text(src)
+        print(f"{path.relative_to(APP.parent)}: {len(edits)} 个参数")
+    print(f"共包 {changed} 个 params 值")
     return 0
 
 
@@ -317,9 +362,11 @@ def main() -> int:
     e = sub.add_parser("extract")
     e.add_argument("--out", default=str(pathlib.Path(__file__).parent / "i18n" / "errors_extract.json"))
     e.set_defaults(fn=cmd_extract)
-    for name, fn in (("apply", cmd_apply), ("gen", cmd_gen), ("check", cmd_check)):
+    for name, fn in (("apply", cmd_apply), ("gen", cmd_gen), ("check", cmd_check),
+                     ("normalize", cmd_normalize)):
         p = sub.add_parser(name)
-        p.add_argument("--map", required=True)
+        if name != "normalize":
+            p.add_argument("--map", required=True)
         p.set_defaults(fn=fn)
     args = ap.parse_args()
     return args.fn(args)

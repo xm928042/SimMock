@@ -190,7 +190,7 @@ async def get_project(
             ErrorCode.NOT_FOUND,
             f"项目 {project_id} 不存在",
             key="errors.project.notFound",
-            params={"p1": project_id},
+            params={"p1": str(project_id)},
         )
     return project
 
@@ -419,7 +419,7 @@ async def load_project_or_404(
             ErrorCode.NOT_FOUND,
             f"项目 {project_id} 不存在",
             key="errors.project.notFound",
-            params={"p1": project_id},
+            params={"p1": str(project_id)},
         )
     return project
 

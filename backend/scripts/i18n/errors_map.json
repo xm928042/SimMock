@@ -1,6 +1,36 @@
 {
  "entries": [
   {
+   "template": "AI 配置「{}」密文无效（加密密钥已变更？），请复制新建并填写 Key",
+   "key": "errors.ai.configCipherInvalid",
+   "en": "The stored secret of AI configuration “{p1}” cannot be decrypted (has the encryption key changed?); copy it into a new configuration and enter the key again"
+  },
+  {
+   "template": "AI 配置 {} 不存在",
+   "key": "errors.ai.configMissing",
+   "en": "AI configuration {p1} does not exist"
+  },
+  {
+   "template": "AI 配置「{}」无可用 Key，请复制新建并填写 Key",
+   "key": "errors.ai.configNoKey",
+   "en": "AI configuration “{p1}” has no usable key — copy it into a new configuration and enter the key"
+  },
+  {
+   "template": "AI 配置不存在",
+   "key": "errors.ai.configNotFound",
+   "en": "The AI configuration does not exist"
+  },
+  {
+   "template": "AI 会话 {} 不存在（或类型不匹配：模板/SQL 会话不通用）",
+   "key": "errors.ai.conversationMissingOrWrongKind",
+   "en": "AI conversation {p1} does not exist (or has the wrong kind: template and SQL conversations are not interchangeable)"
+  },
+  {
+   "template": "AI 会话不存在",
+   "key": "errors.ai.conversationNotFound",
+   "en": "The AI conversation does not exist"
+  },
+  {
    "template": "API Key 不能为空（或全空白）",
    "key": "errors.ai.emptyKey",
    "en": "The API key cannot be empty (or all whitespace)"
@@ -9,6 +39,66 @@
    "template": "AI 服务地址不可用：{}",
    "key": "errors.ai.endpointUnavailable",
    "en": "The AI service endpoint is unavailable: {p1}"
+  },
+  {
+   "template": "API Key 密文无效，请重新保存",
+   "key": "errors.ai.keyCipherInvalid",
+   "en": "The stored API key cannot be decrypted — save it again"
+  },
+  {
+   "template": "API Key 不支持直接修改，轮换请复制新建（旧 Key 永不复制）",
+   "key": "errors.ai.keyImmutable",
+   "en": "The API key cannot be edited in place; to rotate it, copy the configuration into a new one (the old key is never copied)"
+  },
+  {
+   "template": "API Key 不能为空（新建本项目配置必填）",
+   "key": "errors.ai.keyRequiredOnCreate",
+   "en": "The API key is required when creating a project configuration"
+  },
+  {
+   "template": "该系统配置托管 Key 密文无效，请重新保存托管 Key 后再测",
+   "key": "errors.ai.managedKeyCipherInvalid",
+   "en": "The managed key of this system configuration cannot be decrypted — save the managed key again before testing"
+  },
+  {
+   "template": "该系统配置未保存托管 Key：请在本次测试中提供 Key，或先保存托管 Key",
+   "key": "errors.ai.managedKeyMissing",
+   "en": "This system configuration has no managed key yet: provide a key for this test, or save a managed key first"
+  },
+  {
+   "template": "模型名不能为空",
+   "key": "errors.ai.modelRequired",
+   "en": "The model name cannot be empty"
+  },
+  {
+   "template": "没有探测该 AI 配置的权限",
+   "key": "errors.ai.probeForbidden",
+   "en": "You do not have permission to probe this AI configuration"
+  },
+  {
+   "template": "项目 AI 配置 {} 不存在",
+   "key": "errors.ai.projectConfigMissing",
+   "en": "Project AI configuration {p1} does not exist"
+  },
+  {
+   "template": "出口代理不可用：{}",
+   "key": "errors.ai.proxyUnavailable",
+   "en": "The egress proxy is unavailable: {p1}"
+  },
+  {
+   "template": "AI 系统配置 {} 不存在",
+   "key": "errors.ai.systemConfigMissing",
+   "en": "System AI configuration {p1} does not exist"
+  },
+  {
+   "template": "系统授权行只读，请联系管理员",
+   "key": "errors.ai.systemGrantReadOnly",
+   "en": "System grant rows are read-only — please contact an administrator"
+  },
+  {
+   "template": "配置「{}」的 Key 由系统托管，项目侧不支持单独连通测试",
+   "key": "errors.ai.systemKeyNoProbe",
+   "en": "The key of configuration “{p1}” is managed by the system; connectivity cannot be tested from the project side"
   },
   {
    "template": "API {} 不存在",
@@ -151,6 +241,11 @@
    "en": "The user no longer exists"
   },
   {
+   "template": "操作 {} 不存在",
+   "key": "errors.bankOp.notFound",
+   "en": "Operation {p1} does not exist"
+  },
+  {
    "template": "第 {} 个字段的配置不合法，请到编辑弹窗里修正后重试",
    "key": "errors.body.badField",
    "en": "Field #{p1} is misconfigured — fix it in the edit dialog and try again"
@@ -196,6 +291,21 @@
    "en": "The comment does not exist"
   },
   {
+   "template": "数据源 {} 不存在",
+   "key": "errors.datasource.notFound",
+   "en": "Datasource {p1} does not exist"
+  },
+  {
+   "template": "数据源预设 {} 不存在",
+   "key": "errors.datasourcePreset.notFound",
+   "en": "Datasource preset {p1} does not exist"
+  },
+  {
+   "template": "预设「{}」尚未通过联通测试，通过后再授权个人",
+   "key": "errors.datasourcePreset.notTested",
+   "en": "Preset “{p1}” has not passed a connectivity test yet; grant it to individuals after it passes"
+  },
+  {
    "template": "目录不属于当前项目",
    "key": "errors.directory.foreign",
    "en": "The directory does not belong to this project"
@@ -236,9 +346,179 @@
    "en": "The API has been deleted — refresh and try again"
   },
   {
+   "template": "source 仅支持 manual / ai_apply",
+   "key": "errors.example.badSource",
+   "en": "source only supports manual / ai_apply"
+  },
+  {
+   "template": "{} 请求一般不带 body，Body 条件永不命中；请先清除 Body 条件，或把接口改为 POST/PUT/PATCH 后再配。",
+   "key": "errors.example.bodyCondOnMethod",
+   "en": "A {p1} request normally has no body, so a Body condition will never match; clear the Body condition, or change the API to POST/PUT/PATCH before configuring it"
+  },
+  {
+   "template": "响应体 {} 字符超过上限 {} 字符；存量模板未修改可原样保存，修改时请精简到上限以内",
+   "key": "errors.example.bodyTooLarge",
+   "en": "The response body is {p1} characters, over the {p2}-character limit; an existing stub can be saved unchanged, but trim it below the limit when editing"
+  },
+  {
+   "template": "响应头总大小 {} 字节超过上限 {} 字节（256KB）；存量模板未修改可原样保存，修改时请精简响应头",
+   "key": "errors.example.headersTooLarge",
+   "en": "The response headers total {p1} bytes, over the {p2}-byte (256KB) limit; an existing stub can be saved unchanged, but trim the headers when editing"
+  },
+  {
+   "template": "If-Match 版本号必须是数字",
+   "key": "errors.example.ifMatchNotNumeric",
+   "en": "The If-Match version must be a number"
+  },
+  {
+   "template": "If-Match 不能为空",
+   "key": "errors.example.ifMatchRequired",
+   "en": "If-Match cannot be empty"
+  },
+  {
+   "template": "响应模板 {} 不存在",
+   "key": "errors.example.notFound",
+   "en": "Response stub {p1} does not exist"
+  },
+  {
+   "template": "模板已被他人修改（当前版本 {}，提交版本 {}），请刷新后重试",
+   "key": "errors.example.versionConflict",
+   "en": "Someone else modified this stub (current version {p1}, submitted version {p2}) — refresh and try again"
+  },
+  {
    "template": "版本 {} 不存在",
    "key": "errors.example.versionMissing",
    "en": "Version {p1} does not exist"
+  },
+  {
+   "template": "版本不存在",
+   "key": "errors.example.versionNotFound",
+   "en": "The version does not exist"
+  },
+  {
+   "template": "该授权不存在",
+   "key": "errors.grant.notFound",
+   "en": "The grant does not exist"
+  },
+  {
+   "template": "该个人授权不存在",
+   "key": "errors.grant.personalGrantMissing",
+   "en": "That personal grant does not exist"
+  },
+  {
+   "template": "该用户授权不存在",
+   "key": "errors.grant.userGrantMissing",
+   "en": "That user grant does not exist"
+  },
+  {
+   "template": "授权写入冲突，请刷新后重试",
+   "key": "errors.grant.writeConflict",
+   "en": "The grant was modified concurrently — refresh and try again"
+  },
+  {
+   "template": "apis 元素必须是对象",
+   "key": "errors.import.apiNotObject",
+   "en": "Each apis element must be an object"
+  },
+  {
+   "template": "apis 字段必须是数组",
+   "key": "errors.import.apisNotArray",
+   "en": "The apis field must be an array"
+  },
+  {
+   "template": "接口 {} {}：{}",
+   "key": "errors.import.badApi",
+   "en": "API {p1} {p2}: {p3}"
+  },
+  {
+   "template": "非法 API 条目：{}",
+   "key": "errors.import.badApiEntry",
+   "en": "Invalid API entry: {p1}"
+  },
+  {
+   "template": "example 「{}」字段不合法：{}",
+   "key": "errors.import.badExampleField",
+   "en": "Invalid field in example “{p1}”: {p2}"
+  },
+  {
+   "template": "接口 {} {} 的 match_type 非法：{}",
+   "key": "errors.import.badMatchType",
+   "en": "API {p1} {p2} has an invalid match_type: {p3}"
+  },
+  {
+   "template": "不支持的 schema_version={}，支持 {}",
+   "key": "errors.import.badSchemaVersion",
+   "en": "Unsupported schema_version={p1}; supported: {p2}"
+  },
+  {
+   "template": "接口 {} {} 的 {} 非法（须为元素含 op_id 的列表，上限 10）",
+   "key": "errors.import.badStepList",
+   "en": "API {p1} {p2}: {p3} is invalid (must be a list of items containing op_id, at most 10)"
+  },
+  {
+   "template": "接口 {} {} 的 {} 第 {} 步 timeout_ms 非法（需为 100~30000 之间的整数毫秒）",
+   "key": "errors.import.badStepTimeout",
+   "en": "API {p1} {p2}: step {p4} of {p3} has an invalid timeout_ms (an integer between 100 and 30000 milliseconds)"
+  },
+  {
+   "template": "接口 {} {} 的模板「{}」：{}",
+   "key": "errors.import.badStub",
+   "en": "API {p1} {p2}, stub “{p3}”: {p4}"
+  },
+  {
+   "template": "directories 元素必须是字符串",
+   "key": "errors.import.dirNotString",
+   "en": "Each directories element must be a string"
+  },
+  {
+   "template": "directories 字段必须是数组",
+   "key": "errors.import.dirsNotArray",
+   "en": "The directories field must be an array"
+  },
+  {
+   "template": "examples 元素必须是对象",
+   "key": "errors.import.exampleNotObject",
+   "en": "Each examples element must be an object"
+  },
+  {
+   "template": "字段 {} 必须是整数，收到 {}",
+   "key": "errors.import.fieldNotInt",
+   "en": "Field {p1} must be an integer, got {p2}"
+  },
+  {
+   "template": "导入内容必须是 JSON 对象",
+   "key": "errors.import.notObject",
+   "en": "The import payload must be a JSON object"
+  },
+  {
+   "template": "接口 {} 的 path 超过 255 字符（{}）",
+   "key": "errors.import.pathTooLong",
+   "en": "The path of API {p1} exceeds 255 characters ({p2})"
+  },
+  {
+   "template": "该 Token 为只读，不可导入",
+   "key": "errors.import.readOnlyToken",
+   "en": "This token is read-only and cannot import"
+  },
+  {
+   "template": "导入包超过 10MB 上限，请拆分后导入",
+   "key": "errors.import.tooLarge",
+   "en": "The import bundle exceeds the 10MB limit — split it and import again"
+  },
+  {
+   "template": "单次导入接口数超过 2000 上限，请拆分后导入",
+   "key": "errors.import.tooManyApis",
+   "en": "A single import exceeds the 2000-API limit — split it and import again"
+  },
+  {
+   "template": "导入包内 matches 正则过多（超过 {} 条），请拆分导入",
+   "key": "errors.import.tooManyMatches",
+   "en": "The bundle contains too many match regexes (over {p1}) — split the import"
+  },
+  {
+   "template": "导入包内 regex 接口过多（超过 {} 个），请拆分导入",
+   "key": "errors.import.tooManyRegexApis",
+   "en": "The bundle contains too many regex APIs (over {p1}) — split the import"
   },
   {
    "template": "日志关联的接口不存在",
@@ -329,6 +609,26 @@
    "template": "前置步骤执行异常：{}",
    "key": "errors.mock.preStepFailed",
    "en": "Pre-step execution failed: {p1}"
+  },
+  {
+   "template": "仅支持 OpenAPI 3.x，收到 openapi={}",
+   "key": "errors.openapi.badVersion",
+   "en": "Only OpenAPI 3.x is supported; got openapi={p1}"
+  },
+  {
+   "template": "OpenAPI 中没有可导入的接口",
+   "key": "errors.openapi.noOperations",
+   "en": "The OpenAPI document contains no importable operations"
+  },
+  {
+   "template": "OpenAPI 缺少 paths 或为空",
+   "key": "errors.openapi.noPaths",
+   "en": "The OpenAPI document has no paths"
+  },
+  {
+   "template": "OpenAPI 内容必须是 JSON 对象",
+   "key": "errors.openapi.notObject",
+   "en": "The OpenAPI payload must be a JSON object"
   },
   {
    "template": "项目编码 {} 已存在",

@@ -53,7 +53,7 @@ def normalize_range(
             ErrorCode.BAD_REQUEST,
             f"统计范围最长 {MAX_RANGE_DAYS} 天",
             key="errors.stats.rangeTooLong",
-            params={"p1": MAX_RANGE_DAYS},
+            params={"p1": str(MAX_RANGE_DAYS)},
         )
     return start, end
 

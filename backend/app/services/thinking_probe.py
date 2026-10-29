@@ -47,7 +47,7 @@ async def _ensure_probe_allowed(base_url: str, api_key: str) -> str:
             ErrorCode.BAD_REQUEST,
             f"AI 服务地址不可用：{reason}",
             key="errors.ai.endpointUnavailable",
-            params={"p1": reason},
+            params={"p1": str(reason)},
         )
     return url
 
@@ -62,7 +62,7 @@ async def _ensure_url_allowed(url: str) -> None:
             ErrorCode.BAD_REQUEST,
             f"AI 服务地址不可用：{reason}",
             key="errors.ai.endpointUnavailable",
-            params={"p1": reason},
+            params={"p1": str(reason)},
         )
 
 # 单个探测请求超时与总体上限（并行 → 总耗时 ≈ 单请求上限）

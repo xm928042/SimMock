@@ -78,7 +78,7 @@ async def _get_api_or_404(session: AsyncSession, api_id: int) -> Api:
             ErrorCode.NOT_FOUND,
             f"API {api_id} 不存在",
             key="errors.api.notFound",
-            params={"p1": api_id},
+            params={"p1": str(api_id)},
         )
     return api
 
@@ -99,7 +99,7 @@ async def _validate_directory(
             ErrorCode.BAD_REQUEST,
             f"目录 {directory_id} 不存在",
             key="errors.directory.notFound",
-            params={"p1": directory_id},
+            params={"p1": str(directory_id)},
         )
     if d.project_id != project_id:
         raise AppError(

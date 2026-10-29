@@ -117,7 +117,12 @@ async def update_preset(session: SessionDep, _: AdminDep,
         select(DataSourcePreset).where(DataSourcePreset.id == preset_id)
     )).scalar_one_or_none()
     if p is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"数据源预设 {preset_id} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"数据源预设 {preset_id} 不存在",
+            key="errors.datasourcePreset.notFound",
+            params={"p1": str(preset_id)},
+        )
     data = payload.model_dump(exclude_unset=True)
     if "db_type" in data and data["db_type"] is not None:
         try:
@@ -142,7 +147,12 @@ async def delete_preset(session: SessionDep, _: AdminDep, preset_id: int):
         select(DataSourcePreset).where(DataSourcePreset.id == preset_id)
     )).scalar_one_or_none()
     if p is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"数据源预设 {preset_id} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"数据源预设 {preset_id} 不存在",
+            key="errors.datasourcePreset.notFound",
+            params={"p1": str(preset_id)},
+        )
     # 删预设时生成快照：引用行先冻结预设现行参数并脱离跟随，再删预设；
     # 各行成为独立自建源（不断服务）。
     #
@@ -235,7 +245,12 @@ async def _get_preset(session: AsyncSession, preset_id: int) -> DataSourcePreset
         select(DataSourcePreset).where(DataSourcePreset.id == preset_id)
     )).scalar_one_or_none()
     if p is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"数据源预设 {preset_id} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"数据源预设 {preset_id} 不存在",
+            key="errors.datasourcePreset.notFound",
+            params={"p1": str(preset_id)},
+        )
     return p
 
 
@@ -294,7 +309,7 @@ async def grant_ds_preset(session: SessionDep, admin: AdminDep,
                 ErrorCode.NOT_FOUND,
                 f"项目 {pid} 不存在",
                 key="errors.project.notFound",
-                params={"p1": pid},
+                params={"p1": str(pid)},
             )
         g = (await session.execute(
             select(DataSourcePresetGrant).where(
@@ -343,7 +358,11 @@ async def revoke_ds_grant(session: SessionDep, admin: AdminDep,
         )
     )).scalar_one_or_none()
     if g is None:
-        raise AppError(ErrorCode.NOT_FOUND, "该授权不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            "该授权不存在",
+            key="errors.grant.notFound",
+        )
     follow_rows = (await session.execute(
         select(DataSource).where(
             DataSource.project_id == project_id,
@@ -455,6 +474,8 @@ async def grant_ds_users(session: SessionDep, admin: AdminDep,
         raise AppError(
             ErrorCode.BAD_REQUEST,
             f"预设「{p.name}」尚未通过联通测试，通过后再授权个人",
+            key="errors.datasourcePreset.notTested",
+            params={"p1": str(p.name)},
         )
     proj = (await session.execute(
         select(_Project).where(_Project.id == payload.project_id)
@@ -464,7 +485,7 @@ async def grant_ds_users(session: SessionDep, admin: AdminDep,
             ErrorCode.NOT_FOUND,
             f"项目 {payload.project_id} 不存在",
             key="errors.project.notFound",
-            params={"p1": payload.project_id},
+            params={"p1": str(payload.project_id)},
         )
     out: list[DSUserGrantRead] = []
     for uid in dict.fromkeys(payload.user_ids):
@@ -476,7 +497,7 @@ async def grant_ds_users(session: SessionDep, admin: AdminDep,
                 ErrorCode.NOT_FOUND,
                 f"用户 {uid} 不存在",
                 key="errors.user.notFound",
-                params={"p1": uid},
+                params={"p1": str(uid)},
             )
         g = (await session.execute(
             select(DataSourceUserGrant).where(
@@ -516,6 +537,7 @@ async def grant_ds_users(session: SessionDep, admin: AdminDep,
                     raise AppError(
                         ErrorCode.CONFLICT,
                         "授权写入冲突，请刷新后重试",
+                        key="errors.grant.writeConflict",
                     )
             else:
                 g = candidate
@@ -540,7 +562,11 @@ async def revoke_ds_user_grant(session: SessionDep, admin: AdminDep,
         )
     )).scalar_one_or_none()
     if g is None:
-        raise AppError(ErrorCode.NOT_FOUND, "该个人授权不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            "该个人授权不存在",
+            key="errors.grant.personalGrantMissing",
+        )
     pid, uid = g.project_id, g.user_id
     await session.delete(g)
     await write_audit(

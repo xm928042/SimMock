@@ -178,7 +178,7 @@ async def rollback_to_version(
             ErrorCode.NOT_FOUND,
             f"版本 {version_no} 不存在",
             key="errors.example.versionMissing",
-            params={"p1": version_no},
+            params={"p1": str(version_no)},
         )
     snap = version.snapshot or {}
     # 先锁父 API，再改 example：否则 clear_other_defaults 的 SELECT 会 autoflush

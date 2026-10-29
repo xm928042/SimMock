@@ -1491,7 +1491,7 @@ async def mock_entry(
                 ErrorCode.INTERNAL,
                 f"前置步骤执行异常：{type(e).__name__}",
                 key="errors.mock.preStepFailed",
-                params={"p1": type(e).__name__},
+                params={"p1": str(type(e).__name__)},
             )
         finally:
             pre_phase_ms = int((time.perf_counter() - t_pre) * 1000)
@@ -1755,7 +1755,7 @@ async def mock_entry(
                 ErrorCode.INTERNAL,
                 f"后置步骤执行异常：{type(e).__name__}",
                 key="errors.mock.postStepFailed",
-                params={"p1": type(e).__name__},
+                params={"p1": str(type(e).__name__)},
             )
         finally:
             post_phase_ms = int((time.perf_counter() - t_post) * 1000)
