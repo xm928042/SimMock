@@ -18,6 +18,7 @@ import workbench from './zh-CN/workbench.ts'
 import tryit from './zh-CN/try.ts'
 import bankOp from './zh-CN/bankOp.ts'
 import exampleEditor from './zh-CN/exampleEditor.ts'
+import aiAssist from './zh-CN/aiAssist.ts'
 import apiDetail from './zh-CN/apiDetail.ts'
 
 const zhCN = {
@@ -35,6 +36,7 @@ const zhCN = {
   try: tryit,
   bankOp,
   exampleEditor,
+  aiAssist,
   apiDetail,
 }
 

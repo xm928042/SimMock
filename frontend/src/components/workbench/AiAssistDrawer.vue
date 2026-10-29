@@ -31,7 +31,7 @@
   <ai-panel-shell
     ref="aiShellRef"
     :model-value="visible"
-    title="AI 助手"
+    :title="t('aiAssist.title')"
     :mode="aaMode"
     :head-title="aaHeadTitle"
     :empty-hint="aaEmptyHint"
@@ -51,20 +51,20 @@
          横跨全宽，位置语义一致，逐字未改。 -->
     <template #top>
       <el-alert v-if="!aiEnabled" type="info" :closable="false" show-icon class="aa-off"
-        title="AI 助手未启用"
-        description="去项目设置建 AI 配置，或配环境变量" />
+        :title="t('aiAssist.notEnabled')"
+        :description="t('aiAssist.notEnabledDesc')" />
       <div v-if="!aiEnabled" class="aa-off-actions">
-        <el-button size="small" type="primary" @click="$emit('gotoBank')">前往项目设置配置 →</el-button>
+        <el-button size="small" type="primary" @click="$emit('gotoBank')">{{ t('aiAssist.gotoSettings') }}</el-button>
       </div>
       <template v-else>
         <!-- 当前生效配置（横幅）。源选择器不在这里了：它挪进了 #composer 的输入区，
              与基准 A（BankOpDialog）同形同位 —— 「意图 → … → AI 源 → 动作行」。 -->
         <div class="aa-banner">
-          <el-tag size="small" type="success">AI 已启用</el-tag>
+          <el-tag size="small" type="success">{{ t('aiAssist.enabledTag') }}</el-tag>
           <span v-if="currentConfig.name" class="aa-current">
-            当前生效：{{ currentConfig.name }}（{{ sourceLabel }} · {{ currentConfig.model }}）
+            {{ t('aiAssist.currentConfig', { name: currentConfig.name, source: sourceLabel, model: currentConfig.model }) }}
           </span>
-          <span v-else class="aa-current">当前生效：环境变量配置（{{ currentConfig.model }}）</span>
+          <span v-else class="aa-current">{{ t('aiAssist.currentConfigEnv', { model: currentConfig.model }) }}</span>
         </div>
       </template>
     </template>
@@ -73,15 +73,15 @@
          「新开窗口」承担，会话下拉由壳左列的常驻列表承担。 -->
     <template #side-actions>
       <div class="aa-side-actions">
-        <el-tooltip v-if="conversationId" content="删除当前会话（含全部历史）" placement="bottom" :show-after="300">
-          <button class="aa-icon-btn is-danger" aria-label="删除当前会话" :disabled="generating" @click="onDeleteConversation">
+        <el-tooltip v-if="conversationId" :content="t('aiAssist.deleteConvTip')" placement="bottom" :show-after="300">
+          <button class="aa-icon-btn is-danger" :aria-label="t('aiAssist.deleteConv')" :disabled="generating" @click="onDeleteConversation">
             <el-icon><Delete /></el-icon>
           </button>
         </el-tooltip>
-        <el-tooltip content="会话历史：按时间查看全部会话，可打开或恢复追踪" placement="bottom" :show-after="300">
+        <el-tooltip :content="t('aiAssist.historyTip')" placement="bottom" :show-after="300">
           <span class="aa-hist-badge" :class="{ 'has-notify': hasUnread }">
             <el-badge :value="notifyCount" :hidden="notifyCount <= 0">
-              <button class="aa-icon-btn" aria-label="会话历史" @click="openHistory">
+              <button class="aa-icon-btn" :aria-label="t('aiAssist.history')" @click="openHistory">
                 <el-icon><Clock /></el-icon>
               </button>
             </el-badge>
@@ -99,14 +99,14 @@
         <div class="aa-assistant-card" :class="{ 'is-folded': !m.expanded }">
           <!-- 折叠摘要行：轮次 + 试运行状态 + 一句话解释；点击展开/收起 -->
           <div class="aa-fold-head" @click="toggleMsg(m)">
-            <span class="aa-round">第 {{ m.round }} 轮</span>
-            <el-tag v-if="m.parsed?.render_ok" type="success" size="small">试运行通过</el-tag>
+            <span class="aa-round">{{ t('aiAssist.roundN', { n: m.round }) }}</span>
+            <el-tag v-if="m.parsed?.render_ok" type="success" size="small">{{ t('aiAssist.runOk') }}</el-tag>
             <el-tag v-else-if="m.parsed && m.parsed.render_ok === false" type="danger" size="small">
-              未通过
+              {{ t('aiAssist.runFail') }}
             </el-tag>
             <el-tooltip v-if="m.parsed?.explain" :content="m.parsed.explain" placement="top"
               :show-after="300" popper-class="aa-explain-tip">
-              <span class="aa-explain-clip"><span class="aa-explain-label">说明</span>{{ m.parsed.explain }}</span>
+              <span class="aa-explain-clip"><span class="aa-explain-label">{{ t('aiAssist.explainLabel') }}</span>{{ m.parsed.explain }}</span>
             </el-tooltip>
             <span v-else class="aa-explain-clip"></span>
             <el-icon class="aa-fold-arrow" :class="{ open: m.expanded }"><arrow-down /></el-icon>
@@ -121,32 +121,32 @@
               :model-value="m.thinkingOpen ? ['thinking'] : []"
               @change="(v: string[] | string) => (m.thinkingOpen = Array.isArray(v) ? v.includes('thinking') : !!v)"
             >
-              <el-collapse-item :name="'thinking'" :title="'思考过程'">
+              <el-collapse-item :name="'thinking'" :title="t('aiAssist.thinkingProcess')">
                 <div v-for="(n, i) in m.meta.thinking_nodes" :key="i" class="aa-think-node">
                   <div class="aa-think-note">{{ n.note }}</div>
                   <template v-if="n.reasoning">
-                    <div class="aa-think-label">思考</div>
+                    <div class="aa-think-label">{{ t('aiAssist.thinking') }}</div>
                     <body-preview-box :text="n.reasoning" format="text" max-height="200px" />
                   </template>
                   <template v-if="n.output">
-                    <div class="aa-think-label">输出</div>
+                    <div class="aa-think-label">{{ t('aiAssist.output') }}</div>
                     <body-preview-box :text="n.output" format="text" max-height="200px" />
                   </template>
                 </div>
               </el-collapse-item>
             </el-collapse>
-            <div v-if="m.parsed?.template" class="aa-section-title">模板</div>
+            <div v-if="m.parsed?.template" class="aa-section-title">{{ t('aiAssist.templateTitle') }}</div>
             <body-preview-box v-if="m.parsed?.template" :text="m.parsed.template" format="auto" max-height="260px" />
-            <div v-if="m.meta?.sample_output" class="aa-section-title">本地试运行输出</div>
+            <div v-if="m.meta?.sample_output" class="aa-section-title">{{ t('aiAssist.sampleOutput') }}</div>
             <body-preview-box v-if="m.meta?.sample_output" :text="formatOutput(m.meta.sample_output)" format="text" max-height="260px" />
             <template v-if="m.parsed?.syntax_notes?.length">
-              <div class="aa-section-title">为什么这么写（语法解释）</div>
+              <div class="aa-section-title">{{ t('aiAssist.syntaxNotes') }}</div>
               <ul class="aa-notes">
                 <li v-for="(n, i) in m.parsed.syntax_notes" :key="i">{{ n }}</li>
               </ul>
             </template>
             <div v-if="m.parsed?.template" class="aa-apply-row">
-              <el-tooltip v-if="!readonly" content="保存到数据库后打开试一试：「测试发送」命中的就是这条新模板，并按模板条件预填请求参数" placement="top">
+              <el-tooltip v-if="!readonly" :content="t('aiAssist.applyTryTip')" placement="top">
                 <el-button size="small" type="primary" :disabled="!m.parsed?.render_ok"
                   @click="$emit('apply', m.parsed.template, 'try')">
                   <!-- 虫子图标（用户指定）：EP 图标库无 bug，内联 Lucide 线条 SVG -->
@@ -159,19 +159,19 @@
                     <path d="M6 13H2" /><path d="M3 21c0-2.1 1.7-3.9 3.8-4" />
                     <path d="M20.97 5c0 2.1-1.6 3.8-3.5 4" /><path d="M22 13h-4" />
                     <path d="M17.2 17c2.1.1 3.8 1.9 3.8 4" />
-                  </svg>保存并试一试
+                  </svg>{{ t('aiAssist.applyTry') }}
                 </el-button>
               </el-tooltip>
-              <el-tooltip v-if="!readonly" content="填进编辑器并立即保存，不打开试一试" placement="top">
+              <el-tooltip v-if="!readonly" :content="t('aiAssist.applySaveTip')" placement="top">
                 <el-button size="small" :disabled="!m.parsed?.render_ok"
                   @click="$emit('apply', m.parsed.template, 'save')">
-                  <el-icon><finished /></el-icon>填入并保存
+                  <el-icon><finished /></el-icon>{{ t('aiAssist.applySave') }}
                 </el-button>
               </el-tooltip>
-              <el-tooltip content="只填进编辑器（不保存），可继续编辑后再手动保存" placement="top">
+              <el-tooltip :content="t('aiAssist.applyEditorTip')" placement="top">
                 <el-button size="small" plain :disabled="!m.parsed?.render_ok"
                   @click="$emit('apply', m.parsed.template, 'editor')">
-                  <el-icon><edit-pen /></el-icon>仅填入
+                  <el-icon><edit-pen /></el-icon>{{ t('aiAssist.applyEditor') }}
                 </el-button>
               </el-tooltip>
             </div>
@@ -188,15 +188,9 @@
       <div v-if="aiEnabled && showGeneratingCard" class="aa-generating">
         <div class="aa-gen-head">
           <span class="aa-dots"><i></i><i></i><i></i></span>
-          <span class="aa-gen-stage">{{
-            generating && progress?.stage
-              ? `${STAGE_LABELS[progress.stage] || '生成中'}${progress.round ? `（第 ${progress.round}/${progress.max_rounds || 3} 轮）` : ''} —— ${STAGE_TIPS[progress.stage] || ''}`
-              : generating
-                ? 'AI 正在生成（多轮本地校验可能需要 1-2 分钟），关闭页面也不会丢失进度'
-                : '生成任务进行中，完成后会自动提醒您查看结果'
-          }}</span>
+          <span class="aa-gen-stage">{{ genStageText }}</span>
           <el-button v-if="generating && currentAbort" size="small" type="danger" plain class="aa-stop"
-            @click="stopGeneration">停止生成</el-button>
+            @click="stopGeneration">{{ t('aiAssist.stop') }}</el-button>
         </div>
         <el-progress
           v-if="generating && progress?.round"
@@ -209,41 +203,41 @@
         <el-collapse v-if="progress?.nodes?.length" class="aa-gen-nodes">
           <el-collapse-item v-for="n in progress.nodes" :key="n.round" :name="String(n.round)">
             <template #title>
-              <el-tag size="small" type="danger">第 {{ n.round }} 轮未通过</el-tag>
+              <el-tag size="small" type="danger">{{ t('aiAssist.roundFail', { n: n.round }) }}</el-tag>
               <span class="aa-gen-node-note">{{ n.note }}</span>
             </template>
             <body-preview-box v-if="n.preview" :text="n.preview" format="text" max-height="200px" />
           </el-collapse-item>
         </el-collapse>
         <div v-if="stalled" class="aa-gen-stalled">
-          ⚠ 上游拥堵，可停止后重试
+          {{ t('aiAssist.stalled') }}
         </div>
       </div>
 
       <div v-if="aiEnabled" class="aa-foot">
       <!-- 输入区 -->
       <el-form label-position="top" size="small" class="aa-form">
-        <el-form-item :label="conversationId ? '继续对话：描述要修改/修复的地方' : '想要什么样的响应？（自然语言描述业务逻辑）'" required>
+        <el-form-item :label="conversationId ? t('aiAssist.continueLabel') : t('aiAssist.intentLabel')" required>
           <el-input v-model="intent" type="textarea" :rows="3" :disabled="generating"
-            placeholder="如：订单列表加折扣；修复上一轮" />
+            :placeholder="t('aiAssist.intentPlaceholder')" />
         </el-form-item>
         <el-form-item v-if="!conversationId" class="aa-extra-item">
           <template #label>
             <span class="aa-extra-label">
-              <span>补充信息（可选）</span>
-              <span class="aa-seg" role="group" aria-label="补充信息类型">
-                <button type="button" :class="{ on: extraKind === 'request' }" @click="extraKind = 'request'">示例请求</button>
-                <button type="button" :class="{ on: extraKind === 'example' }" @click="extraKind = 'example'">期望示例</button>
+              <span>{{ t('aiAssist.extraLabel') }}</span>
+              <span class="aa-seg" role="group" :aria-label="t('aiAssist.extraKindAria')">
+                <button type="button" :class="{ on: extraKind === 'request' }" @click="extraKind = 'request'">{{ t('aiAssist.extraRequest') }}</button>
+                <button type="button" :class="{ on: extraKind === 'example' }" @click="extraKind = 'example'">{{ t('aiAssist.extraExample') }}</button>
               </span>
             </span>
           </template>
           <el-input v-model="extraText" type="textarea" :rows="3"
             :placeholder="extraPlaceholder" />
           <div class="aa-extra-hint">{{ extraKind === 'request'
-            ? '试运行入参，也发给 AI 参考。'
-            : '仅作格式参考，不试运行；需求写上方。' }}</div>
+            ? t('aiAssist.extraHintRequest')
+            : t('aiAssist.extraHintExample') }}</div>
         </el-form-item>
-        <el-form-item v-if="interfaceCaptureVars.length" label="接口级变量示例值（试运行用，喂 ${vars.interface.变量名}）">
+        <el-form-item v-if="interfaceCaptureVars.length" :label="t('aiAssist.ifaceVarsLabel')">
           <div class="aa-vars">
             <el-input v-for="v in interfaceCaptureVars" :key="v" v-model="ifaceSampleVars[v]"
               size="small" class="aa-var-input">
@@ -251,7 +245,7 @@
             </el-input>
           </div>
         </el-form-item>
-        <el-form-item v-if="captureVars.length" label="全局变量示例值（试运行用，喂 ${vars.global.变量名}）">
+        <el-form-item v-if="captureVars.length" :label="t('aiAssist.globalVarsLabel')">
           <div class="aa-vars">
             <el-input v-for="v in captureVars" :key="v" v-model="globalSampleVars[v]"
               size="small" class="aa-var-input">
@@ -267,19 +261,19 @@
              它在 .aa-foot 的**子树**里，所以「AI 未启用时不显示」由 .aa-foot 的
              v-if="aiEnabled" 自动继承 —— 不要在这里再加一个门控。 -->
         <div class="aa-source-row">
-          <span class="aa-source-label">AI 源</span>
+          <span class="aa-source-label">{{ t('aiAssist.sourceLabel') }}</span>
           <ai-source-select v-model="sourceSel" :sources="aiSourcesList" :loading="sourcesLoading" />
         </div>
 
         <div class="aa-actions">
           <el-button type="primary" size="small" :loading="generating" :disabled="!intent.trim()"
             @click="onGenerate">
-            <el-icon><promotion /></el-icon>{{ conversationId ? '发送' : '生成模板' }}
+            <el-icon><promotion /></el-icon>{{ conversationId ? t('aiAssist.send') : t('aiAssist.generateTemplate') }}
           </el-button>
           <span v-if="lastResult" class="aa-attempts">
-            <el-tag v-if="lastResult.render_ok" type="success" size="small">本地试运行通过</el-tag>
-            <el-tag v-else type="danger" size="small">本地试运行未通过</el-tag>
-            尝试 {{ lastResult.attempts }} 轮
+            <el-tag v-if="lastResult.render_ok" type="success" size="small">{{ t('aiAssist.localRunOk') }}</el-tag>
+            <el-tag v-else type="danger" size="small">{{ t('aiAssist.localRunFail') }}</el-tag>
+            {{ t('aiAssist.attempts', { n: lastResult.attempts }) }}
           </span>
         </div>
       </div><!-- /.aa-foot -->
@@ -292,59 +286,59 @@
            true，AI 一旦启用 dialog 突然自己弹出来。
            不改用「给按钮加回 v-if」：localStorage 里的任务表/未读角标在未启用时也是**真实的
            信号**，屏蔽按钮等于把这个信号藏起来。 -->
-      <el-dialog v-model="historyVisible" title="会话历史（按更新时间）" width="720px" append-to-body
+      <el-dialog v-model="historyVisible" :title="t('aiAssist.historyTitle')" width="720px" append-to-body
         class="aa-history-dialog">
         <div class="aa-hist-filters">
           <el-input
             v-model="histKeyword"
-            placeholder="关键字（发送内容）"
+            :placeholder="t('aiAssist.histKeywordPH')"
             clearable
             size="small"
             style="width: 220px"
           />
-          <el-select v-model="histStatus" placeholder="状态" clearable size="small" style="width: 130px">
-            <el-option label="试运行通过" value="ok" />
-            <el-option label="未通过" value="fail" />
-            <el-option label="生成中" value="running" />
+          <el-select v-model="histStatus" :placeholder="t('aiAssist.histStatusPH')" clearable size="small" style="width: 130px">
+            <el-option :label="t('aiAssist.runOk')" value="ok" />
+            <el-option :label="t('aiAssist.runFail')" value="fail" />
+            <el-option :label="t('aiAssist.runGenerating')" value="running" />
           </el-select>
-          <el-checkbox v-model="histUnreadOnly" size="small">仅看未读</el-checkbox>
+          <el-checkbox v-model="histUnreadOnly" size="small">{{ t('aiAssist.histUnreadOnly') }}</el-checkbox>
         </div>
-        <div v-for="t in tasks.filter((x) => !x.conversationId)" :key="t.key" class="aa-task-row aa-task-new">
-          <el-tag size="small" type="info">新会话</el-tag>
-          <span class="aa-hist-title">{{ t.title || '（无描述）' }}</span>
-          <el-tag size="small" type="success">生成中</el-tag>
+        <div v-for="task in tasks.filter((x) => !x.conversationId)" :key="task.key" class="aa-task-row aa-task-new">
+          <el-tag size="small" type="info">{{ t('aiAssist.histNewConv') }}</el-tag>
+          <span class="aa-hist-title">{{ task.title || t('aiAssist.histNoDesc') }}</span>
+          <el-tag size="small" type="success">{{ t('aiAssist.runGenerating') }}</el-tag>
         </div>
         <el-table :data="filteredHistoryItems" v-loading="historyLoading" size="small" max-height="440" style="width: 100%">
-          <el-table-column label="会话" width="80">
+          <el-table-column :label="t('aiAssist.colConv')" width="80">
             <template #default="{ row }">
               <el-tag size="small" :type="unreadIds.includes(row.conversation_id) ? 'danger' : 'info'">
-                #{{ row.conversation_id }}{{ unreadIds.includes(row.conversation_id) ? ' 未读' : '' }}
+                #{{ row.conversation_id }}{{ unreadIds.includes(row.conversation_id) ? ' ' + t('aiAssist.histUnreadSuffix') : '' }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="发送内容" min-width="200">
+          <el-table-column :label="t('aiAssist.colIntent')" min-width="200">
             <template #default="{ row }">
               <el-tooltip :content="row.intent" placement="top" :show-after="300"
                 popper-class="aa-explain-tip" :disabled="!row.intent">
-                <span class="aa-hist-title">{{ row.intent || '（无）' }}</span>
+                <span class="aa-hist-title">{{ row.intent || t('aiAssist.histNone') }}</span>
               </el-tooltip>
             </template>
           </el-table-column>
-          <el-table-column label="状态" width="100">
+          <el-table-column :label="t('aiAssist.colStatus')" width="100">
             <template #default="{ row }">
               <el-tag size="small" :type="recordStatus(row).tag">{{ recordStatus(row).label }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="发送时间" width="150">
+          <el-table-column :label="t('aiAssist.colSentAt')" width="150">
             <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="70" fixed="right">
+          <el-table-column :label="t('aiAssist.colActions')" width="70" fixed="right">
             <template #default="{ row }">
-              <el-button link size="small" type="primary" @click="openConversationById(row.conversation_id)">打开</el-button>
+              <el-button link size="small" type="primary" @click="openConversationById(row.conversation_id)">{{ t('aiAssist.open') }}</el-button>
             </template>
           </el-table-column>
         </el-table>
-        <div class="aa-hist-hint">新记录在前，点打开查看。</div>
+        <div class="aa-hist-hint">{{ t('aiAssist.histHint') }}</div>
       </el-dialog>
     </template>
   </ai-panel-shell>
@@ -352,6 +346,7 @@
 
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { ElMessage, ElNotification } from 'element-plus'
 import { confirmAction } from '@/utils/confirm'
 import { parseUtc } from '@/utils/datetime'
@@ -419,6 +414,8 @@ function foldAllButLast() {
   })
 }
 
+const { t } = useI18n()
+
 const props = defineProps<{
   visible: boolean
   projectId: number
@@ -470,8 +467,8 @@ const extraText = ref('')
 /** 补充信息的角色：request=示例请求（进试运行上下文）/ example=期望示例（只给 AI 看格式） */
 const extraKind = ref<'request' | 'example'>('request')
 const extraPlaceholder = computed(() => extraKind.value === 'request'
-  ? '如：{"amount": 60000} 或 plan=pro'
-  : '如：{"code": 0, "data": {}}')
+  ? t('aiAssist.intentPlaceholderRequest')
+  : t('aiAssist.intentPlaceholderExample'))
 const generating = ref(false)
 // 把「是否正在生成」抛给宿主：卡片头部那个绿点以前绑的是「AI 已启用」（常亮），
 // 用户反馈它应该只在**运行中**出现。
@@ -489,16 +486,28 @@ const progress = ref<{
 
 let progressTimer: ReturnType<typeof setInterval> | null = null
 
-const STAGE_LABELS: Record<string, string> = {
-  generating: 'AI 生成中',
-  validating: '本地试运行校验中',
-  repairing: '回喂修复中',
+const STAGE_KEY: Record<string, string> = {
+  generating: 'aiAssist.stageGenerating',
+  validating: 'aiAssist.stageValidating',
+  repairing: 'aiAssist.stageRepairing',
 }
-const STAGE_TIPS: Record<string, string> = {
-  generating: '模型正在生成模板（思考模型较慢属正常）',
-  validating: '生成完成，正在本地真实渲染校验',
-  repairing: '上一轮未通过，正在把错误回喂给模型修复',
+const STAGE_TIP_KEY: Record<string, string> = {
+  generating: 'aiAssist.stageTipGenerating',
+  validating: 'aiAssist.stageTipValidating',
+  repairing: 'aiAssist.stageTipRepairing',
 }
+/** 进度卡那一行字：阶段名 +（轮次）+ 提示。模板里只放 {{ genStageText }}。 */
+const genStageText = computed(() => {
+  const p = progress.value
+  if (generating.value && p?.stage) {
+    const label = t(STAGE_KEY[p.stage] || 'aiAssist.stageGenerating')
+    const tip = STAGE_TIP_KEY[p.stage] ? t(STAGE_TIP_KEY[p.stage]) : ''
+    return p.round
+      ? t('aiAssist.stageWithRound', { label, round: p.round, max: p.max_rounds || 3, tip })
+      : t('aiAssist.stagePlain', { label, tip })
+  }
+  return generating.value ? t('aiAssist.generatingHint') : t('aiAssist.taskRunningHint')
+})
 
 function startProgressPolling() {
   stopProgressPolling()
@@ -598,8 +607,8 @@ function markUnread(conversationId: number) {
     persistUnread([...ids, conversationId])
     // REQ-053：新结果全局轻通知（右下角，切走也能感知回跳）
     ElNotification.success({
-      title: `会话 #${conversationId} 已生成`,
-      message: '点击右上角时钟图标查看',
+      title: t('aiAssist.notifyTitle', { id: conversationId }),
+      message: t('aiAssist.notifyBody'),
       duration: 6000,
     })
   }
@@ -697,44 +706,44 @@ async function autoCheckTasks() {
  *  才记未读，由调用方在完成后 markUnread。
  *  僵尸任务清理：消息数没变且会话在任务发起后没有任何更新
  *  （后端未落库/请求中断）→ 判定已结束，自动移除，不再永远"追踪中"。 */
-async function pollOnce(t: AiTask, jump = true): Promise<number | null> {
-  if (t.conversationId) {
-    const { data } = await getAIConversationMessages(t.projectId, t.conversationId)
+async function pollOnce(task: AiTask, jump = true): Promise<number | null> {
+  if (task.conversationId) {
+    const { data } = await getAIConversationMessages(task.projectId, task.conversationId)
     const count = data.messages.filter((m) => m.role === 'assistant').length
-    if (count <= t.assistantCount) {
+    if (count <= task.assistantCount) {
       // 消息数没变：查会话列表的 updated_at——任务发起后没更新过 = 后端已放弃
-      const { data: convs } = await listAIConversations(t.projectId, 'template')
-      const cv = convs.find((c) => c.id === t.conversationId)
-      if (t.startedAt && (!cv?.updated_at || parseUtcMs(cv.updated_at) < t.startedAt)) {
-        removeTask(t.key)
-        ElMessage.info(`会话 #${t.conversationId} 的任务已结束（无新结果）`)
+      const { data: convs } = await listAIConversations(task.projectId, 'template')
+      const cv = convs.find((c) => c.id === task.conversationId)
+      if (task.startedAt && (!cv?.updated_at || parseUtcMs(cv.updated_at) < task.startedAt)) {
+        removeTask(task.key)
+        ElMessage.info(t('aiAssist.taskEnded', { id: task.conversationId }))
       }
       return null
     }
-    removeTask(t.key)
+    removeTask(task.key)
     if (jump) {
-      ElMessage.success(`会话 #${t.conversationId} 生成已完成，已加载最新结果`)
-      if (conversationId.value !== t.conversationId) await onSelectConversation(t.conversationId)
+      ElMessage.success(t('aiAssist.taskDoneLoaded', { id: task.conversationId }))
+      if (conversationId.value !== task.conversationId) await onSelectConversation(task.conversationId)
     } else {
-      ElMessage.success(`AI 任务已完成（会话 #${t.conversationId}），请查看`)
+      ElMessage.success(t('aiAssist.taskDoneView', { id: task.conversationId }))
     }
-    return t.conversationId
+    return task.conversationId
   }
   // 新会话：按会话列表 updated_at 定位结果会话。
   // ⚠️ 必须走 parseUtcMs：updated_at 是无时区 UTC，裸 Date.parse 会按本地时区
-  // 解析而慢 8 小时，与 t.startedAt（真实 epoch）比较时这个 5 秒窗口整体错位，
+  // 解析而慢 8 小时，与 task.startedAt（真实 epoch）比较时这个 5 秒窗口整体错位，
   // 任务完成了却判定"还没落库"（同文件 :670 一直用 parseUtcMs，这里曾漏）。
-  const { data } = await listAIConversations(t.projectId, 'template')
+  const { data } = await listAIConversations(task.projectId, 'template')
   const hit = data.find(
-    (cv) => cv.updated_at && parseUtcMs(cv.updated_at) >= t.startedAt - 5000,
+    (cv) => cv.updated_at && parseUtcMs(cv.updated_at) >= task.startedAt - 5000,
   )
   if (!hit) return null
-  removeTask(t.key)
+  removeTask(task.key)
   if (jump) {
-    ElMessage.success(`生成已完成（会话 #${hit.id}），已加载最新结果`)
+    ElMessage.success(t('aiAssist.doneLoaded', { id: hit.id }))
     await onSelectConversation(hit.id)
   } else {
-    ElMessage.success(`AI 任务已完成（会话 #${hit.id}），请查看`)
+    ElMessage.success(t('aiAssist.taskDoneView', { id: hit.id }))
   }
   return hit.id
 }
@@ -775,9 +784,9 @@ function parseUtcMs(s?: string | null): number {
 
 /** 记录行状态：生成中（尚无回复）/ 通过 / 未通过 */
 function recordStatus(row: AiHistoryItem): { label: string; tag: 'success' | 'danger' | 'warning' } {
-  if (row.render_ok === true) return { label: '试运行通过', tag: 'success' }
-  if (row.render_ok === false) return { label: '未通过', tag: 'danger' }
-  return { label: '生成中', tag: 'warning' }
+  if (row.render_ok === true) return { label: t('aiAssist.runOk'), tag: 'success' }
+  if (row.render_ok === false) return { label: t('aiAssist.runFail'), tag: 'danger' }
+  return { label: t('aiAssist.runGenerating'), tag: 'warning' }
 }
 /** 打开指定会话（历史记录行）：必须显式设置 conversationId——
  *  onSelectConversation 只加载消息不改 v-model，漏掉会导致下拉
@@ -1014,16 +1023,16 @@ const aaMode = computed<AiPanelMode>(() => panelMode({
 
 /** 顶栏标题：会话标题（= 首条意图）；新会话没有会话，说清楚从哪开始。 */
 const aaHeadTitle = computed(() => {
-  if (aaMode.value === 'new') return '响应模板 · 空白开始'
+  if (aaMode.value === 'new') return t('aiAssist.headNew')
   return convTitle(conversations.value.find((c) => c.id === conversationId.value))
 })
 const aaHistoryHint = computed(
-  () => `只列响应模板的会话（当前项目 ${aaConvs.value.length} 个）。`,
+  () => t('aiAssist.historyHintList', { n: aaConvs.value.length }),
 )
 const aaEmptyHint = computed(() => {
-  if (!aiEnabled.value) return 'AI 助手未启用，配置一个供应商即可生成模板。'
-  if (aaMode.value === 'last') return '这个会话还没有回复。'
-  return '用一句话描述你想要什么样的响应，AI 会生成模板并在本项目真实试运行校验。'
+  if (!aiEnabled.value) return t('aiAssist.emptyNotEnabled')
+  if (aaMode.value === 'last') return t('aiAssist.emptyLast')
+  return t('aiAssist.emptyNew')
 })
 /** 壳的 `loading`：生成在飞时锁住左列与「继续编辑」。
  *  顺带把「AI 未启用」也算进去 —— 那个状态下面板本就不可用（改造前主体被 v-else
@@ -1051,9 +1060,9 @@ const interfaceCaptureVars = computed(() => props.interfaceCaptureVars || [])
 
 const sourceLabel = computed(() => {
   const map: Record<string, string> = {
-    project_config: '本项目配置',
-    public_config: '公共配置',
-    env: '环境变量',
+    project_config: t('aiAssist.srcProject'),
+    public_config: t('aiAssist.srcPublic'),
+    env: t('aiAssist.srcEnv'),
   }
   return map[currentConfig.value.source] || currentConfig.value.source
 })
@@ -1152,9 +1161,9 @@ function newConversation() {
 
 async function onDeleteConversation() {
   if (!conversationId.value) return
-  if (!(await confirmAction('删除当前 AI 会话及其全部历史？', '删除确认'))) return
+  if (!(await confirmAction(t('aiAssist.deleteConvConfirm'), t('aiAssist.deleteConvTitle')))) return
   await deleteAIConversation(props.projectId, conversationId.value)
-  ElMessage.success('已删除')
+  ElMessage.success(t('aiAssist.deleted'))
   await loadConversations()
   newConversation()
 }
@@ -1196,7 +1205,7 @@ function parseSmartExtra(raw: string): SmartExtra {
     try {
       parsed = JSON.parse(text)
     } catch {
-      throw new Error('补充信息像 JSON 但解析失败，请检查格式')
+      throw new Error(t('aiAssist.extraJsonInvalid'))
     }
     if (Array.isArray(parsed)) return { ...empty, body: parsed }
     if (parsed && typeof parsed === 'object') {
@@ -1228,7 +1237,7 @@ function parseSmartExtra(raw: string): SmartExtra {
       const query: Record<string, string> = {}
       u.searchParams.forEach((v, k) => { query[k] = v })
       if (Object.keys(query).length) {
-        const notes = u.pathname && u.pathname !== '/' ? `请求路径：${u.pathname}` : ''
+        const notes = u.pathname && u.pathname !== '/' ? t('aiAssist.requestPath', { path: u.pathname }) : ''
         return { ...empty, query, notes }
       }
     } catch {
@@ -1272,8 +1281,8 @@ async function onGenerate() {
     }
   }
   const extras: string[] = []
-  if (smart.notes) extras.push(`【补充信息】\n${smart.notes}`)
-  if (exampleRef) extras.push(`【期望结果示例（仅参照其结构生成，不要原样返回）】\n${exampleRef}`)
+  if (smart.notes) extras.push(t('aiAssist.promptExtraInfo', { text: smart.notes }))
+  if (exampleRef) extras.push(t('aiAssist.promptExpected', { text: exampleRef }))
   const finalIntent = extras.length ? `${intent.value}\n\n${extras.join('\n\n')}` : intent.value
   generating.value = true
   startProgressPolling()
@@ -1299,9 +1308,9 @@ async function onGenerate() {
         .filter((cv) => cv.kind === 'template' && (cv.title || '').startsWith(prefix))
         .sort((a, b) => parseUtcMs(b.updated_at) - parseUtcMs(a.updated_at))[0]
       if (!hit) return
-      const t = tasks.value.find((x) => x.conversationId === 0)
-      if (t) {
-        t.conversationId = hit.id
+      const task = tasks.value.find((x) => x.conversationId === 0)
+      if (task) {
+        task.conversationId = hit.id
         persistTasks()
       }
       generatingConvId.value = hit.id
@@ -1391,7 +1400,7 @@ async function onGenerate() {
     const moved = snapshotConvId !== data.conversation_id
     conversationId.value = data.conversation_id
     if (moved) {
-      ElMessage.info(`结果已存入会话 #${data.conversation_id}（已切换视图）`)
+      ElMessage.info(t('aiAssist.resultStored', { id: data.conversation_id }))
     }
     intent.value = ''
     await loadConversations()
@@ -1401,7 +1410,7 @@ async function onGenerate() {
       cancelled = true
       // 后端已协作式取消（客户端断开 → 生成循环中止并落"已停止"标记），
       // 任务彻底移除：停止 = 用户明确不要了
-      ElMessage.info('已停止生成')
+      ElMessage.info(t('aiAssist.stopped'))
     }
     // 其它错误已由 axios 拦截器统一提示，这里吞掉避免 unhandled rejection
   } finally {
@@ -1492,9 +1501,9 @@ function formatOutput(out: string): string {
  *   - `.aa-banner .el-tag--success`   background-color=rgb(220,252,231)=#dcfce7
  *     （EP 默认 --el-color-success-light-9=#f0f9eb，被这条压过 → 确实是本条在起作用，
  *      不是碰巧同色）
- *   - `.aa-actions .el-tag--danger`   同理 #fee2e2/#b91c1c（EP 默认 #fef0f0/#f56c6c）
+ *   - `.aa-actions .el-tag--danger`   同理 #fee2e2/#b91c1c（EP 默认 #fef0f0/var(--mp-chip-delete)）
  *   - `.aa-assistant-card .el-tag--info` 同理 var(--mp-color-bg-soft)=#f1f5f9 /
- *     var(--mp-color-text-secondary)=#64748b（EP 默认 #f4f4f5/#909399）
+ *     var(--mp-color-text-secondary)=#64748b（EP 默认 #f4f4f5/var(--mp-color-text-secondary)）
  *
  * `--info` 这两项目前在 B 的 banner / 卡片里**还没有对应的 el-tag**（banner 只有
  * type="success"，卡片只有 success / danger），规则本身有效、只是暂时打不到东西 ——
@@ -1993,6 +2002,16 @@ function formatOutput(out: string): string {
 .has-notify .aa-icon-btn {
   border-color: var(--el-color-danger);
   animation: aa-btn-alert 1.2s infinite ease-in-out;
+}
+/* prefers-reduced-motion：两处 infinite 动画是**持续运动**，正是该降级的对象
+   （前庭不适 / 持续抢占注意力）。短过渡（background/color 150ms）不在降级范围 ——
+   那类只改颜色的反馈在 reduced-motion 下无害，全加一遍反而是噪音。
+   ⚠️ 降级用 animation:none 而不是缩短时长：缩短了它还是在动。
+   ⚠️ 必须保留 border-color：脉冲是"提醒"，红色边框这个静态信号不能一起弄丢，
+      否则未读提示在 reduced-motion 下完全看不见。 */
+@media (prefers-reduced-motion: reduce) {
+  .aa-dots i { animation: none; }
+  .has-notify .aa-icon-btn { animation: none; }
 }
 /* 角标数字稳定显示，不参与脉冲 */
 .has-notify .el-badge__content {
