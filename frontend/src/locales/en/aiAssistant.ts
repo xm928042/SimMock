@@ -18,7 +18,7 @@ export default {
   openManual: 'Open manual',
   navigate: 'Go',
   empty: 'Ask from any page — the current page is sent as context',
-  error: 'Something went wrong. Please try again.',
+  error: 'Something went wrong. Try again.',
   close: 'Close',
   settings: 'Open settings',
   thinking: 'Thinking…',
@@ -26,6 +26,6 @@ export default {
   settingsTitle: 'AI assistant settings',
   settingsHint: 'Model used for personal actions such as the global assistant. Project actions still follow each project’s own configuration.',
   settingsDefault: 'Follow the system default (by priority)',
-  settingsEmpty: 'No AI configuration has been opened for personal use yet — please contact your administrator.',
+  settingsEmpty: 'No AI configuration has been opened for personal use yet — contact your administrator.',
   settingsSaved: 'Saved',
 }

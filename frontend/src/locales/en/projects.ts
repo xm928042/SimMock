@@ -182,7 +182,7 @@ export default {
     batchSubmit: 'Add',
     close: 'Close',
     copyLinkSuccess: 'Project link copied — send it to the owner to request access',
-    copyLinkFailed: 'Copy failed — please copy the address bar manually',
+    copyLinkFailed: 'Copy failed — copy the address bar manually',
   },
   tokens: {
     tab: 'API Tokens',
@@ -203,7 +203,7 @@ export default {
     createdTitle: 'Token created — copy it now (shown once)',
     copy: 'Copy',
     copied: 'Copied',
-    copyFailed: 'Copy failed — please copy manually',
+    copyFailed: 'Copy failed — copy manually',
     dialogTitle: 'New API Token',
     namePlaceholder: 'e.g. ci-nightly',
     scopeRead: 'Read-only (export)',

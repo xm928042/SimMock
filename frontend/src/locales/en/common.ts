@@ -64,14 +64,14 @@ export default {
   },
   helpAria: 'View help',
   resizeColumnTip: 'Drag to resize the column',
-  confirmTitle: 'Please confirm',
+  confirmTitle: 'Confirm',
   field: {
     name: 'Name',
     notes: 'Notes',
   },
   copy: {
     success: 'Mock endpoint copied',
-    failed: 'Copy failed — please copy manually',
+    failed: 'Copy failed — copy manually',
   },
   password: {
     ruleLength: '8–128 characters',

@@ -12,10 +12,13 @@ export default {
   copyCurlTip: 'Copy curl command',
   matchLabel: 'Route Match',
   matchTip: 'How path matching works; click to open the manual',
-  matchExact: 'Exact',
+  // 术语表：匹配条件 = Match Rule。zh 侧四个选项都带「匹配」二字
+  // （精确匹配/包含匹配/正则匹配），en 不能只剩 Exact/Contains/Regex
+  // —— 用户看到一个叫 Path parameters 的选项，不知道它是**匹配方式**。
+  matchExact: 'Exact match',
   matchTemplate: 'Path parameters',
-  matchContains: 'Contains',
-  matchRegex: 'Regex',
+  matchContains: 'Contains match',
+  matchRegex: 'Regex match',
   priorityLabel: 'Priority',
   priorityTip: 'When several APIs with the same method match one request, the higher number wins',
   noDefaultTitle: 'No default fallback: requests outside the conditions return 406',
@@ -46,7 +49,7 @@ export default {
   deletedCount: 'Deleted {n} response templates',
   copyMockWithParams: 'Mock URL copied ({param} was replaced with 1; change it in Try It)',
   copyMock: 'Mock URL copied to the clipboard',
-  copyFailed: 'Copy failed — please copy manually',
+  copyFailed: 'Copy failed — copy manually',
   copyCurlWithParams: 'curl command copied (with the current template’s query parameters)',
   copyCurl: 'curl command copied',
   stubNotFound: 'Template #{n} does not exist or was deleted; jumped to the default template',

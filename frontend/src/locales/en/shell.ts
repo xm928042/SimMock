@@ -46,7 +46,7 @@ export default {
     logout: 'Sign Out',
   },
   password: {
-    forcedTitle: 'Please change your password on first sign-in',
+    forcedTitle: 'Change your password on first sign-in',
     title: 'Change Password',
     old: 'Current password',
     new: 'New password',

@@ -53,7 +53,7 @@ export default {
   noTestChannel: 'This preview has no test channel, so the regex has to be written by hand',
   testOk: 'Test passed',
   testFail: 'Test did not pass',
-  testError: 'The test did not run; please retry',
+  testError: 'The test did not run; retry',
   staleSelection: 'This selection can no longer be derived (the preview underneath probably changed); re-box it or write the regex by hand',
   gateClosed: 'This regex has not been tested yet (or had no hits); click “Test” and make it pass before applying',
   cutSuffix: '… ({n} chars in total)',

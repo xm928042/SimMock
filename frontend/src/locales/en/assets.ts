@@ -38,8 +38,11 @@ export default {
   nameRuleMsg: 'Only letters, digits, underscore, hyphen and CJK; 1–100 characters',
   nameRequired: 'Enter a name',
   urlSchemeError: 'The URL must start with http:// or https://',
-  // resource ID 外的尖括号同上要转义（zh-CN/assetLibrary.ts 的同类文案早已转义）。
-  refHint: 'The reference string to paste into a response template with the resource format (asset:{'<'}resource ID{'>'}); click to copy',
+  // resource ID 外的尖括号必须转义。⚠️ 这里是**单引号串**，要写成 {\'<\'}
+  // （仓库既有范式见 zh-CN/assetLibrary.ts 的 assetBodyHint）；直接抄双引号串
+  // 的（花括号包裸尖括号）会变成三个相邻字符串字面量 + 一个 > 运算，vue-tsc 报
+  // "Operator '>' cannot be applied" —— 我第一版就这么写错，build 才发现。
+  refHint: 'The reference string to paste into a response template with the resource format (asset:{\'<\'}resource ID{\'>\'}); click to copy',
   refCopied: 'Resource reference {ref} copied',
   urlRequired: 'Enter a URL',
   urlWarnTitle: 'External links are not fetched by the platform',
@@ -47,8 +50,8 @@ export default {
   created: 'Created',
   renamed: 'Renamed',
   updated: 'Name and URL updated',
-  saveFailedManual: 'Save failed — please verify the asset manually',
-  uploadFailed: 'Upload failed, please try again later',
+  saveFailedManual: 'Save failed — verify the asset manually',
+  uploadFailed: 'Upload failed, try again later',
   batchDeleteConfirm: 'Delete the {n} selected assets? Assets referenced by response templates cannot be deleted.',
   batchDeleteTitle: 'Confirm Batch Delete',
   deletedCount: 'Deleted {n} assets',

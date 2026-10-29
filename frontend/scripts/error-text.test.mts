@@ -397,7 +397,7 @@ const item = (type: string, loc: unknown, msg: string, ctx?: Record<string, unkn
   eq(as('en', EMPTYKEY), '真实的中文错误：接口 12 不存在', '8.14 ★键渲染为空 → 回退 message（不吞真实错误）')
 
   // 8.15：8.6/8.7 原先拿被测实现的同一个 t() 当期望值（自我确认），换成硬编码字面量。
-  eq(as('en', { response: { status: 500, data: {} } }), 'Request failed — please try again later.',
+  eq(as('en', { response: { status: 500, data: {} } }), 'Request failed — try again later.',
     '8.15 空响应体 → 硬编码英文兜底（不用被测表达式当期望值）')
   eq(as('en', { code: 'ECONNABORTED' }), 'The request timed out — the service did not respond. Try again later.',
     '8.16 无响应 → 硬编码英文超时文案')

@@ -205,6 +205,24 @@ yes(rawHtml.length === 0,
   `目录无裸 HTML 标签（${rawHtml.length} 条）`,
   rawHtml.slice(0, 10).join('\n    '))
 
+/* ★ 英文文案不得用 "Please"（设计 §9 明文，2026-10-29 补守卫）。
+ *
+ * §9 原话：「英文用祈使句、sentence case（按钮 Save、Cancel），不用 "Please"；
+ * 错误文案先说什么失败，再说怎么办」。
+ *
+ * 为什么值得一条断言：这条规则**从来没有任何守卫**。实测修完全仓 7 处
+ * （common/errors×3/workbench/shell/aiAssistant），说明它可以无声累积。
+ * 中文侧对应文案全部用「请」，所以这不是"英文自作主张加敬语"，而是
+ * 中英语气本来就该有差别 —— 中文的「请」保留，英文走祈使句。
+ *
+ * 只查英文侧：中文「请」是 §9 明确要保留的工程化语气。
+ * 词边界 + 大小写不敏感：Please / PLEASE / please 都算。
+ */
+const pleaseHits = enKeys.filter((k) => /\bplease\b/i.test(enFlat.get(k) || ''))
+yes(pleaseHits.length === 0,
+  `英文文案不用 Please（${pleaseHits.length} 处）`,
+  pleaseHits.slice(0, 10).map((k) => `${k} = ${enFlat.get(k)}`).join('\n    '))
+
 /* 每条消息都要真的编译一次。vue-i18n 的编译是**惰性**的：加载目录不编译，
    直到某个用户在页面上真的看到那句话才编译并抛错（2026-10 实际踩过两次：
    `&quot;name&quot;` 被当成占位符、`{'@'}id` 引号未转义把整条字符串截断）。

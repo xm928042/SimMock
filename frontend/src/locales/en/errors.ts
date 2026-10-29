@@ -38,7 +38,7 @@ export default {
     projectConfigMissing: "Project AI configuration {p1} does not exist",
     proxyUnavailable: "The egress proxy is unavailable: {p1}",
     systemConfigMissing: "System AI configuration {p1} does not exist",
-    systemGrantReadOnly: "System grant rows are read-only — please contact an administrator",
+    systemGrantReadOnly: "System grant rows are read-only — contact an administrator",
     systemKeyNoProbe: "The key of configuration “{p1}” is managed by the system; connectivity cannot be tested from the project side",
     truncatedByMaxTokens: "The AI reply was truncated by the max_tokens limit (finish_reason=length) and cannot form complete JSON — current budget: {p1}. Raise this configuration's token budget, or simplify the requirement / generate in steps",
   },
@@ -90,7 +90,7 @@ export default {
     unreachable: "unreachable",
   },
   auth: {
-    accountDisabled: "This account is disabled — please contact an administrator",
+    accountDisabled: "This account is disabled — contact an administrator",
     accountDisabledShort: "This account is disabled",
     adminRequired: "Administrator rights required",
     badCredentials: "Incorrect username or password",
@@ -100,13 +100,13 @@ export default {
     invalidApiToken: "The API token is invalid, revoked, or expired",
     invalidToken: "The token is invalid or has expired",
     missingHeader: "Missing Authorization header",
-    sessionExpired: "Your session has expired — please sign in again",
+    sessionExpired: "Your session has expired — sign in again",
     userGone: "The user no longer exists",
   },
   bankOp: {
     badJsonPath: "Invalid JSONPath: {p1}",
     confirmFailed: "Confirmation failed: {p1}",
-    datasourceEmpty: "Please select a datasource first",
+    datasourceEmpty: "Select a datasource first",
     dbQueryNeedsBankDatasource: "A db_query operation must select a datasource from the data bank",
     dbQueryNeedsDatasource: "A db_query operation must select a datasource",
     dbQueryNeedsSql: "A db_query operation must provide SQL",
@@ -116,11 +116,11 @@ export default {
     previewOnlyDbQuery: "Only database-query operations support row preview",
     sampleNotJson: "The sample is not valid JSON",
     sqlBindingNeedsCtx: "The SQL contains bind placeholders ({p1}); provide the request context in request_ctx",
-    sqlEmpty: "Please fill in the SQL first",
+    sqlEmpty: "Fill in the SQL first",
     sqlUpstreamAndBinding: "The SQL contains upstream response placeholders ({p1}). Upstream responses can only be bound during a real Mock call; a data bank trial run has no upstream context. It also contains bind placeholders ({p2}), which need the request context in request_ctx",
     sqlUpstreamOnly: "The SQL contains upstream response placeholders ({p1}). Upstream responses can only be bound during a real Mock call; a data bank trial run has no upstream context",
     unknownType: "Unknown operation type {p1}",
-    urlEmpty: "Please fill in the URL first",
+    urlEmpty: "Fill in the URL first",
   },
   bankVar: {
     apiForeign: "API {p1} does not exist or does not belong to this project, so interface-level variables cannot be attached",
@@ -136,7 +136,7 @@ export default {
     presetIdReadOnly: "A snapshot row cannot change its preset reference (preset_id is read-only); create a new datasource to follow a new preset",
     projectScopeRejectsApiId: "Project-level variables do not accept api_id (got {p1}); pass scope='interface' to create an interface-level variable",
     projectScopeRejectsApiIdAttach: "Project-level variables do not accept api_id (got {p1}); pass scope='interface' to attach it to an interface",
-    systemFollowReadOnly: "System follow rows are read-only — please contact an administrator",
+    systemFollowReadOnly: "System follow rows are read-only — contact an administrator",
     valueTooLarge: "The value of variable “{p1}” could not be stored: {p2} characters, over the {p3}-byte per-value limit",
     valueTooLong: "The value of variable “{p1}” is too long: {p2} characters, {p3} bytes — over the {p4}-byte per-value limit",
     valueTooLongUnencodable: "The value of variable “{p1}” is too long: {p2} characters, including characters that cannot be stored in the database (lone surrogates such as U+D800). Replace it with normal text",
@@ -180,7 +180,7 @@ export default {
   },
   datasource: {
     notFound: "Datasource {p1} does not exist",
-    presetUnauthorized: "Preset “{p1}” has not been granted or is disabled — please contact an administrator",
+    presetUnauthorized: "Preset “{p1}” has not been granted or is disabled — contact an administrator",
     saveFailed: "Saving the datasource failed: duplicate name or a field violates a database constraint",
   },
   datasourcePreset: {
@@ -239,11 +239,11 @@ export default {
     tooManyRegexApis: "The bundle contains too many regex APIs (over {p1}) — split the import",
   },
   internal: {
-    unexpected: "Internal server error — please try again later",
+    unexpected: "Internal server error — try again later",
   },
   log: {
     apiMissing: "The API linked to this log no longer exists",
-    cleanupRunning: "A log-cleanup job is already running — please try again later",
+    cleanupRunning: "A log-cleanup job is already running — try again later",
     emptyBody: "This log has no response body, so it cannot be recorded",
     fallbackNotRecordable: "This log is the fallback response of an unmatched request; recording it would create a permanently wrong default — complete the match conditions first",
     maskedBody: "The response body of this log was masked and cannot be turned back into a stub — make a new call and record that one",
@@ -293,8 +293,8 @@ export default {
   },
   rateLimit: {
     badConfig: "Invalid template rate-limit configuration: {p1}",
-    login: "Too many sign-in attempts — please try again later",
-    template: "Too many template operations — please try again later",
+    login: "Too many sign-in attempts — try again later",
+    template: "Too many template operations — try again later",
   },
   recycle: {
     apiGone: "The original API {p1} no longer exists — restore that API first",
@@ -324,8 +324,8 @@ export default {
     httpUrlInvalid: "http_url is invalid or points to a private address (reusing the mock engine's SSRF protection)",
     httpUrlInvalidReason: "http_url is invalid or points to a private address{p1} (reusing the mock engine's SSRF protection)",
     httpUrlPrivateAddress: "http_url points to a private address {p1} (SSRF protection)",
-    missingAsyncpgDriver: "postgres datasources need the asyncpg driver (declared in pyproject; please install the dependencies)",
-    missingRedisDriver: "redis datasources need the redis driver (declared in pyproject; please install the dependencies)",
+    missingAsyncpgDriver: "postgres datasources need the asyncpg driver (declared in pyproject; install the dependencies)",
+    missingRedisDriver: "redis datasources need the redis driver (declared in pyproject; install the dependencies)",
     multiTablePreviewUnsupported: "Row-count preview is not supported for multi-table updates",
     operationDatasourceMissing: "The datasource referenced by operation {p1} does not exist",
     presetMissing: "The referenced datasource preset does not exist or has been deleted",
@@ -387,7 +387,7 @@ export default {
     unreachable: 'Cannot reach the server — check that the backend service is running.',
   },
   request: {
-    failed: 'Request failed — please try again later.',
+    failed: 'Request failed — try again later.',
   },
   /** Backend 422 (pydantic) details → human copy (utils/errorText.ts). */
   validation: {
