@@ -175,6 +175,9 @@ export default {
     resultTooNested: "capture_rules[{p1}] 的结果嵌套过深，无法规范化，请简化",
     ruleRegexInvalid: "capture_rules[{p1}] 的正则非法：请检查括号、方括号与量词",
     ruleRegexTooNested: "capture_rules[{p1}] 的正则嵌套层数过深，请简化",
+    // 保存期 capture 正则试跑闸（mock_router.validate_capture_regexes）
+    ruleRegexRejected: "捕获规则 {p1} 的正则不合法：{p2}",
+    ruleRegexBacktrack: "捕获规则 {p1} 的正则存在灾难性回溯风险（或安全试跑超时），已拒绝（换等价写法、减小重复次数；若是环境抖动，约 1 分钟后重试）",
     tooMany: "capture_rules 超过上限 {p1} 条（实际 {p2} 条），请拆分到多个操作",
     valueTooLong: "{p1} 的值超过 {p2} 字符，不支持正则捕获",
   },

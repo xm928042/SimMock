@@ -923,7 +923,11 @@ def validate_capture_regexes(rules: Any, where: str = "") -> None:
                 ensure_compilable_regex(str(regex))
                 ensure_safe_regex(str(regex))
             except RegexRejected as e:
-                raise ValueError(f"{prefix}捕获规则 {var} 的正则不合法：{e}") from e
+                raise I18nValueError(
+                    "errors.capture.ruleRegexRejected",
+                    f"{prefix}捕获规则 {var} 的正则不合法：{e}",
+                    p1=str(var), p2=str(e),
+                ) from e
         checked += 1
         if checked > _CAPTURE_TRIAL_MAX:
             logger.warning(
@@ -936,9 +940,11 @@ def validate_capture_regexes(rules: Any, where: str = "") -> None:
             # 才给 False，语法错早被前置拦截，所以超时既可能是灾难性回溯，也可能
             # 是试跑环境繁忙。文案同时覆盖两种可能，不把用户往"你的正则有毒"上带
             # （第 55 轮审计 P 的 P3-1）。
-            raise ValueError(
+            raise I18nValueError(
+                "errors.capture.ruleRegexBacktrack",
                 f"{prefix}捕获规则 {var} 的正则存在灾难性回溯风险（或安全试跑超时），"
-                "已拒绝（换等价写法、减小重复次数；若是环境抖动，约 1 分钟后重试）"
+                "已拒绝（换等价写法、减小重复次数；若是环境抖动，约 1 分钟后重试）",
+                p1=str(var),
             )
 
 

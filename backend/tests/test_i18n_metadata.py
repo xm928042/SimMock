@@ -381,3 +381,50 @@ def test_capture_keys_shared_by_runner_and_router():
                 "errors.capture.jsonPathTooNested"):
         assert f'key="{key}"' in runner, f"运行期 step_runner 不再引用 {key}"
         assert f'"{key}"' in router, f"保存期 mock_router 不再引用 {key}"
+
+
+def test_validate_capture_regexes_raises_keyed_errors():
+    """保存期 capture **正则**试跑闸也要带键（与上一条同源，同一函数的另两面）。
+
+    这两条 2026-10-30 之前是裸 ValueError：`ruleRegexRejected` 的文案与既有
+    `ruleRegexInvalid` 键不同（它带 `：{e}` 细节），`ruleRegexBacktrack` 干脆
+    没有对应键，所以本轮新建两个而不是复用。
+    """
+    from app.services.mock_router import validate_capture_regexes
+    from app.services.regex_guard import RegexRejected
+
+    # 1) 静态可编译性被拒（dict 形态才有这层检查）
+    def _rejected(_expr):
+        raise RegexRejected("嵌套层数过深")
+
+    import app.services.mock_router as _mr
+    # validate_capture_regexes 里对 regex_guard 是**函数内 import**，所以 patch
+    # 要落在 app.services.regex_guard 模块属性上（patch mock_router 无效）
+    import app.services.regex_guard as _rg
+    orig_c, orig_s = _rg.ensure_compilable_regex, _rg.ensure_safe_regex
+    _rg.ensure_compilable_regex = _rejected
+    _rg.ensure_safe_regex = lambda _r: None
+    try:
+        try:
+            validate_capture_regexes([{"regex": "(a+)+$", "var": "v9"}], "操作")
+        except I18nValueError as e:
+            assert e.i18n_key == "errors.capture.ruleRegexRejected", e.i18n_key
+            assert e.i18n_params["p1"] == "v9"
+        else:
+            raise AssertionError("正则被拒时没抛 I18nValueError")
+    finally:
+        _rg.ensure_compilable_regex, _rg.ensure_safe_regex = orig_c, orig_s
+
+    # 2) 试跑判定不安全（灾难性回溯）
+    orig_trial = _mr._regex_trial_safe
+    _mr._regex_trial_safe = lambda _r: False
+    try:
+        try:
+            validate_capture_regexes([{"regex": "abc", "var": "v8"}], "操作")
+        except I18nValueError as e:
+            assert e.i18n_key == "errors.capture.ruleRegexBacktrack", e.i18n_key
+            assert e.i18n_params["p1"] == "v8"
+        else:
+            raise AssertionError("回溯风险时没抛 I18nValueError")
+    finally:
+        _mr._regex_trial_safe = orig_trial

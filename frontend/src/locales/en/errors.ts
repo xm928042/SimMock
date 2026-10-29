@@ -172,6 +172,9 @@ export default {
     resultTooNested: "capture_rules[{p1}]’s result is nested too deeply to normalize — simplify it",
     ruleRegexInvalid: "capture_rules[{p1}]’s regex is invalid — check brackets, character classes and quantifiers",
     ruleRegexTooNested: "capture_rules[{p1}]’s regex is nested too deeply — simplify it",
+    // Save-time capture regex trial gate (mock_router.validate_capture_regexes)
+    ruleRegexRejected: "Capture rule {p1} has an invalid regex: {p2}",
+    ruleRegexBacktrack: "Capture rule {p1}’s regex risks catastrophic backtracking (or the safety trial timed out), so it was rejected (use an equivalent form or reduce repetitions; if it was just a busy moment, retry in about a minute)",
     tooMany: "capture_rules has over {p1} entries (actually {p2}) — split them across several operations",
     valueTooLong: "{p1}’s value is over {p2} characters, so regex capture is not supported",
   },
