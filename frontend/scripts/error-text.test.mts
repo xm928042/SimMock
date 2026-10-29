@@ -125,7 +125,7 @@ const item = (type: string, loc: unknown, msg: string, ctx?: Record<string, unkn
     '请求内容不是合法的 JSON', '2.14 json_invalid（不硬凑字段名）')
   for (const t of ['datetime_parsing', 'datetime_type', 'datetime_from_date_parsing']) {
     eq(detailToUserText([item(t, ['query', 'since'], 'x')]),
-      '参数不是合法的间：since', `2.15 ${t}`)
+      '参数不是合法的时间：since', `2.15 ${t}`)
   }
   eq(detailToUserText([item('date_parsing', ['query', 'day'], 'x')]),
     '参数不是合法的日期：day', '2.16 date_parsing')

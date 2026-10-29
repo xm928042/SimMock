@@ -70,11 +70,20 @@ function ctxNum(ctx: unknown, key: string): number | null {
   return typeof v === 'number' && Number.isFinite(v) ? v : null
 }
 
-/** 有字段名就把字段名带进提示（用户要知道是哪个参数错了）；没有就不硬凑。 */
+/**
+ * 有字段名就把字段名带进提示（用户要知道是哪个参数错了）；没有就不硬凑。
+ *
+ * 冒号与括号走目录（`errors.detail.withField` / `withBound`）而不是写死全角：
+ * 英文界面必须是 `Value must not be greater than: page_size (100)`。
+ */
 function withField(field: string, head: string, tail = ''): string {
-  const body = field ? `${head}：${field}` : head
-  return tail ? `${body}（${tail}）` : body
+  const body = field ? i18n.global.t('errors.detail.withField', { head, field }) : head
+  return tail ? i18n.global.t('errors.detail.withBound', { body, tail }) : body
 }
+
+/** `errors.detail.*` 的取值入口。键全部是本文件里写死的字面量，不来自后端。 */
+const d = (key: string, named?: Record<string, unknown>): string =>
+  i18n.global.t(key, named ?? {}) as string
 
 /**
  * 按 `type` 映射成人话。返回 '' 表示"这一条映射不了"（调用方据此走兜底）。
@@ -92,83 +101,83 @@ function mapItem(item: DetailItem): string {
     case 'less_than_equal': {
       const le = ctxNum(ctx, 'le')
       return le === null
-        ? withField(field, '参数超出允许范围')
-        : withField(field, '参数不能大于', String(le))
+        ? withField(field, d('errors.detail.outOfRange'))
+        : withField(field, d('errors.detail.le'), String(le))
     }
     case 'greater_than_equal': {
       const ge = ctxNum(ctx, 'ge')
       return ge === null
-        ? withField(field, '参数超出允许范围')
-        : withField(field, '参数不能小于', String(ge))
+        ? withField(field, d('errors.detail.outOfRange'))
+        : withField(field, d('errors.detail.ge'), String(ge))
     }
     case 'greater_than': {
       const gt = ctxNum(ctx, 'gt')
       return gt === null
-        ? withField(field, '参数超出允许范围')
-        : withField(field, '参数必须大于', String(gt))
+        ? withField(field, d('errors.detail.outOfRange'))
+        : withField(field, d('errors.detail.gt'), String(gt))
     }
     case 'less_than': {
       const lt = ctxNum(ctx, 'lt')
       return lt === null
-        ? withField(field, '参数超出允许范围')
-        : withField(field, '参数必须小于', String(lt))
+        ? withField(field, d('errors.detail.outOfRange'))
+        : withField(field, d('errors.detail.lt'), String(lt))
     }
     // ---- 缺失 / 类型 ----
     case 'missing':
-      return field ? `缺少必填参数：${field}` : '缺少必填参数'
+      return withField(field, d('errors.detail.missing'))
     case 'int_parsing':
     case 'float_parsing':
     case 'decimal_parsing':
-      return withField(field, '参数需要填数字')
+      return withField(field, d('errors.detail.number'))
     case 'bool_parsing':
-      return withField(field, '参数只能填「true」或「false」')
+      return withField(field, d('errors.detail.boolean'))
     case 'int_type':
-      return withField(field, '参数需要填整数')
+      return withField(field, d('errors.detail.integer'))
     case 'float_type':
     case 'decimal_type':
-      return withField(field, '参数需要填数字')
+      return withField(field, d('errors.detail.number'))
     case 'string_type':
-      return withField(field, '参数需要填文本')
+      return withField(field, d('errors.detail.text'))
     case 'string_pattern_mismatch':
     case 'string_pattern':
-      return withField(field, '参数格式不对')
+      return withField(field, d('errors.detail.pattern'))
     case 'uuid_type':
     case 'uuid_parsing':
-      return withField(field, '参数不是合法的编号')
+      return withField(field, d('errors.detail.uuid'))
     case 'url_parsing':
-      return withField(field, '参数不是合法的链接')
+      return withField(field, d('errors.detail.url'))
     case 'url_scheme':
-      return withField(field, '链接协议不被允许')
+      return withField(field, d('errors.detail.urlScheme'))
     case 'json_invalid':
-      return '请求内容不是合法的 JSON'
+      return d('errors.detail.json')
     case 'datetime_parsing':
     case 'datetime_type':
     case 'datetime_from_date_parsing':
-      return withField(field, '参数不是合法的间')
+      return withField(field, d('errors.detail.datetime'))
     case 'date_parsing':
     case 'date_type':
-      return withField(field, '参数不是合法的日期')
+      return withField(field, d('errors.detail.date'))
     // ---- 长度 ----
     case 'too_short':
     case 'string_too_short': {
       const min = ctxNum(ctx, 'min_length')
       return min === null
-        ? withField(field, '参数太短')
-        : withField(field, '参数至少要', `${min} 个字符`)
+        ? withField(field, d('errors.detail.tooShort'))
+        : withField(field, d('errors.detail.atLeast'), d('errors.detail.chars', { n: min }))
     }
     case 'too_long':
     case 'string_too_long': {
       const max = ctxNum(ctx, 'max_length')
       return max === null
-        ? withField(field, '参数太长')
-        : withField(field, '参数最多要', `${max} 个字符`)
+        ? withField(field, d('errors.detail.tooLong'))
+        : withField(field, d('errors.detail.atMost'), d('errors.detail.chars', { n: max }))
     }
     // ---- 取值域 ----
     case 'enum':
     case 'literal_error':
-      return withField(field, '参数取值不在允许范围内')
+      return withField(field, d('errors.detail.enumValue'))
     case 'extra_forbidden':
-      return field ? `不支持的参数：${field}` : '请求里有多余的参数'
+      return field ? withField(field, d('errors.detail.extra')) : d('errors.detail.extraBare')
     // ---- 我们自己抛的：msg 是人写的，去掉框架前缀原样留 ----
     case 'value_error':
     case 'assertion_error':
@@ -204,15 +213,18 @@ export function detailToUserText(detail: unknown): string {
     // ★未知 type 一律走兜底，**不碰 msg**。理由：msg 就是引擎原文本身，
     //   我们无法证明某个没见过的 type 的 msg 是自己写的中文（5.x 断言钉住这一条）。
     //   只有上面显式列出的 type 才允许读 msg。
-    const text = mapItem(item) || withField(fieldNameOf(item.loc), '参数不合法')
+    const text = mapItem(item) || withField(fieldNameOf(item.loc), d('errors.detail.invalid'))
     parts.push(text)
     if (parts.length >= MAX_ITEMS) break
   }
   // 非空数组却一条都译不出来（全是脏数据）：仍给一句兜底，比让调用方弹
   // 「请求失败，请稍后再试」更贴近真相（确实是请求内容不合法）。
-  if (!parts.length) return '请求参数不合法'
+  if (!parts.length) return d('errors.detail.invalidAll')
   const more = detail.length - parts.length
-  return parts.join('；') + (more > 0 ? `（共 ${detail.length} 项）` : '')
+  return (
+    parts.join(d('errors.detail.itemSep')) +
+    (more > 0 ? d('errors.detail.moreItems', { n: detail.length }) : '')
+  )
 }
 
 /* ---------------------------------------------------------------------------
@@ -233,6 +245,28 @@ export function detailToUserText(detail: unknown): string {
  * 与本文件既有规矩一致：**查不到就返回 ''，让调用方走自己的兜底**，
  * 绝不把 `error.message` 原样放出来（它可能是任意英文原文）。
  * ------------------------------------------------------------------------ */
+
+/**
+ * 任意 axios 错误 → **给人看的一句中文**。响应拦截器用它弹 toast，页面内的
+ * 错误态也用它 —— 同一条链路，弹窗与页面上显示的永远是同一句话。
+ *
+ * 顺序与拦截器一致（历史顺序，别调）：后端 `message` → 后端 `detail` → 传输层
+ * （超时/连不上）→ 通用兜底。`error.message` **永不**参与：那是 axios 的英文
+ * 引擎原文（"Request failed with status code 500"），AGENTS.md 明令 vendor-neutral。
+ *
+ * ⚠️ 任何页面要"把错误显示在界面上"都必须调这里，不要自己写
+ *   `e?.response?.data?.message || e?.message` —— `e.message` 就是那句英文，
+ *   2026-10-29 项目列表的错误态实测显示成了 "Request failed with status code 500"。
+ */
+export function userFacingErrorText(error: unknown): string {
+  const data = (error as { response?: { data?: unknown } } | null | undefined)?.response?.data
+  const obj = data && typeof data === 'object' ? (data as Record<string, unknown>) : null
+  const backendText =
+    (typeof obj?.message === 'string' ? obj.message : '') ||
+    detailToUserText(obj?.detail) ||
+    (typeof data === 'string' ? data : '')
+  return backendText || transportErrorText(error) || i18n.global.t('errors.request.failed')
+}
 
 /** axios 传输层错误里会出现的 code（axios 1.x，见 AxiosError 常量）。 */
 const TIMEOUT_CODES = new Set(['ECONNABORTED', 'ETIMEDOUT'])
