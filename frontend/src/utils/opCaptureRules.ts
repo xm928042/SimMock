@@ -35,6 +35,12 @@
  * 和手输习惯都不该让人改一遍才能保存。
  */
 
+import { i18n } from '../locales/index.ts'
+
+/** 目录取值：调用时取，切语言后立即生效。 */
+const tr = (key: string, named?: Record<string, unknown>): string =>
+  i18n.global.t(key, named ?? {}) as string
+
 /** 变量名后端约束：与后端 `_VAR_NAME_PATTERN`（`schemas/bank.py`）逐字一致。 */
 const VAR_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/
 
@@ -167,11 +173,11 @@ function varNameError(raw: string, bare: string, isProject: boolean): string {
       // 劝它勾「全局」会写进 bank_variables 覆盖同名，与本意相反 —— 别劝。
       const iface = ns === 'interface' || ns === 'bank'
       const guide = iface
-        ? `请改填裸名 \`${tail}\`（不要勾「全局」——它是接口级变量，只挂在本接口上，不写回项目级）`
-        : `请改填裸名 \`${tail}\`，要写回全局变量再勾上「全局」列`
-      return `变量名 ${raw} 不合法：\`vars.${ns}.\` 是模板里引用变量时的写法，不是变量名本身。${guide}`
+        ? tr('opCaptureRules.guideIface', { name: tail })
+        : tr('opCaptureRules.guideGlobal', { name: tail })
+      return tr('opCaptureRules.varsRef', { raw, ns, guide })
     }
-    return `变量名 ${raw} 不合法：\`vars.${ns}.\` 是模板里引用变量时的写法，不是变量名本身。请改填合法裸名（字母开头，仅字母数字下划线）`
+    return tr('opCaptureRules.varsRefBare', { raw, ns })
   }
   // 2026-10-14：`interface.` 成了新命名空间后，用户同样可能顺手下抄成
   // `interface.token`（不带 `vars.`）——那时上面两支都不命中，只剩「字母开头…」
@@ -186,19 +192,18 @@ function varNameError(raw: string, bare: string, isProject: boolean): string {
   if (bare.startsWith(INTERFACE_PREFIX)) {
     const tail = bare.slice(INTERFACE_PREFIX.length).trim()
     const guide = VAR_NAME_RE.test(tail)
-      ? `请改填裸名 \`${tail}\`——前缀是多余的：接口级变量不勾「全局」（只挂在本接口上，不写回项目级），项目级才勾`
-      : '请改填裸名（字母开头，仅字母数字下划线）——前缀是多余的：接口级变量不勾「全局」，项目级才勾'
+      ? tr('opCaptureRules.ifaceGuide', { name: tail })
+      : tr('opCaptureRules.ifaceGuideBare')
     // 两个前缀同写（`global.interface.x`）：GLOBAL_PREFIX 已被上面剥掉，
     // 所以这里的 `raw` 与 `bare` 不等 —— 额外点一句，别让用户以为只剩一个前缀问题。
     const both = isProject && raw !== bare
-    return `变量名 ${raw} 不合法：\`${INTERFACE_PREFIX}\` 是引用接口级变量时的写法，不是变量名本身。`
-      + guide
-      + (both ? '（另外 `global.` 与 `interface.` 不能同时写）' : '')
+    return tr('opCaptureRules.ifaceRef', { raw, prefix: INTERFACE_PREFIX, guide })
+      + (both ? tr('opCaptureRules.bothPrefix') : '')
   }
   if (isProject) {
-    return `变量名 ${raw} 不合法：${GLOBAL_PREFIX} 后须接裸名（字母开头，仅字母数字下划线）`
+    return tr('opCaptureRules.globalRef', { raw, prefix: GLOBAL_PREFIX })
   }
-  return `变量名 ${raw} 不合法：字母开头，仅字母数字下划线`
+  return tr('opCaptureRules.plain', { raw })
 }
 
 /**
@@ -225,7 +230,7 @@ export function capturePathForPick(
 ): { ok: true; path: string } | { ok: false; reason: string } {
   if (kind === 'text') {
     if (opType !== 'http_request') {
-      return { ok: false, reason: '这段正文不是 JSON，没法自动回填路径；请在变量行手写 JSONPath 与正则' }
+      return { ok: false, reason: tr('opCaptureRules.textNotJson') }
     }
     return { ok: true, path: '$.body' }
   }

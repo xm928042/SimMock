@@ -90,18 +90,20 @@
  *      字符串字面量里的动词会被当真。那几条 SQL 本身语法非法/是只读语句，走不到
  *      红框；固化现状只为有人改这条正则时会被告知"这里的行为变过了"。三段表名截断
  *      到两段则是 docstring **明写**的契约上限，不是反例。
- *    · 红框整句（6 条）：**从本文件源码文本里**正则取出 `draftWriteConfirmText`
- *      的模板串再渲染，逐字比对「有 WHERE / 无 WHERE / 猜不出表名」三种整句，
- *      外加"供值口仍是 ${guessTableName(sql)}"、
- *      **"confirmWriteRun 确实调用 draftWriteConfirmText"**（句子只有一份实现）与
- *      "5 种带引号形态的输出无引号残留"。**这里踩过一次坑**：第一版在本测试文件里
- *      抄了一份模板串来渲染，于是把源码里的「该操作将写入表」改成「将写入到」后
- *      `npm test` 仍 EXIT=0——假绿灯。改成读真源码才把"改文案"变成可失败的断言。
+ *    · 红框整句（7 条）：三条判据绑在一起 —— ① 源码形态仍是
+ *      `return tr('bankWriteGuard.confirmText', { table: guessTableName(sql), … })`
+ *      （句子走哪个目录键、表名从哪个口进来，都被钉住）；② 调**导出函数**渲染，
+ *      与写死的中文逐字比对「有 WHERE / 无 WHERE / 猜不出表名」三种整句；
+ *      ③ **"confirmWriteRun 确实调用 draftWriteConfirmText"**（句子只有一份实现）。
+ *      另加"5 种带引号形态的输出无引号残留"。**这里踩过一次坑**：第一版在本测试
+ *      文件里抄了一份模板串来渲染，于是改文案后 `npm test` 仍 EXIT=0——假绿灯；
+ *      读真源码才把"改文案"变成可失败的断言。
  *      2026-09-29（任务 8）：模板串搬进 `draftWriteConfirmText`（草稿试运行的
- *      preview 端点弹同一句红框，两处各写一遍必然漂移），抠取点跟着搬；
- *      同时补了那条"confirmWriteRun 仍走共享函数"的断言 —— 只抠模板串的话，
- *      把调用改回自己拼一句，本组仍会全绿，正是当初那个假绿灯的形态。
- *    变异验证：11 个变异体（见测试文件头）—— **全部变红**，含两种改文案与换供值口。
+ *      preview 端点弹同一句红框，两处各写一遍必然漂移），抠取点跟着搬。
+ *      2026-10-29（i18n P2）：句子搬进语言目录，源码里不再有模板串可抠；
+ *      判据换成上面三条（键名 + 供值口 + 整句渲染），**强度不变**。
+ *    变异验证：2026-10-29 重跑 4 个变异体 —— 目录改一个词红 3 条、供值口换裸 sql
+ *      红 4 条、confirmWriteRun 自己拼红 1 条、目录键名改错一位红 4 条，**全部变红**。
  *
  * ============================ 改这个文件前先知道三件事 ============================
  * 1) **mayHaveBindPlaceholder 不是正确性依据**，只是"要不要问用户"的 UX 提示。
@@ -116,6 +118,12 @@
  *    main.py 无缓冲请求体的中间件。
  * ===========================================================================
  */
+
+import { i18n } from '../locales/index.ts'
+
+/** 目录取值：调用时取，切语言后立即生效。 */
+const tr = (key: string, named?: Record<string, unknown>): string =>
+  i18n.global.t(key, named ?? {}) as string
 import { ElMessageBox } from 'element-plus'
 import { countBankOperation, type BankOperation } from '@/api/bank'
 
@@ -157,7 +165,7 @@ export function guessTableName(sql: string): string {
   const m = s.match(new RegExp(`\\b(?:update|delete\\s+from|insert\\s+into)\\s+(${seg})`, 'i'))
     || s.match(new RegExp(`from\\s+(${seg})`, 'i'))
   const name = (m?.[1] || '').replace(/[`"]/g, '')
-  return name || '未知表'
+  return name || tr('bankWriteGuard.unknownTable')
 }
 
 export type RequestContextOutcome =
@@ -186,12 +194,12 @@ export function parseRequestContextInput(
   try {
     parsed = JSON.parse(s)
   } catch (e: any) {
-    return { ok: false, error: `JSON 解析失败：${e?.message || e}` }
+    return { ok: false, error: tr('bankWriteGuard.jsonParseFailed', { msg: e?.message || String(e) }) }
   }
   // 用 s 判空而不是 parsed：`0` / `false` / `""` 都能 JSON.parse 成功，但它们不是
   // 上下文对象，放行过去会被后端 pydantic 拒成 422（比就地提示难懂得多）
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { ok: false, error: '请求上下文必须是一个 JSON 对象，如 {"query": {"id": 1}}' }
+    return { ok: false, error: tr('bankWriteGuard.ctxMustBeObject') }
   }
   return { ok: true, ctx: parsed as Record<string, unknown> }
 }
@@ -218,16 +226,13 @@ export async function promptRequestContext(
   let value: string
   try {
     ;({ value } = await ElMessageBox.prompt(
-      'SQL 里有 :request.* 形式的绑定占位。试运行没有真实请求，'
-      + '请贴一份请求上下文（JSON），形状如下；可以改成你实际的入参，'
-      + '留空表示不提供上下文：\n'
-      + sample,
-      '请求上下文',
+      tr('bankWriteGuard.ctxPrompt', { sample }),
+      tr('bankWriteGuard.ctxPromptTitle'),
       {
         inputType: 'textarea',
         inputPlaceholder: sample,
-        confirmButtonText: '用这份参数',
-        cancelButtonText: '取消',
+        confirmButtonText: tr('bankWriteGuard.ctxPromptConfirm'),
+        cancelButtonText: tr('bankWriteGuard.cancel'),
         // 解析失败就地提示并阻止提交（element-plus：返回字符串即报错）
         inputValidator: (v: string) => {
           const r = parseRequestContextInput(v)
@@ -244,8 +249,11 @@ export async function promptRequestContext(
   return parsed.ok ? { status: 'given', ctx: parsed.ctx } : { status: 'given', ctx: {} }
 }
 
-/** 行数不可预览时的红框文案（draftWriteConfirmText 与本函数共用同一句）。 */
-export const COUNT_UNAVAILABLE_TEXT = '未知（该语句不支持行数预览，如 INSERT）'
+/** 行数不可预览时的文案（draftWriteConfirmText 共用同一句）。是函数：
+ *  常量在 import 时求值一次，切语言会冻结。 */
+export function countUnavailableText(): string {
+  return tr('bankWriteGuard.countUnavailable')
+}
 
 /**
  * 写操作红框的整句文案 —— **唯一**来源。
@@ -257,7 +265,11 @@ export const COUNT_UNAVAILABLE_TEXT = '未知（该语句不支持行数预览�
  * 差别只在 `countText` 怎么来，句子必须逐字相同。
  */
 export function draftWriteConfirmText(sql: string, countText: string, hasWhere: boolean): string {
-  return `该操作将写入表 ${guessTableName(sql)}，预估影响 ${countText}${hasWhere ? '' : '（无 WHERE 条件）'}，确认执行？`
+  return tr('bankWriteGuard.confirmText', {
+    table: guessTableName(sql),
+    count: countText,
+    noWhere: hasWhere ? '' : tr('bankWriteGuard.noWhere'),
+  })
 }
 
 /**
@@ -276,7 +288,7 @@ export async function confirmWriteRun(
 ): Promise<boolean> {
   const sql = row.sql_text || ''
   const hasWhere = /\bwhere\b/i.test(sql)
-  let countText = COUNT_UNAVAILABLE_TEXT
+  let countText = countUnavailableText()
   let needConfirm = true
   try {
     const { data } = await countBankOperation(projectId, row.id, requestCtx)
@@ -285,7 +297,8 @@ export async function confirmWriteRun(
     // 根本没绑参数（正则误报 + 用户留空时可达），此时 count 算的是**全表**，
     // 标上"按你给的参数预览"就是在撒谎。
     const byParam = Object.keys(requestCtx ?? {}).length > 0
-    countText = `${data.count} 行${byParam ? '（按你给的参数预览）' : ''}`
+    countText = tr('bankWriteGuard.countRows', { count: data.count })
+      + (byParam ? tr('bankWriteGuard.countByParam') : '')
     needConfirm = !hasWhere || data.count > 1
   } catch {
     /* COUNT 失败（如 INSERT/多表更新 400，拦截器已提示）：行数未知，照样红框确认 */
@@ -294,8 +307,12 @@ export async function confirmWriteRun(
   try {
     await ElMessageBox.confirm(
       draftWriteConfirmText(sql, countText, hasWhere),
-      '写入确认',
-      { type: 'error', confirmButtonText: '确认执行', cancelButtonText: '取消' },
+      tr('bankWriteGuard.confirmTitle'),
+      {
+        type: 'error',
+        confirmButtonText: tr('bankWriteGuard.confirmOk'),
+        cancelButtonText: tr('bankWriteGuard.cancel'),
+      },
     )
     return true
   } catch {

@@ -45,8 +45,9 @@ const FE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const GUARD_PATH = process.env.BANK_WRITE_GUARD_SRC
   || join(process.env.FE_SRC || join(FE_ROOT, 'src'), 'utils', 'bankWriteGuard.ts')
 const GUARD = pathToFileURL(GUARD_PATH).href
-const { guessTableName } = await import(GUARD) as {
+const { guessTableName, draftWriteConfirmText } = await import(GUARD) as {
   guessTableName: (sql: string) => string
+  draftWriteConfirmText: (sql: string, countText: string, hasWhere: boolean) => string
 }
 
 let pass = 0
@@ -156,14 +157,22 @@ const SRC_TEXT = readFileSync(GUARD_PATH, 'utf8')
 // 仍从**源码文本**里抠出真模板串渲染，抠取点改成该函数的 return 语句。
 // 另加 6a-2) 钉住「confirmWriteRun 确实经过 draftWriteConfirmText」——
 // 否则把调用改成自己拼一句，本组照样全绿（这正是当初那个假绿灯的形态）。
-const TPL = SRC_TEXT.match(/export function draftWriteConfirmText\([\s\S]*?\{\s*\n\s*return `([\s\S]*?)`/)
+// ⚠️ 2026-10-29（i18n 迁移）后红框句子搬进了目录（bankWriteGuard.confirmText），
+//   源码里不再有模板串可抠。断言强度**保持不变**，判据换成两条：
+//   ① 源码形态：函数仍 `return tr('bankWriteGuard.confirmText', …)`，且表名仍由
+//      `guessTableName(sql)` 供值（供值口没被悄悄换掉）；
+//   ② 整句比对：直接调这个导出函数渲染，与**写死的中文**逐字比对 —— 改目录里的
+//      文案、或把供值换成别的东西，两条都会红。
+const RET = SRC_TEXT.match(
+  /export function draftWriteConfirmText\([\s\S]*?\{\s*\n\s*return tr\('([\w.]+)',\s*\{([\s\S]*?)\}\)/,
+)
 {
-  if (!TPL) {
+  if (!RET) {
     fail++
-    console.log('FAIL  没能从源码里取出 draftWriteConfirmText 的模板串——'
+    console.log('FAIL  没能从源码里取出 draftWriteConfirmText 的 return 形态——'
       + '该函数的形态变了？本组断言已失效，请同步改这里（不要直接删断言）。')
   } else {
-    const body = TPL[1]
+    const [, key, args] = RET
     // 6a-2) confirmWriteRun 必须经过这个共享函数（供值口 + 句子只有一份）
     if (/ElMessageBox\.confirm\(\s*\n?\s*draftWriteConfirmText\(/.test(SRC_TEXT)) {
       pass++
@@ -173,19 +182,15 @@ const TPL = SRC_TEXT.match(/export function draftWriteConfirmText\([\s\S]*?\{\s*
       console.log('FAIL  confirmWriteRun 没有调用 draftWriteConfirmText——'
         + '它自己拼了一句？那草稿试运行的红框会与这里漂移。')
     }
-    // 6a) 供值口仍接在本文件上："改文案"与"改供值的人"是两件事，缺一不可见
-    if (body.includes('${guessTableName(sql)}')) {
+    // 6a) 句子来自目录键 + 供值口仍接在本文件上
+    if (key === 'bankWriteGuard.confirmText' && args.includes('table: guessTableName(sql)')) {
       pass++
-      console.log('PASS  红框模板串仍由 guessTableName(sql) 供值（供值口没被悄悄换掉）')
+      console.log('PASS  红框句子走目录键 bankWriteGuard.confirmText，且表名仍由 guessTableName(sql) 供值')
     } else {
       fail++
-      console.log(`FAIL  红框模板串里找不到 \${guessTableName(sql)}，模板串现在是：${JSON.stringify(body)}`)
+      console.log(`FAIL  红框句子不再走目录键/供值口被换：key=${key} args=${JSON.stringify(args)}`)
     }
-    // 6b) 用**源码里那段**模板串渲染，逐字比对整句（有 WHERE / 无 WHERE 两种）
-    const render = (sql: string, countText: string, hasWhere: boolean) =>
-      // eslint-disable-next-line no-new-func
-      new Function('guessTableName', 'sql', 'countText', 'hasWhere',
-        `return \`${body}\``)(guessTableName, sql, countText, hasWhere) as string
+    // 6b) 用**实现里那条目录文案**渲染，逐字比对整句（有 WHERE / 无 WHERE 两种）
     const cases: [string, string, boolean, string][] = [
       ['有 WHERE：表名 + 行数', 'UPDATE `db`.`users` SET a=1 WHERE id=:request.query.id', '3 行（按你给的参数预览）', true,
         '该操作将写入表 db.users，预估影响 3 行（按你给的参数预览），确认执行？'],
@@ -195,7 +200,7 @@ const TPL = SRC_TEXT.match(/export function draftWriteConfirmText\([\s\S]*?\{\s*
         '该操作将写入表 未知表，预估影响 未知（该语句不支持行数预览，如 INSERT）（无 WHERE 条件），确认执行？'],
     ]
     for (const [why, sql, countText, hasWhere, want] of cases) {
-      const got = render(sql, countText, hasWhere)
+      const got = draftWriteConfirmText(sql, countText, hasWhere)
       if (got === want) {
         pass++
         console.log(`PASS  红框整句（${why}）：${JSON.stringify(got)}`)

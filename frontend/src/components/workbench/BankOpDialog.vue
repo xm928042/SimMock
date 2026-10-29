@@ -945,7 +945,7 @@ import {
   type DerivedTestRequest, type DerivedTestResult, type DragTargetKind,
 } from '@/utils/captureTargets'
 import {
-  COUNT_UNAVAILABLE_TEXT, draftWriteConfirmText, promptRequestContext,
+  countUnavailableText, draftWriteConfirmText, promptRequestContext,
 } from '@/utils/bankWriteGuard'
 import {
   captureMergeNote, convTitle, discardTurnHint, lateBindOpId,
@@ -1763,7 +1763,7 @@ async function confirmDraftWrite(
   // 标上「按你给的参数预览」就是在撒谎 —— 与 confirmWriteRun 同一道判据
   const byParam = Object.keys(requestCtx ?? {}).length > 0
   const countText = data.count_unavailable || data.affected_rows == null
-    ? COUNT_UNAVAILABLE_TEXT
+    ? countUnavailableText()
     : byParam
       ? t('bankOp.countRowsPreview', { n: data.affected_rows })
       : t('bankOp.countRows', { n: data.affected_rows })

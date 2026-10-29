@@ -30,6 +30,8 @@ import matchOps from './zh-CN/matchOps.ts'
 import matchCond from './zh-CN/matchCond.ts'
 import captureTargets from './zh-CN/captureTargets.ts'
 import pickRule from './zh-CN/pickRule.ts'
+import opCaptureRules from './zh-CN/opCaptureRules.ts'
+import bankWriteGuard from './zh-CN/bankWriteGuard.ts'
 
 const zhCN = {
   common,
@@ -58,6 +60,8 @@ const zhCN = {
   matchCond,
   captureTargets,
   pickRule,
+  opCaptureRules,
+  bankWriteGuard,
 }
 
 export type MessageSchema = typeof zhCN

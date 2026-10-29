@@ -31,6 +31,8 @@ import matchOps from './en/matchOps.ts'
 import matchCond from './en/matchCond.ts'
 import captureTargets from './en/captureTargets.ts'
 import pickRule from './en/pickRule.ts'
+import opCaptureRules from './en/opCaptureRules.ts'
+import bankWriteGuard from './en/bankWriteGuard.ts'
 
 const en: MessageSchema = {
   common,
@@ -59,6 +61,8 @@ const en: MessageSchema = {
   matchCond,
   captureTargets,
   pickRule,
+  opCaptureRules,
+  bankWriteGuard,
 }
 
 export default en
