@@ -53,10 +53,31 @@ const glossary = readFileSync(join(root, 'docs/i18n/glossary.md'), 'utf8')
 const banSection = glossary.split('## 禁用译名')[1]?.split('\n## ')[0] ?? ''
 yes(banSection.length > 0, 'glossary 有「禁用译名」一节（读不到就整组失效，必须先红）')
 
+/* ★ 只解析该节里**第一个**表格，遇到非表格行即停。
+ *
+ * 为什么必须有这条：我在 glossary 那节下面又写了「守卫覆盖面」表格
+ * （3 列：面 / 状态）和几段说明。实测当前**没有**被误读成禁令 ——
+ * 但那是因为覆盖面表恰好只有两列，而禁令表正则要求三列。
+ * 这是运气，不是设计：谁把覆盖面表补成三列，`| datasource | … | … |`
+ * 就会被当成一条禁令，接着「en 文案无禁用译名」对一条真文案报红，
+ * 而这个红长得像"有人写了禁用词"，会把修的人引去改文案。
+ * 所以解析范围收窄到第一个连续表格块。 */
+const firstTable: string[] = []
+for (const line of banSection.split('\n')) {
+  if (!/^\s*\|/.test(line)) {
+    if (firstTable.length > 0) break // 表格已开始，遇到非表格行即结束
+    continue
+  }
+  firstTable.push(line)
+}
+yes(firstTable.length >= 3,
+  `禁令表格读到了 ${firstTable.length} 行`,
+  '少于 3 行（表头+分隔+至少一条禁令）说明表格被改坏或解析漂了')
+
 interface Ban { term: string; fix: string }
 const bans: Ban[] = []
 const NOT_MECHANICAL: string[] = []
-for (const line of banSection.split('\n')) {
+for (const line of firstTable) {
   const m = /^\|\s*([^|]+?)\s*\|\s*([^|]*?)\s*\|\s*([^|]+?)\s*\|/.exec(line)
   if (!m) continue
   const term = m[1].trim()
