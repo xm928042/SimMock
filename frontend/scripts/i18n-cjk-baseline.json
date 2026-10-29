@@ -26,7 +26,6 @@
   "src/components/workbench/MatchCondRow.vue": 8,
   "src/components/workbench/SnippetMenu.vue": 22,
   "src/components/workbench/TemplateEditor.vue": 3,
-  "src/components/workbench/TryRunner.vue": 69,
   "src/components/workbench/VarInput.vue": 16,
   "src/harness.ts": 1,
   "src/utils/aiSqlPanel.ts": 13,

@@ -10,9 +10,9 @@
     同一份模拟数据。
 -->
 <template>
-  <el-drawer v-model="open" title="试一试" direction="rtl" :size="drawerSize">
+  <el-drawer v-model="open" :title="t('try.drawerTitle')" direction="rtl" :size="drawerSize">
     <div class="ctx-hint">
-      与「实时预览」共享同一份模拟数据；点「测试发送」看该请求经 Mock 路由返回的完整响应。
+      {{ t('try.sharedHint') }}
     </div>
 
     <try-request-card
@@ -33,19 +33,19 @@
         show-icon
         class="try-risk"
       >
-        <template #title>真实发送（写日志{{ (risks || []).length > 1 ? '、可能外呼' : '' }}）：{{ (risks || []).join('；') }}</template>
+        <template #title>{{ t('try.riskTitle', { dial: (risks || []).length > 1 ? t('try.riskDial') : '', list: (risks || []).join(t('common.sep.semicolon')) }) }}</template>
       </el-alert>
-      <el-tooltip content="粘贴 curl / wget / PowerShell / fetch / HTTP 报文 / URL / JSON，自动解析并填入上方字段" placement="top">
-        <el-button plain @click="openImport">粘贴导入</el-button>
+      <el-tooltip :content="t('try.pasteImportTip')" placement="top">
+        <el-button plain @click="openImport">{{ t('try.pasteImport') }}</el-button>
       </el-tooltip>
-      <el-tooltip v-if="exampleId" content="只做匹配判定，不写日志、不渲染、不触发外呼" placement="top">
-        <el-button plain :loading="dryRunning" @click="onDryRun">仅匹配</el-button>
+      <el-tooltip v-if="exampleId" :content="t('try.dryOnlyTip')" placement="top">
+        <el-button plain :loading="dryRunning" @click="onDryRun">{{ t('try.dryOnly') }}</el-button>
       </el-tooltip>
-      <el-tooltip content="不关抽屉，按当前模板重新预填（只补缺项）" placement="top">
-        <el-button plain size="small" class="nowrap-btn" @click="emit('refill', 'merge')">补缺重填</el-button>
+      <el-tooltip :content="t('try.refillMergeTip')" placement="top">
+        <el-button plain size="small" class="nowrap-btn" @click="emit('refill', 'merge')">{{ t('try.refillMerge') }}</el-button>
       </el-tooltip>
-      <el-tooltip content="不关抽屉，按当前模板重新预填并覆盖已有值" placement="top">
-        <el-button plain size="small" class="nowrap-btn" @click="emit('refill', 'overwrite')">覆盖重填</el-button>
+      <el-tooltip :content="t('try.refillOverwriteTip')" placement="top">
+        <el-button plain size="small" class="nowrap-btn" @click="emit('refill', 'overwrite')">{{ t('try.refillOverwrite') }}</el-button>
       </el-tooltip>
     </div>
 
@@ -62,7 +62,7 @@
            ① 条件快照拿不到、逐条判定没渲染 —— 没标题整块只剩图标；
            ② 条件满足但被其他模板抢先 —— 逐条判定只会显示"命中"，
               说不出被谁抢先，这句标题是唯一的信息来源。 -->
-      <template v-if="!dryCondLoaded || (dryResult.matches && !dryResult.would_be_selected)" #title>{{ dryResult.would_be_selected ? '会命中当前模板' : dryResult.matches ? '条件满足但会被其他模板抢先' : '不命中当前模板' }}</template>
+      <template v-if="!dryCondLoaded || (dryResult.matches && !dryResult.would_be_selected)" #title>{{ dryResult.would_be_selected ? t('try.dryHitCurrent') : dryResult.matches ? t('try.dryPreempted') : t('try.dryMissCurrent') }}</template>
       <template #default>
         <!-- 逐条判定会把每个条件的实况逐行列出；matches=false 时 reason 那句诊断
              只是把其中一条换个说法再说一遍（用户实测反馈"同一件事说三遍"）。
@@ -71,9 +71,7 @@
         <!-- 第 29 轮：候选模板被截断时结论可能失真（真正的赢家可能没被评估到）。
              被测模板本身已强制纳入，但其余模板只取前 200 条。 -->
         <div v-if="dryResult.candidates_truncated" class="dry-truncated">
-          同接口的响应模板超过 {{ MATCH_CANDIDATE_LIMIT }} 条，本次只比较了前
-          {{ MATCH_CANDIDATE_LIMIT }} 条（当前模板已纳入）；若还有更精确的模板，
-          结论可能不同。
+          {{ t('try.candidatesTruncated', { limit: MATCH_CANDIDATE_LIMIT }) }}
         </div>
         <div v-if="dryResult.candidates.length > 1" class="dry-chain">
           <div
@@ -82,28 +80,28 @@
             class="dry-chain-row"
             :class="{ 'is-hit': c.selected }"
           >
-            <span>{{ c.selected ? '▶' : '·' }} {{ c.example_name }}{{ c.is_default ? '（默认）' : '' }}</span>
-            <span class="dry-score" :title="scoreTip(c.score)">{{ c.score && c.score.length ? `条件 ${c.score[0]} · 强 ${c.score[1]} · 长 ${c.score[2]}` : '不命中' }}</span>
+            <span>{{ c.selected ? '▶' : '·' }} {{ c.example_name }}{{ c.is_default ? t('try.dryDefaultTag') : '' }}</span>
+            <span class="dry-score" :title="scoreTip(c.score)">{{ c.score && c.score.length ? t('try.dryScore', { cond: c.score[0], strong: c.score[1], len: c.score[2] }) : t('try.dryNoHit') }}</span>
           </div>
         </div>
         <!-- 任务 5：逐条命中色（只读渲染；无条件快照/老接口字段缺失时整块隐藏） -->
         <div v-if="dryCondLoaded" class="dry-rows">
-          <div class="dry-rows-title">逐条判定</div>
+          <div class="dry-rows-title">{{ t('try.rowsTitle') }}</div>
           <div
             v-for="(r, i) in dryRows"
             :key="i"
             class="dry-row"
             :title="dryRowTitle(r)"
           >
-            <el-tooltip v-if="r.group === '路径参数'" content="后端按 path 重提，此处仅回显输入" placement="top">
-              <el-tag size="small" type="info">回显</el-tag>
+            <el-tooltip v-if="r.group === 'path'" :content="t('try.rowEchoTip')" placement="top">
+              <el-tag size="small" type="info">{{ t('try.rowEcho') }}</el-tag>
             </el-tooltip>
-            <el-tag v-else-if="r.group === 'Body' && !dryBodyParseOk" size="small" type="info">非 JSON 正文以后端为准</el-tag>
-            <el-tag v-else size="small" :type="r.hit ? 'success' : 'danger'">{{ r.hit ? '命中' : '未命中' }}</el-tag>
-            <span class="dry-row-key">{{ r.group }} · {{ r.key }}</span>
+            <el-tag v-else-if="r.group === 'body' && !dryBodyParseOk" size="small" type="info">{{ t('try.rowBodyRaw') }}</el-tag>
+            <el-tag v-else size="small" :type="r.hit ? 'success' : 'danger'">{{ r.hit ? t('try.rowHit') : t('try.rowMiss') }}</el-tag>
+            <span class="dry-row-key">{{ dryGroupLabel(r.group) }} · {{ r.key }}</span>
             <span class="dry-row-op">{{ dryOpShort(r.operator) }}</span>
             <span v-if="r.operator !== 'absent' && r.operator !== 'exists'" class="dry-row-expected">{{ r.expected }}</span>
-            <code class="dry-row-actual">{{ r.actual === null ? '（缺失）' : r.actual }}</code>
+            <code class="dry-row-actual">{{ r.actual === null ? t('try.missing') : r.actual }}</code>
           </div>
         </div>
       </template>
@@ -116,11 +114,11 @@
         </span>
         <span class="sr-meta">{{ sendResult.durationMs }} ms</span>
         <span class="sr-meta" v-if="sendResult.contentType">{{ sendResult.contentType }}</span>
-        <span class="sr-meta" v-if="sendResult.hitRule">经 {{ sendResult.hitRule }} 命中</span>
+        <span class="sr-meta" v-if="sendResult.hitRule">{{ t('try.hitBy', { rule: sendResult.hitRule }) }}</span>
         <!-- 第 50 轮：图标化 + 悬浮说明；跳转目标改为「命中的模板」（接口 + 响应模板） -->
         <el-tooltip
           v-if="sendResult.hitApiId && projectId"
-          content="跳到本次命中的模板（接口 + 响应模板）"
+          :content="t('try.jumpHitTip')"
           placement="top"
         >
           <el-button
@@ -128,17 +126,17 @@
             size="small"
             type="primary"
             :icon="Promotion"
-            aria-label="跳到命中模板"
+            :aria-label="t('try.jumpHitAria')"
             @click="jumpToHit"
           />
         </el-tooltip>
-        <el-tooltip content="清除本次结果" placement="top">
+        <el-tooltip :content="t('try.clearTip')" placement="top">
           <el-button
             link
             size="small"
             type="primary"
             :icon="Delete"
-            aria-label="清除结果"
+            :aria-label="t('try.clearAria')"
             @click="clearResult"
           />
         </el-tooltip>
@@ -152,7 +150,7 @@
         （头是后端 best-effort 写的，不能因为它把整个响应结果弄丢）。
       -->
       <p v-if="upstreamRefs.length" class="sr-upstream" :title="upstreamTitle">
-        引用上游：{{ upstreamText }}
+        {{ t('try.upstreamRefs', { list: upstreamText }) }}
       </p>
 
       <el-alert v-if="sendResult.error" type="error" :title="sendResult.error" show-icon :closable="false" />
@@ -166,12 +164,12 @@
           :title="stepsFailedTitle"
         >
           <template #default>
-            <el-button v-if="projectId" link type="primary" size="small" @click="jumpToLogs">查看调用日志</el-button>
+            <el-button v-if="projectId" link type="primary" size="small" @click="jumpToLogs">{{ t('try.viewLogs') }}</el-button>
           </template>
         </el-alert>
 
         <details class="sr-headers">
-          <summary>响应头 ({{ Object.keys(sendResult.headers).length }})</summary>
+          <summary>{{ t('try.respHeaders', { n: Object.keys(sendResult.headers).length }) }}</summary>
           <table class="sr-headers-table">
             <tr v-for="(v, k) in sendResult.headers" :key="k">
               <td class="sr-h-key">{{ k }}</td>
@@ -206,16 +204,16 @@
             v-if="sendResult.blobUrl"
             :src="sendResult.blobUrl"
             class="sr-blob-img"
-            alt="响应图片预览"
+            :alt="t('try.imageAlt')"
           />
-          <p v-else class="sr-blob-tip">响应是图片，但预览地址尚未就绪</p>
-          <p class="sr-blob-tip">二进制响应不按文本显示，避免乱码；上面「响应头」里是完整的头。</p>
+          <p v-else class="sr-blob-tip">{{ t('try.imageNotReady') }}</p>
+          <p class="sr-blob-tip">{{ t('try.binaryNotText') }}</p>
         </template>
 
         <div v-else-if="sendResult.channel === 'download'" class="sr-blob-tip">
-          <span>响应是附件类内容，不内联渲染。</span>
+          <span>{{ t('try.attachmentNote') }}</span>
           <a v-if="sendResult.blobUrl" :href="sendResult.blobUrl" :download="sendResult.downloadName">
-            下载 {{ sendResult.downloadName }}
+            {{ t('try.downloadName', { name: sendResult.downloadName }) }}
           </a>
         </div>
 
@@ -223,14 +221,14 @@
           <summary class="sr-body-summary" @click.prevent="bodyOpen = !bodyOpen">
             <span class="sr-body-info">
               <el-tag size="small" type="info">{{ sendResult.format.toUpperCase() }}</el-tag>
-              <span class="sr-body-size">{{ sendResult.body.length }} 字符</span>
+              <span class="sr-body-size">{{ t('try.bodyChars', { n: sendResult.body.length }) }}</span>
             </span>
-            <span class="sr-body-toggle">{{ bodyOpen ? '收起' : '展开' }}</span>
+            <span class="sr-body-toggle">{{ bodyOpen ? t('try.collapse') : t('try.expand') }}</span>
           </summary>
           <div v-if="sendResult.body" class="sr-body-wrap">
             <body-preview-box :text="sendResult.body" :format="sendResult.format" />
           </div>
-          <pre v-else class="sr-body">(空)</pre>
+          <pre v-else class="sr-body">{{ t('try.emptyBody') }}</pre>
         </details>
       </template>
     </section>
@@ -238,8 +236,8 @@
     <!-- REQ-019：历史试运行（回填 / 复制响应） -->
     <section v-if="history.length" class="try-history">
       <div class="th-head" @click="histOpen = !histOpen">
-        <span>历史试运行（{{ history.length }}）</span>
-        <span class="th-toggle">{{ histOpen ? '收起' : '展开' }}</span>
+        <span>{{ t('try.historyTitle', { n: history.length }) }}</span>
+        <span class="th-toggle">{{ histOpen ? t('try.collapse') : t('try.expand') }}</span>
       </div>
       <div v-if="histOpen" class="th-list">
         <div v-for="(h, i) in history" :key="`${h.t}-${i}`" class="th-row">
@@ -248,8 +246,8 @@
           <span class="th-status" :style="{ background: statusColor(h.status) }">{{ h.status || 'ERR' }}</span>
           <span class="th-meta">{{ fmtTime(h.t) }} · {{ h.durationMs }}ms</span>
           <span class="th-ops">
-            <el-button link type="primary" size="small" @click="refillFromHistory(h)">回填</el-button>
-            <el-button link size="small" @click="copyHistoryResp(h)">复制响应</el-button>
+            <el-button link type="primary" size="small" @click="refillFromHistory(h)">{{ t('try.refill') }}</el-button>
+            <el-button link size="small" @click="copyHistoryResp(h)">{{ t('try.copyResponse') }}</el-button>
           </span>
         </div>
       </div>
@@ -257,30 +255,30 @@
     <!-- 粘贴导入：外部复制的请求描述 → 解析预览 → 补缺/覆盖填入模拟上下文 -->
     <el-dialog
       v-model="importOpen"
-      title="粘贴导入"
+      :title="t('try.importTitle')"
       width="640px"
       append-to-body
       :close-on-click-modal="false"
     >
-      <div class="imp-desc">支持 curl、wget、PowerShell（Invoke-RestMethod / irm）、fetch、HTTP 报文、纯 URL、纯 JSON，自动识别。绝对 URL 的 host 会被去掉（试一试固定打 Mock 端点）。</div>
+      <div class="imp-desc">{{ t('try.importDesc') }}</div>
       <el-input
         v-model="importText"
         type="textarea"
         :rows="7"
-        placeholder="例如：curl -X POST 'http://host/api/orders?tab=2' -H 'Content-Type: application/json' -d '{&quot;name&quot;:&quot;a&quot;}'"
+        :placeholder="t('try.importPlaceholder')"
       />
       <div class="imp-bar">
-        <el-button size="small" plain @click="pasteFromClipboard">从剪贴板粘贴</el-button>
+        <el-button size="small" plain @click="pasteFromClipboard">{{ t('try.pasteFromClipboard') }}</el-button>
         <el-tag v-if="importText.trim()" size="small" :type="importResult.format === 'unknown' ? 'danger' : 'success'">
           {{ IMPORT_FORMAT_LABEL[importResult.format] }}
         </el-tag>
       </div>
       <div v-if="importText.trim() && importResult.format !== 'unknown'" class="imp-preview">
-        <div class="imp-row"><span class="imp-k">method</span><span class="imp-v">{{ importResult.parsed.method || '（保持不变）' }}</span></div>
-        <div class="imp-row"><span class="imp-k">path</span><span class="imp-v">{{ importResult.parsed.path || '（保持不变）' }}</span></div>
+        <div class="imp-row"><span class="imp-k">method</span><span class="imp-v">{{ importResult.parsed.method || t('try.keepUnchanged') }}</span></div>
+        <div class="imp-row"><span class="imp-k">path</span><span class="imp-v">{{ importResult.parsed.path || t('try.keepUnchanged') }}</span></div>
         <div class="imp-row"><span class="imp-k">headers</span><span class="imp-v">{{ fmtKv(importResult.parsed.headers) }}</span></div>
         <div class="imp-row"><span class="imp-k">query</span><span class="imp-v">{{ fmtKv(importResult.parsed.query) }}</span></div>
-        <div class="imp-row"><span class="imp-k">body</span><span class="imp-v imp-body">{{ importResult.parsed.body || '（保持不变）' }}</span></div>
+        <div class="imp-row"><span class="imp-k">body</span><span class="imp-v imp-body">{{ importResult.parsed.body || t('try.keepUnchanged') }}</span></div>
       </div>
       <el-alert
         v-for="(w, i) in importResult.warnings"
@@ -294,11 +292,11 @@
       </el-alert>
       <template #footer>
         <div class="imp-footer">
-          <span class="imp-foot-hint">补缺填空项，覆盖整体替换</span>
+          <span class="imp-foot-hint">{{ t('try.importFooterHint') }}</span>
           <span class="imp-foot-btns">
-            <el-button @click="importOpen = false">取消</el-button>
-            <el-button plain :disabled="!hasImportContent" @click="applyImport('merge')">补缺填入</el-button>
-            <el-button type="primary" plain :disabled="!hasImportContent" @click="applyImport('overwrite')">覆盖填入</el-button>
+            <el-button @click="importOpen = false">{{ t('common.action.cancel') }}</el-button>
+            <el-button plain :disabled="!hasImportContent" @click="applyImport('merge')">{{ t('try.fillMerge') }}</el-button>
+            <el-button type="primary" plain :disabled="!hasImportContent" @click="applyImport('overwrite')">{{ t('try.fillOverwrite') }}</el-button>
           </span>
         </div>
       </template>
@@ -309,12 +307,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Delete, Promotion } from '@element-plus/icons-vue'
 import type { RequestCtx } from '@/api/template'
 import type { MatchType } from '@/api/apis'
 import { getExample, matchTestExample } from '@/api/examples'
 import type { ApiExample } from '@/api/examples'
+import { useDrawerSize } from '@/composables/useDrawerSize'
 import TryRequestCard from './TryRequestCard.vue'
 import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
 import { copyToClipboard } from '@/utils/clipboard'
@@ -330,6 +330,8 @@ import {
   tryFetchErrorText,
   type TryChannel,
 } from '@/utils/assetLibrary'
+
+const { t } = useI18n()
 
 const props = defineProps<{
   visible: boolean
@@ -364,15 +366,15 @@ const open = computed({
 /**
  * REQ-063：窄屏抽屉全屏化。
  *
- * 用响应式宽度而不是在 computed 里裸读 window.innerWidth：那个值不是响应式依赖，
- * computed 只在对它求值那一刻读一次，之后用户拖窄窗口**不会变**（UI 测试实测：
- * 820px 视口下抽屉仍是 40% = 328px，请求卡被压成一条）。挂 resize 监听把新宽度
- * 推进响应式源，computed 才会重算。
- */
-const winWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1440)
-function onWinResize() { winWidth.value = window.innerWidth }
-if (typeof window !== 'undefined') window.addEventListener('resize', onWinResize)
-const drawerSize = computed(() => (winWidth.value < 900 ? '95%' : '40%'))
+ * 2026-10-28：走 useDrawerSize 唯一真源（Desktop 40% / 窄屏 95%）。
+ *
+ * 这里原来自己写了一份"winWidth ref + resize 监听 + computed"—— 注意上面那段
+ * 注释正是本项目踩过的坑：在 computed 里裸读 `window.innerWidth` 不是响应式依赖，
+ * 只在对它求值那一刻读一次，之后用户拖窄窗口**不会变**（UI 测试实测：
+ * 820px 视口下抽屉仍是 40% = 328px，请求卡被压成一条）。所以 resize 监听是
+ * 必需的，而这份正确实现现在只有 TryRunner 一家有，ManualDrawer 那份没有。
+ * useDrawerSize 把"挂监听"这件事做成默认，四个抽屉共用。 */
+const drawerSize = useDrawerSize('40%', '95%')
 
 const localCtx = ref<RequestCtx>(cloneCtx(props.requestCtx))
 
@@ -516,9 +518,9 @@ function refillFromHistory(item: TryHistoryItem) {
 async function copyHistoryResp(item: TryHistoryItem) {
   try {
     await copyToClipboard(item.respBody)
-    ElMessage.success('响应已复制')
+    ElMessage.success(t('try.copiedResponse'))
   } catch {
-    ElMessage.error('复制失败，请手动复制')
+    ElMessage.error(t('common.copy.failed'))
   }
 }
 function fmtTime(t: number): string {
@@ -544,16 +546,16 @@ function openImport() {
 async function pasteFromClipboard() {
   try {
     importText.value = await navigator.clipboard.readText()
-    if (!importText.value.trim()) ElMessage.info('剪贴板是空的')
+    if (!importText.value.trim()) ElMessage.info(t('try.clipboardEmpty'))
   } catch {
-    ElMessage.error('读取剪贴板失败，请检查权限后手动粘贴')
+    ElMessage.error(t('try.clipboardFailed'))
   }
 }
 function fmtKv(m?: Record<string, string>): string {
   const es = Object.entries(m || {})
-  if (!es.length) return '（保持不变）'
+  if (!es.length) return t('try.keepUnchanged')
   const shown = es.slice(0, 4).map(([k, v]) => `${k}=${v}`).join('；')
-  return es.length > 4 ? `${shown}；等共 ${es.length} 项` : shown
+  return es.length > 4 ? t('try.andMore', { shown, n: es.length }) : shown
 }
 function applyImport(mode: 'merge' | 'overwrite') {
   const p = importResult.value.parsed
@@ -582,7 +584,7 @@ function applyImport(mode: 'merge' | 'overwrite') {
     }
   }
   importOpen.value = false
-  ElMessage.success(mode === 'merge' ? '已补缺填入模拟请求' : '已覆盖填入模拟请求')
+  ElMessage.success(mode === 'merge' ? t('try.filledMerge') : t('try.filledOverwrite'))
 }
 
 const sending = ref(false)
@@ -604,10 +606,8 @@ interface UpstreamRef {
   snapshotId: number | null
 }
 
-const UPSTREAM_KIND_LABEL: Record<UpstreamRef['kind'], string> = {
-  api: 'API',
-  example: '模板',
-}
+const upstreamKindLabel = (kind: UpstreamRef['kind']): string =>
+  kind === 'example' ? t('try.upstreamKindExample') : 'API'
 
 /** 解析 `X-Mock-Upstream`；不合法片段逐段跳过，永不抛错。 */
 function parseUpstreamHeader(raw: string | null | undefined): UpstreamRef[] {
@@ -637,8 +637,8 @@ const upstreamRefs = computed<UpstreamRef[]>(() => parseUpstreamHeader(upstreamR
 const upstreamText = computed(() =>
   upstreamRefs.value
     .map((r) => {
-      const label = `${UPSTREAM_KIND_LABEL[r.kind]} ${r.id}`
-      return r.snapshotId === null ? label : `${label}（快照 #${r.snapshotId}）`
+      const label = `${upstreamKindLabel(r.kind)} ${r.id}`
+      return r.snapshotId === null ? label : t('try.upstreamSnapshot', { label, id: r.snapshotId })
     })
     .join('、'),
 )
@@ -697,9 +697,9 @@ async function onSend() {
   if ((props.risks || []).length > 0) {
     try {
       await ElMessageBox.confirm(
-        `本次发送为真实请求（写调用日志）：\n${(props.risks || []).join('\n')}\n确认发送？`,
-        '真实发送确认',
-        { type: 'warning', confirmButtonText: '确认发送', cancelButtonText: '取消' },
+        t('try.confirmSend', { list: (props.risks || []).join('\n') }),
+        t('try.confirmSendTitle'),
+        { type: 'warning', confirmButtonText: t('try.confirmSendBtn'), cancelButtonText: t('common.action.cancel') },
       )
     } catch {
       return
@@ -775,7 +775,7 @@ async function onSend() {
         body: localCtx.value.body || '',
         status: resp.status, durationMs: elapsed,
         // 历史里只存一行摘要，不存 base64（11MB 会撑爆 localStorage）
-        respBody: `[${read.channel === 'image' ? '图片' : '附件'} ${ct} · ${read.blob.size}B]`,
+        respBody: `[${read.channel === 'image' ? t('try.respImageTag') : t('try.respAttachmentTag')} ${ct} · ${read.blob.size}B]`,
       })
       return
     }
@@ -837,8 +837,9 @@ const dryResult = ref<{
  * 算子语义对齐 mock_router._check_condition；body 只做 JSON dot-path + $raw 近似，
  * 不含表单/XML 解析）；权威结论仍以后端汇总为准。条件快照拉取失败或本模板无任何
  * 匹配条件时整块隐藏（老接口兼容）。 */
+type DryGroup = 'headers' | 'query' | 'body' | 'path'
 interface DryRow {
-  group: string
+  group: DryGroup
   key: string
   operator: string
   expected: string
@@ -909,7 +910,7 @@ function strOrNull(v: unknown): string | null {
 }
 function buildDryRows(ex: ApiExample, ctx: RequestCtx): DryRow[] {
   const rows: DryRow[] = []
-  const push = (group: string, key: string, cond: CondShape, actual: string | null) => {
+  const push = (group: DryGroup, key: string, cond: CondShape, actual: string | null) => {
     const { operator, expected, ci } = parseDryCond(cond)
     rows.push({ group, key, operator, expected, actual, hit: checkDryCond(actual, operator, expected, ci) })
   }
@@ -917,38 +918,51 @@ function buildDryRows(ex: ApiExample, ctx: RequestCtx): DryRow[] {
     const hLower: Record<string, string> = {}
     for (const [k, v] of Object.entries(ctx.headers || {})) hLower[k.toLowerCase()] = v ?? ''
     for (const [k, cond] of Object.entries(ex.match_headers)) {
-      push('请求头', k, cond as CondShape, k.toLowerCase() in hLower ? hLower[k.toLowerCase()] : null)
+      push('headers', k, cond as CondShape, k.toLowerCase() in hLower ? hLower[k.toLowerCase()] : null)
     }
   }
   if (ex.match_query) {
     const q = ctx.query || {}
-    for (const [k, cond] of Object.entries(ex.match_query)) push('查询参数', k, cond as CondShape, strOrNull(q[k]))
+    for (const [k, cond] of Object.entries(ex.match_query)) push('query', k, cond as CondShape, strOrNull(q[k]))
   }
   if (ex.match_body) {
     const body = typeof ctx.body === 'string' ? ctx.body : (ctx.body ?? '')
-    for (const [k, cond] of Object.entries(ex.match_body)) push('Body', k, cond as CondShape, resolveDryBodyActual(String(body), k))
+    for (const [k, cond] of Object.entries(ex.match_body)) push('body', k, cond as CondShape, resolveDryBodyActual(String(body), k))
   }
   if (ex.match_path_params) {
     const p = ctx.path_params || {}
-    for (const [k, cond] of Object.entries(ex.match_path_params)) push('路径参数', k, cond as CondShape, strOrNull(p[k]))
+    for (const [k, cond] of Object.entries(ex.match_path_params)) push('path', k, cond as CondShape, strOrNull(p[k]))
   }
   return rows
 }
-const DRY_OP_LABEL: Record<string, string> = {
-  equalTo: '等于', notEqual: '不等于', contains: '包含', notContains: '不包含',
-  matches: '正则', absent: '不存在', exists: '存在',
+const DRY_GROUP_KEY: Record<DryGroup, string> = {
+  headers: 'try.groupHeaders', query: 'try.groupQuery', body: 'try.groupBody', path: 'try.groupPath',
+}
+function dryGroupLabel(group: DryGroup): string {
+  return t(DRY_GROUP_KEY[group])
+}
+const DRY_OP_KEY: Record<string, string> = {
+  equalTo: 'try.opEqual', notEqual: 'try.opNotEqual', contains: 'try.opContains', notContains: 'try.opNotContains',
+  matches: 'try.opMatches', absent: 'try.opAbsent', exists: 'try.opExists',
 }
 function dryOpLabel(r: DryRow): string {
-  const label = DRY_OP_LABEL[r.operator] || r.operator
+  const opKey = DRY_OP_KEY[r.operator]
+  const label = opKey ? t(opKey) : r.operator
   return (r.operator === 'absent' || r.operator === 'exists') ? label : `${label} ${r.expected}`
 }
 /** 算子短标签（op 与 expected 分列展示用） */
 function dryOpShort(operator: string): string {
-  return DRY_OP_LABEL[operator] || operator
+  const key = DRY_OP_KEY[operator]
+  return key ? t(key) : operator
 }
 /** 行 title：完整回显（实际值超长省略时悬浮可见） */
 function dryRowTitle(r: DryRow): string {
-  return `${r.group} · ${r.key} ${dryOpLabel(r)}，实际：${r.actual === null ? '（缺失）' : r.actual}`
+  return t('try.dryRowTitle', {
+    group: dryGroupLabel(r.group),
+    key: r.key,
+    op: dryOpLabel(r),
+    actual: r.actual === null ? t('try.missing') : r.actual,
+  })
 }
 /**
  * 精确度三元的 title 说明。三维度与后端 _example_match_score 同口径
@@ -960,8 +974,8 @@ function scoreTip(score: number[] | null): string {
   // null 与空数组都要判：空数组是 truthy，只判 !score 会拼出
   // "条件 undefined · 强 undefined · 值长度 undefined"（后端目前只发 null
   // 或非空数组，但契约不该靠"目前"兜底）。
-  if (!score || !score.length) return '不命中'
-  return `精确度：条件 ${score[0]} · 强约束 ${score[1]} · 值长度 ${score[2]}（越大越优先）`
+  if (!score || !score.length) return t('try.dryNoHit')
+  return t('try.dryScoreTip', { cond: score[0], strong: score[1], len: score[2] })
 }
 async function onDryRun() {
   if (!props.exampleId) return
@@ -1024,8 +1038,8 @@ function jumpToLogs() {
 }
 /** 失败横条标题提进 computed，模板只剩单绑定 */
 const stepsFailedTitle = computed(() => stepsFailedKind.value === 'post'
-  ? '后置步骤执行失败（post_steps_failed），详情见调用日志'
-  : '前置步骤执行失败（pre_steps_failed），详情见调用日志')
+  ? t('try.postFailed')
+  : t('try.preFailed'))
 
 /** REQ-021 / 第 50 轮：跳到本次命中的**模板**（接口 + 响应模板）。
  *
@@ -1061,16 +1075,18 @@ function statusColor(code: number): string {  if (code >= 200 && code < 300) ret
  */
 onBeforeUnmount(() => {
   blobSlot.dispose()
-  if (typeof window !== 'undefined') window.removeEventListener('resize', onWinResize)
+  /* ⚠️ resize 监听已由 useDrawerSize 自己在 onUnmounted 里摘掉，
+     这里不要再 removeEventListener('resize', onWinResize) —— 那个函数
+     随 drawerSize 重构一起删了（2026-10-28）。留着会 TS 编译不过。 */
 })
 </script>
 
 <style scoped>
 .ctx-hint {
   font-size: 12px;
-  color: #606266;
+  color: var(--mp-color-text-regular);
   background: #f5f7fa;
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--mp-color-border-light);
   border-radius: 4px;
   padding: 8px 10px;
   margin-bottom: 10px;
@@ -1087,44 +1103,44 @@ onBeforeUnmount(() => {
 .dry-truncated {
   margin-top: 4px;
   font-size: 12px;
-  /* EP 默认 warning #e6a23c 在浅底上只有 2.0:1；与 .try-risk 同一个解法 */
+  /* EP 默认 warning var(--mp-chip-template) 在浅底上只有 2.0:1；与 .try-risk 同一个解法 */
   color: #8a5a00;
 }
-/* EP 默认 warning 是 #e6a23c 字配 #fdf6ec 底，对比度只有 2.04:1 —— 这条是「真实
+/* EP 默认 warning 是 var(--mp-chip-template) 字配 #fdf6ec 底，对比度只有 2.04:1 —— 这条是「真实
    发送会写日志、可能外呼」的安全警告，不能让人费力读。局部覆盖成 #8a5a00（同底
    约 5.4:1，过 AA）。全站 EP warning 一起改属于主题级决策，不在本次范围。 */
 .try-risk :deep(.el-alert__title),
 .try-risk :deep(.el-alert__description) { color: #8a5a00; }
 .try-risk :deep(.el-alert__icon) { color: #b45309; }
 /* 粘贴导入弹窗 */
-.imp-desc { font-size: 12px; color: #909399; margin-bottom: 8px; line-height: 1.5; }
+.imp-desc { font-size: 12px; color: var(--mp-color-text-secondary); margin-bottom: 8px; line-height: 1.5; }
 .imp-bar { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
-.imp-preview { border: 1px solid #ebeef5; border-radius: 4px; padding: 8px 10px; margin-bottom: 8px; }
+.imp-preview { border: 1px solid var(--mp-color-border-light); border-radius: 4px; padding: 8px 10px; margin-bottom: 8px; }
 .imp-row { display: flex; gap: 8px; font-size: 12px; padding: 2px 0; }
-.imp-k { flex: 0 0 64px; color: #909399; }
-.imp-v { flex: 1; color: #303133; word-break: break-all; }
+.imp-k { flex: 0 0 64px; color: var(--mp-color-text-secondary); }
+.imp-v { flex: 1; color: var(--mp-color-text-primary); word-break: break-all; }
 .imp-body { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; max-height: 120px; overflow: auto; white-space: pre-wrap; }
 .imp-warn { margin-bottom: 6px; }
 .imp-footer { display: flex; align-items: center; gap: 8px; }
-.imp-foot-hint { flex: 1 1 auto; min-width: 0; font-size: 12px; color: #909399; text-align: left; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.imp-foot-hint { flex: 1 1 auto; min-width: 0; font-size: 12px; color: var(--mp-color-text-secondary); text-align: left; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .imp-foot-btns { flex-shrink: 0; display: flex; gap: 8px; align-items: center; }
 .imp-foot-btns .el-button { white-space: nowrap; flex-shrink: 0; margin-left: 0; }
 .nowrap-btn { white-space: nowrap; flex-shrink: 0; }
 /* REQ-014：命中链 */
-.dry-chain { margin-top: 6px; border-top: 1px dashed #ebeef5; padding-top: 6px; }
-.dry-chain-row { display: flex; justify-content: space-between; font-size: 12px; padding: 1px 0; color: #909399; }
-.dry-chain-row.is-hit { color: #67c23a; font-weight: 600; }
+.dry-chain { margin-top: 6px; border-top: 1px dashed var(--mp-color-border-light); padding-top: 6px; }
+.dry-chain-row { display: flex; justify-content: space-between; font-size: 12px; padding: 1px 0; color: var(--mp-color-text-secondary); }
+.dry-chain-row.is-hit { color: var(--mp-chip-get); font-weight: 600; }
 .dry-score { flex-shrink: 0; margin-left: 8px; }
 /* 任务 5：dry-run 逐条命中色 */
-.dry-rows { margin-top: 6px; border-top: 1px dashed #ebeef5; padding-top: 6px; display: flex; flex-direction: column; gap: 4px; }
-.dry-rows-title { font-size: 12px; font-weight: 600; color: #606266; }
+.dry-rows { margin-top: 6px; border-top: 1px dashed var(--mp-color-border-light); padding-top: 6px; display: flex; flex-direction: column; gap: 4px; }
+.dry-rows-title { font-size: 12px; font-weight: 600; color: var(--mp-color-text-regular); }
 /* .dry-rows-note 已随元素一起删除（2026-10-12：那句"仅供参考"是纯免责、
    零信息量，用户反馈"废话一堆"）。样式不留，否则下一个人会以为还有地方在用。 */
 .dry-row { display: flex; align-items: center; gap: 6px; font-size: 12px; }
-.dry-row-key { color: #606266; font-weight: 500; flex-shrink: 0; }
-.dry-row-op { color: #909399; flex-shrink: 0; }
-.dry-row-expected { color: #606266; flex-shrink: 0; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dry-row-actual { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #303133; background: #f5f7fa; border-radius: 3px; padding: 1px 6px; }
+.dry-row-key { color: var(--mp-color-text-regular); font-weight: 500; flex-shrink: 0; }
+.dry-row-op { color: var(--mp-color-text-secondary); flex-shrink: 0; }
+.dry-row-expected { color: var(--mp-color-text-regular); flex-shrink: 0; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dry-row-actual { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--mp-color-text-primary); background: #f5f7fa; border-radius: 3px; padding: 1px 6px; }
 /* ⚠️ flex-wrap 必须是 wrap：下面 .try-risk 的 flex-basis 是 100%（要独占一行），
    nowrap 下它换不了行，只能被同排 4 个 flex-shrink:0 的按钮挤成一条缝 —— 实测
    1024–1440px（含常见笔记本 1366/1440）下警告内容盒只有 35–114px 宽、逐字竖排，
@@ -1133,7 +1149,7 @@ onBeforeUnmount(() => {
 .action-bar .el-button { white-space: nowrap; flex-shrink: 0; }
 .action-bar .try-risk { flex: 1 1 100%; }
 /* REQ-019：历史试跑 */
-.try-history { margin-top: 10px; border-top: 1px dashed #ebeef5; padding-top: 8px; }
+.try-history { margin-top: 10px; border-top: 1px dashed var(--mp-color-border-light); padding-top: 8px; }
 .th-head {
   display: flex;
   justify-content: space-between;
@@ -1142,7 +1158,7 @@ onBeforeUnmount(() => {
   cursor: pointer;
   padding: 2px 0;
 }
-.th-toggle { font-size: 12px; color: #409eff; font-weight: 400; }
+.th-toggle { font-size: 12px; color: var(--mp-color-primary); font-weight: 400; }
 .th-list { margin-top: 6px; }
 .th-row {
   display: flex;
@@ -1152,14 +1168,14 @@ onBeforeUnmount(() => {
   padding: 4px 0;
   border-bottom: 1px solid #f2f6fc;
 }
-.th-method { font-weight: 700; color: #606266; flex-shrink: 0; }
-.th-path { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #606266; }
+.th-method { font-weight: 700; color: var(--mp-color-text-regular); flex-shrink: 0; }
+.th-path { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--mp-color-text-regular); }
 .th-status { color: #fff; border-radius: 3px; padding: 0 5px; font-size: 11px; flex-shrink: 0; }
-.th-meta { color: #909399; flex-shrink: 0; }
+.th-meta { color: var(--mp-color-text-secondary); flex-shrink: 0; }
 .th-ops { flex-shrink: 0; }
 .send-result {
   margin-top: 12px;
-  border: 1px solid #f0f2f5;
+  border: 1px solid var(--mp-color-bg-soft);
   border-radius: 4px;
   padding: 8px 10px;
   background: #fff;
@@ -1189,15 +1205,15 @@ onBeforeUnmount(() => {
 }
 .sr-meta {
   font-size: 12px;
-  color: #909399;
+  color: var(--mp-color-text-secondary);
   white-space: nowrap;
 }
 .sr-url {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11px;
-  color: #909399;
+  color: var(--mp-color-text-secondary);
   background: #f9f9f9;
-  border: 1px solid #f0f2f5;
+  border: 1px solid var(--mp-color-bg-soft);
   border-radius: 3px;
   padding: 3px 6px;
   overflow: hidden;
@@ -1209,7 +1225,7 @@ onBeforeUnmount(() => {
    但它可能有多条引用，所以允许折行而不是省略号截断。 */
 .sr-upstream {
   font-size: 12px;
-  color: #909399;
+  color: var(--mp-color-text-secondary);
   line-height: 1.6;
   margin: 0 0 6px;
   word-break: break-word;
@@ -1217,7 +1233,7 @@ onBeforeUnmount(() => {
 .sr-headers summary {
   cursor: pointer;
   font-size: 12px;
-  color: #606266;
+  color: var(--mp-color-text-regular);
   margin-bottom: 4px;
 }
 .sr-headers-table {
@@ -1227,13 +1243,13 @@ onBeforeUnmount(() => {
   margin: 4px 0 8px;
 }
 .sr-headers-table td {
-  border-top: 1px solid #f0f2f5;
+  border-top: 1px solid var(--mp-color-bg-soft);
   padding: 3px 4px;
   word-break: break-all;
 }
-.sr-h-key { color: #606266; font-weight: 500; width: 35%; }
+.sr-h-key { color: var(--mp-color-text-regular); font-weight: 500; width: 35%; }
 .sr-h-val {
-  color: #303133;
+  color: var(--mp-color-text-primary);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 .sr-body-group { margin-top: 6px; }
@@ -1246,9 +1262,9 @@ onBeforeUnmount(() => {
   user-select: none;
 }
 .sr-body-summary::-webkit-details-marker { display: none; }
-.sr-body-info { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #606266; }
-.sr-body-size { color: #909399; }
-.sr-body-toggle { font-size: 12px; color: #409eff; }
+.sr-body-info { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--mp-color-text-regular); }
+.sr-body-size { color: var(--mp-color-text-secondary); }
+.sr-body-toggle { font-size: 12px; color: var(--mp-color-primary); }
 .sr-body {
   background: #1e1e1e;
   color: #d4d4d4;
@@ -1277,7 +1293,7 @@ onBeforeUnmount(() => {
 }
 .sr-blob-tip {
   font-size: 12px;
-  color: #909399;
+  color: var(--mp-color-text-secondary);
   margin: 6px 0 0;
   line-height: 1.6;
   word-break: break-all;
