@@ -37,6 +37,7 @@ from app.models.bank_variable import (
     VARIABLE_SOURCES,
     BankVariable,
     normalize_source,
+    utf8_size,
     value_fits_column,
     value_size_facts,
     value_size_message,
@@ -947,17 +948,30 @@ def _require_binds(sql: str, binds: dict[str, Any] | None) -> None:
     upstream = [p for p in pending if p.startswith(_UPSTREAM_BIND_PREFIX)]
     others = [p for p in pending if not p.startswith(_UPSTREAM_BIND_PREFIX)]
     if upstream:
-        msg = (
-            f"SQL 含上游响应占位（{'、'.join(upstream)}），"
-            "上游响应只能在 Mock 真实调用时绑定；数据银行试运行没有上游上下文"
-        )
+        # 2026-10-29 审计 P0：原先这里 msg 拼完整句后无键抛出，英文界面稳定显示中文。
+        # 相邻的 `if not binds` 分支一直有键（sqlBindingNeedsCtx），这里是漏挂。
+        # 混合形态单独一个键：它要说清**两条**出路（上游占位只能真跑、其它占位要
+        # request_ctx），并成一句会让用户以为补了 request_ctx 就能跑。
         if others:
-            # 混合形态：两条出路各自说清，别让用户以为补了 request_ctx 就能跑。
-            msg += (
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"SQL 含上游响应占位（{'、'.join(upstream)}），"
+                "上游响应只能在 Mock 真实调用时绑定；数据银行试运行没有上游上下文"
                 f"；另有绑定占位（{'、'.join(others)}）"
-                "需在 request_ctx 中提供请求上下文"
+                "需在 request_ctx 中提供请求上下文",
+                key="errors.bankOp.sqlUpstreamAndBinding",
+                params={
+                    "p1": str('、'.join(upstream)),
+                    "p2": str('、'.join(others)),
+                },
             )
-        raise AppError(ErrorCode.BAD_REQUEST, msg)
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"SQL 含上游响应占位（{'、'.join(upstream)}），"
+            "上游响应只能在 Mock 真实调用时绑定；数据银行试运行没有上游上下文",
+            key="errors.bankOp.sqlUpstreamOnly",
+            params={"p1": str('、'.join(upstream))},
+        )
     if not binds:
         raise AppError(
             ErrorCode.BAD_REQUEST,
@@ -1558,9 +1572,36 @@ def _reject_oversize_value(name: str | None, value: str | None) -> None:
     直出 ``message``，用户在表单里看到的就是这一句中文。
     """
     if value is not None and not value_fits_column(value):
+        # 2026-10-29 审计 P0：这条原先无键，英文界面稳定显示中文。
+        # 两个分支的**句子结构不同**（不只是数字不同）：孤立代理时 tail 是
+        # 「请改成正常文本」而没有"超过上限 N 字节"，所以不能用一个键套两种形态
+        # （实测把分支2 塞进同一个模板会渲染出「…孤立代理），超过单值上限 65535 字节」
+        # 这种前半说"存不进"后半说"超上限"的自相矛盾句）。
+        # ⚠️ params 传**数值**（字符数/字节数），不传 `value_size_facts()` 的中文整段：
+        #    相邻的 `_store_refused_error` 就是整段传的，结果英文界面渲染出
+        #    「the value is 有 70000 个字符、70000 字节」——中文嵌在英文句子里。
+        #    整段传看着省事（一个参数覆盖两个分支），代价是英文不可读。
+        chars = len(value)
+        size = utf8_size(value)
+        if size is None:
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"变量「{name or '未命名'}」的值超长："
+                f"值有 {chars} 个字符，其中含存不进数据库的字符"
+                "（U+D800 一类的孤立代理），请改成正常文本",
+                key="errors.bankVar.valueTooLongUnencodable",
+                params={"p1": str(name or "未命名"), "p2": str(chars)},
+            )
         raise AppError(
             ErrorCode.BAD_REQUEST,
             value_size_message(name or "未命名", value, action="的值超长"),
+            key="errors.bankVar.valueTooLong",
+            params={
+                "p1": str(name or "未命名"),
+                "p2": str(chars),
+                "p3": str(size),
+                "p4": str(VALUE_MAX_BYTES),
+            },
         )
 
 

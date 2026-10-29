@@ -82,6 +82,19 @@ ENTRIES = [
     ("SQL 含绑定占位（{}），需在 request_ctx 中提供请求上下文",
      "errors.bankOp.sqlBindingNeedsCtx",
      "The SQL contains bind placeholders ({p1}); provide the request context in request_ctx"),
+    # 2026-10-29 审计 P0：下面两条原先拼成一句中文无键抛出，英文界面稳定显示中文。
+    # 混合形态单独一个键 —— 它要说清两条出路（上游占位只能 Mock 真跑、其它占位要
+    # request_ctx），并成一句会让用户以为补了 request_ctx 就能跑。
+    ("SQL 含上游响应占位（{}），上游响应只能在 Mock 真实调用时绑定；数据银行试运行没有上游上下文",
+     "errors.bankOp.sqlUpstreamOnly",
+     "The SQL contains upstream response placeholders ({p1}). Upstream responses can only be "
+     "bound during a real Mock call; a data bank trial run has no upstream context"),
+    ("SQL 含上游响应占位（{}），上游响应只能在 Mock 真实调用时绑定；数据银行试运行没有上游上下文；"
+     "另有绑定占位（{}）需在 request_ctx 中提供请求上下文",
+     "errors.bankOp.sqlUpstreamAndBinding",
+     "The SQL contains upstream response placeholders ({p1}). Upstream responses can only be "
+     "bound during a real Mock call; a data bank trial run has no upstream context. It also "
+     "contains bind placeholders ({p2}), which need the request context in request_ctx"),
     ("仅数据库查询操作支持行数预览", "errors.bankOp.previewOnlyDbQuery",
      "Only database-query operations support row preview"),
     ("未知操作类型 {}", "errors.bankOp.unknownType", "Unknown operation type {p1}"),
@@ -103,6 +116,22 @@ ENTRIES = [
     ("变量「{}」的值没能存进数据库：值{}，单值上限 {} 字节", "errors.bankVar.valueTooLarge",
      "The value of variable “{p1}” could not be stored: the value is {p2}, over the {p3}-byte "
      "per-value limit"),
+    # 2026-10-29 审计 P0：`_reject_oversize_value` 原先无键（相邻的 valueTooLarge 有），
+    # 英文界面稳定显示中文。孤立代理单独一个键：它的 tail 是「请改成正常文本」而没有
+    # "超过上限 N 字节"，句子结构与下面那条不同，塞进同一个模板会渲染出自相矛盾的半句。
+    # ⚠️ 两条都传**数值**（字符数/字节数/上限），不传 `value_size_facts()` 的中文整段 ——
+    #    上面的 valueTooLarge 就是整段传的，英文渲染出「the value is 有 70000 个字符…」，
+    #    中文嵌在英文句子里。整段传看着一个参数覆盖两分支，代价是英文不可读。
+    ("变量「{}」的值超长：值有 {} 个字符、{} 字节，超过单值上限 {} 字节",
+     "errors.bankVar.valueTooLong",
+     "The value of variable “{p1}” is too long: {p2} characters, {p3} bytes — over the "
+     "{p4}-byte per-value limit"),
+    ("变量「{}」的值超长：值有 {} 个字符，其中含存不进数据库的字符"
+     "（U+D800 一类的孤立代理），请改成正常文本",
+     "errors.bankVar.valueTooLongUnencodable",
+     "The value of variable “{p1}” is too long: {p2} characters, including characters that "
+     "cannot be stored in the database (lone surrogates such as U+D800). Replace it with "
+     "normal text"),
     ("作用域筛选只支持 global / interface，收到 {}", "errors.bankVar.badScopeFilter",
      "The scope filter only supports global / interface; got {p1}"),
     ("来源筛选只支持 {}，收到 {}", "errors.bankVar.badOriginFilter",
