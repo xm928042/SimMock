@@ -20,6 +20,7 @@ import tryit from './en/try.ts'
 import bankOp from './en/bankOp.ts'
 import exampleEditor from './en/exampleEditor.ts'
 import aiAssist from './en/aiAssist.ts'
+import dataBank from './en/dataBank.ts'
 import apiDetail from './en/apiDetail.ts'
 
 const en: MessageSchema = {
@@ -38,6 +39,7 @@ const en: MessageSchema = {
   bankOp,
   exampleEditor,
   aiAssist,
+  dataBank,
   apiDetail,
 }
 

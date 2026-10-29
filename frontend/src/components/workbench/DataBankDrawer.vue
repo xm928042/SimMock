@@ -15,8 +15,8 @@
   <el-drawer
     class="db-drawer"
     :model-value="visible"
-    title="数据银行"
-    size="64%"
+    :title="t('dataBank.title')"
+    :size="drawerSize"
     :destroy-on-close="false"
     @update:model-value="$emit('update:visible', $event)"
     @open="onOpen"
@@ -24,17 +24,13 @@
     <el-tabs ref="tabsRef" v-model="activeTab">
       
       <!-- ============ 操作 ============ -->
-      <el-tab-pane :label="`操作（${opTotal}）`" name="operations">
+      <el-tab-pane :label="t('dataBank.tabOps', { n: opTotal })" name="operations">
         <!-- 2026-10-14 订正：原只写 ${vars.global.变量名}，而**不勾「全局」是多数**
              ——照原话写会拿到 undefined。
              ⚠️ 这种 changelog 括注**只能待在注释里**：写进 `<span>` 就是用户可见的，
              而且 SFC 的 `<span>` 不渲染 markdown，`**` 会原样显示成字面星号。 -->
         <div class="db-toolbar">
-          <span class="db-hint">
-            操作产出 JSON 后按捕获规则提取银行变量；在前置步骤里引用后，模板按捕获规则的
-            「全局」复选框分层取值：不勾进接口级 ${vars.interface.变量名}，勾了进项目级
-            ${vars.global.变量名}。
-          </span>
+          <span class="db-hint">{{ t('dataBank.opsHint') }}</span>
         </div>
         <!-- 操作查询栏（2026-10-12 二轮）：list_operations 改成**服务端分页 + 服务端
              筛选**后，查询变成显式动作 —— 改输入框不发请求，点「查询」才发并回第 1 页。
@@ -47,49 +43,49 @@
         <div class="db-filter db-filter-ops">
           <el-input
             v-model="opKeyword"
-            placeholder="搜索名称 / SQL / URL / 备注"
+            :placeholder="t('dataBank.opSearchPH')"
             clearable
             size="small"
             class="db-filter-kw"
             @keyup.enter="onQueryOps"
           />
-          <el-select v-model="opTypeFilter" placeholder="全部类型" clearable size="small" class="db-filter-type">
-            <el-option label="数据库查询" value="db_query" />
-            <el-option label="接口请求" value="http_request" />
+          <el-select v-model="opTypeFilter" :placeholder="t('dataBank.typeAll')" clearable size="small" class="db-filter-type">
+            <el-option :label="t('dataBank.typeDbQuery')" value="db_query" />
+            <el-option :label="t('dataBank.typeHttp')" value="http_request" />
           </el-select>
           <div class="db-filter-acts">
-            <el-button size="small" type="primary" :icon="Search" @click="onQueryOps">查询</el-button>
+            <el-button size="small" type="primary" :icon="Search" @click="onQueryOps">{{ t('dataBank.query') }}</el-button>
             <el-button v-if="!readonly" size="small" type="primary" plain :icon="Plus" @click="openOpDialog()">
-              新建操作
+              {{ t('dataBank.newOp') }}
             </el-button>
           </div>
         </div>
         <div class="db-table-scroll db-scroll-ops">
           <el-table ref="tableRef" class="db-ops-table" :data="operations" size="small" border>
-          <el-table-column prop="name" label="名称" min-width="120" resizable />
-          <el-table-column label="类型" width="110" resizable>
+          <el-table-column prop="name" :label="t('dataBank.colName')" min-width="120" resizable />
+          <el-table-column :label="t('dataBank.colType')" width="110" resizable>
             <template #default="{ row }">
               <el-tag size="small" :type="row.op_type === 'db_query' ? 'success' : 'warning'">
-                {{ row.op_type === 'db_query' ? '数据库查询' : '接口请求' }}
+                {{ row.op_type === 'db_query' ? t('dataBank.typeDbQuery') : t('dataBank.typeHttp') }}
               </el-tag>
-              <el-tag v-if="row.is_write" size="small" type="danger">写</el-tag>
+              <el-tag v-if="row.is_write" size="small" type="danger">{{ t('dataBank.writeTag') }}</el-tag>
             </template>
           </el-table-column>
           <!-- 目标（2026-10-12 二轮）：与变量表的「值」列同一条理由弃用 show-overflow-tooltip
                （EP 默认浮层把换行压成空格、长 SQL 被裁）。这里额外给一枚「放大查看」——
                一条 SQL/URL 可能几百字符，单元格与浮层都看不全，而操作表原来**只有**
                备注列有 tooltip、目标列连放大都没有，用户要看全一条 SQL 只能去编辑弹窗。 -->
-          <el-table-column label="目标" min-width="200" resizable>
+          <el-table-column :label="t('dataBank.colTarget')" min-width="200" resizable>
             <template #default="{ row }">
               <span v-if="row.op_type === 'db_query' ? row.sql_text : row.http_url"
-                class="db-cell-link" @click="openExpandCell(row, '目标', row.op_type === 'db_query' ? row.sql_text : row.http_url)">
+                class="db-cell-link" @click="openExpandCell(row, 'target', row.op_type === 'db_query' ? row.sql_text : row.http_url)">
                 {{ row.op_type === 'db_query' ? row.sql_text : row.http_url }}
               </span>
               <span v-else class="db-empty">—</span>
             </template>
           </el-table-column>
-          <el-table-column label="捕获" width="70" resizable>
-            <template #default="{ row }">{{ (row.capture_rules || []).length }} 项</template>
+          <el-table-column :label="t('dataBank.colCapture')" width="70" resizable>
+            <template #default="{ row }">{{ t('dataBank.captureItems', { n: (row.capture_rules || []).length }) }}</template>
           </el-table-column>
           <!-- 备注（2026-10-10 用户要求补列）：编辑弹窗里一直有这一栏，列表上看不到
                ＝「写了备注却以为没存」。列位与变量表一致（倒数第二列、操作列之前），
@@ -97,10 +93,10 @@
                备注最长 500 字，截断但悬浮能看全，不把表撑宽。 -->
           <!-- 备注（2026-10-12 二轮）：同一条理由，且备注最长 500 字 —— 截断后想看全
                只能去编辑弹窗，而它本来就是只读信息，不该为"看一眼"开一个编辑表单。 -->
-          <el-table-column prop="description" label="备注" min-width="160" resizable>
+          <el-table-column prop="description" :label="t('dataBank.colNotes')" min-width="160" resizable>
             <template #default="{ row }">
               <span v-if="row.description" class="db-cell-link"
-                @click="openExpandCell(row, '备注', row.description)">{{ row.description }}</span>
+                @click="openExpandCell(row, 'description', row.description)">{{ row.description }}</span>
               <span v-else class="db-empty">—</span>
             </template>
           </el-table-column>
@@ -109,27 +105,27 @@
                最长最需要看全的字段，而备注仍可点单元格放大（见备注列）。
                ⚠️ 宽度 150 → 190：四枚 30px 按钮 + 三处 6px 间距 = 138，加单元格左右
                   padding 后 150 会把第四枚挤成两行（实测），190 才放得下一行。 -->
-          <el-table-column label="操作" width="190" fixed="right" align="center" resizable>
+          <el-table-column :label="t('dataBank.colActions')" width="190" fixed="right" align="center" resizable>
             <template #default="{ row }">
               <div class="ai-ops">
-                <el-tooltip content="放大查看" placement="top">
+                <el-tooltip :content="t('dataBank.expand')" placement="top">
                   <button type="button" class="ai-op"
-                    @click="openExpandCell(row, '目标', row.op_type === 'db_query' ? row.sql_text : row.http_url)">
+                    @click="openExpandCell(row, 'target', row.op_type === 'db_query' ? row.sql_text : row.http_url)">
                     <el-icon :size="18"><full-screen /></el-icon>
                   </button>
                 </el-tooltip>
-                <el-tooltip content="试运行" placement="top">
+                <el-tooltip :content="t('dataBank.run')" placement="top">
                   <button type="button" class="ai-op" :class="{ loading: runningId === row.id }"
                     :disabled="runningId === row.id" @click="onRunOp(row)">
                     <el-icon v-if="runningId !== row.id" :size="18"><video-play /></el-icon>
                   </button>
                 </el-tooltip>
-                <el-tooltip v-if="!readonly" content="编辑" placement="top">
+                <el-tooltip v-if="!readonly" :content="t('dataBank.edit')" placement="top">
                   <button type="button" class="ai-op" @click="openOpDialog(row)">
                     <el-icon :size="18"><edit /></el-icon>
                   </button>
                 </el-tooltip>
-                <el-tooltip v-if="!readonly" content="删除" placement="top">
+                <el-tooltip v-if="!readonly" :content="t('dataBank.del')" placement="top">
                   <button type="button" class="ai-op is-danger" @click="onDeleteOp(row)">
                     <el-icon :size="18"><delete /></el-icon>
                   </button>
@@ -155,28 +151,28 @@
         </div>
 
         <!-- 试运行结果 -->
-        <el-dialog v-model="runResultVisible" title="试运行结果" width="640px" append-to-body :close-on-click-modal="false">
+        <el-dialog v-model="runResultVisible" :title="t('dataBank.runResultTitle')" width="640px" append-to-body :close-on-click-modal="false">
           <template v-if="runResult && runResultView">
             <div class="db-run-capture">
-              <strong>捕获的银行变量：</strong>
+              <strong>{{ t('dataBank.capturedVars') }}</strong>
               <el-tag v-for="(v, k) in runResult.capture" :key="k" size="small" class="db-cap-tag">
                 {{ k }} = {{ JSON.stringify(v) }}
               </el-tag>
-              <span v-if="!Object.keys(runResult.capture || {}).length" class="db-hint">（无新增变量或全部未命中）</span>
+              <span v-if="!Object.keys(runResult.capture || {}).length" class="db-hint">{{ t('dataBank.noCaptured') }}</span>
               <!-- 第 53 轮：区分"真的没捕获到"与"预算耗尽、根本没跑" -->
               <span v-if="(runResult.capture_skipped || 0) > 0" class="db-hint">
-                （本次 {{ runResult.capture_skipped }} 条规则因请求预算耗尽，按未命中处理）
+                {{ t('dataBank.captureSkipped', { n: runResult.capture_skipped }) }}
               </span>
             </div>
             <!-- 状态摘要：措辞与前后置步骤的步骤预览头一致（成功 + 状态 + 耗时） -->
             <div class="db-run-head">
               <span class="db-run-op">{{ runResultView.opName }}</span>
-              <span class="db-run-status is-ok">成功</span>
+              <span class="db-run-status is-ok">{{ t('dataBank.runOk') }}</span>
               <span class="db-run-detail">{{ runResultView.status }}</span>
               <span class="db-run-ms">{{ runResultView.ms }}ms</span>
             </div>
             <body-preview-box :text="runResultView.body" :format="runResultView.kind" />
-            <p v-if="runResultView.truncated" class="db-run-truncated">响应体过长，预览只显示前 200KB</p>
+            <p v-if="runResultView.truncated" class="db-run-truncated">{{ t('dataBank.runTruncated') }}</p>
             <!-- 静默落库的反馈（2026-10-14 二期 Task 10 并入项，Task 9 复审 Important）：
                  本抽屉的 ▶「运行」在接口页打开时会把接口级变量**立即写库**，而按钮
                  tooltip 只写「试运行」、上面的「捕获的银行变量」也不区分是否落库 ——
@@ -189,45 +185,43 @@
       </el-tab-pane>
 
       <!-- ============ 变量 ============ -->
-      <el-tab-pane label="变量" name="variables">
+      <el-tab-pane :label="t('dataBank.tabVars')" name="variables">
         <div class="db-toolbar">
-          <span class="db-hint">
-            全局变量在模板里用 ${vars.global.变量名} 引用，接口变量用 ${vars.interface.变量名}。
-          </span>
+          <span class="db-hint">{{ t('dataBank.varsHint') }}</span>
         </div>
         <!-- 变量按作用域分两级（2026-10-12）：全局（项目内，scope=global）/
              接口（绑定具体接口，scope=interface）。各自带查询栏。 -->
         <el-tabs v-model="varSubTab" class="db-subtabs">
           <!-- 全局变量：现有 bank_variables。筛选走**服务端**（keyword/source 进 where，
                防 >200 条时前端筛漏），见 script 的 loadVariables；**不是**前端筛。 -->
-          <el-tab-pane label="全局变量" name="global">
+          <el-tab-pane :label="t('dataBank.tabGlobal')" name="global">
             <!-- 全局变量：服务端分页 + 显式查询（与操作列表同口径，见那边的注释）。
                  ⚠️ 筛选仍在服务端：keyword/source 进 where。不能前端筛 —— 服务端分页
                  后前端只拿到当前这一页，筛它等于「只在第 1 页里搜」，用户搜一个确实
                  存在却排在第 20 条之后的变量会看到空列表（后端 docstring 明文禁止）。 -->
             <div class="db-filter db-filter-vars">
-              <el-input v-model="varKeyword" placeholder="搜索变量名" clearable size="small" class="db-filter-kw"
+              <el-input v-model="varKeyword" :placeholder="t('dataBank.varSearchPH')" clearable size="small" class="db-filter-kw"
                 @keyup.enter="onQueryVars" />
-              <el-select v-model="varSourceFilter" placeholder="全部来源" clearable size="small" class="db-filter-type">
+              <el-select v-model="varSourceFilter" :placeholder="t('dataBank.sourceAll')" clearable size="small" class="db-filter-type">
                 <el-option v-for="o in varSourceOptions" :key="o" :label="o" :value="o" />
               </el-select>
               <div class="db-filter-acts">
-                <el-button size="small" type="primary" :icon="Search" @click="onQueryVars">查询</el-button>
+                <el-button size="small" type="primary" :icon="Search" @click="onQueryVars">{{ t('dataBank.query') }}</el-button>
                 <!-- 「新建变量」从外层 toolbar 挪到此处：与查询同属列表数据的动作。 -->
                 <el-button v-if="!readonly" size="small" type="primary" plain :icon="Plus" @click="openVarDialog()">
-                  新建变量
+                  {{ t('dataBank.newVar') }}
                 </el-button>
               </div>
             </div>
             <!-- 有分页器之后不再需要「显示前 N 条」截断提示：翻页就能看到剩下的。 -->
             <div class="db-hint db-var-count">
-              {{ (varKeyword || varSourceFilter) ? '匹配' : '共' }} {{ varTotal }} 条
+              {{ (varKeyword || varSourceFilter) ? t('dataBank.countMatch', { n: varTotal }) : t('dataBank.countTotal', { n: varTotal }) }}
             </div>
             <div class="db-table-scroll db-scroll-vars">
               <el-table class="db-vars-table" :data="variables" size="small" border>
-              <el-table-column prop="name" label="变量名" min-width="140" />
-              <el-table-column label="来源" width="90">
-                <template #default="{ row }">{{ row.source || '手动' }}</template>
+              <el-table-column prop="name" :label="t('dataBank.colVarName')" min-width="140" />
+              <el-table-column :label="t('dataBank.colSource')" width="90">
+                <template #default="{ row }">{{ row.source || t('dataBank.manualSource') }}</template>
               </el-table-column>
               <!-- 值列（2026-10-13 三轮）：**点击值本身**打开放大窗口，弃用悬浮层。
                    悬浮层（el-tooltip）的三个问题：多行值与 850 字符长值仍要靠着
@@ -235,27 +229,27 @@
                    也要等 150ms。放大窗口本来就有（openExpandValue + CodeExpandDialog，
                    与操作表的「目标」列同一个弹窗），只是值列一直挂在 tooltip 上没接入口。
                    ⚠️ 空值不挂点击：弹个空框是噪音。 -->
-              <el-table-column prop="value" label="值" min-width="200">
+              <el-table-column prop="value" :label="t('dataBank.colValue')" min-width="200">
                 <template #default="{ row }">
                   <span v-if="row.value" class="db-cell-text db-cell-clickable"
-                    title="点击放大查看" @click="openExpandValue(row)">{{ row.value }}</span>
+                    :title="t('dataBank.cellClickExpand')" @click="openExpandValue(row)">{{ row.value }}</span>
                   <span v-else class="db-empty">—</span>
                 </template>
               </el-table-column>
-              <el-table-column label="引用" width="90">
+              <el-table-column :label="t('dataBank.colRefs')" width="90">
                 <template #default="{ row }">
-                  <span v-if="varUseCount(row.name)">{{ varUseCount(row.name) }} 处</span>
+                  <span v-if="varUseCount(row.name)">{{ t('dataBank.refCount', { n: varUseCount(row.name) }) }}</span>
                   <span v-else class="db-empty">0</span>
                 </template>
               </el-table-column>
-              <el-table-column prop="description" label="备注" min-width="160" show-overflow-tooltip />
+              <el-table-column prop="description" :label="t('dataBank.colNotes')" min-width="160" show-overflow-tooltip />
               <!-- 操作列加第三枚「放大查看」（2026-10-12 用户要求）：超长值在单元格里
                    被 show-overflow-tooltip 截断，而 tooltip 是纯文本、会被窗口边缘裁掉，
                    850 字符那种既看不全也复制不了。放**操作列**而不是值列里，与
                    ProjectVarsView 同一条裁决：值列 min-width 200 是最宽的一列，窄屏下
                    第一个被挤出去，按钮跟着消失；操作列 fixed="right" 永远在。
                    宽度 110 → 150 是三枚 30px 按钮 + 间距的量（不是拍脑袋）。 -->
-              <el-table-column label="操作" width="150" fixed="right" align="center">
+              <el-table-column :label="t('dataBank.colActions')" width="150" fixed="right" align="center">
                 <template #default="{ row }">
                   <div class="ai-ops">
                     <!-- 2026-10-12 二轮：**不按值长度决定要不要这枚按钮**。
@@ -263,17 +257,17 @@
                          一个短值（或想复制它）时按钮时有时无，反而要猜"多长才有"。
                          一致的入口比"只在需要时出现"更重要：按钮一直在，点开可能是
                          一行也可能是 850 字符，行为可预期。 -->
-                    <el-tooltip content="放大查看" placement="top">
+                    <el-tooltip :content="t('dataBank.expand')" placement="top">
                       <button type="button" class="ai-op" @click="openExpandValue(row)">
                         <el-icon :size="18"><full-screen /></el-icon>
                       </button>
                     </el-tooltip>
-                    <el-tooltip v-if="!readonly" content="编辑" placement="top">
+                    <el-tooltip v-if="!readonly" :content="t('dataBank.edit')" placement="top">
                       <button type="button" class="ai-op" @click="openVarDialog(row)">
                         <el-icon :size="18"><edit /></el-icon>
                       </button>
                     </el-tooltip>
-                    <el-tooltip v-if="!readonly" content="删除" placement="top">
+                    <el-tooltip v-if="!readonly" :content="t('dataBank.del')" placement="top">
                       <button type="button" class="ai-op is-danger" @click="onDeleteVar(row)">
                         <el-icon :size="18"><delete /></el-icon>
                       </button>
@@ -303,67 +297,67 @@
                ⚠️ 不能前端筛：服务端分页下前端只拿到当前这一页，前端 includes 等于
                「只在第 1 页里搜」，用户搜一个确实存在却排在第 20 条之后的变量会看到
                空列表（后端 list_variables docstring 明文禁止的形态）。 -->
-          <el-tab-pane label="接口变量" name="interface">
+          <el-tab-pane :label="t('dataBank.tabInterface')" name="interface">
             <div class="db-filter db-filter-iface">
               <!-- 接口下拉是**必选**的：接口级变量的身份是 (api, name) 两元组，
                    没有 api 就无从查起（后端 scope=interface 不带 api_id 直接 400）。
                    所以这里不发"全部接口"那种请求，未选时列表空着并给出提示。 -->
-              <el-select v-model="ifaceApiFilter" placeholder="选择接口" clearable filterable
+              <el-select v-model="ifaceApiFilter" :placeholder="t('dataBank.pickApiPH')" clearable filterable
                 size="small" class="db-filter-api" @change="onQueryIfaceVars">
                 <el-option v-for="a in apiOptions" :key="a.id" :label="a.label" :value="a.id" />
               </el-select>
-              <el-input v-model="ifaceKeyword" placeholder="搜索变量名" clearable size="small" class="db-filter-kw"
+              <el-input v-model="ifaceKeyword" :placeholder="t('dataBank.varSearchPH')" clearable size="small" class="db-filter-kw"
                 @keyup.enter="onQueryIfaceVars" />
               <div class="db-filter-acts">
-                <el-button size="small" type="primary" :icon="Search" @click="onQueryIfaceVars">查询</el-button>
+                <el-button size="small" type="primary" :icon="Search" @click="onQueryIfaceVars">{{ t('dataBank.query') }}</el-button>
                 <el-button v-if="!readonly" size="small" type="primary" plain :icon="Plus" @click="openIfaceVarDialog()">
-                  新建变量
+                  {{ t('dataBank.newVar') }}
                 </el-button>
               </div>
             </div>
             <div class="db-hint db-var-count">
-              {{ !ifaceApiFilter ? '选择接口后查看该接口下的变量' : `${ifaceKeyword ? '匹配' : '共'} ${ifaceTotal} 条` }}
+              {{ !ifaceApiFilter ? t('dataBank.pickApiHint') : (ifaceKeyword ? t('dataBank.countMatch', { n: ifaceTotal }) : t('dataBank.countTotal', { n: ifaceTotal })) }}
             </div>
             <div class="db-table-scroll db-scroll-iface">
               <el-table class="db-iface-table" :data="interfaceVars" size="small" border>
-              <el-table-column label="接口" min-width="140" show-overflow-tooltip>
+              <el-table-column :label="t('dataBank.colApi')" min-width="140" show-overflow-tooltip>
                 <template #default="{ row }">{{ row.api_name || (row.api_id != null ? `#${row.api_id}` : '—') }}</template>
               </el-table-column>
-              <el-table-column prop="name" label="变量名" min-width="140" />
+              <el-table-column prop="name" :label="t('dataBank.colVarName')" min-width="140" />
               <!-- 值列（2026-10-13 三轮）：**点击值本身**打开放大窗口，弃用悬浮层。
                    悬浮层（el-tooltip）的三个问题：多行值与 850 字符长值仍要靠着
                    窗口边缘才看得全、被 popper 的 max-width 截断、以及"看一眼而已"
                    也要等 150ms。放大窗口本来就有（openExpandValue + CodeExpandDialog，
                    与操作表的「目标」列同一个弹窗），只是值列一直挂在 tooltip 上没接入口。
                    ⚠️ 空值不挂点击：弹个空框是噪音。 -->
-              <el-table-column prop="value" label="值" min-width="200">
+              <el-table-column prop="value" :label="t('dataBank.colValue')" min-width="200">
                 <template #default="{ row }">
                   <span v-if="row.value" class="db-cell-text db-cell-clickable"
-                    title="点击放大查看" @click="openExpandValue(row)">{{ row.value }}</span>
+                    :title="t('dataBank.cellClickExpand')" @click="openExpandValue(row)">{{ row.value }}</span>
                   <span v-else class="db-empty">—</span>
                 </template>
               </el-table-column>
-              <el-table-column label="来源" width="90">
-                <template #default="{ row }">{{ row.source || '手动' }}</template>
+              <el-table-column :label="t('dataBank.colSource')" width="90">
+                <template #default="{ row }">{{ row.source || t('dataBank.manualSource') }}</template>
               </el-table-column>
               <!-- 新鲜度：接口变量的值多半由 mock 请求写回，用户看的是"这值什么时候
                    变的"，所以与项目变量页同款给「更新时间」（formatTime + utcTitle）。 -->
-              <el-table-column label="更新时间" width="170">
+              <el-table-column :label="t('dataBank.colUpdatedAt')" width="170">
                 <template #default="{ row }">
                   <span v-if="row.updated_at" :title="utcTitle(row.updated_at)">{{ formatTime(row.updated_at) }}</span>
                   <span v-else class="db-empty">—</span>
                 </template>
               </el-table-column>
-              <el-table-column prop="description" label="备注" min-width="140" show-overflow-tooltip />
-              <el-table-column label="操作" width="110" fixed="right" align="center">
+              <el-table-column prop="description" :label="t('dataBank.colNotes')" min-width="140" show-overflow-tooltip />
+              <el-table-column :label="t('dataBank.colActions')" width="110" fixed="right" align="center">
                 <template #default="{ row }">
                   <div class="ai-ops">
-                    <el-tooltip v-if="!readonly" content="编辑" placement="top">
+                    <el-tooltip v-if="!readonly" :content="t('dataBank.edit')" placement="top">
                       <button type="button" class="ai-op" @click="openVarDialog(row)">
                         <el-icon :size="18"><edit /></el-icon>
                       </button>
                     </el-tooltip>
-                    <el-tooltip v-if="!readonly" content="删除" placement="top">
+                    <el-tooltip v-if="!readonly" :content="t('dataBank.del')" placement="top">
                       <button type="button" class="ai-op is-danger" @click="onDeleteVar(row)">
                         <el-icon :size="18"><delete /></el-icon>
                       </button>
@@ -373,7 +367,7 @@
               </el-table-column>
               <template #empty>
                 <div class="db-iface-empty">
-                  {{ !ifaceApiFilter ? '先在上方选择一个接口。' : (ifaceKeyword ? '无匹配的接口变量。' : '该接口下还没有变量。') }}
+                  {{ !ifaceApiFilter ? t('dataBank.emptyPickApi') : (ifaceKeyword ? t('dataBank.emptyNoMatch') : t('dataBank.emptyNoVars')) }}
                 </div>
               </template>
               </el-table>
@@ -423,29 +417,29 @@
     />
 
     <!-- 变量编辑对话框 -->
-    <el-dialog v-model="varDialogVisible" :title="varForm.id ? '编辑变量' : '新建变量'" width="480px" append-to-body :close-on-click-modal="false">
+    <el-dialog v-model="varDialogVisible" :title="varForm.id ? t('dataBank.varDlgEdit') : t('dataBank.varDlgNew')" width="480px" append-to-body :close-on-click-modal="false">
       <el-form :model="varForm" label-width="80px" size="small">
-        <el-form-item label="变量名" required>
-          <el-input v-model="varForm.name" placeholder="字母开头，含字母/数字/下划线" maxlength="100" />
+        <el-form-item :label="t('dataBank.varNameLabel')" required>
+          <el-input v-model="varForm.name" :placeholder="t('dataBank.varNamePH')" maxlength="100" />
         </el-form-item>
-        <el-form-item label="值">
+        <el-form-item :label="t('dataBank.varValueLabel')">
           <el-input v-model="varForm.value" type="textarea" :rows="3" />
         </el-form-item>
         <!-- 接口级变量必须选接口（后端硬校验：scope='interface' 不带 api_id → 400）。
              只在 scope='interface' 时出现 —— 全局变量弹窗里摆一个用不上的接口下拉，
              用户会以为"选了就是接口变量"。 -->
-        <el-form-item v-if="varForm.scope === 'interface'" label="所属接口" required>
-          <el-select v-model="varForm.api_id" placeholder="选择接口" filterable size="small" style="width: 100%">
+        <el-form-item v-if="varForm.scope === 'interface'" :label="t('dataBank.varApiLabel')" required>
+          <el-select v-model="varForm.api_id" :placeholder="t('dataBank.pickApiPH')" filterable size="small" style="width: 100%">
             <el-option v-for="a in apiOptions" :key="a.id" :label="a.label" :value="a.id" />
           </el-select>
         </el-form-item>
-        <el-form-item label="备注">
+        <el-form-item :label="t('dataBank.varNotesLabel')">
           <el-input v-model="varForm.description" type="textarea" :rows="2" maxlength="500" />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button size="small" @click="varDialogVisible = false">取消</el-button>
-        <el-button size="small" type="primary" :loading="saving" @click="onSaveVar">保存</el-button>
+        <el-button size="small" @click="varDialogVisible = false">{{ t('dataBank.cancel') }}</el-button>
+        <el-button size="small" type="primary" :loading="saving" @click="onSaveVar">{{ t('dataBank.save') }}</el-button>
       </template>
     </el-dialog>
   </el-drawer>
@@ -453,7 +447,9 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useTableColumnResize } from '@/utils/useContainerNarrow'
+import { useDrawerSize } from '@/composables/useDrawerSize'
 import { ElMessage } from 'element-plus'
 import { approveOperationRun } from '@/utils/bankWriteGuard'
 import { confirmAction } from '@/utils/confirm'
@@ -480,6 +476,8 @@ import BankOpDialog from './BankOpDialog.vue'
 import CodeExpandDialog from '@/components/common/CodeExpandDialog.vue'
 import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
 import { buildStepTestResult, type StepTestResult } from '@/utils/stepTestFormat'
+
+const { t } = useI18n()
 
 const props = defineProps<{
   visible: boolean
@@ -508,7 +506,17 @@ const emit = defineEmits<{
 }>()
 
 const activeTab = ref('operations')
-/** 抽屉内容容器：宽度随抽屉（size=64%）变，列宽拖拽后要能重新收缩 */
+/**
+ * 抽屉宽度：桌面 64%，窄屏（<900px）95%。
+ * 2026-10-28 从写死 size="64%" 改为 useDrawerSize —— 64% 在 390px 视口下
+ * 只有 250px，而这是全仓最宽的抽屉（三个 Tab + 两张表 + 分页），
+ * 250px 下完全不可用。
+ * ⚠️ 下面 tabsRef 的注释写着"宽度随抽屉（size=64%）变"，那句已过时：
+ * 桌面仍是 64%，但窄屏不再是 64% —— 列宽拖拽的收缩逻辑靠
+ * useContainerNarrow 感知真实容器宽，不受影响。
+ */
+const drawerSize = useDrawerSize('64%', '95%')
+/** 抽屉内容容器：宽度随抽屉宽变，列宽拖拽后要能重新收缩 */
 const tabsRef = ref<HTMLElement>()
 const tableRef = ref<any>(null)
 useTableColumnResize(tabsRef, tableRef)
@@ -787,9 +795,9 @@ function onVarsWritten() {
 
 async function onDeleteOp(row: BankOperation) {
   if (props.readonly) return
-  if (!(await confirmAction(`删除操作「${row.name}」？已引用它的前置步骤会失效。`, '删除确认'))) return
+  if (!(await confirmAction(t('dataBank.deleteOpConfirm', { name: row.name }), t('dataBank.deleteConfirmTitle')))) return
   await deleteOperation(props.projectId, row.id)
-  ElMessage.success('已删除')
+  ElMessage.success(t('dataBank.deleted'))
   // 删的是当前页最后一条 → 先退一页再 reload，否则这一页已经不存在了
   // 另有一道在 reload 里：拿到空页就退一页再拉一次（见 reload 的注释）。
   if (operations.value.length <= 1 && opPage.value > 1) opPage.value -= 1
@@ -865,7 +873,7 @@ async function onSaveVar() {
   const f = varForm.value
   // 接口级变量没选接口 → 后端 400。这里先拦，报错文案是用户能懂的那句。
   if (f.scope === 'interface' && !f.api_id) {
-    ElMessage.warning('接口级变量必须选择所属接口')
+    ElMessage.warning(t('dataBank.ifaceVarNeedsApi'))
     return
   }
   saving.value = true
@@ -876,7 +884,7 @@ async function onSaveVar() {
     if (existingId) await updateVariable(props.projectId, existingId, f as Partial<BankVariable>)
     else await createVariable(props.projectId, f as Partial<BankVariable>)
     const isCreate = !existingId
-    ElMessage.success('变量已保存')
+    ElMessage.success(t('dataBank.varSaved'))
     varDialogVisible.value = false
     // 保存后清筛选再 reload：否则带着旧条件会把刚保存的变量筛掉，用户看不到→以为没存。
     // 接口 Tab 只清关键词、**不动接口筛选** —— 接口是这一屏的上下文（用户在"某接口
@@ -938,7 +946,7 @@ const expandValueFormat = ref<'json' | 'xml' | 'html' | 'text' | 'sql'>('json')
  * 是因为它的列表默认掩码，两条路径的前提不同，别照抄那段。
  */
 function openExpandValue(row: BankVariable) {
-  expandValueTitle.value = `变量值：${row.name}`
+  expandValueTitle.value = t('dataBank.expandValueTitle', { name: row.name })
   expandValueText.value = row.value ?? ''
   expandValueFormat.value = 'json'
   expandValueVisible.value = true
@@ -952,9 +960,14 @@ function openExpandValue(row: BankVariable) {
  *    （format='text' 时格式化按钮不渲染 —— 去首尾空白没意义）。
  * ⚠️ 只读：这里改了 text 不写回操作，要改走「编辑」弹窗。
  */
-function openExpandCell(row: BankOperation, column: string, text: string | null | undefined) {
-  const isSql = row.op_type === 'db_query' && column === '目标'
-  expandValueTitle.value = `${column}：${row.name}`
+/** 放大查看的字段枚举（与显示文案解耦：以前直接比 `column === '目标'`，改语言就断） */
+const EXPAND_FIELD_KEY: Record<'target' | 'description', string> = {
+  target: 'dataBank.colTarget',
+  description: 'dataBank.colNotes',
+}
+function openExpandCell(row: BankOperation, field: 'target' | 'description', text: string | null | undefined) {
+  const isSql = row.op_type === 'db_query' && field === 'target'
+  expandValueTitle.value = t('dataBank.expandTitle', { field: t(EXPAND_FIELD_KEY[field]), name: row.name })
   expandValueText.value = text ?? ''
   expandValueFormat.value = isSql ? 'sql' : 'text'
   expandValueVisible.value = true
@@ -962,9 +975,9 @@ function openExpandCell(row: BankOperation, column: string, text: string | null 
 
 async function onDeleteVar(row: BankVariable) {
   if (props.readonly) return
-  if (!(await confirmAction(`删除变量「${row.name}」？模板里引用它的位置将取不到值。`, '删除确认'))) return
+  if (!(await confirmAction(t('dataBank.deleteVarConfirm', { name: row.name }), t('dataBank.deleteConfirmTitle')))) return
   await deleteVariable(props.projectId, row.id)
-  ElMessage.success('已删除')
+  ElMessage.success(t('dataBank.deleted'))
   // 删的是当前页最后一条 → 先退一页（理由同 onDeleteOp）。
   // 两个子 Tab 各有自己的分页状态：接口级行只动 ifacePage，项目级行只动 varPage
   // （判据用行的 scope，不看当前在哪个 Tab —— 同一个弹窗/删除入口两处共用）。
@@ -1088,11 +1101,11 @@ async function onDeleteVar(row: BankVariable) {
   margin: 8px 0 6px;
   font-size: 12px;
 }
-.db-run-op { color: #303133; font-weight: 600; }
-.db-run-status.is-ok { color: #67c23a; }
-.db-run-detail, .db-run-ms { color: #909399; }
+.db-run-op { color: var(--mp-color-text-primary); font-weight: 600; }
+.db-run-status.is-ok { color: var(--mp-chip-get); }
+.db-run-detail, .db-run-ms { color: var(--mp-color-text-secondary); }
 .db-run-ms { margin-left: auto; }
-.db-run-truncated { margin: 4px 0 0; font-size: 11px; color: #e6a23c; }
+.db-run-truncated { margin: 4px 0 0; font-size: 11px; color: var(--mp-chip-template); }
 /* 落库反馈（与 ApiStepsPane 的 .ad-steps-preview-write 同一套口径：信息色、
    与截断提示同级显眼度）——两处措辞由 stepTestFormat.writeNoteOf 单点产出，
    所以这里只负责"看得见"。 */
