@@ -9,7 +9,7 @@
   - 想保留"看原始 JSON"的退路：右上角加"原始视图"开关，切换成单 pre。
 -->
 <template>
-  <el-drawer v-model="open" title="日志详情" direction="rtl" size="55%" :close-on-click-modal="true">
+  <el-drawer v-model="open" :title="t('logs.detailTitle')" direction="rtl" :size="drawerSize" :close-on-click-modal="true">
     <template v-if="detail">
       <header class="ld-summary">
         <!-- 请求行：方法 + 命中点 + 路径 + 复制完整地址 -->
@@ -21,7 +21,7 @@
             {{ detail.response_status }}
           </el-tag>
           <el-tooltip
-            :content="detail.api_id ? '已命中接口' : '未命中任何接口'"
+            :content="detail.api_id ? t('logs.hitApi') : t('logs.missApi')"
             placement="top"
           >
             <span class="ld-dot" :class="{ 'is-hit': !!detail.api_id }"></span>
@@ -32,7 +32,7 @@
         <!-- 操作行：复现 / 跳模板 / 问 AI；原文开关右对齐 -->
         <div class="ld-actions">
           <el-tooltip
-            :content="detail.api_id ? '带此请求到工作台复现' : '未命中任何接口，无法定位模板复现'"
+            :content="detail.api_id ? t('logs.replayTip') : t('logs.replayTipDisabled')"
             placement="top"
           >
             <span>
@@ -41,11 +41,11 @@
                 plain
                 :disabled="!detail.api_id"
                 @click="onReplay"
-              >复现请求</el-button>
+              >{{ t('logs.replay') }}</el-button>
             </span>
           </el-tooltip>
           <el-tooltip
-            :content="detail.api_id ? '把这次响应录成该接口的默认 Stub' : '未命中接口，无法录制'"
+            :content="detail.api_id ? t('logs.recordTip') : t('logs.recordTipDisabled')"
             placement="top"
           >
             <span>
@@ -55,11 +55,11 @@
                 :disabled="!detail.api_id || !detail.response_body"
                 :loading="recording"
                 @click="onRecord"
-              >录成 Stub</el-button>
+              >{{ t('logs.record') }}</el-button>
             </span>
           </el-tooltip>
           <el-tooltip
-            :content="detail.example_id && detail.api_id ? '跳转到命中的响应模板' : '该日志未命中任何响应模板'"
+            :content="detail.example_id && detail.api_id ? t('logs.goTemplateTip') : t('logs.goTemplateTipDisabled')"
             placement="top"
           >
             <span>
@@ -68,11 +68,11 @@
                 plain
                 :disabled="!detail.api_id || !detail.example_id"
                 @click="onGoExample"
-              >查看模板</el-button>
+              >{{ t('logs.goTemplate') }}</el-button>
             </span>
           </el-tooltip>
           <el-tooltip
-            :content="detail.api_id ? '带上下文问 AI（请求+响应+报错）' : '未命中任何接口，无法定位模板提问'"
+            :content="detail.api_id ? t('logs.askAiTip') : t('logs.askAiTipDisabled')"
             placement="top"
           >
             <span>
@@ -81,14 +81,14 @@
                 plain
                 :disabled="!detail.api_id"
                 @click="onAskAi"
-              >问 AI</el-button>
+              >{{ t('logs.askAi') }}</el-button>
             </span>
           </el-tooltip>
           <el-switch
             v-model="rawMode"
             inline-prompt
-            active-text="原文"
-            inactive-text="结构化"
+            :active-text="t('logs.raw')"
+            :inactive-text="t('logs.structured')"
             class="ld-toggle"
           />
         </div>
@@ -101,11 +101,11 @@
 
       <template v-else>
         <section class="ld-section">
-          <h4>基本信息</h4>
+          <h2>{{ t('logs.basicInfo') }}</h2>
           <kv-table
             :data="metaKv"
             title=""
-            :copy-keys="['请求地址']"
+            :copy-keys="[t('logs.requestUrl')]"
           />
         </section>
 
@@ -115,7 +115,7 @@
           抽屉是排障最后一站，宁可少一块也不能因为一个脏字段白屏。
         -->
         <section v-if="upstreamRefs.length" class="ld-section">
-          <h4>上游快照</h4>
+          <h2>{{ t('logs.upstream') }}</h2>
           <div class="ld-upstream">
             <div
               v-for="(r, i) in upstreamRefs"
@@ -125,7 +125,7 @@
               <el-tag size="small" type="info">{{ upstreamKindLabel(r.kind) }}</el-tag>
               <span class="ld-upstream-id">#{{ r.id }}</span>
               <span class="ld-upstream-snap">
-                快照 {{ r.snapshotId === null ? '—' : '#' + r.snapshotId }}
+                {{ r.snapshotId === null ? '—' : t('logs.snapshot', { id: '#' + r.snapshotId }) }}
               </span>
               <span class="ld-upstream-at">{{ r.at ? formatTime(r.at) : '—' }}</span>
             </div>
@@ -133,7 +133,7 @@
         </section>
 
         <el-tabs v-model="activeTab" class="ld-tabs">
-          <el-tab-pane label="请求" name="request">
+          <el-tab-pane :label="t('logs.tabRequest')" name="request">
             <kv-table
               title="Headers"
               :data="detail.request_headers"
@@ -147,7 +147,7 @@
               :text="detail.request_body || ''"
             />
           </el-tab-pane>
-          <el-tab-pane label="响应" name="response">
+          <el-tab-pane :label="t('logs.tabResponse')" name="response">
             <kv-table
               title="Headers"
               :data="detail.response_headers"
@@ -168,9 +168,9 @@
                 :loading="imgLoading"
                 :disabled="!previewGate.ok"
                 @click="onViewImage"
-              >查看图片</el-button>
+              >{{ t('logs.viewImage') }}</el-button>
               <span v-else class="log-asset-now">
-                {{ assetPayloadKind === 'url' ? '跳转到外部地址' : '下方是当前内容' }}
+                {{ assetPayloadKind === 'url' ? t('logs.externalUrl') : t('logs.currentContent') }}
               </span>
               <!--
                 准入失败的**原因常驻显示**，不靠 `:title` 悬停：
@@ -182,7 +182,7 @@
               <span v-if="!previewGate.ok" class="log-asset-gate">{{ previewGateText }}</span>
               <!-- 「收起预览」只在真有预览时出现（否则点了没反应，是个死按钮） -->
               <el-button v-if="assetPreviewUrl" size="small" link @click="clearPreview">
-                收起预览
+                {{ t('logs.collapsePreview') }}
               </el-button>
               <span v-if="shaHint" class="log-asset-changed">{{ shaHint }}</span>
             </div>
@@ -198,11 +198,11 @@
                 v-else
                 :src="assetPreviewUrl"
                 class="log-asset-img"
-                alt="该响应当前的图片"
+                :alt="t('logs.imageAlt')"
               />
             </div>
             <p v-if="isAssetLog" class="log-asset-note">
-              日志不保存图片正文；下方显示的是该响应模板当前的内容。
+              {{ t('logs.assetNote') }}
             </p>
             <body-view
               title="Body"
@@ -215,12 +215,12 @@
             没配步骤（或脏数据被后端降级成 null）时不渲染这个页签，与本文件
             「空内容整块不渲染」的既有约定一致。
           -->
-          <el-tab-pane v-if="stepPhases.length" label="步骤" name="steps">
+          <el-tab-pane v-if="stepPhases.length" :label="t('logs.tabSteps')" name="steps">
             <div data-testid="log-steps-detail">
               <div v-for="p in stepPhases" :key="p" class="ld-phase">
                 <div class="ld-body-head">
                   <span class="ld-body-title">
-                    {{ STEP_PHASE_LABELS[p] }}（{{ stepsDetail?.[p]?.length }} 步）
+                    {{ t('logs.phaseSteps', { phase: phaseLabel(p), n: stepsDetail?.[p]?.length }) }}
                   </span>
                 </div>
                 <body-preview-box :text="stepsText(p)" format="auto" />
@@ -231,13 +231,14 @@
       </template>
     </template>
 
-    <el-empty v-else description="选择一条日志查看详情" />
+    <el-empty v-else :description="t('logs.emptyDetail')" />
   </el-drawer>
 </template>
 
 <script setup lang="ts">
 import { computed, defineComponent, h, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { DocumentCopy } from '@element-plus/icons-vue'
 import { ElIcon, ElMessage } from 'element-plus'
 import { logToExample } from '@/api/logs'
@@ -247,6 +248,7 @@ import { formatTime } from '@/utils/datetime'
 import { copyToClipboard } from '@/utils/clipboard'
 import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
 import { fetchExampleImage, exampleImageErrorText } from '@/api/assetImage'
+import { useDrawerSize } from '@/composables/useDrawerSize'
 import {
   createObjectUrlHolder,
   logBodyKindOf,
@@ -259,20 +261,23 @@ import {
   shaVerdictOf,
 } from '@/utils/assetLibrary'
 
-const RULE_LABELS: Record<string, string> = {
-  exact: '精确匹配',
-  template: '模板匹配',
-  contains: '包含匹配',
- regex: '正则匹配',
-  not_matched: '未命中模板',
-  not_found_api: '未命中接口',
-  render_failed: '模板渲染失败',
-  pre_steps_failed: '前置步骤失败',
-  post_steps_failed: '后置步骤失败',
+const { t } = useI18n()
+
+const RULE_KEY: Record<string, string> = {
+  exact: 'logs.ruleExact',
+  template: 'logs.ruleTemplate',
+  contains: 'logs.ruleContains',
+  regex: 'logs.ruleRegex',
+  not_matched: 'logs.ruleNotMatched',
+  not_found_api: 'logs.ruleNoApi',
+  render_failed: 'logs.ruleRenderFailed',
+  pre_steps_failed: 'logs.rulePreFailed',
+  post_steps_failed: 'logs.rulePostFailed',
 }
 function ruleLabel(rule: string | null | undefined): string {
   if (!rule) return '—'
-  return RULE_LABELS[rule] || rule
+  const key = RULE_KEY[rule]
+  return key ? t(key) : rule
 }
 
 const props = defineProps<{
@@ -287,6 +292,14 @@ const open = computed({
   get: () => props.visible,
   set: (v) => emit('update:visible', v),
 })
+
+/**
+ * 抽屉宽度：桌面 55%，窄屏（<900px）95%。
+ * 2026-10-28 从写死 size="55%" 改为 useDrawerSize —— 55% 在 390px 视口下
+ * 只有 215px，日志详情的请求/响应两块基本没法看；窄屏给 95% 才够。
+ * （"绝不超出视口"由 theme.css 的 .el-drawer{max-width:calc(100vw - 32px)} 兜底。）
+ */
+const drawerSize = useDrawerSize('55%', '95%')
 
 /**
  * REQ-025：用此请求试一试——把方法/路径/头/query/body 存入回放槽，
@@ -318,7 +331,7 @@ function onReplay() {
       }),
     )
   } catch {
-    ElMessage.error('回放数据暂存失败')
+    ElMessage.error(t('logs.replayStashFailed'))
     return
   }
   open.value = false
@@ -335,9 +348,9 @@ async function onRecord() {
   recording.value = true
   try {
     await logToExample(props.projectId, d.id)
-    ElMessage.success('已录成默认 Stub')
+    ElMessage.success(t('logs.recordedStub'))
   } catch (e: any) {
-    ElMessage.error(e?.response?.data?.detail || '录制失败')
+    ElMessage.error(e?.response?.data?.detail || t('logs.recordFailed'))
   } finally {
     recording.value = false
   }
@@ -347,24 +360,25 @@ async function onRecord() {
 function onAskAi() {
   const d = props.detail
   if (!d?.api_id || !props.projectId) return
-  const clip = (s: unknown, n = 1500) => {
-    const t = typeof s === 'string' ? s : JSON.stringify(s ?? '')
-    return t.length > n ? t.slice(0, n) + '\n……（已截断）' : t
+  const clip = (v: unknown, n = 1500) => {
+    const text = typeof v === 'string' ? v : JSON.stringify(v ?? '')
+    return text.length > n ? text.slice(0, n) + t('logs.truncated') : text
   }
   const question =
-    `我的 Mock 请求返回了 ${d.response_status}，请帮我诊断原因并给出修复建议。` +
-    (d.example_name ? `命中模板是「${d.example_name}」。` : '没有命中任何响应模板。')
-  const context =
-    `请求：${d.request_method || ''} ${d.request_path || ''}\n` +
-    `请求头：${clip(d.request_headers)}\n` +
-    `query：${clip(d.request_query)}\n` +
-    `请求体：${clip(d.request_body)}\n` +
-    `响应状态：${d.response_status}\n` +
-    `响应体：${clip(d.response_body)}`
+    t('logs.aiPromptIntro', { status: d.response_status }) +
+    (d.example_name ? t('logs.aiPromptHit', { name: d.example_name }) : t('logs.aiPromptMiss'))
+  const context = [
+    t('logs.aiPromptRequest', { method: d.request_method || '', path: d.request_path || '' }),
+    t('logs.aiPromptHeaders', { headers: clip(d.request_headers) }),
+    t('logs.aiPromptQuery', { query: clip(d.request_query) }),
+    t('logs.aiPromptBody', { body: clip(d.request_body) }),
+    t('logs.aiPromptStatus', { status: d.response_status }),
+    t('logs.aiPromptResponse', { body: clip(d.response_body) }),
+  ].join('\n')
   try {
     sessionStorage.setItem('simmock:ai-ask', JSON.stringify({ question, context }))
   } catch {
-    ElMessage.error('暂存失败')
+    ElMessage.error(t('logs.stashFailed'))
     return
   }
   open.value = false
@@ -372,7 +386,7 @@ function onAskAi() {
     name: 'workbench-api',
     params: { id: props.projectId, apiId: d.api_id },
   })
-  ElMessage.success('已带入诊断上下文，打开 AI 助手即可提问')
+  ElMessage.success(t('logs.diagnosisReady'))
 }
 
 /** 跳到命中模板：关抽屉后打开对应接口详情并选中该模板 */
@@ -399,13 +413,17 @@ const metaKv = computed(() => {
     : (d.example_id ? `#${d.example_id}` : '—')
   const total = d.total_ms ?? d.latency_ms
   return {
-    '接口名称': api,
-    '匹配方式': ruleLabel(d.matched_rule),
-    '命中模板': example,
-    '耗时': `${total} ms（渲染 ${d.latency_ms ?? '-'} ms + 人工延迟 ${d.delay_ms ?? 0} ms）`,
-    '客户端': d.client_ip || '—',
-    '时间': formatTime(d.created_at),
-    '请求地址': fullUrl.value || d.request_path || '—',
+    [t('logs.apiName')]: api,
+    [t('logs.kvMatchType')]: ruleLabel(d.matched_rule),
+    [t('logs.colName')]: example,
+    [t('logs.kvLatency')]: t('logs.latencyValue', {
+      total,
+      render: d.latency_ms ?? '-',
+      delay: d.delay_ms ?? 0,
+    }),
+    [t('logs.colClient')]: d.client_ip || '—',
+    [t('logs.colTime')]: formatTime(d.created_at),
+    [t('logs.requestUrl')]: fullUrl.value || d.request_path || '—',
   } as Record<string, string>
 })
 
@@ -447,13 +465,14 @@ interface UpstreamRefItem {
 }
 type LogDetailWithUpstream = LogDetail & { upstream_refs?: unknown }
 
-const UPSTREAM_KIND_LABELS: Record<string, string> = {
-  api: '接口',
-  example: '模板',
+const UPSTREAM_KIND_KEY: Record<string, string> = {
+  api: 'logs.upstreamApi',
+  example: 'logs.upstreamExample',
 }
-/** kind 中文名；未知 kind 原样回显（后端加新 kind 时前端不会变成空白） */
+/** kind 显示名；未知 kind 原样回显（后端加新 kind 时前端不会变成空白） */
 function upstreamKindLabel(kind: string): string {
-  return UPSTREAM_KIND_LABELS[kind] || kind
+  const key = UPSTREAM_KIND_KEY[kind]
+  return key ? t(key) : kind
 }
 /** 数字字段归一：只认 number 与纯数字字符串，其余 → null */
 function upstreamNum(v: unknown): number | null {
@@ -496,12 +515,11 @@ watch(
   },
 )
 
-/** 阶段键与中文标签。只认 pre / post，与后端写入侧一致。 */
+/** 阶段键与显示名。只认 pre / post，与后端写入侧一致。 */
 const STEP_PHASES = ['pre', 'post'] as const
 type StepPhase = (typeof STEP_PHASES)[number]
-const STEP_PHASE_LABELS: Record<StepPhase, string> = {
-  pre: '前置步骤',
-  post: '后置步骤',
+function phaseLabel(p: StepPhase): string {
+  return t(p === 'pre' ? 'logs.phasePre' : 'logs.phasePost')
 }
 
 /**
@@ -650,7 +668,7 @@ async function onViewImage() {
       assetPreviewUrl.value = payload.url
       return
     }
-    if (!(payload.blob instanceof Blob)) throw new TypeError('预览响应不是 Blob')
+    if (!(payload.blob instanceof Blob)) throw new TypeError(t('logs.previewNotBlob'))
     assetPayloadKind.value = 'bytes'
     assetPreviewUrl.value = assetHolder.adopt(ticket, payload.blob)
     if (!assetPreviewUrl.value) return   // 已过期/已废弃：adopt 返回空串
@@ -662,7 +680,7 @@ async function onViewImage() {
   } catch (e) {
     if (!assetHolder.isCurrent(ticket)) return
     // 错误体也是 Blob（见 api/assetImage 模块头第 3 条），必须从里面抠文案
-    imgError.value = await exampleImageErrorText(e, '预览不可用')
+    imgError.value = await exampleImageErrorText(e, t('logs.previewUnavailable'))
   } finally {
     if (assetHolder.isCurrent(ticket)) imgLoading.value = false
   }
@@ -720,14 +738,15 @@ const KvTable = defineComponent({
     },
   },
   setup(p) {
+    const { t } = useI18n()
     async function copyRowValue(raw: unknown) {
       const text = typeof raw === 'object' && raw !== null ? JSON.stringify(raw) : String(raw ?? '')
       if (!text) return
       try {
         await copyToClipboard(text)
-        ElMessage.success('已复制')
+        ElMessage.success(t('logs.copied'))
       } catch {
-        ElMessage.error('复制失败，请手动复制')
+        ElMessage.error(t('common.copy.failed'))
       }
     }
     return () => {
@@ -745,7 +764,7 @@ const KvTable = defineComponent({
       // 空内容整块不渲染（无占位文案），避免"无请求头"与 Body 的"无"两套风格
       if (entries.length === 0) return null
       return h('div', { class: 'kv-table-block' }, [
-        // 无标题时不占位：基本信息这类由外层 h4 统一样式
+        // 无标题时不占位：基本信息这类由外层 .ld-section h2 统一样式
         p.title ? h('div', { class: 'kv-table-title' }, p.title) : null,
         h(
           'table',
@@ -760,7 +779,7 @@ const KvTable = defineComponent({
                     ? h('button', {
                         type: 'button',
                         class: 'kv-copy',
-                        title: '复制',
+                        title: t('common.action.copy'),
                         onClick: () => copyRowValue(e.raw),
                       }, [
                         h(ElIcon, null, { default: () => h(DocumentCopy) }),
@@ -812,7 +831,7 @@ const BodyView = defineComponent({
   flex-direction: column;
   gap: 12px;
   padding-bottom: 12px;
-  border-bottom: 1px solid #ebeef5;
+  border-bottom: 1px solid var(--mp-color-border-light);
   margin-bottom: 12px;
 }
 
@@ -860,8 +879,12 @@ const BodyView = defineComponent({
 }
 
 .ld-section { padding-bottom: 6px; }
-/* 一级小标题：基本信息 */
-.ld-section h4 {
+/* 区块小标题：基本信息 / 上游快照。
+   ⚠️ 用 h2 不是 h4（2026-10-28 audit P2）：抽屉是 teleport 到 body 的独立
+   landmark（EP 给它 role=dialog + aria-label=标题），内部标题从 h2 起算。
+   原来用 h4 而全站 <h3> 数量为 0 —— 屏幕阅读器的标题导航会从 h1 直接跳到 h4，
+   中间两级不存在。改成 h2 后层级连续。 */
+.ld-section h2 {
   margin: 4px 0 8px;
   font-size: 13px;
   font-weight: 600;
@@ -943,10 +966,10 @@ const BodyView = defineComponent({
   width: 100%;
   border-collapse: collapse;
   font-size: 12.5px;
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--mp-color-border-light);
 }
 :deep(.kv-table td) {
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--mp-color-border-light);
   padding: 4px 8px;
   vertical-align: top;
   word-break: break-all;
@@ -954,7 +977,7 @@ const BodyView = defineComponent({
 :deep(.kv-table .kv-k) {
   background: #fafafa;
   width: 30%;
-  color: #606266;
+  color: var(--mp-color-text-regular);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 :deep(.kv-table .kv-v) {
@@ -1006,7 +1029,7 @@ const BodyView = defineComponent({
 }
 .log-asset-changed {
   font-size: 12px;
-  color: #e6a23c;
+  color: var(--mp-chip-template);
 }
 /* 准入失败的原因：常驻小字（不靠 title 悬停，disabled 控件上 title 不显示） */
 .log-asset-gate {
@@ -1021,7 +1044,7 @@ const BodyView = defineComponent({
 }
 .log-asset-err {
   font-size: 12px;
-  color: #f56c6c;
+  color: var(--mp-chip-delete);
   margin: 4px 0 0;
   word-break: break-all;
 }

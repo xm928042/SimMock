@@ -6,16 +6,30 @@
 <template>
   <div class="mp-page">
     <div class="mp-sec mp-head">
-      <h1 class="mp-title">调用统计</h1>
+      <h1 class="mp-title">{{ t('logs.statsTitle') }}</h1>
       <div class="mp-head-r">
-        <el-select v-model="range" style="width: 130px" @change="load">
-          <el-option label="最近 1 小时" value="1h" />
-          <el-option label="最近 24 小时" value="24h" />
-          <el-option label="最近 7 天" value="7d" />
-          <el-option label="最近 30 天" value="30d" />
-        </el-select>
+        <!-- 2026-10-29（用户：「改成日期时间，可以选择时间范围的那种」）：
+             固定四档下拉 → 日期时间范围选择器。四档保留为快捷项
+             （shortcuts），点一下仍是原来那四个范围，但要查任意区间
+             （比如「昨天下班到今早上班」）现在也能选。
+             ⚠️ :clearable="false" 是必须的：清空后 v-model 变 null，
+                load() 就没有区间可用；统计页没有「全部时间」这个语义
+                （数据量随项目生命周期增长，不给上界会扫全表）。
+             ⚠️ 时区：date-picker 给的是本地 Date，toISOString() 转 UTC，
+                与改动前 `new Date().toISOString()` 的口径一致。 -->
+        <el-date-picker
+          v-model="range"
+          type="datetimerange"
+          :shortcuts="RANGE_SHORTCUTS"
+          :range-separator="t('logs.rangeSeparator')"
+          :start-placeholder="t('logs.startTime')"
+          :end-placeholder="t('logs.endTime')"
+          :clearable="false"
+          class="stats-range"
+          @change="load"
+        />
         <el-button :loading="loading" @click="load">
-          <el-icon><Refresh /></el-icon><span>刷新</span>
+          <el-icon><Refresh /></el-icon><span>{{ t('common.action.refresh') }}</span>
         </el-button>
       </div>
     </div>
@@ -40,47 +54,47 @@
       <template v-else-if="stats">
         <div class="stats-grid">
           <div class="stat-card">
-            <div class="stat-label">总请求</div>
+            <div class="stat-label">{{ t('logs.totalRequests') }}</div>
             <div class="stat-num">{{ stats.summary.total.toLocaleString() }}</div>
-            <div class="stat-sub">命中 {{ stats.summary.matched.toLocaleString() }} · 未命中 {{ stats.summary.unmatched.toLocaleString() }}</div>
+            <div class="stat-sub">{{ t('logs.hitSummary', { hit: stats.summary.matched.toLocaleString(), miss: stats.summary.unmatched.toLocaleString() }) }}</div>
           </div>
           <div class="stat-card">
-            <div class="stat-label">平均 QPS</div>
+            <div class="stat-label">{{ t('logs.avgQps') }}</div>
             <div class="stat-num">{{ stats.summary.qps.toFixed(2) }}</div>
-            <div class="stat-sub">按所选时间范围均摊</div>
+            <div class="stat-sub">{{ t('logs.qpsHint') }}</div>
           </div>
           <div class="stat-card">
-            <div class="stat-label">5xx 错误率</div>
+            <div class="stat-label">{{ t('logs.errRate') }}</div>
             <div class="stat-num" :class="{ 'stat-bad': stats.summary.error_rate > 0.01 }">
               {{ (stats.summary.error_rate * 100).toFixed(2) }}%
             </div>
-            <div class="stat-sub">{{ stats.summary.errors.toLocaleString() }} 次 5xx</div>
+            <div class="stat-sub">{{ t('logs.errCount', { n: stats.summary.errors.toLocaleString() }) }}</div>
           </div>
           <div class="stat-card">
-            <div class="stat-label">P95 耗时</div>
+            <div class="stat-label">{{ t('logs.p95') }}</div>
             <div class="stat-num">{{ formatMs(stats.summary.p95_ms) }}</div>
             <div class="stat-sub">P50 {{ formatMs(stats.summary.p50_ms) }} · P99 {{ formatMs(stats.summary.p99_ms) }}</div>
           </div>
           <div class="stat-card">
-            <div class="stat-label">未命中</div>
+            <div class="stat-label">{{ t('logs.unmatched') }}</div>
             <div class="stat-num" :class="{ 'stat-warn': stats.summary.unmatched > 0 }">
               {{ stats.summary.unmatched.toLocaleString() }}
             </div>
-            <div class="stat-sub">可能是缺 Mock 或路径写错</div>
+            <div class="stat-sub">{{ t('logs.unmatchedHint') }}</div>
           </div>
         </div>
 
         <section class="stats-sec">
           <div class="stats-sec-head">
-            <h2>请求趋势</h2>
-            <span class="stats-hint">每个点：总请求 / 其中 5xx；悬停看详情</span>
+            <h2>{{ t('logs.trend') }}</h2>
+            <span class="stats-hint">{{ t('logs.trendHint') }}</span>
           </div>
           <div v-if="stats.timeline.length" class="timeline">
             <div
               v-for="p in stats.timeline"
               :key="p.bucket"
               class="tl-col"
-              :title="`${formatBucket(p.bucket)}：总 ${p.total}，5xx ${p.errors}，未命中 ${p.unmatched}`"
+              :title="t('logs.trendPoint', { time: formatBucket(p.bucket), total: p.total, errors: p.errors, unmatched: p.unmatched })"
             >
               <div class="tl-track">
                 <div class="tl-bar" :style="{ height: barHeight(p.total) }"></div>
@@ -89,20 +103,20 @@
               <div class="tl-label">{{ formatBucket(p.bucket) }}</div>
             </div>
           </div>
-          <el-empty v-else description="所选范围没有请求" :image-size="60" />
+          <el-empty v-else :description="t('logs.emptyRange')" :image-size="60" />
         </section>
 
         <div class="stats-two">
           <section class="stats-sec">
-            <div class="stats-sec-head"><h2>状态码分布</h2></div>
-            <el-table :data="stats.status_codes" size="small" empty-text="暂无数据">
-              <el-table-column prop="status" label="状态码" width="100">
+            <div class="stats-sec-head"><h2>{{ t('logs.statusDist') }}</h2></div>
+            <el-table :data="stats.status_codes" size="small" :empty-text="t('logs.noData')">
+              <el-table-column prop="status" :label="t('logs.statusCode')" width="100">
                 <template #default="{ row }">
                   <el-tag :type="statusType(row.status)" size="small">{{ row.status }}</el-tag>
                 </template>
               </el-table-column>
-              <el-table-column prop="count" label="次数" />
-              <el-table-column label="占比" width="100">
+              <el-table-column prop="count" :label="t('logs.count')" />
+              <el-table-column :label="t('logs.share')" width="100">
                 <template #default="{ row }">{{ percent(row.count, stats.summary.total) }}</template>
               </el-table-column>
             </el-table>
@@ -110,51 +124,21 @@
 
           <section class="stats-sec">
             <div class="stats-sec-head">
-              <h2>未命中路径 Top 10</h2>
-              <span class="stats-hint">优先补这些 Mock</span>
+              <h2>{{ t('logs.topUnmatched') }}</h2>
+              <span class="stats-hint">{{ t('logs.topUnmatchedHint') }}</span>
             </div>
-            <el-table :data="stats.top_unmatched" size="small" empty-text="没有未命中，很好">
-              <el-table-column prop="path" label="路径" min-width="180" show-overflow-tooltip />
-              <el-table-column prop="count" label="次数" width="90" />
+            <el-table :data="stats.top_unmatched" size="small" :empty-text="t('logs.noUnmatched')">
+              <el-table-column prop="path" :label="t('logs.path')" min-width="180" show-overflow-tooltip />
+              <el-table-column prop="count" :label="t('logs.count')" width="90" />
             </el-table>
           </section>
         </div>
 
-        <section class="stats-sec">
-          <div class="stats-sec-head">
-            <h2>最慢接口 Top 10</h2>
-            <span class="stats-hint">按平均耗时排序，含模板渲染与延迟策略</span>
-          </div>
-          <el-table :data="stats.top_slow" size="small" empty-text="暂无数据">
-            <el-table-column prop="api_name" label="接口" min-width="140">
-              <template #default="{ row }">{{ row.api_name || `#${row.api_id}` }}</template>
-            </el-table-column>
-            <el-table-column prop="method" label="方法" width="80" />
-            <el-table-column prop="path" label="请求路径" min-width="180" show-overflow-tooltip />
-            <el-table-column prop="count" label="次数" width="80" />
-            <el-table-column label="平均" width="90">
-              <template #default="{ row }">{{ formatMs(row.avg_ms) }}</template>
-            </el-table-column>
-            <el-table-column label="最大" width="90">
-              <template #default="{ row }">{{ formatMs(row.max_ms) }}</template>
-            </el-table-column>
-          </el-table>
-        </section>
-
-        <section class="stats-sec">
-          <div class="stats-sec-head">
-            <h2>僵尸 Stub（所选范围从未命中）</h2>
-            <span class="stats-hint">考虑删除，或补一条测试覆盖</span>
-          </div>
-          <el-table :data="stats.never_hit_stubs" size="small" empty-text="所有 Stub 都命中过">
-            <el-table-column prop="name" label="Stub" min-width="160" />
-            <el-table-column prop="api_name" label="所属接口" min-width="140">
-              <template #default="{ row }">{{ row.api_name || `#${row.api_id}` }}</template>
-            </el-table-column>
-            <el-table-column prop="method" label="方法" width="80" />
-            <el-table-column prop="path" label="路径" min-width="180" show-overflow-tooltip />
-          </el-table>
-        </section>
+        <!-- 2026-10-29（用户：「调用统计里面也不要展示接口列表，保持和调用日志
+             等目录页一样」）：删掉「最慢接口 Top 10」与「僵尸 Stub」两张表。
+             它们都是**接口维度的明细列表** —— 那是调用日志页的职责（那边有完整
+             筛选、分页、请求详情）。统计页只留聚合：指标卡 / 趋势 / 状态码分布 /
+             未命中路径（后者是「该补哪些 Mock」的行动项，不是接口清单）。 -->
       </template>
     </div>
   </div>
@@ -165,33 +149,44 @@
 // 透传的 @api-basic-saved，避免 fragment 根节点下的 extraneous non-emits listener 告警。
 // 本页不会 emit 该事件。
 defineEmits<{ (e: 'api-basic-saved'): void }>()
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { Refresh } from '@element-plus/icons-vue'
 import { getLogStats, type LogStatsResponse } from '@/api/logs'
 
+const { t } = useI18n()
 const route = useRoute()
 const projectId = Number(route.params.id)
-const range = ref<'1h' | '24h' | '7d' | '30d'>('24h')
+const HOUR = 3600_000
+/** 选中的时间区间。默认最近 24 小时（与改动前的默认档一致）。 */
+const range = ref<[Date, Date]>([new Date(Date.now() - 24 * HOUR), new Date()])
 const loading = ref(false)
 const error = ref('')
 const stats = ref<LogStatsResponse | null>(null)
 
-const RANGE_HOURS: Record<string, number> = { '1h': 1, '24h': 24, '7d': 168, '30d': 720 }
+/** 快捷项：保留改动前那四档，点一下即得同一区间（省掉手选两次的力气）。 */
+const RANGE_SHORTCUTS = computed(() => [
+  { text: t('logs.range1h'), value: () => [new Date(Date.now() - HOUR), new Date()] },
+  { text: t('logs.range24h'), value: () => [new Date(Date.now() - 24 * HOUR), new Date()] },
+  { text: t('logs.range7d'), value: () => [new Date(Date.now() - 168 * HOUR), new Date()] },
+  { text: t('logs.range30d'), value: () => [new Date(Date.now() - 720 * HOUR), new Date()] },
+])
 
 async function load() {
   loading.value = true
   error.value = ''
   try {
-    const until = new Date()
-    const since = new Date(until.getTime() - RANGE_HOURS[range.value] * 3600_000)
+    // clearable=false + shortcuts 保证 range 始终是 [Date, Date]；
+    // 万一被外部置空（比如将来的路由回填），退回最近 24 小时而不是崩掉。
+    const [since, until] = range.value ?? [new Date(Date.now() - 24 * HOUR), new Date()]
     const { data } = await getLogStats(projectId, {
       since: since.toISOString(),
       until: until.toISOString(),
     })
     stats.value = data
   } catch (e: any) {
-    error.value = e?.response?.data?.message || e?.message || '统计加载失败'
+    error.value = e?.response?.data?.message || e?.message || t('logs.loadFailed')
   } finally {
     loading.value = false
   }
@@ -245,6 +240,9 @@ onMounted(load)
   overscroll-behavior-x: contain;
 }
 .stats-body { padding: 16px; }
+/* 日期范围选择器：360px 是 EP 双日期框的舒适宽（两个 YYYY-MM-DD HH:mm:ss
+   各约 140px + 分隔符 + 图标）。窄屏用 min() 收，避免把页头的「刷新」挤下去。 */
+.stats-range { width: min(360px, 46vw); }
 .stats-alert { margin-bottom: 12px; }
 .stats-grid {
   display: grid;

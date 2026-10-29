@@ -13,7 +13,7 @@
        ⚠️ 页面描述已移除（2026-10-10 用户「把页面描述去掉，没什么用」）。 -->
   <div class="mp-page" ref="pageRef">
     <div class="mp-sec mp-head">
-      <h1 class="mp-title">调用日志</h1>
+      <h1 class="mp-title">{{ t('logs.title') }}</h1>
       <!-- 折叠开关放在页头右侧（2026-10-09 从标题行搬来）：它是**整个筛选区**
            的显隐开关，不是哪个筛选字段的动作，放在字段栅格里语义不对，
            而且占掉一个格子。 -->
@@ -21,7 +21,7 @@
         <!-- 展开/收起筛选项。图标与样式按用户给的参照图：☰ 三横线 + 文字，
              普通按钮（不是 link 纯文字）—— 一个可点的开关要看起来能点。 -->
         <el-button class="lg-filter-toggle" @click="filterExpanded = !filterExpanded">
-          <el-icon><Menu /></el-icon><span>{{ filterExpanded ? '收起筛选' : '展开筛选' }}</span>
+          <el-icon><Menu /></el-icon><span>{{ filterExpanded ? t('logs.collapseFilter') : t('logs.expandFilter') }}</span>
         </el-button>
       </div>
     </div>
@@ -36,77 +36,68 @@
     -->
     <div class="mp-sec mp-query">
       <form class="mp-query-body" @submit.prevent="onSearch">
-        <div class="mp-grid mp-grid-fixed">
+        <div class="mp-grid mp-grid-fixed mp-grid--4">
           <div class="mp-fld">
-            <span class="mp-fld-l">命中状态</span>
-            <el-select v-model="hitStatus" placeholder="全部" clearable class="page-filter-input">
-              <el-option label="命中" value="matched" />
-              <el-option label="未命中" value="unmatched" />
+            <span class="mp-fld-l">{{ t('logs.hitStatus') }}</span>
+            <el-select v-model="hitStatus" :placeholder="t('logs.all')" clearable class="page-filter-input">
+              <el-option :label="t('logs.matched')" value="matched" />
+              <el-option :label="t('logs.unmatched')" value="unmatched" />
             </el-select>
           </div>
           <div class="mp-fld">
-            <span class="mp-fld-l">接口名称</span>
-            <el-input v-model="filter.api_name" placeholder="如 订单" class="page-filter-input" />
+            <span class="mp-fld-l">{{ t('logs.apiName') }}</span>
+            <el-input v-model="filter.api_name" :placeholder="t('logs.apiNamePlaceholder')" class="page-filter-input" />
           </div>
           <div class="mp-fld">
-            <span class="mp-fld-l">路径</span>
-            <el-input v-model="filter.path" placeholder="如 /orders" class="page-filter-input" />
+            <span class="mp-fld-l">{{ t('logs.path') }}</span>
+            <el-input v-model="filter.path" :placeholder="t('logs.pathPlaceholder')" class="page-filter-input" />
           </div>
-          <div class="mp-fld">
-            <span class="mp-fld-l">状态</span>
-            <el-input-number v-model="filter.status" :min="100" :max="599" :controls="false" class="page-filter-input" placeholder="如 404" />
-          </div>
-          <!-- 第 5 个筛选项：收起时隐藏（v-show），展开后主区正好满 5 个。
-               这样「带按钮时一排 4 个、展开后一排 5 个」才对得上。 -->
           <div class="mp-fld" v-show="filterExpanded">
-            <span class="mp-fld-l">方法</span>
-            <el-select v-model="filter.method" placeholder="全部" clearable class="page-filter-input">
+            <span class="mp-fld-l">{{ t('logs.status') }}</span>
+            <el-input-number v-model="filter.status" :min="100" :max="599" :controls="false" class="page-filter-input" :placeholder="t('logs.statusPlaceholder')" />
+          </div>
+          <!-- 展开才出现的四项：状态 / 方法 / 接口 ID / 模板 ID。
+               ⚠️ 2026-10-29（用户：「改成默认 3 项吧，展开后最多展示一排 4 项，
+               现在看着太挤了」）：常驻的只有 3 项（命中状态 / 接口名称 / 路径），
+               与页头注释「默认三条」终于对上了。配合栅格的 --4（4 列上限）：
+               收起 = 3 项 + 按钮 = 4 格一行满；展开 = 7 项 + 按钮 = 8 格两行满。
+               ⚠️ 2026-10-29 修：这里原来是**两个独立栅格** —— 主栅格放 5 项、
+               展开区（.lg-filter-more）再起一个 .mp-grid-fixed。4 列档下主栅格
+               第 5 项「方法」独占第二行，展开区又另起一行重排，用户看到的就是
+               「方法孤零零一行，下面才是接口 ID」。合并成一个栅格后 7 项 + 按钮
+               自然是 4 + (3+按钮) 两行（见 .mp-acts--tail 的注释）。 -->
+          <div class="mp-fld" v-show="filterExpanded">
+            <span class="mp-fld-l">{{ t('logs.method') }}</span>
+            <el-select v-model="filter.method" :placeholder="t('logs.all')" clearable class="page-filter-input">
               <el-option v-for="m in METHODS" :key="m" :label="m" :value="m" />
             </el-select>
+          </div>
+          <div class="mp-fld" v-show="filterExpanded">
+            <span class="mp-fld-l">{{ t('logs.apiId') }}</span>
+            <el-input-number v-model="filter.api_id" :min="1" :controls="false" class="page-filter-input" :placeholder="t('logs.numberPlaceholder')" />
+          </div>
+          <div class="mp-fld" v-show="filterExpanded">
+            <span class="mp-fld-l">{{ t('logs.templateId') }}</span>
+            <el-input-number v-model="filter.example_id" :min="1" :controls="false" class="page-filter-input" :placeholder="t('logs.numberPlaceholder')" />
           </div>
           <!-- ⚠️ 按钮是栅格的**最后一项**，不是 flex 行内的独立项 —— 只有这样才和
                输入框真正并排（同一行、同一列基准）。之前 .mp-acts 单独占一行，
                用户反馈「查询按钮和输入框应该并排啊」。
-               展开时按钮移到展开区那一行（见下方 v-if="filterExpanded" 的那份），
-               两份按状态二选一，不会同时出现。 -->
-          <div class="mp-acts" v-if="!filterExpanded">
+               展开态也不再换到第二份按钮（原来主栅格/展开区各放一份按状态二选一），
+               两份 DOM 会让「展开后按钮归属哪个栅格」变成隐式约定 —— 合并后只有一份。
+               ⚠️ 按钮组用默认列位（-2 / -1 = 最后一列的 1 格），不要另加类：
+               -1 / -1 看着像"最后一列"，实际是 start==end 的空跨度，浏览器会
+               把按钮推到**显式网格之外的隐式列**，每档凭空多出一列（实测
+               3 列档显示成 4 列、1 列档显示成 2 列）。 -->
+          <div class="mp-acts">
             <el-button type="primary" :loading="loading" @click="onSearch">
-              <el-icon><search /></el-icon><span>查询</span>
+              <el-icon><search /></el-icon><span>{{ t('common.action.search') }}</span>
             </el-button>
             <el-button @click="onReset">
-              <el-icon><refresh-left /></el-icon><span>重置</span>
+              <el-icon><refresh-left /></el-icon><span>{{ t('common.action.reset') }}</span>
             </el-button>
           </div>
         </div>
-        <!-- ⚠️ 展开筛选时按钮换到整行右对齐（filterExpanded 控制）。
-             两个原因，都是实测出来的：
-             ① 不换的话主栅格宽 974（右侧被按钮区占走 173），而展开区是整行
-                1163 —— 两行输入框宽差 189px，左右对不齐（用户反馈）；
-                按钮换行后主栅格也吃满 1163，两行自然对齐。
-             ② 展开后人是在下面几行填条件，按钮孤零零留在第一行右侧，要往上看。 -->
-      <!-- 展开区：只有展开时才渲染（v-show 会留下空行，这里要的是真的收起来） -->
-      <div v-show="filterExpanded" class="lg-filter-more">
-        <div class="mp-grid mp-grid-fixed">
-          <div class="mp-fld">
-            <span class="mp-fld-l">接口 ID</span>
-            <el-input-number v-model="filter.api_id" :min="1" :controls="false" class="page-filter-input" placeholder="请输入" />
-          </div>
-          <div class="mp-fld">
-            <span class="mp-fld-l">模板 ID</span>
-            <el-input-number v-model="filter.example_id" :min="1" :controls="false" class="page-filter-input" placeholder="请输入" />
-          </div>
-          <!-- 展开时按钮跟着到这一行 -->
-          <div class="mp-acts" v-if="filterExpanded">
-            <el-button type="primary" :loading="loading" @click="onSearch">
-              <el-icon><search /></el-icon><span>查询</span>
-            </el-button>
-            <el-button @click="onReset">
-              <el-icon><refresh-left /></el-icon><span>重置</span>
-            </el-button>
-          </div>
-        </div>
-      </div>
-
       </form>
     </div>
 
@@ -116,53 +107,57 @@
       带下拉（CSV / JSON）的复合按钮，和「删除选中」「清理」同属「对一批数据
       做什么」，放操作栏更贴近语义，故留在这里。
     -->
-    <div class="mp-sec mp-bar">
+    <div ref="barRef" class="mp-sec mp-bar">
       <div class="mp-bar-l">
         <!-- ⚠️ 「共 N 条」必须在最前：其余四页都是这个顺序，调用日志原来把它放在
              操作栏末尾，五页扫过去起点不齐（用户反馈）。 -->
-        <span class="mp-sel">共 <b>{{ total }}</b> 条</span>
-        <span class="mp-sel">已选
-          <el-button
-            link
-            type="primary"
-            :disabled="selectedCount === 0"
-            @click="selectedVisible = true"
-          >{{ selectedCount }}</el-button>
-          条</span>
+        <i18n-t keypath="logs.totalItems" tag="span" class="mp-sel">
+          <template #n><b>{{ total }}</b></template>
+        </i18n-t>
+        <i18n-t keypath="logs.selectedItems" tag="span" class="mp-sel">
+          <template #n>
+            <el-button
+              link
+              type="primary"
+              :disabled="selectedCount === 0"
+              @click="selectedVisible = true"
+            >{{ selectedCount }}</el-button>
+          </template>
+        </i18n-t>
         <el-button
           link
           type="primary"
           :disabled="selectedCount === 0"
           @click="clearSelection"
-        ><el-icon><close /></el-icon><span>清空</span></el-button>
+        ><el-icon><close /></el-icon><span>{{ t('logs.clear') }}</span></el-button>
         <el-button
           type="danger"
           plain
           :disabled="selectedCount === 0"
           @click="onDeleteSelected"
         >
-          <el-icon><delete /></el-icon><span>删除选中</span>
+          <el-icon><delete /></el-icon><span>{{ t('logs.deleteSelected') }}</span>
         </el-button>
         <el-dropdown trigger="click" @command="onClearCommand">
           <el-button type="danger" plain>
-            <el-icon><delete /></el-icon><span>清理</span><el-icon class="lg-cd-arrow"><ArrowDown /></el-icon>
+            <el-icon><delete /></el-icon><span>{{ t('logs.clean') }}</span><el-icon class="lg-cd-arrow"><ArrowDown /></el-icon>
           </el-button>
           <template #dropdown>
             <el-dropdown-menu>
-              <el-dropdown-item command="expired">清理过期日志（按保留期）</el-dropdown-item>
-              <el-dropdown-item command="filtered">按当前筛选清理</el-dropdown-item>
-              <el-dropdown-item command="all" divided>清空全部日志</el-dropdown-item>
+              <el-dropdown-item command="expired">{{ t('logs.cleanExpired') }}</el-dropdown-item>
+              <el-dropdown-item command="filtered">{{ t('logs.cleanFiltered') }}</el-dropdown-item>
+              <el-dropdown-item command="all" divided>{{ t('logs.cleanAll') }}</el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
         <el-dropdown trigger="click" @command="onExportCommand">
           <el-button plain :loading="exporting">
-            <el-icon><download /></el-icon><span>导出</span><el-icon class="lg-cd-arrow"><ArrowDown /></el-icon>
+            <el-icon><download /></el-icon><span>{{ t('logs.export') }}</span><el-icon class="lg-cd-arrow"><ArrowDown /></el-icon>
           </el-button>
           <template #dropdown>
             <el-dropdown-menu>
-              <el-dropdown-item command="csv">按当前筛选导出 CSV</el-dropdown-item>
-              <el-dropdown-item command="json">按当前筛选导出 JSON</el-dropdown-item>
+              <el-dropdown-item command="csv">{{ t('logs.exportCsv') }}</el-dropdown-item>
+              <el-dropdown-item command="json">{{ t('logs.exportJson') }}</el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
@@ -187,44 +182,44 @@
       <el-table-column type="selection" width="44" :selectable="() => true" :reserve-selection="true" :resizable="false" />
       <!-- 行号列：用 makeRowIndex 让服务端分页下的行号跨页连续（否则每页从 1 重来）。
            列宽 96px 理由见 UserManagementView 主表 # 列注释。 -->
-      <el-table-column type="index" label="#" width="96" :index="rowIndex" :resizable="false" />
-      <el-table-column prop="request_method" label="方法" width="76" resizable>
+      <el-table-column type="index" label="#" min-width="64" :index="rowIndex" :resizable="false" />
+      <el-table-column prop="request_method" :label="t('logs.method')" width="76" resizable>
         <template #default="{ row }">
           <span :class="['m-tag', `m-${row.request_method.toLowerCase()}`]">
             {{ row.request_method }}
           </span>
         </template>
       </el-table-column>
-      <el-table-column prop="request_path" label="路径" min-width="150" show-overflow-tooltip resizable>
+      <el-table-column prop="request_path" :label="t('logs.path')" min-width="150" show-overflow-tooltip resizable>
         <template #default="{ row }">
           <span>{{ row.request_path }}</span>
         </template>
       </el-table-column>
-      <el-table-column prop="api_name" label="接口名称" min-width="110" show-overflow-tooltip resizable>
+      <el-table-column prop="api_name" :label="t('logs.apiName')" min-width="110" show-overflow-tooltip resizable>
         <template #default="{ row }">
           <span v-if="row.api_name" class="lg-api-name">{{ row.api_name }}</span>
           <span v-else class="lg-stub-empty">-</span>
         </template>
       </el-table-column>
-      <el-table-column prop="response_status" label="状态" width="72" resizable>
+      <el-table-column prop="response_status" :label="t('logs.status')" width="72" resizable>
         <template #default="{ row }">
           <el-tag :type="row.response_status >= 500 ? 'danger' : row.response_status >= 400 ? 'warning' : 'success'" size="small">
             {{ row.response_status }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="是否命中" width="84" resizable>
+      <el-table-column :label="t('logs.colHit')" width="84" resizable>
         <template #default="{ row }">
-          <el-tag v-if="row.api_id" size="small" type="success" effect="plain">命中</el-tag>
-          <el-tag v-else size="small" type="warning" effect="plain">未命中</el-tag>
+          <el-tag v-if="row.api_id" size="small" type="success" effect="plain">{{ t('logs.matched') }}</el-tag>
+          <el-tag v-else size="small" type="warning" effect="plain">{{ t('logs.unmatched') }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="命中响应模板" min-width="150" show-overflow-tooltip resizable>
+      <el-table-column :label="t('logs.colTemplate')" min-width="150" show-overflow-tooltip resizable>
         <template #default="{ row }">
           <span v-if="row.example_id && row.api_id" class="lg-stub">
             <span class="lg-stub-id">#{{ row.example_id }}</span>
             <span v-if="row.example_name" class="lg-stub-name">{{ row.example_name }}</span>
-            <el-tooltip content="查看响应模板" placement="top">
+            <el-tooltip :content="t('logs.viewTemplate')" placement="top">
               <el-button
                 link
                 type="primary"
@@ -241,22 +236,22 @@
           <span v-else class="lg-stub-empty">—</span>
         </template>
       </el-table-column>
-        <el-table-column label="耗时(ms)" width="110" resizable>
+        <el-table-column :label="t('logs.colLatency')" width="96" resizable>
           <template #default="{ row }">
             <el-tooltip
-              :content="`渲染 ${row.latency_ms ?? '-'} + 延迟 ${row.delay_ms ?? 0}`"
+              :content="t('logs.latencyTip', { render: row.latency_ms ?? '-', delay: row.delay_ms ?? 0 })"
               placement="top"
             >
               <span>{{ row.total_ms ?? row.latency_ms }}</span>
             </el-tooltip>
           </template>
         </el-table-column>
-      <el-table-column prop="client_ip" label="客户端" width="120" resizable>
+      <el-table-column prop="client_ip" :label="t('logs.colClient')" width="104" resizable>
         <template #default="{ row }">
           <span>{{ row.client_ip }}</span>
         </template>
       </el-table-column>
-      <el-table-column prop="created_at" label="时间" width="160" resizable>
+      <el-table-column prop="created_at" :label="t('logs.colTime')" width="160" resizable>
         <template #default="{ row }">
           <span class="lg-time" :title="utcTitle(row.created_at)">{{ formatTime(row.created_at) }}</span>
         </template>
@@ -284,38 +279,38 @@
   <log-detail-drawer v-model:visible="detailOpen" :detail="detail" :project-id="projectId" />
 
     <!-- 已选清单：点“已选 N 条”查看，可逐个取消勾选 -->
-    <el-dialog v-model="selectedVisible" title="已选日志" width="920px">
-      <el-table :data="selectedList" empty-text="暂无已选" max-height="360">
+    <el-dialog v-model="selectedVisible" :title="t('logs.selectedTitle')" width="920px">
+      <el-table :data="selectedList" :empty-text="t('logs.emptySelected')" max-height="360">
         <!-- 行号列：本表不分页，页内下标即全局行号，无需 :index。
              列宽 96px 理由见本文件上方主表。 -->
         <el-table-column type="index" label="#" width="96" />
-        <el-table-column prop="request_method" label="方法" width="76" />
-        <el-table-column prop="api_name" label="接口名称" min-width="110" show-overflow-tooltip>
+        <el-table-column prop="request_method" :label="t('logs.method')" width="76" />
+        <el-table-column prop="api_name" :label="t('logs.apiName')" min-width="110" show-overflow-tooltip>
           <template #default="{ row }">
             {{ row.api_name || '—' }}
           </template>
         </el-table-column>
-        <el-table-column prop="request_path" label="路径" min-width="150" show-overflow-tooltip />
-        <el-table-column prop="example_name" label="命中模板" min-width="120" show-overflow-tooltip>
+        <el-table-column prop="request_path" :label="t('logs.path')" min-width="150" show-overflow-tooltip />
+        <el-table-column prop="example_name" :label="t('logs.colName')" min-width="120" show-overflow-tooltip>
           <template #default="{ row }">
             {{ row.example_name || '—' }}
           </template>
         </el-table-column>
-        <el-table-column prop="response_status" label="状态" width="72" />
-        <el-table-column prop="created_at" label="时间" width="160">
+        <el-table-column prop="response_status" :label="t('logs.status')" width="72" />
+        <el-table-column prop="created_at" :label="t('logs.colTime')" width="160">
           <template #default="{ row }">
             <span class="lg-time" :title="utcTitle(row.created_at)">{{ formatTime(row.created_at) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="80" align="right">
+        <el-table-column :label="t('common.actions')" width="80" align="right">
           <template #default="{ row }">
-            <el-button link type="danger" size="small" @click="unselectLog(row.id)">移除</el-button>
+            <el-button link type="danger" size="small" @click="unselectLog(row.id)">{{ t('logs.remove') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
       <template #footer>
-        <el-button @click="clearSelection">清空</el-button>
-        <el-button type="primary" @click="selectedVisible = false">关闭</el-button>
+        <el-button @click="clearSelection">{{ t('logs.clear') }}</el-button>
+        <el-button type="primary" @click="selectedVisible = false">{{ t('common.action.close') }}</el-button>
       </template>
     </el-dialog>
 </template>
@@ -327,6 +322,7 @@
 defineEmits<{ (e: 'api-basic-saved'): void }>()
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useTableColumnResize } from '@/utils/useContainerNarrow'
+import { useScrollHint } from '@/composables/useScrollHint'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowDown,
@@ -339,6 +335,7 @@ import {
   TopRight,
 } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { useI18n } from 'vue-i18n'
 
 import {
     clearLogs,
@@ -356,6 +353,7 @@ import { makeRowIndex } from '@/utils/rowIndex'
 
 const METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']
 
+const { t } = useI18n()
 const hitStatus = ref<'matched' | 'unmatched' | ''>('')
 
 const route = useRoute()
@@ -551,7 +549,19 @@ function goExample(row: LogBrief) {
 /** 跨页勾选缓存（翻页/重查不丢），存整行以便已选清单展示 */
 const selectedMap = ref(new Map<number, LogBrief>())
 const selectedCount = computed(() => selectedMap.value.size)
+
+/**
+ * 窄屏滚动提示（2026-10-28 audit P2）：工具条在 390px 下能横向滚
+ * （实测 scrollWidth 482 vs clientWidth 261），但没有任何"右边还有东西"的线索。
+ * 由 useScrollHint 在溢出时加 .mp-bar--scrollable，theme.css 用 mask 做右端渐隐。 */
+const barRef = ref<HTMLElement | null>(null)
+const syncBarHint = useScrollHint(barRef)
 const selectedList = computed(() => [...selectedMap.value.values()])
+/* ⚠️ 勾选/取消勾选会增删「删除选中」按钮，而按钮显隐**不改变容器尺寸**，
+   ResizeObserver 捕不到 —— 必须在选中数变化后手动同步一次。
+   用 nextTick：Vue 的 DOM 更新在 watch 回调之后，此刻 scrollWidth 还是旧值
+   （第一版没加 nextTick，实测提示晚一轮才出现）。 */
+watch(selectedCount, () => nextTick(syncBarHint))
 const selectedVisible = ref(false)
 
 /** 合并本页勾选变化进缓存：本页出现但未选中的剔除，选中的并入 */
@@ -586,15 +596,15 @@ async function onDeleteSelected() {
   if (selectedMap.value.size === 0) return
   try {
     await ElMessageBox.confirm(
-      `确认删除选中的 ${selectedMap.value.size} 条日志？此操作不可恢复`,
-      '删除选中日志',
-      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
+      t('logs.deleteSelectedConfirm', { n: selectedMap.value.size }),
+      t('logs.deleteSelectedTitle'),
+      { type: 'warning', confirmButtonText: t('common.action.delete'), cancelButtonText: t('common.action.cancel') },
     )
   } catch {
     return
   }
   const { data } = await clearLogs(projectId.value, undefined, [...selectedMap.value.keys()])
-  ElMessage.success(`已删除 ${data.deleted} 条日志`)
+  ElMessage.success(t('logs.deleted', { n: data.deleted }))
   clearSelection()
   await load()
 }
@@ -616,7 +626,7 @@ async function onExportCommand(cmd: 'csv' | 'json') {
     a.download = `logs-${projectId.value}.${cmd}`
     a.click()
     URL.revokeObjectURL(url)
-    ElMessage.success('导出已开始下载')
+    ElMessage.success(t('logs.exportStarted'))
   } catch {
     /* 拦截器已提示 */
   } finally {
@@ -633,7 +643,7 @@ async function onClearCommand(cmd: 'filtered' | 'all' | 'expired') {
   if (cmd === 'expired') {
     try {
       const { data } = await cleanExpiredLogs(projectId.value)
-      ElMessage.success(`已清理 ${data.deleted} 条过期日志`)
+      ElMessage.success(t('logs.cleanedExpired', { n: data.deleted }))
       await load()
     } catch {
       /* 未设保留期 400 由拦截器提示 */
@@ -643,15 +653,15 @@ async function onClearCommand(cmd: 'filtered' | 'all' | 'expired') {
   if (cmd === 'filtered') {
     try {
       await ElMessageBox.confirm(
-        '按当前筛选条件清理日志？此操作不可恢复',
-        '清理筛选结果',
-        { type: 'warning', confirmButtonText: '清理', cancelButtonText: '取消' },
+        t('logs.cleanFilteredConfirm'),
+        t('logs.cleanFilteredTitle'),
+        { type: 'warning', confirmButtonText: t('logs.clean'), cancelButtonText: t('common.action.cancel') },
       )
     } catch {
       return
     }
     const { data } = await clearLogs(projectId.value, normalize(filter))
-    ElMessage.success(`已清理 ${data.deleted} 条日志`)
+    ElMessage.success(t('logs.cleaned', { n: data.deleted }))
     clearSelection()
     await load()
     return
@@ -659,12 +669,12 @@ async function onClearCommand(cmd: 'filtered' | 'all' | 'expired') {
   // 全部清空：不带任何筛选也不带 ids
   try {
     await ElMessageBox.confirm(
-      '将清空本项目的全部调用日志，此操作不可恢复。是否继续？',
-      '清空全部日志',
+      t('logs.cleanAllConfirm'),
+      t('logs.cleanAllTitle'),
       {
         type: 'error',
-        confirmButtonText: '清空全部',
-        cancelButtonText: '取消',
+        confirmButtonText: t('logs.cleanAllButton'),
+        cancelButtonText: t('common.action.cancel'),
         confirmButtonClass: 'el-button--danger',
       },
     )
@@ -672,7 +682,7 @@ async function onClearCommand(cmd: 'filtered' | 'all' | 'expired') {
     return
   }
   const { data } = await clearLogs(projectId.value, undefined)
-  ElMessage.success(`已清空 ${data.deleted} 条日志`)
+  ElMessage.success(t('logs.cleanedAll', { n: data.deleted }))
   clearSelection()
   await load()
 }
@@ -741,18 +751,18 @@ async function onClearCommand(cmd: 'filtered' | 'all' | 'expired') {
   padding: 0 6px;
   border-radius: 4px;
   background: #ecf5ff;
-  color: #409eff;
+  color: var(--mp-color-primary);
   font-family: var(--el-font-family-mono, monospace);
   font-weight: 600;
 }
 .lg-stub-name {
-  color: #303133;
+  color: var(--mp-color-text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 /* 「无模板名/无接口名」的占位破折号。
-   原来是 #c0c4cc（EP 旧文字色，chip-contrast 的 BANNED 表成员），白底 1.75:1 ——
+   原来是 var(--mp-color-text-secondary)（EP 旧文字色，chip-contrast 的 BANNED 表成员），白底 1.75:1 ——
    低到连"这里有个占位符"都看不出来。改用 --mp-color-text-secondary
    （#64748b，4.76:1）：仍是辅助色不会抢注意力，但看得见。 */
 .lg-stub-empty {
@@ -760,7 +770,7 @@ async function onClearCommand(cmd: 'filtered' | 'all' | 'expired') {
 }
 .lg-api-name {
   font-size: 12px;
-  color: #303133;
+  color: var(--mp-color-text-primary);
 }
 /* ⚠️ .lg-back-row / .lg-title 已随 .mp-* 骨架删除（2026-10-10 三轮）：
    标题改用全局 .mp-title，标题行那层 flex 容器由 .mp-head 承担。
