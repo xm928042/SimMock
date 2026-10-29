@@ -205,6 +205,9 @@ export const useAssistantStore = defineStore('assistant', () => {
             reply.citations = done.citations ?? []
             reply.navigate = done.navigate
             reply.error = done.error
+            // 写能力动作卡（后端确定性构造）挂到本条回复上——消息正文里的
+            // JSON 不当指令（Task 7 brief 第 1 条），卡片是唯一动作来源
+            if (done.action) reply.action = done.action
             const created = conversationId.value !== done.conversation_id
             conversationId.value = done.conversation_id
             if (created) void refreshConversations()

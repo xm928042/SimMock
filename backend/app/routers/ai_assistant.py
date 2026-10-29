@@ -198,6 +198,7 @@ async def assistant_stream(
             "ai_config_id": turn.ai_config_id,
             "model": turn.model,
             "error": turn.error,
+            "action": turn.action,
         }
         yield "event: done\ndata: " + json.dumps(done, ensure_ascii=False) + "\n\n"
 

@@ -57,6 +57,52 @@ async def test_stream_events(session):
     assert payload["conversation_id"] > 0
 
 
+async def test_stream_create_intent_carries_action(session):
+    """创建意图 → done 帧带 action 卡（不调模型，answer 为空）。
+
+    未授权 → kind=grant（授权卡在前，D9）；已授权 → kind=project 确认卡。
+    """
+    await _seed(session)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        # 未授权
+        async with c.stream(
+            "POST", "/api/v1/ai/assistant/stream",
+            json={"message": "帮我创建一个项目，编码 t7s1，名称「流式项目」",
+                  "locale": "zh-CN", "context": {"route": "/projects"}},
+            headers=_bearer("alice"),
+        ) as r:
+            body = (await r.aread()).decode()
+        done = [line for line in body.splitlines()
+                if line.startswith("data: ") and '"action"' in line][-1]
+        payload = json.loads(done.removeprefix("data: "))
+        assert payload["action"] is not None
+        assert payload["action"]["kind"] == "grant"
+        assert payload["answer"] == ""
+
+        # 授权后 → project 确认卡
+        conv_id = payload["conversation_id"]
+        from app.services.ai_assistant.authorize import authorize_grant
+
+        await authorize_grant(
+            session, user_id=1, conversation_id=conv_id,
+            project_id=None, capability="project", action="create",
+        )
+        await session.commit()
+        async with c.stream(
+            "POST", "/api/v1/ai/assistant/stream",
+            json={"conversation_id": conv_id,
+                  "message": "帮我创建一个项目，编码 t7s2，名称「流式项目二」",
+                  "locale": "zh-CN", "context": {"route": "/projects"}},
+            headers=_bearer("alice"),
+        ) as r:
+            body = (await r.aread()).decode()
+        done = [line for line in body.splitlines()
+                if line.startswith("data: ") and '"action"' in line][-1]
+        payload = json.loads(done.removeprefix("data: "))
+        assert payload["action"]["kind"] == "project"
+        assert payload["action"]["code"] == "t7s2"
+
+
 async def test_config_reports_not_configured(session):
     await _seed(session, personal=False)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:

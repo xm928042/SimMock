@@ -54,6 +54,9 @@ class AssistantTurn:
     ai_config_id: int | None = None
     model: str = ""
     error: str | None = None
+    # 写能力动作卡（Task 7）：非空时前端渲染确认卡。确定性构造——
+    # 模型不参与动作数据的生产（消息正文 JSON 不当指令）。
+    action: dict[str, Any] | None = None
 
 
 async def _persist(
@@ -111,6 +114,50 @@ async def _recent_history(
         picked.append({"role": row.role, "content": body})
     picked.reverse()
     return picked
+
+
+async def _write_action(
+    session: AsyncSession,
+    user: User,
+    conv,
+    plan,
+    text: str,
+    ctx: dict[str, Any],
+) -> dict[str, Any] | None:
+    """确定性构造写能力动作卡（不调模型）。
+
+    返回 None = 意图命中但目标/授权状态无法给出卡片 → 回落手册问答。
+    C6：查 create 授权 → 未授权给 grant 卡；已授权给表单确认卡
+    （code/name 提取自消息，缺什么上层知道是 None——卡片展示表单状态）。
+    C7：本版本先引导手册（目标定位需要展开清单交互，P3 后续任务）。
+    C4：上下文带 api_id 时给 diff 卡——模板内容由前端调 preview 生成，
+    这里只发「开始生成」信号（生成流程复用 ai_assist 的模型链路）。
+    """
+    from app.services.ai_assistant.authorize import check_grant
+
+    if plan.capability == "create_project":
+        granted = await check_grant(
+            session, user_id=user.id, conversation_id=conv.id,
+            project_id=None, capability="project", action="create",
+        )
+        if not granted:
+            return {
+                "kind": "grant",
+                "capability": "project",
+                "action": "create",
+                "code": plan.args.get("code"),
+                "name": plan.args.get("name"),
+            }
+        return {
+            "kind": "project",
+            "capability": "project",
+            "action": "create",
+            "code": plan.args.get("code"),
+            "name": plan.args.get("name"),
+        }
+    # C7/C4 的卡片化在后续任务接线（C7 目标定位、C4 模板生成走 preview）；
+    # 本任务只把确定性提取与 C6 打通。None → 手册回落。
+    return None
 
 
 async def run_assistant_turn(
@@ -181,6 +228,14 @@ async def run_assistant_turn(
         )
     elif plan.capability == "navigate":
         navigate = {"route": plan.args.get("route")}
+    elif plan.capability in ("create_project", "delete_targets", "generate_template"):
+        action = await _write_action(session, user, conv, plan, text, ctx)
+        if action is not None:
+            # 写动作卡不需要模型：确认卡本身就是给用户的「回答」
+            await _persist(session, conv, answer="", meta={"action": action})
+            return AssistantTurn(conversation_id=conv.id, action=action)
+        # action 为 None：意图命中但目标不可用 → 回落手册问答引导
+        sections = await _manual_sections(plan.args.get("query", text), locale)
 
     turn = AssistantTurn(conversation_id=conv.id, navigate=navigate)
 

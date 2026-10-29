@@ -83,6 +83,31 @@
       </div>
     </template>
 
+    <!-- C6 创建项目确认卡 -->
+    <template v-else-if="card.kind === 'project'">
+      <p class="ai-card-title">
+        <el-icon><Document /></el-icon>{{ t('aiAssistant.actionProjectTitle') }}
+      </p>
+      <ul class="ai-del-list">
+        <li>
+          <span class="ai-del-name">{{ t('aiAssistant.actionProjectCode') }}</span>
+          <span class="ai-del-meta">{{ card.code ?? '—' }}</span>
+        </li>
+        <li>
+          <span class="ai-del-name">{{ t('aiAssistant.actionProjectName') }}</span>
+          <span class="ai-del-meta">{{ card.name ?? '—' }}</span>
+        </li>
+      </ul>
+      <div class="ai-card-acts">
+        <button type="button" class="ai-btn ai-btn--primary" @click="emit('confirm')">
+          {{ t('aiAssistant.actionConfirm') }}
+        </button>
+        <button type="button" class="ai-btn" @click="emit('cancel')">
+          {{ t('aiAssistant.actionCancel') }}
+        </button>
+      </div>
+    </template>
+
     <!-- 已执行：一次性撤销 -->
     <template v-else-if="card.kind === 'applied'">
       <p class="ai-card-ok">
@@ -109,7 +134,7 @@ import { CircleCheck, Document, Key, WarningFilled } from '@element-plus/icons-v
  * - applied：apply 成功后的收尾卡（带撤销）。
  */
 export interface ActionCardModel {
-  kind: 'grant' | 'diff' | 'delete' | 'applied'
+  kind: 'grant' | 'diff' | 'delete' | 'project' | 'applied'
   capability?: string
   action?: string
   example_id?: number

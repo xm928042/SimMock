@@ -211,6 +211,8 @@ async function onActionConfirm(card: ActionCardState, msg: { action: ActionCardS
     await store.applyTemplateCard(card)
   } else if (kind === 'delete') {
     await store.applyDeleteCard(card)
+  } else if (kind === 'project') {
+    await store.applyProjectCard(card)
   }
   // card 是 reactive 的（挂在对应对上），方法内部已把 kind 改为 applied
   void msg

@@ -74,6 +74,8 @@ export interface AssistantDone {
   ai_config_id: number | null
   model: string | null
   error: string | null
+  /** 写能力动作卡（后端确定性构造）；null = 本轮没有动作。 */
+  action: ActionCardState | null
 }
 
 export interface AssistantStreamPayload {
@@ -292,7 +294,7 @@ export interface ActionApplyResult {
  * grant/diff/delete 三种待确认形态 + applied 收尾态。
  */
 export interface ActionCardState {
-  kind: 'grant' | 'diff' | 'delete' | 'applied'
+  kind: 'grant' | 'diff' | 'delete' | 'project' | 'applied'
   capability?: string
   action?: string
   example_id?: number

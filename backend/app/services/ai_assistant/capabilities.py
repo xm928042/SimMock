@@ -20,6 +20,13 @@ NAV_ROUTES: dict[str, str] = {
 _NAV_VERBS = ("打开", "跳到", "跳转", "去", "看看", "进入")
 _QUERY_WORDS = ("哪些", "列表", "我的", "查", "有什么", "多少")
 
+# 写能力意图词（确定性规则，与 C2 导航同构）：
+_CREATE_VERBS = ("创建项目", "新建项目", "建个项目", "建项目", "创建一个项目")
+_DELETE_VERBS = ("删除", "删掉", "删了", "移除")
+_DELETE_OBJECTS = ("项目", "接口", "变量", "api", "示例")
+_TEMPLATE_VERBS = ("生成响应模板", "生成模板", "修复响应模板", "修复模板",
+                   "写个模板", "改模板")
+
 
 @dataclass(frozen=True)
 class Capability:
@@ -47,6 +54,21 @@ def plan_capability(message: str, context: dict[str, Any] | None = None) -> Plan
     ctx = context or {}
     lowered = text.lower()
 
+    # 0) 写能力意图（优先于读类：用户说「创建」时不会是想问「怎么创建」——
+    #    问句会带「怎么/如何/能不能」，先排掉））
+    is_question = any(w in text for w in ("怎么", "如何", "能不能", "吗", "?", "？"))
+    if not is_question:
+        if any(verb in text for verb in _CREATE_VERBS):
+            return Plan("create_project", extract_project_form(text))
+        if any(verb in text for verb in _TEMPLATE_VERBS):
+            if ctx.get("api_id"):
+                return Plan("generate_template", {"api_id": ctx["api_id"]})
+            # 缺目标：回落手册（给候选/引导到接口页，不猜——Task 3 口径）
+            return Plan("manual_answer", {"query": text})
+        if any(v in text for v in _DELETE_VERBS) and any(o in text or o in lowered
+                                                        for o in _DELETE_OBJECTS):
+            return Plan("delete_targets", {"keyword": text})
+
     # 1) 导航：动词 + 目标别名同时出现才算（避免「设置怎么配」被当成跳转）
     if any(verb in text for verb in _NAV_VERBS):
         for alias, route in NAV_ROUTES.items():
@@ -65,3 +87,57 @@ def plan_capability(message: str, context: dict[str, Any] | None = None) -> Plan
         return Plan("query_projects", {"keyword": text})
     # 4) 兜底：当手册问答
     return Plan("manual_answer", {"query": text})
+
+
+# 创建项目表单提取（Task 5 口径：提不出 → None，上层给表单状态，不猜值）。
+_CODE_TOKEN_RE = r"[a-zA-Z][a-zA-Z0-9_-]{2,49}"
+_CODE_AFTER = ("编码", "code", "code:")
+_NAME_QUOTED = ("「", "『", '"', "「")
+_NAME_AFTER = ("名称", "名字", "name", "叫")
+
+
+def extract_project_form(text: str) -> dict[str, Any]:
+    """从创建意图消息里提取 code/name；提不出的字段为 None。"""
+    import re as _re
+
+    lowered = text.lower()
+    code: str | None = None
+    name: str | None = None
+
+    # code：优先「编码/code」关键词后面的 token
+    for kw in ("编码", "code"):
+        idx = lowered.find(kw)
+        if idx >= 0:
+            m = _re.search(_CODE_TOKEN_RE, text[idx + len(kw):])
+            if m:
+                code = m.group(0)
+                break
+    # 兜底：正文里第一个独立英文 token（「创建项目 demo_x」形态）
+    if code is None:
+        m = _re.search(_CODE_TOKEN_RE, text)
+        if m:
+            token = m.group(0)
+            # 排除关键词本身（code/code: 命中上面的分支；api/ai 等泛词不算）
+            if token.lower() not in ("code", "api", "ai"):
+                code = token
+
+    # name：引号名优先
+    for lq, rq in (("「", "」"), ("『", "』"), ('"', '"')):
+        i = text.find(lq)
+        if i >= 0:
+            j = text.find(rq, i + len(lq))
+            if j > i:
+                name = text[i + len(lq):j]
+                break
+    # 「名称叫 X」「叫 X」形态（X 到句尾/标点为止）
+    if name is None:
+        for kw in ("名称：", "名称:", "名称叫", "名字叫", "名字：", "名字:", "叫"):
+            idx = text.find(kw)
+            if idx >= 0:
+                rest = text[idx + len(kw):]
+                m = _re.match(r"[\s]*([^，。,.;；!！?？\s]{1,100})", rest)
+                if m and m.group(1):
+                    name = m.group(1).strip()
+                    break
+
+    return {"code": code, "name": name}
