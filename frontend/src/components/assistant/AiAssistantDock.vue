@@ -103,6 +103,7 @@ import { ChatDotRound, Clock, Close, Plus } from '@element-plus/icons-vue'
 
 import AssistantMessage from '@/components/assistant/AssistantMessage.vue'
 import { useAssistantStore } from '@/stores/assistant'
+import { isNavigationIntent } from '@/utils/assistantIntents'
 import type { AssistantContext } from '@/api/aiAssistant'
 
 const { t } = useI18n()
@@ -135,7 +136,13 @@ const configLine = computed(() => {
   return [t('aiAssistant.config'), cfg.name, cfg.model].filter(Boolean).join(' · ')
 })
 
-const canSend = computed(() => !!draft.value.trim() && store.config?.configured !== false)
+const canSend = computed(() => {
+  const text = draft.value.trim()
+  if (!text) return false
+  // 导航不调用模型：无 AI 配置时「打开审计」也必须能发（C2 是读类能力）
+  if (isNavigationIntent(text)) return true
+  return store.config?.configured !== false
+})
 
 /** 当前页面上下文；不在项目/接口页时对应 id 为 null。 */
 function currentContext(): AssistantContext {

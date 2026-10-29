@@ -95,6 +95,21 @@ console.log('\n== 上下文随页面更新（spec D3）==')
 yes(/watch\(\s*\(\)\s*=>\s*route\.fullPath/.test(dockCode), 'watch 路由变化')
 yes(/updateContext\(currentContext\(\)\)/.test(dockCode), '路由变化时更新 store 上下文')
 
+console.log('\n== 无配置时确定性导航仍可用 ==')
+// 页面导航不调用模型。无个人配置的普通用户说「打开审计」也必须能执行，
+// 否则全局入口在最基础的 C2 能力上就是失效的。
+yes(/canSend = computed\(\(\) => \{[\s\S]{0,200}isNavigationIntent/.test(dockCode),
+  'canSend 放行确定性导航意图')
+// 前端别名/动词与后端 capabilities.py 必须同源：两套各写各的必然漂移，
+// 漂移的形态就是「前端放行了、后端路由不到」或反之。
+const intentsCode = read('src/utils/assistantIntents.ts')
+const beCap = read('../backend/app/services/ai_assistant/capabilities.py')
+const sharedWords = ['项目列表', '审计', '用户管理', '设置', '打开', '跳到', '跳转', '看看', '进入']
+const drifted = sharedWords.filter((w) => !intentsCode.includes(w) || !beCap.includes(w))
+yes(drifted.length === 0, drifted.length === 0
+  ? `导航别名/动词前后端逐字一致（${sharedWords.length} 词）`
+  : `前后端导航词不一致：${drifted.join(', ')}`)
+
 console.log('\n== 中文输入法回车不得误发 ==')
 // 输入拼音时按回车是**选候选词**，不是发送。el-input 的 keydown 此时带着
 // isComposing=true（部分浏览器是 keyCode 229）。不挡的话，半成品拼音会被
