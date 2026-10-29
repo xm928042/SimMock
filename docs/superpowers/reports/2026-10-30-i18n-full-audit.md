@@ -52,7 +52,7 @@
 4. `validate_match_regexes` 4 条 ValueError（上游 `examples.py:195,236,351,413` + `port.py:869`）——
    响应模板 matches 写错时的主路径报错。
 5. `validate_capture_rules` 3 条 ValueError（`bank.py:759,805,1327`）—— 数据银行保存主路径。
-6. `schemas/project.py` 13 条 validator ValueError（透传 10 + CORS 3）—— 项目设置高级 Tab 保存即 422。
+6. `schemas/project.py` 19 条 validator ValueError（透传 12 + CORS 7）—— 项目设置高级 Tab 保存即 422。
    这条是 `errorText.ts` 明确知道但不翻译的 `value_error` 类型。
 
 ### P2 — 单点
@@ -91,8 +91,19 @@
 
 ## 六、P1 第 6 项的处置：schema validator 文案（defer，附方案）
 
-`schemas/*.py` 共 **85 处** `raise ValueError("中文")`（project.py 16 / example.py 6 /
-api.py 5 / bank.py 4 / user.py 3 / auth.py 2 + 其余）。它们走 FastAPI 422：
+`schemas/*.py` 共 **51 处** `raise ValueError("中文")`，且**只分布在 6 个文件**
+（2026-10-30 下午实测 `grep -c`，修正本报告初版的 85 处与「+ 其余」）：
+
+| 文件 | 处数 |
+|---|---|
+| `project.py` | 19 |
+| `api.py` | 13 |
+| `example.py` | 8 |
+| `bank.py` | 5 |
+| `user.py` | 5 |
+| `auth.py` | 1 |
+
+它们走 FastAPI 422：
 
 ```
 app/errors.py:96 剥掉 "Value error, " 前缀 → detail[i].msg = 我们的中文
@@ -101,7 +112,7 @@ frontend/src/utils/errorText.ts:184  case 'value_error': return ownMessage(item.
 ```
 
 **为什么本轮不修**（不是懒，是风险面）：
-1. 85 处不只是 project.py，只改一处不解决类别问题（「一个样本堵不住一类」）。
+1. 51 处横跨 6 个文件，只改一处不解决类别问题（「一个样本堵不住一类」）。
 2. 正解要让 validator 带机器码，而 Pydantic 2.9 只能靠 `PydanticCustomError`
    改 `type` 字段 —— 这会动到 `errorText.ts` 的分发逻辑与**全部既有 422 测试**
    （`error-text.test.mts` 136 条断言里有一批钉着 `type` 与 msg 的关系）。
@@ -113,6 +124,6 @@ frontend/src/utils/errorText.ts:184  case 'value_error': return ownMessage(item.
   响应侧 `app/errors.py` 把 `type` 原样带回（已经是了）。
 - 前端：`errorText.ts` 的 `value_error` 分支改成「先查 `errors.schema.<type>`，
   查不到再回落 `ownMessage(msg)`」—— 回落保证老接口不破。
-- 顺序：先做 2 个高频文件（project.py 透传/CORS 16 条 + example.py delay 6 条），
+- 顺序：先做 2 个高频文件（project.py 19 条 + api.py 13 条），
   验证不回归后再铺开；每批配「zh 值 = 后端原文」的静态守卫（照本轮
   test_ai_source_disabled_reason_keys_exist 的写法）。
