@@ -13,6 +13,5 @@
   "src/harness.ts": 1,
   "src/views/ApiDetailView.vue": 1,
   "src/views/LoginView.vue": 1,
-  "src/views/SystemSettingsView.vue": 1,
   "src/views/WorkbenchHome.vue": 8
 }

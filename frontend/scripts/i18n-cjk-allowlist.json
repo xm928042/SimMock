@@ -55,5 +55,11 @@
    "看看",
    "进入"
   ]
+ },
+ "src/views/SystemSettingsView.vue": {
+  "reason": "`g.name === '出站安全'` 是**数据哨兵**：g.name 来自后端 system_settings.SETTING_DEFS 的 group 原值（与 varSource.ts 的 SOURCE_MANUAL 同类），此处按它定位「出站安全」分组才能挂上白名单管理行。界面显示走 group_en（后端已补），这里比对的是原始值 —— 改成英文会让白名单那一行在英文界面下整行消失。",
+  "values": [
+   "出站安全"
+  ]
  }
 }
