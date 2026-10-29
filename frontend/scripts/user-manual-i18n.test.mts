@@ -69,6 +69,31 @@ yes(zhHeads.length > 0 && zhHeads.length === enHeads.length,
   `标题数量一致（zh ${zhHeads.length} / en ${enHeads.length}）`,
   `英文缺 ${zhHeads.length - enHeads.length} 个标题`)
 
+/* ★ 术语大小写与术语表一致（2026-10-29 P2-4）。
+ *
+ * glossary.md 第 3 行自称「locale key 与手册共用同一套译名」，而实测修前
+ * 手册里有 13 处小写 `Try it`、9 处 `Try It`。按钮真身是
+ * `exampleEditor.tryBtn: 'Try It'`（exampleEditor.ts），所以引号里写
+ * "Try it" 是在引用一个按钮却写错了大小写 —— 用户拿手册在界面上找，
+ * 找不到这个词。
+ *
+ * 判据只查**引用 UI 元素**的大小写，不查普通动词短语（"try it and see"
+ * 小写是对的）。这里用最窄的形态：`Try it` 后面跟引号 / 箭头 / 空格+大写词，
+ * 即它充当名词的位置。实测 13 处命中全是引用，没有一处是动词短语，
+ * 所以这个窄判据当前够用；将来真出现动词短语被误报，再收窄。 */
+const tryItDrift = [...en.matchAll(/\bTry it\b(?=["”]|\s*→|\s+[A-Z])/g)]
+yes(tryItDrift.length === 0,
+  `手册里 Try It 大小写与按钮一致（${tryItDrift.length} 处小写）`,
+  (() => {
+    const lines = en.split('\n')
+    const out: string[] = []
+    for (const m of tryItDrift.slice(0, 10)) {
+      const upto = en.slice(0, m.index).split('\n').length
+      out.push(`en.md:${upto}  ${lines[upto - 1].trim().slice(0, 100)}`)
+    }
+    return out.join('\n    ')
+  })())
+
 const firstDrift = zhSlugs.findIndex((s, i) => s !== enSlugs[i])
 yes(firstDrift < 0, '逐位 slug 一致（同一章节用同一锚点）',
   firstDrift < 0 ? '' : `第 ${firstDrift + 1} 个：zh=${zhSlugs[firstDrift]} en=${enSlugs[firstDrift]}\n    zh 标题 ${zhHeads[firstDrift]}\n    en 标题 ${enHeads[firstDrift]}`)

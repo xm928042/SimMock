@@ -76,7 +76,7 @@ The version list (newest → oldest) shows: version / source / author / time / s
 |------|------|
 | Created | First creation |
 | Manual save | Save clicked in the editor |
-| AI apply | Saved by the AI assistant's "Save and Try it / Fill in and save" |
+| AI apply | Saved by the AI assistant's "Save and Try It / Fill in and save" |
 | Rollback | A rollback operation (the rollback itself is also recorded) |
 
 **View**: click "View" for a read-only detail — body (JSON pretty-printed), status code, response format, template name;
@@ -89,7 +89,7 @@ response headers, match conditions, pre-steps, delay policy and so on. A "Rollba
 - After a rollback the editor is in the "saved" state (it will not falsely report unsaved changes)
 - The "AI apply" label distinguishes AI-generated versions, which you can compare against when rolling back
 
-> Try it → "Test send" hits the **saved** template. If you want to verify a change but fear breaking things, first confirm the version history is rollback-able.
+> Try It → "Test send" hits the **saved** template. If you want to verify a change but fear breaking things, first confirm the version history is rollback-able.
 
 ### 4.3 Copy curl (copy-curl)
 
@@ -113,14 +113,14 @@ The response template editor is a dark rounded code card that holds everything i
   3. **Zoom**: opens a 90%-wide dialog for editing (see "Zoom editing" below).
   4. **Word wrap ⏎**: toggles editor word wrap, off by default. When off, overlong lines scroll horizontally.
      The state is remembered per project and survives reloads. Both the in-card editor and the zoom-dialog editor follow it.
-  5. ~~Try it~~ → **moved to the right side of the tab row** (see the note below).
+  5. ~~Try It~~ → **moved to the right side of the tab row** (see the note below).
   6. **Delete template**: after a second confirmation it clears the template content; you must click save for it to take effect, and it can still be recovered from version history (see §4.2).
 
 > The response tab merges "Response headers / Response body" into **one dark card**: the tabs sit in the card header, and the format dropdown and
-> live preview appear only under "Response body"; under "Response headers" only the two sample-level icons **Version history / Try it** remain,
+> live preview appear only under "Response body"; under "Response headers" only the two sample-level icons **Version history / Try It** remain,
 > while editor icons such as Snippet / Format / Copy / Zoom / Word wrap / AI assistant / Function library are **hidden**.
 >
-> **The "Try it" button sits on the right side of the tab row** (the far right of the match conditions / response / pre-steps / post-steps row),
+> **The "Try It" button sits on the right side of the tab row** (the far right of the match conditions / response / pre-steps / post-steps row),
 > and is clickable under all four tabs — while filling in match conditions you can still fire a real request to verify them (see §9.1).
 > It used to be an icon in the response card header, visible only under the "Response" tab, so it was unreachable while editing conditions.
 
@@ -284,7 +284,7 @@ There are four condition groups, and each group can hold several entries:
 
 A default stub whose conditions are all empty is a pure fallback (every request hits it); **a default stub that carries conditions must also
 satisfy them per the mode to be selected**, otherwise the engine moves on to the next default or returns "no usable template".
-Open the "Try it" drawer on the right to run a match test and verify the conditions are configured correctly.
+Open the "Try It" drawer on the right to run a match test and verify the conditions are configured correctly.
 
 #### A single condition: checked = active / unchecked = kept but inactive
 
@@ -1191,7 +1191,7 @@ SELECT * FROM t WHERE x = :upstream.example.9.body.some_field
 **How to confirm which A that B used**
 
 - Successful response header: `X-Mock-Upstream: api:12#5,example:9#5` (`kind:id#snapshot_id`,
-  present only when a snapshot was really loaded this time). The Try it drawer shows it
+  present only when a snapshot was really loaded this time). The Try It drawer shows it
 - Call log detail: `upstream_refs`, shaped like
   `[{"kind": "api", "id": 12, "snapshot_id": 5, "at": "..."}]` (without the session key)
 
@@ -1530,7 +1530,7 @@ paragraphs lives in this dialog.
 
   Previously the live preview did not run pre-steps, so `${vars.global.*}` in the preview context was always empty — for a pre-step
   that had long been called, writing `${vars.global.latest_user_id}` in the editor still reported "variable undefined",
-  and you had to click "Try it → Test send" every time to see what it looked like. Now the preview reads values from the variable table by **the names referenced in the template**:
+  and you had to click "Try It → Test send" every time to see what it looked like. Now the preview reads values from the variable table by **the names referenced in the template**:
   project-level reads project-level rows, interface-level reads **this API's** rows — **the same table and the same lookup rules** as a real run,
   so **what the preview shows is the real value in the variable table** (consistent with what the "Data bank → Variables"
   page shows; sensitive variables are real values too, the preview no longer masks them).
@@ -1550,7 +1550,7 @@ paragraphs lives in this dialog.
 
   | Message | Meaning | What to do |
   |---|---|---|
-  | "variable undefined: vars.global.xxx. The live preview does not run pre-steps, so a value exists only after "Try it → Test send"" | The variable table has **not a single row** in this namespace | Go run "Try it → Test send" once, or create the variable first |
+  | "variable undefined: vars.global.xxx. The live preview does not run pre-steps, so a value exists only after "Try It → Test send"" | The variable table has **not a single row** in this namespace | Go run "Try It → Test send" once, or create the variable first |
   | "variable undefined: there is no variable named "X" in vars.global — the variable name may be misspelled, or the capture rule did not match" | The variable table **has other variables**, just not this name | Check the variable name / capture rule |
 
   The old namespaces (old project-level name / old interface-level name) report a third kind: "removed, unified as…" / "renamed to…",
@@ -1737,8 +1737,8 @@ describe the response you want in natural language and the AI generates the temp
 - **You can leave while generating**: you can close the dialog directly; the panel stays mounted, and closing does not mean cancel — click "AI assistant"
   again and the progress is still there. But during those tens of seconds **the history items in the left column are gray** — you cannot switch sessions before this round finishes,
   so its result does not land under another conversation. Clicking "Stop generating" only stops the local wait; the result may still be saved, and you are told after saving.
-- **Three ways to apply** (must pass the local test run first): "Save and Try it", "Fill in and save", "Fill in only".
-  "Save and Try it" saves and then hits the real endpoint to verify.
+- **Three ways to apply** (must pass the local test run first): "Save and Try It", "Fill in and save", "Fill in only".
+  "Save and Try It" saves and then hits the real endpoint to verify.
   These three buttons **live inside each result card**, and the bottom of the dialog is empty — click whichever round passed,
   no need to scroll to the bottom and come back to find which round. The data bank's "Fill back / Fill back and test run" is the opposite: they sit uniformly in the footer
   and only accept the last passing round, because there one round produces just one SQL, while here one round may produce several versions and which one to use is up to you;
@@ -1811,7 +1811,7 @@ Note: artificial delay is **not counted** in the call log's `latency_ms` field. 
 ### 7.13 Asset library and asset responses (assets)
 
 Sidebar "Current project → Asset library" is the media entry point, next to "Global variables". Response templates gain an "Asset"
-format used to send back the media stored here. Usage see §9.0 (Try it) and §10.1 (call logs).
+format used to send back the media stored here. Usage see §9.0 (Try It) and §10.1 (call logs).
 
 **Two kinds of asset**
 
@@ -1914,7 +1914,7 @@ the asset stops working with it — this is not a platform caching problem; the 
 
 **Where external link bytes come from**: the platform server never touches them (it never requests that URL, otherwise it would be an SSRF primitive).
 The asset library list and the preview card only give URL-type assets a **clickable link**, no image — with only an address, bytes cannot be conjured.
-In the platform UI, the only way to get bytes is to let **your browser** follow that 302 ("Try it → Test send"),
+In the platform UI, the only way to get bytes is to let **your browser** follow that 302 ("Try It → Test send"),
 and for cross-origin it also requires the remote site to return CORS headers to be readable. When the remote site sends no CORS, clicking that link
 makes the browser open a new tab itself to fetch it (the address bar is not subject to cross-site restrictions), but what you see then is the remote site's raw response,
 not the platform UI. So "sometimes an image appears, sometimes only a link" depends on the remote site, not on the platform being broken, see §9.0.
