@@ -102,7 +102,7 @@ export default {
   copyResponse: 'Copy response',
   importTitle: 'Paste Import',
   importDesc: 'Recognizes curl, wget, PowerShell (Invoke-RestMethod / irm), fetch, raw HTTP, plain URLs and plain JSON. The host of absolute URLs is dropped (Try It always targets the mock endpoint).',
-  importPlaceholder: "e.g. curl -X POST 'http://host/api/orders?tab=2' -H 'Content-Type: application/json' -d '{&quot;name&quot;:&quot;a&quot;}'",
+  importPlaceholder: "e.g. curl -X POST 'http://host/api/orders?tab=2' -H 'Content-Type: application/json' -d '{'{'}\"name\":\"a\"{'}'}'",
   pasteFromClipboard: 'Paste from clipboard',
   keepUnchanged: '(unchanged)',
   andMore: '{shown}; {n} in total',

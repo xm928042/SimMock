@@ -102,7 +102,7 @@ export default {
   copyResponse: '复制响应',
   importTitle: '粘贴导入',
   importDesc: '支持 curl、wget、PowerShell（Invoke-RestMethod / irm）、fetch、HTTP 报文、纯 URL、纯 JSON，自动识别。绝对 URL 的 host 会被去掉（试一试固定打 Mock 端点）。',
-  importPlaceholder: "例如：curl -X POST 'http://host/api/orders?tab=2' -H 'Content-Type: application/json' -d '{&quot;name&quot;:&quot;a&quot;}'",
+  importPlaceholder: "例如：curl -X POST 'http://host/api/orders?tab=2' -H 'Content-Type: application/json' -d '{'{'}\"name\":\"a\"{'}'}'",
   pasteFromClipboard: '从剪贴板粘贴',
   keepUnchanged: '（保持不变）',
   andMore: '{shown}；等共 {n} 项',
