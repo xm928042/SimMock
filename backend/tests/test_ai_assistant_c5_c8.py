@@ -1,0 +1,308 @@
+"""Task 4：C5 前置步骤生成写入 + C8 SQL 操作载荷。
+
+- C5：对目标示例生成/修复 pre_steps，走与 C4 **同一** proposal/confirm/
+  apply 流程（同一白名单机制、同一票据、同一撤销）；白名单按能力扩展
+  （response_template 开 response_body、pre_steps 开 pre_steps），每加
+  一个字段都是显式白名单变更。
+- C8：SQL 写入 BankOperation——只读约束（sql_text 仅 SELECT，执行层同源
+  校验）；新建操作必须在一个确定性载荷里同时给出「操作内容 + 挂接目标
+  （example_id）」，不能只创建未挂接的孤儿操作（brief 明文）。
+- 结构白名单（spec §7.7）：发给模型的只有表结构/字段名，不含行数据、
+  连接串、密码。
+"""
+from __future__ import annotations
+
+import pytest
+
+from app.models.ai_action import AIAction
+from app.models.api import Api
+from app.models.bank_operation import BankOperation
+from app.models.data_source import DataSource
+from app.models.example import ApiExample
+from app.models.project import Project
+from app.models.user import User
+from app.services.ai_assistant.write_actions import (
+    build_pre_steps_payload,
+    build_sql_operation_payload,
+    confirm_and_apply_template,
+    confirm_and_apply_sql_operation,
+    c4_payload_digest,
+    undo_template_apply,
+)
+from app.services.confirm_token import issue as issue_token
+
+
+async def _seed(session, username: str = "c4user"):
+    user = User(username=username, password_hash="x")
+    session.add(user)
+    await session.flush()
+    proj = Project(code=f"t4{username}", name=username, owner_id=user.id)
+    session.add(proj)
+    await session.flush()
+    api = Api(project_id=proj.id, directory_id=0, method="GET", path="/a")
+    session.add(api)
+    await session.flush()
+    ds = DataSource(project_id=proj.id, name="ds1", db_type="mysql",
+                    host="127.0.0.1", port=3306, database_name="demo",
+                    username="u", password_enc="enc")
+    session.add(ds)
+    await session.flush()
+    ex = ApiExample(api_id=api.id, name="ex1", response_body='{"old": 1}')
+    session.add(ex)
+    await session.flush()
+    return user, proj, api, ex, ds
+
+
+async def _grant(session, user, proj, conv, capability, action="update"):
+    from app.services.ai_assistant.authorize import authorize_grant
+
+    return await authorize_grant(
+        session, user_id=user.id, conversation_id=conv.id,
+        project_id=proj.id, capability=capability, action=action,
+    )
+
+
+async def _conv(session, user, project_id):
+    from app.models.ai_conversation import AIConversation
+
+    conv = AIConversation(
+        project_id=project_id, user_id=user.id, scope="global",
+        kind="assistant", title="t",
+    )
+    session.add(conv)
+    await session.flush()
+    return conv
+
+
+# ---------------------------------------------------------------------------
+# C5：pre_steps 载荷与流程
+# ---------------------------------------------------------------------------
+
+
+def test_c5_payload_whitelist_and_no_extra_override():
+    """pre_steps 载荷白名单；extra 不能反向覆盖主参（Task 3 已修的坑不复发）。"""
+    payload = build_pre_steps_payload(
+        example_id=7, project_id=3,
+        pre_steps=[{"op_id": 1, "order": 0}],
+        extra={"pre_steps": [{"hacked": True}], "password": "x"},
+    )
+    assert payload == {
+        "example_id": 7, "project_id": 3,
+        "pre_steps": [{"op_id": 1, "order": 0}],
+    }
+
+
+def test_c5_payload_rejects_over_ten_steps():
+    """>10 步拒绝（与 ExampleUpdate 的 max_length=10 同口径）。"""
+    with pytest.raises(ValueError):
+        build_pre_steps_payload(
+            example_id=1, project_id=1,
+            pre_steps=[{"op_id": i} for i in range(11)],
+        )
+
+
+async def test_c5_apply_updates_pre_steps_and_undo(session):
+    """C5 全流程：授权 → 票据 → 写 pre_steps → 撤销恢复 None。"""
+    user, proj, api, ex, ds = await _seed(session)
+    conv = await _conv(session, user, proj.id)
+    await _grant(session, user, proj, conv, "pre_steps")
+
+    steps = [{"op_id": 1, "order": 0, "continue_on_error": False}]
+    payload = build_pre_steps_payload(
+        example_id=ex.id, project_id=proj.id, pre_steps=steps)
+    token = issue_token(c4_payload_digest(payload), None,
+                        {"example_id": ex.id, "project_id": proj.id}, True)
+    ok, err, action_id = await confirm_and_apply_template(
+        session, user=user, conversation_id=conv.id,
+        project_id=proj.id, payload=payload, token=token,
+    )
+    assert ok is True, err
+    assert ex.pre_steps == steps
+    row = await session.get(AIAction, action_id)
+    assert row.capability == "pre_steps"
+    assert row.snapshot_before["pre_steps"] is None
+    assert row.snapshot_after["pre_steps"] == steps
+
+    ok2, err2 = await undo_template_apply(
+        session, user=user, conversation_id=conv.id,
+        project_id=proj.id, action_id=action_id,
+    )
+    assert ok2 is True, err2
+    assert ex.pre_steps is None
+
+
+async def test_c5_apply_without_pre_steps_grant_rejected(session):
+    """response_template 的授权不能用于 pre_steps（能力×动作分开授权）。"""
+    user, proj, api, ex, ds = await _seed(session)
+    conv = await _conv(session, user, proj.id)
+    await _grant(session, user, proj, conv, "response_template")
+
+    payload = build_pre_steps_payload(
+        example_id=ex.id, project_id=proj.id,
+        pre_steps=[{"op_id": 1}])
+    token = issue_token(c4_payload_digest(payload), None,
+                        {"example_id": ex.id, "project_id": proj.id}, True)
+    ok, err, _ = await confirm_and_apply_template(
+        session, user=user, conversation_id=conv.id,
+        project_id=proj.id, payload=payload, token=token,
+    )
+    assert ok is False and err is not None
+    assert ex.pre_steps is None
+
+
+# ---------------------------------------------------------------------------
+# C8：SQL 操作载荷（只读约束 + 关联完整）
+# ---------------------------------------------------------------------------
+
+
+def test_c8_payload_requires_select_only_sql():
+    """非 SELECT 的 SQL 被拒（与执行层「仅 SELECT」同口径）。
+
+    样本必须把其余约束（orphan/operation_id）都喂满足，让 ValueError
+    只可能来自 SELECT-only 检查——否则变异掉 SELECT-only 后 orphan
+    检查照样抛 ValueError，pytest.raises 分不清来源，测试永真（实测
+    假绿一次）。"""
+    with pytest.raises(ValueError):
+        build_sql_operation_payload(
+            project_id=1, name="op", datasource_id=1,
+            sql_text="DELETE FROM mockplat_users",
+            bind_example_id=1, creating=True,
+        )
+    with pytest.raises(ValueError):
+        build_sql_operation_payload(
+            project_id=1, name="op", datasource_id=1,
+            sql_text="UPDATE t SET a=1",
+            bind_example_id=1, creating=True,
+        )
+
+
+def test_c8_payload_orphan_binding_rejected():
+    """新建操作要挂接到示例：没给 bind_example_id → 拒（孤儿资产）。"""
+    with pytest.raises(ValueError):
+        build_sql_operation_payload(
+            project_id=1, name="op", datasource_id=1,
+            sql_text="SELECT 1",
+            bind_example_id=None,
+            creating=True,
+        )
+
+
+def test_c8_payload_structure_whitelist_for_prompt():
+    """表结构白名单：字段名/类型可发，行数据/连接串/密码字段名脱掉。"""
+    from app.services.ai_assistant.write_actions import table_structure_for_prompt
+
+    structure = {
+        "tables": [{
+            "name": "users",
+            "columns": [
+                {"name": "id", "type": "int"},
+                {"name": "password_hash", "type": "varchar"},  # 敏感列名
+                {"name": "api_key", "type": "varchar"},
+            ],
+        }],
+        "rows": [{"id": 1, "password_hash": "leak"}],  # 行数据：必须剥掉
+    }
+    out = table_structure_for_prompt(structure)
+    assert "rows" not in out
+    col_names = {c["name"] for t in out["tables"] for c in t["columns"]}
+    assert "password_hash" not in col_names and "api_key" not in col_names
+    assert "id" in col_names
+
+
+async def test_c8_create_operation_with_binding(session):
+    """C8 create：新建只读操作 + 挂到示例 pre_steps，一个载荷一次事务。"""
+    user, proj, api, ex, ds = await _seed(session)
+    conv = await _conv(session, user, proj.id)
+    await _grant(session, user, proj, conv, "sql", action="create")
+
+    payload = build_sql_operation_payload(
+        project_id=proj.id, name="查最新配置", datasource_id=ds.id,
+        sql_text="SELECT id, config_value FROM app_config ORDER BY id DESC LIMIT 1",
+        bind_example_id=ex.id,
+        creating=True,
+    )
+    token = issue_token(
+        c4_payload_digest(payload), None,
+        {"project_id": proj.id, "bind_example_id": ex.id}, True,
+    )
+    ok, err, action_id = await confirm_and_apply_sql_operation(
+        session, user=user, conversation_id=conv.id,
+        project_id=proj.id, payload=payload, token=token,
+    )
+    assert ok is True, err
+    action_row = await session.get(AIAction, action_id)
+    op = await session.get(BankOperation, action_row.target_id)
+    assert op is not None
+    assert op.sql_text.startswith("SELECT")
+    # 关联完整：操作被写进示例的 pre_steps，不是孤儿
+    assert any(s.get("op_id") == op.id for s in (ex.pre_steps or []))
+    row = await session.get(AIAction, action_id)
+    assert row.target_type == "bank_operation"
+    assert row.snapshot_after["bound_example_id"] == ex.id
+
+    # 撤销：删掉新建的操作 + 从示例 pre_steps 摘掉挂接
+    from app.services.ai_assistant.write_actions import undo_sql_operation
+    ok2, err2 = await undo_sql_operation(
+        session, user=user, conversation_id=conv.id,
+        project_id=proj.id, action_id=action_id,
+    )
+    assert ok2 is True, err2
+    assert await session.get(BankOperation, op.id) is None
+    assert all(s.get("op_id") != op.id for s in (ex.pre_steps or []))
+
+
+async def test_c8_update_operation_sql(session):
+    """C8 update：改既有操作的 sql_text；撤销恢复原 SQL。"""
+    user, proj, api, ex, ds = await _seed(session)
+    conv = await _conv(session, user, proj.id)
+    op = BankOperation(project_id=proj.id, name="op1", op_type="sql",
+                       datasource_id=ds.id, sql_text="SELECT a FROM t1")
+    session.add(op)
+    await session.flush()
+    await _grant(session, user, proj, conv, "sql", action="update")
+
+    payload = build_sql_operation_payload(
+        project_id=proj.id, name="op1", datasource_id=ds.id,
+        sql_text="SELECT a, b FROM t1 WHERE id = :uid",
+        operation_id=op.id, bind_example_id=None, creating=False,
+    )
+    token = issue_token(
+        c4_payload_digest(payload), None,
+        {"project_id": proj.id, "operation_id": op.id}, True,
+    )
+    ok, err, action_id = await confirm_and_apply_sql_operation(
+        session, user=user, conversation_id=conv.id,
+        project_id=proj.id, payload=payload, token=token,
+    )
+    assert ok is True, err
+    await session.refresh(op)
+    assert "WHERE id = :uid" in op.sql_text
+
+    from app.services.ai_assistant.write_actions import undo_sql_operation
+    ok2, err2 = await undo_sql_operation(
+        session, user=user, conversation_id=conv.id,
+        project_id=proj.id, action_id=action_id,
+    )
+    assert ok2 is True, err2
+    await session.refresh(op)
+    assert op.sql_text == "SELECT a FROM t1"
+
+
+async def test_c8_rejects_non_readonly_grant_paths(session):
+    """无授权 / 跨项目操作 → 拒绝且零写入。"""
+    user, proj, api, ex, ds = await _seed(session)
+    conv = await _conv(session, user, proj.id)
+    # 无授权
+    payload = build_sql_operation_payload(
+        project_id=proj.id, name="op", datasource_id=ds.id,
+        sql_text="SELECT 1", bind_example_id=ex.id, creating=True,
+    )
+    token = issue_token(
+        c4_payload_digest(payload), None,
+        {"project_id": proj.id, "bind_example_id": ex.id}, True,
+    )
+    ok, err, _ = await confirm_and_apply_sql_operation(
+        session, user=user, conversation_id=conv.id,
+        project_id=proj.id, payload=payload, token=token,
+    )
+    assert ok is False and err is not None

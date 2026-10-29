@@ -23,6 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.ai_action import AIAction
+from app.models.bank_operation import BankOperation
 from app.models.example import ApiExample
 from app.services.ai_assistant.authorize import check_grant, filter_payload
 from app.services.confirm_token import verify as verify_token
@@ -109,13 +110,21 @@ async def confirm_and_apply_template(
     票据校验在**所有检查之后、写入之前**：verify 是一次性消费（写库），
     先把可以无副作用判定的都判完，别让格式错误的票据在消费表里留垃圾行
     （与 confirm_token.verify 自身的次序原则一致）。
+
+    capability 按载荷内容路由：载荷含 response_body → response_template；
+    含 pre_steps → pre_steps。同一函数承载 C4/C5（同一 proposal/confirm/
+    apply 流程），授权键跟着能力走——response_template 的授权改不了
+    pre_steps（能力×动作分开授权，spec D7）。
     """
+    capability = (
+        "pre_steps" if "pre_steps" in payload else "response_template"
+    )
     # 门 1：AI 代办授权（本会话 × 本项目 × capability × update）
     if not await check_grant(
         session, user_id=user.id, conversation_id=conversation_id,
-        project_id=project_id, capability="response_template", action="update",
+        project_id=project_id, capability=capability, action="update",
     ):
-        return False, "本会话未获得响应模板修改授权，请先授权", None
+        return False, f"本会话未获得{capability}修改授权，请先授权", None
 
     # 目标回查：存在性 + 归属（在消费票据之前，404 类失败不烧票据）
     example_id = payload.get("example_id")
@@ -135,14 +144,19 @@ async def confirm_and_apply_template(
 
     # 写入（与 PUT /examples/{id} 同语义：只改 response_body；
     # AI 审计经 AIAction 行 + 调用方的 audit_writer 承担）
-    before = {"response_body": ex.response_body}
-    after = {"response_body": payload["response_body"]}
-    ex.response_body = payload["response_body"]
+    if capability == "pre_steps":
+        before = {"pre_steps": ex.pre_steps}
+        after = {"pre_steps": payload["pre_steps"]}
+        ex.pre_steps = payload["pre_steps"]
+    else:
+        before = {"response_body": ex.response_body}
+        after = {"response_body": payload["response_body"]}
+        ex.response_body = payload["response_body"]
     action = AIAction(
         user_id=user.id,
         conversation_id=conversation_id,
         project_id=project_id,
-        capability="response_template",
+        capability=capability,
         action_type="applied",
         status="applied",
         target_type="example",
@@ -217,11 +231,279 @@ async def undo_template_apply(
         )
         return False, "目标模板已被删除，无法撤销"
 
-    after_body = (action.snapshot_after or {}).get("response_body")
-    if ex.response_body != after_body:
-        return False, "模板在应用后已被手动修改，撤销会覆盖你的改动；请手动处理"
+    if "pre_steps" in (action.snapshot_after or {}):
+        # C5 撤销：内容判据同 C4（pre_steps != snapshot_after 即人改过）
+        after_steps = action.snapshot_after.get("pre_steps")
+        if ex.pre_steps != after_steps:
+            return False, "前置步骤在应用后已被手动修改，撤销会覆盖你的改动；请手动处理"
+        ex.pre_steps = action.snapshot_before.get("pre_steps")
+    else:
+        after_body = (action.snapshot_after or {}).get("response_body")
+        if ex.response_body != after_body:
+            return False, "模板在应用后已被手动修改，撤销会覆盖你的改动；请手动处理"
+        ex.response_body = (action.snapshot_before or {}).get("response_body")
+    action.status = "undone"
+    from datetime import datetime, timezone
 
-    ex.response_body = (action.snapshot_before or {}).get("response_body")
+    action.undone_at = datetime.now(timezone.utc)
+    await session.flush()
+    return True, None
+
+
+# ---------------------------------------------------------------------------
+# C5：前置步骤（pre_steps）——与 C4 同一 proposal/confirm/apply 流程
+# ---------------------------------------------------------------------------
+
+# C5 白名单：pre_steps 列表（≤10，与 ExampleUpdate.max_length 同口径）。
+C5_PAYLOAD_FIELDS = frozenset({"example_id", "project_id", "pre_steps"})
+MAX_PRE_STEPS = 10
+
+
+def build_pre_steps_payload(
+    *,
+    example_id: int,
+    project_id: int,
+    pre_steps: list[dict[str, Any]],
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """构造 C5 载荷；>10 步拒绝（与 PUT /examples 的 schema 同口径）。"""
+    if len(pre_steps) > MAX_PRE_STEPS:
+        raise ValueError(f"前置步骤最多 {MAX_PRE_STEPS} 条，收到 {len(pre_steps)} 条")
+    base: dict[str, Any] = {
+        "example_id": example_id,
+        "project_id": project_id,
+        "pre_steps": pre_steps,
+    }
+    # 主参优先于 extra（与 C4 同一条规则，Task 3 实测过的坑不复发）
+    return filter_payload({**(extra or {}), **base}, set(C5_PAYLOAD_FIELDS))
+
+
+# ---------------------------------------------------------------------------
+# C8：数据银行 SQL 操作（只读约束 + 关联完整）
+# ---------------------------------------------------------------------------
+
+_C8_CREATE_FIELDS = frozenset({
+    "project_id", "name", "datasource_id", "sql_text",
+    "operation_id", "bind_example_id", "creating", "operation_id_out",
+})
+_C8_SENSITIVE_COLUMN_RE = (
+    "password", "passwd", "secret", "token", "api_key", "apikey",
+    "private_key", "credential", "salt", "authorization",
+)
+
+
+def _ensure_select_only(sql_text: str) -> None:
+    """只读约束：SQL 必须以 SELECT 开头（与执行层「仅 SELECT」同口径）。
+
+    这里是**写入口**的第二道（执行层 step_runner 仍有强校验）：AI 生成的
+    SQL 在落库前就挡掉非只读形态，别等真跑才炸。
+    """
+    import re
+
+    head = re.sub(r"\s+", " ", (sql_text or "").strip())[:20].upper()
+    if not head.startswith("SELECT"):
+        raise ValueError("数据银行操作仅允许只读 SQL（SELECT）")
+
+
+def build_sql_operation_payload(
+    *,
+    project_id: int,
+    name: str,
+    datasource_id: int,
+    sql_text: str,
+    bind_example_id: int | None,
+    operation_id: int | None = None,
+    creating: bool = False,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """构造 C8 载荷。creating=True 必须带 bind_example_id（关联完整，
+    不能创建孤儿操作——brief 明文）；operation_id 在 update 时必填。"""
+    _ensure_select_only(sql_text)
+    if creating and bind_example_id is None:
+        raise ValueError(
+            "新建 SQL 操作必须指定要挂接的示例（bind_example_id），"
+            "不能创建未挂接的孤儿操作"
+        )
+    if not creating and operation_id is None:
+        raise ValueError("更新 SQL 操作必须提供 operation_id")
+    base: dict[str, Any] = {
+        "project_id": project_id,
+        "name": name,
+        "datasource_id": datasource_id,
+        "sql_text": sql_text,
+        "bind_example_id": bind_example_id,
+        "operation_id": operation_id,
+        "creating": creating,
+    }
+    return filter_payload({**(extra or {}), **base}, set(_C8_CREATE_FIELDS))
+
+
+def table_structure_for_prompt(structure: dict[str, Any]) -> dict[str, Any]:
+    """C8 提示词的表结构白名单（spec §7.7：表结构、字段名，不含行数据）。
+
+    - 剥掉 rows（行数据）与任何连接串形态的顶层字段；
+    - 敏感列名（password/token/api_key/secret…）整列剔除：列名本身
+      不算密钥，但把「password_hash 这一列存在」告诉模型没有收益，
+      反而诱导它 SELECT 出来进样本行。
+    """
+    sensitive = _C8_SENSITIVE_COLUMN_RE
+    tables = []
+    for t in structure.get("tables") or []:
+        cols = [
+            c for c in (t.get("columns") or [])
+            if not any(s in (c.get("name") or "").lower() for s in sensitive)
+        ]
+        tables.append({"name": t.get("name"), "columns": cols})
+    return {"tables": tables}
+
+
+async def confirm_and_apply_sql_operation(
+    session: AsyncSession,
+    *,
+    user,
+    conversation_id: int,
+    project_id: int,
+    payload: dict[str, Any],
+    token: str | None,
+) -> tuple[bool, str | None, int | None]:
+    """C8 执行：授权（capability=sql，create/update 分开）→ 票据 →
+    创建（+挂接）或更新 → applied 行。
+
+    创建 = 新建 BankOperation（只读 SQL）+ 把 op_id 写进目标示例的
+    pre_steps（同一事务）；更新 = 改既有操作的 sql_text。
+    """
+    creating = bool(payload.get("creating"))
+    action_kind = "create" if creating else "update"
+    if not await check_grant(
+        session, user_id=user.id, conversation_id=conversation_id,
+        project_id=project_id, capability="sql", action=action_kind,
+    ):
+        return False, f"本会话未获得 SQL 操作{'创建' if creating else '修改'}授权，请先授权", None
+
+    if creating:
+        bind_example_id = payload.get("bind_example_id")
+        if not isinstance(bind_example_id, int):
+            return False, "缺少挂接目标（bind_example_id）", None
+        ex, why = await _load_target(session, bind_example_id, project_id)
+        if ex is None:
+            return False, why or "挂接目标不可用", None
+
+        token_ok, why = await verify_token(
+            session, token, c4_payload_digest(payload), None,
+            {"project_id": project_id, "bind_example_id": bind_example_id}, True,
+        )
+        if not token_ok:
+            return False, why, None
+
+        op = BankOperation(
+            project_id=project_id,
+            name=payload["name"],
+            op_type="sql",
+            datasource_id=payload["datasource_id"],
+            sql_text=payload["sql_text"],
+        )
+        session.add(op)
+        await session.flush()  # 拿 op.id
+        # 挂接：写进示例 pre_steps（同一事务，孤儿不可能存在）
+        steps = list(ex.pre_steps or [])
+        steps.append({"op_id": op.id, "order": len(steps),
+                      "continue_on_error": False})
+        ex.pre_steps = steps
+        action = AIAction(
+            user_id=user.id, conversation_id=conversation_id,
+            project_id=project_id, capability="sql",
+            action_type="applied", status="applied",
+            target_type="bank_operation", target_id=op.id,
+            payload_digest=c4_payload_digest(payload),
+            payload=filter_payload(payload, set(_C8_CREATE_FIELDS)),
+            snapshot_before=None,
+            snapshot_after={
+                "sql_text": payload["sql_text"],
+                "bound_example_id": ex.id,
+                "bound_steps": steps,
+            },
+        )
+        session.add(action)
+        await session.flush()
+        payload["operation_id_out"] = op.id
+        return True, None, action.id
+
+    # update：改既有操作
+    op_id = payload.get("operation_id")
+    if not isinstance(op_id, int):
+        return False, "缺少操作 ID", None
+    op = (await session.execute(
+        select(BankOperation).where(
+            BankOperation.id == op_id,
+            BankOperation.project_id == project_id,
+        ).limit(1)
+    )).scalars().first()
+    if op is None:
+        return False, "目标操作不存在或不属于当前项目", None
+
+    token_ok, why = await verify_token(
+        session, token, c4_payload_digest(payload), None,
+        {"project_id": project_id, "operation_id": op_id}, True,
+    )
+    if not token_ok:
+        return False, why, None
+
+    before_sql = op.sql_text
+    op.sql_text = payload["sql_text"]
+    action = AIAction(
+        user_id=user.id, conversation_id=conversation_id,
+        project_id=project_id, capability="sql",
+        action_type="applied", status="applied",
+        target_type="bank_operation", target_id=op.id,
+        payload_digest=c4_payload_digest(payload),
+        payload=filter_payload(payload, set(_C8_CREATE_FIELDS)),
+        snapshot_before={"sql_text": before_sql},
+        snapshot_after={"sql_text": payload["sql_text"]},
+    )
+    session.add(action)
+    await session.flush()
+    return True, None, action.id
+
+
+async def undo_sql_operation(
+    session: AsyncSession,
+    *,
+    user,
+    conversation_id: int,
+    project_id: int,
+    action_id: int,
+) -> tuple[bool, str | None]:
+    """C8 撤销：update → 恢复原 SQL；create → 删操作 + 摘掉挂接。"""
+    action, why = await load_action_for_undo(
+        session, user=user, conversation_id=conversation_id,
+        project_id=project_id, action_id=action_id,
+    )
+    if action is None:
+        return False, why
+    op_id = action.target_id
+    op = (await session.execute(
+        select(BankOperation).where(
+            BankOperation.id == op_id,
+            BankOperation.project_id == project_id,
+        ).limit(1)
+    )).scalars().first()
+
+    if action.payload and action.payload.get("creating"):
+        # create 的撤销：操作行删除 + 示例 pre_steps 摘掉挂接。
+        if op is not None:
+            await session.delete(op)
+        bound = (action.snapshot_after or {}).get("bound_example_id")
+        if isinstance(bound, int):
+            ex = (await session.execute(
+                select(ApiExample).where(ApiExample.id == bound).limit(1)
+            )).scalars().first()
+            if ex is not None and ex.pre_steps:
+                ex.pre_steps = [s for s in ex.pre_steps if s.get("op_id") != op_id]
+    else:
+        if op is None:
+            return False, "目标操作已被删除，无法撤销"
+        op.sql_text = (action.snapshot_before or {}).get("sql_text")
+
     action.status = "undone"
     from datetime import datetime, timezone
 
