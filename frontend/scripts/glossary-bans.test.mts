@@ -154,6 +154,32 @@ yes(bans.length >= 4,
   `从 glossary 读到 ${bans.length} 条禁用译名`,
   '少于 4 条说明表格被改坏了，或本文件的解析与 glossary 漂了')
 
+/* ★ 正交兜底：fix 列必须是英文（2026-10-29 第五轮审计 P2-3）。
+ *
+ * 上面那条列数断言是"第 3 列是什么"的防线之一，但它和这条**兜的不是同一个面**。
+ * 我先写了句「即使列数断言被删，这里也能兜住」，然后逐面实测把它推翻了：
+ *
+ *   ① 基线两个断言都在                      rc=0
+ *   ② 只删列数断言 + **加列**（4 列）        rc=1，但红的不是本条，
+ *       是「从 glossary 读到 3 条」/「禁令表内容未变」——
+ *       因为 4 列时 `inner.length !== 3` 成立、该行被 continue 跳过，
+ *       bans 少一条，由**数量锁**兜住。本条看不见被跳过的行。
+ *   ③ 只删本条 + **数据行换列序**（仍 3 列） rc=0 **全绿** ← 只有本条兜得住
+ *       表头没动所以表头锁不响，列数仍是 3 所以列数断言不响，
+ *       fix 静静吃到「原因」列，禁令报错时给人的"该改成什么"是一句中文。
+ *   ④ 两个断言都删 + 加列                   rc=1（数量锁兜住，与②同理）
+ *   ⑤ 只删本条 + **表头**换列序             rc=1（表头字面量锁兜住）
+ *
+ * 所以两条判据维度正交、覆盖面不重叠：加列→数量锁，表头换序→表头锁，
+ * **数据行换列序→只有本条**。谁删了本条，③ 就是它的变异验证：必须转绿。
+ *
+ * 判据本身：正确译名**不可能是中文**（它们是给英文界面用的）。 */
+const badFix = bans.filter((b) => !b.fix || /[一-鿿]/.test(b.fix))
+yes(badFix.length === 0,
+  `每条禁令的"正确译名"都是英文（${badFix.length} 条异常）`,
+  badFix.map((b) => `${b.term} → ${JSON.stringify(b.fix.slice(0, 60))}`).join('\n    ')
+  + '\n    fix 吃到中文说明列，多半是表格加列/改列序导致第 3 组不再是"正确译名"')
+
 /* ---- 扫 en locales 的消息值 ----
  *
  * ★ 字面量切分用 TypeScript 官方 scanner，不自己写正则（2026-10-29 第三轮审计 P1-1/P1-2）。
@@ -175,44 +201,81 @@ yes(bans.length >= 4,
  * `\"` 转义、反引号、注释边界全部由官方解析器判定，我不再猜。
  * （仓库已装 typescript 5.9.3，`tsconfig` 的依赖，不新增运行时负担。）
  *
- * 附带收益：`.vue` 也能直接喂给它 —— scanner 只把 `<script>` 块里的字符串
- * 当字面量，模板里的英文不在 AST 中，天然不扫（实测确认）。
- * 那部分归 visible-cjk-scope 管，两边不重叠。 */
+ * 附带收益：`.vue` 可以直接喂给 scanner。但**别以为它天然安全** ——
+ * 第五轮审计实测纠正过我这句话：template 的**属性值**与 `<style>` 的
+ * `content` 会被完整切出来扫，只有 template 的**纯文本**不在 AST 中：
+ *   `<div title="Match Rule">`   → ["Match Rule"]    会扫到
+ *   `.a::before{content:"Match Rule"}` → 同样会扫到
+ *   `<p>Match Rule</p>`          → []                不扫
+ * 所以 `.vue` 不是"天然不扫"，而是"扫一部分"。真要在 `.vue` 里引用
+ * 禁用词去解释（template 属性里），得先想清楚会不会被本守卫判红。 */
 const enDir = join(root, 'frontend/src/locales/en')
 function walk(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
     const p = join(dir, name)
     if (statSync(p).isDirectory()) walk(p, out)
-    else if (/\.(ts|tsx|mts|cts|js|mjs|jsx|vue)$/.test(name)) out.push(p)
+    /* 只收 .ts。第五轮审计实测：`src/locales/en/` 下 45 个文件全是 .ts，
+       我原先列的 8 个扩展名（ts|tsx|mts|cts|js|mjs|jsx|vue）是**死代码** ——
+       删掉其中 7 个、甚至只留 ts，守卫都照旧 rc=0，没有任何断言看得见。
+       死代码比没有更糟：它让人以为"其它形态也被守着"。
+       真要支持新扩展名时，先确认那个目录里真有这种文件再加。 */
+    else if (name.endsWith('.ts')) out.push(p)
   }
   return out
 }
 
 /** 用 TS scanner 取出源码里所有字符串/模板字面量的**值**（不含引号本身）。
  *  key 名（`datasourceEmpty:`）与注释天然不在其中 —— 这是"只扫值不改键"
- *  的作用域保证，不靠细心。 */
+ *  的作用域保证，不靠细心。
+ *
+ *  ★ 必须显式收 TemplateHead / TemplateMiddle / TemplateTail（2026-10-29 第五轮审计 P1-1）。
+ *    只写 `ts.isStringLiteralLike(n)` 会漏掉**所有带 `${}` 插值的模板字符串**：
+ *    实测 kind=16/17/18 三种 isStringLiteralLike 都是 **false**，于是
+ *    `` `Pick the ${x} Folder` `` 整段进不了扫描。而且这是**净回归** ——
+ *    被它替换掉的手写正则至少还能扫到插值段里的双引号禁用词。
+ *    这不是理论风险：`errors.ts:358` / `:382` 已经是带插值的模板值，
+ *    目前恰好不含禁用词所以守卫绿；一旦有人在插值的静态段写个 Folder，
+ *    就静默放行，而 commit message 声称这个洞已封死。 */
 function stringLiterals(code: string): string[] {
   const sf = ts.createSourceFile('probe.ts', code, ts.ScriptTarget.Latest, true)
   const out: string[] = []
   const visit = (n: ts.Node): void => {
-    if (ts.isStringLiteralLike(n)) out.push(n.text)
+    if (ts.isStringLiteralLike(n)
+        || n.kind === ts.SyntaxKind.TemplateHead
+        || n.kind === ts.SyntaxKind.TemplateMiddle
+        || n.kind === ts.SyntaxKind.TemplateTail) {
+      out.push((n as ts.StringLiteralLike).text)
+    }
     ts.forEachChild(n, visit)
   }
   visit(sf)
   return out
 }
 
-/* 自证：scanner 真的把三种引号都切对了。这条不是装饰 —— 它钉住
-   P1-1/P1-2 两个洞不再回来：谁把 stringLiterals 换回手写正则，
-   转义那条会立刻红。 */
+/* 自证：四种形态都要切对。这条不是装饰 —— 它钉住 P1-1/P1-2 两个洞
+   不再回来：谁把 stringLiterals 换回手写正则、或退回只认
+   isStringLiteralLike，对应那条会立刻红。
+ *
+ * ★ 样本必须含**带插值的模板**（第五轮审计 P3-2 实测的教训）：
+ *   我上一版样本只有「双引号转义 / 单引号 / 无插值反引号」，于是把
+ *   插值漏扫那个洞原样写进实现，守卫 16/16 全绿 —— 自证的样本集比
+ *   实现的能力集窄，就成了洞的掩盖机制。现在补上第四种形态。 */
 const SCANNER_SELFTEST = stringLiterals(
-  'a: "He said \\"Match Rule\\" in the Folder", b: \'x\', c: `Pick the Match Rule`',
+  'a: "He said \\"Match Rule\\" in the Folder", b: \'x\','
+  + ' c: `Pick the Match Rule`, d: `Pick the ${x} Folder`, e: `a ${x} b "Match Rule" c`',
 )
-yes(SCANNER_SELFTEST.length === 3
+yes(SCANNER_SELFTEST.length === 7
     && SCANNER_SELFTEST[0] === 'He said "Match Rule" in the Folder'
-    && SCANNER_SELFTEST[2] === 'Pick the Match Rule',
-  '字面量切分：双引号转义 / 单引号 / 反引号三种都完整取出（含转义的那条没被截断）',
-  `实测切出 ${SCANNER_SELFTEST.length} 段：${JSON.stringify(SCANNER_SELFTEST)}`)
+    && SCANNER_SELFTEST[2] === 'Pick the Match Rule'
+    && SCANNER_SELFTEST[3] === 'Pick the '
+    && SCANNER_SELFTEST[4] === ' Folder'
+    // 插值**后面**的静态段也必须收进来：它自己又是一段
+    && SCANNER_SELFTEST[5] === 'a '
+    && SCANNER_SELFTEST[6] === ' b "Match Rule" c',
+  '字面量切分：双引号转义 / 单引号 / 反引号 / **带插值的模板**四种都完整取出',
+  `实测切出 ${SCANNER_SELFTEST.length} 段：${JSON.stringify(SCANNER_SELFTEST)}`
+  + '\n    插值模板的静态段（TemplateHead/Middle/Tail）必须单独收 ——'
+  + ' isStringLiteralLike 对 kind 16/17/18 返回 false')
 
 const hits: string[] = []
 for (const file of walk(enDir)) {

@@ -70,6 +70,13 @@ for (const seg of segments) {
   if (r.status !== 0 && /ERR_MODULE_NOT_FOUND|Cannot find (?:package|module)/.test(out)) {
     unloadable.push(`${m[1]}：模块解析失败（多半漏 --import ./scripts/register-guard-hook.mjs）`)
   } else if (r.status !== 0) {
+    /* 双保险：正常路径下 SELF 已被上面的 continue 跳过，这里再挡一次。
+     * 第五轮审计实测：把上面那行 continue 删掉，redSegments 里会残留
+     * `guards-registered.test.mts（? 条断言红）` —— 那是它 spawn 的
+     * 子进程（自己）的输出被当成了第 N 段的输出。`?` 是 fallback，
+     * 读者会以为本守卫自己红了。注释整段论证"如实报告不误伤"，
+     * 却漏了这一条路径。 */
+    if (m[1] === SELF) continue
     redSegments.push(`${m[1]}（${(out.match(/(\d+) 条断言[，：](\d+) 通过 \/ (\d+) 失败/) || [])[3] ?? '?'} 条断言红）`)
   }
 }
