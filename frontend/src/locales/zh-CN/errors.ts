@@ -98,7 +98,8 @@ export default {
     accountDisabledShort: "账号已被禁用",
     adminRequired: "需要管理员权限",
     badCredentials: "用户名或密码错误",
-    badScheme: "Authorization 格式应为 'Bearer <token>'",
+    // 同 en 侧：token 外的尖括号要转义，否则 vue-i18n 报 Detected HTML。
+    badScheme: "Authorization 格式应为 'Bearer {'<'}token{'>'}'",
     invalidApiToken: "API Token 无效、已吊销或已过期",
     invalidToken: "token 无效或已过期",
     missingHeader: "缺少 Authorization 请求头",

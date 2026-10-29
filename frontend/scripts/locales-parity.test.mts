@@ -180,6 +180,31 @@ yes(gluedParams.length === 0,
   `句子级参数拼接处有分隔符（${gluedParams.length} 处缺失）`,
   gluedParams.slice(0, 10).join('\n    '))
 
+/* ★ 目录里不得有裸尖括号标签（2026-10-29 对抗审计 P1-3/P1-4）。
+ *
+ * vue-i18n 会把消息里的 `<xxx>` 当 HTML 标签：控制台刷
+ * `[intlify] Detected HTML in '…' message`，且 dangerouslyUseHTMLString 开着时
+ * 真会注入。实测修复前全仓 2 条：
+ *   en/errors.ts  badScheme  "…the form 'Bearer <token>'"
+ *   en/assets.ts  refHint    "…(asset:<resource ID>)…"
+ * 同文件的 httpHeadersNotObject 早已用 `{'{'}` 转义，说明范式一直有，
+ * 只是没人守 —— 告警只打 console，没有任何断言看它。
+ *
+ * 判据：目录源码里出现裸 `</?[a-zA-Z][a-zA-Z0-9_-]*…>`。注意**注释也会被算**，
+ * 所以解释转义写法时不要贴出尖括号实例（我第一版的注释就被自己扫到）。
+ */
+const HTML_TAG_RE = /<[a-zA-Z][a-zA-Z0-9_-]*(?:\s[^<>]*)?>/
+const rawHtml: string[] = []
+for (const [side, flat] of [['en', enFlat], ['zh-CN', zh]] as const) {
+  for (const [k, v] of flat) {
+    if (typeof v !== 'string') continue
+    if (HTML_TAG_RE.test(v)) rawHtml.push(`${side} ${k} = ${v.slice(0, 80)}`)
+  }
+}
+yes(rawHtml.length === 0,
+  `目录无裸 HTML 标签（${rawHtml.length} 条）`,
+  rawHtml.slice(0, 10).join('\n    '))
+
 /* 每条消息都要真的编译一次。vue-i18n 的编译是**惰性**的：加载目录不编译，
    直到某个用户在页面上真的看到那句话才编译并抛错（2026-10 实际踩过两次：
    `&quot;name&quot;` 被当成占位符、`{'@'}id` 引号未转义把整条字符串截断）。

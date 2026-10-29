@@ -94,7 +94,9 @@ export default {
     accountDisabledShort: "This account is disabled",
     adminRequired: "Administrator rights required",
     badCredentials: "Incorrect username or password",
-    badScheme: "Authorization must use the form 'Bearer <token>'",
+    // token 二字外面的尖括号必须转义（写成 {'<'}token{'>'}）：vue-i18n 会把裸尖括号
+    // 控制台刷 intlify 告警（同文件 httpHeadersNotObject 早已这么做）。
+    badScheme: "Authorization must use the form 'Bearer {'<'}token{'>'}'",
     invalidApiToken: "The API token is invalid, revoked, or expired",
     invalidToken: "The token is invalid or has expired",
     missingHeader: "Missing Authorization header",

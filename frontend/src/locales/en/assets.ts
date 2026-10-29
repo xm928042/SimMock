@@ -38,7 +38,8 @@ export default {
   nameRuleMsg: 'Only letters, digits, underscore, hyphen and CJK; 1–100 characters',
   nameRequired: 'Enter a name',
   urlSchemeError: 'The URL must start with http:// or https://',
-  refHint: 'The reference string to paste into a response template with the resource format (asset:<resource ID>); click to copy',
+  // resource ID 外的尖括号同上要转义（zh-CN/assetLibrary.ts 的同类文案早已转义）。
+  refHint: 'The reference string to paste into a response template with the resource format (asset:{'<'}resource ID{'>'}); click to copy',
   refCopied: 'Resource reference {ref} copied',
   urlRequired: 'Enter a URL',
   urlWarnTitle: 'External links are not fetched by the platform',
