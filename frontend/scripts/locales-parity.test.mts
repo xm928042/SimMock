@@ -8,11 +8,14 @@
  *   4. 空文案；
  *   5. key 命名规范（domain.section.element，小驼峰）与 key 里不得含中文；
  *   6. 英文值里不得残留中文（语言自称 `中文` 是唯一例外）。
+ *   7. 每条消息都能被 vue-i18n 编译（`@` / `{` / `|` 未转义、HTML 实体、
+ *      不平衡花括号都只在该语言真的渲染到它时才抛 —— 必须提前炸出来）。
  *
  * 跑法：cd frontend && node --experimental-strip-types scripts/locales-parity.test.mts
  */
 import zhCN from '../src/locales/zh-CN.ts'
 import en from '../src/locales/en.ts'
+import { i18n } from '../src/locales/index.ts'
 
 let pass = 0
 let fails = 0
@@ -97,6 +100,24 @@ const badPlural = enKeys.filter((k) => {
   return v.includes('|') && v.split('|').some((s) => s.trim() === '')
 })
 yes(badPlural.length === 0, `英文复数无空档（${badPlural.length} 条）`, badPlural.join(', '))
+
+/* 每条消息都要真的编译一次。vue-i18n 的编译是**惰性**的：加载目录不编译，
+   直到某个用户在页面上真的看到那句话才编译并抛错（2026-10 实际踩过两次：
+   `&quot;name&quot;` 被当成占位符、`{'@'}id` 引号未转义把整条字符串截断）。
+   所以这里按语言逐条 t() 一遍，把「运行时才炸」提前成「测试就红」。 */
+const compileErrors: string[] = []
+for (const [loc, flat] of [['zh-CN', zh], ['en', enFlat]] as const) {
+  i18n.global.locale.value = loc
+  for (const key of flat.keys()) {
+    try {
+      i18n.global.t(key)
+    } catch (e) {
+      compileErrors.push(`${loc} ${key}: ${(e as Error).message}`)
+    }
+  }
+}
+yes(compileErrors.length === 0, `每条消息都能编译（${compileErrors.length} 条失败）`,
+  compileErrors.slice(0, 10).join('\n    '))
 
 console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)
 if (fails > 0) process.exit(1)
