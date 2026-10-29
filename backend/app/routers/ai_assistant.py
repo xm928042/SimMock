@@ -297,6 +297,39 @@ class UndoRequest(BaseModel):
     conversation_id: int
 
 
+async def _delete_target_names(
+    session: AsyncSession, target_type: str, project_id: int | None,
+    target_ids: list[int],
+) -> list[str]:
+    """服务端重查删除目标的实时名称（审计 I-5）。
+
+    preview / 签票 / apply 三处的名称快照同源：都是「此刻查库」——
+    名称进载荷摘要，比对才真的转起来（客户端传的 names 不参与）。
+    缺失目标按空串占位（存在性由 preview / 重读各自把关）。
+    """
+    names: list[str] = []
+    if target_type == "project":
+        rows = (await session.execute(
+            _sa_select(Project).where(Project.id.in_(target_ids))
+        )).scalars().all()
+        by_id = {r.id: r.name for r in rows}
+    elif target_type == "api":
+        rows = (await session.execute(
+            _sa_select(_ApiModel).where(_ApiModel.id.in_(target_ids))
+        )).scalars().all()
+        by_id = {r.id: r.path for r in rows}
+    elif target_type == "bank_variable":
+        from app.models.bank_variable import BankVariable as _BV
+
+        rows = (await session.execute(
+            _sa_select(_BV).where(_BV.id.in_(target_ids))
+        )).scalars().all()
+        by_id = {r.id: r.name for r in rows}
+    else:
+        return names
+    return [by_id.get(tid, "") for tid in sorted(set(target_ids))]
+
+
 async def _conversation_of(
     session: AsyncSession, conversation_id: int, user: User,
 ):
@@ -531,15 +564,6 @@ async def issue_confirm_token(
         if not payload.target_type or not payload.target_ids:
             raise AppError(ErrorCode.BAD_REQUEST, "缺少删除目标",
                            key="errors.aiAssistant.deleteTypeRejected")
-        try:
-            built = build_delete_payload(
-                target_type=payload.target_type,
-                target_ids=payload.target_ids,
-                project_id=payload.project_id,
-            )
-        except ValueError as exc:
-            raise AppError(ErrorCode.BAD_REQUEST, str(exc),
-                           key="errors.aiAssistant.deleteTypeRejected") from exc
         # RBAC：删除目标所在项目的可写成员才能拿到票据。
         # project 类型目标（审计 C-2）：目标本身就是项目，仅校验
         # payload.project_id 的成员资格不够——目标项目的归属必须单独校验，
@@ -556,9 +580,24 @@ async def issue_confirm_token(
                     ErrorCode.NOT_FOUND, "目标不存在",
                     key="errors.aiAssistant.deleteTargetNotFound",
                 )
+            live_names = [p.name for p in owned]
         elif payload.project_id is not None:
             project = await load_project_or_404(session, payload.project_id)
             await assert_member_strict(session, project, current_user)
+            # 实时名称服务端重查（审计 I-5）：与 preview/apply 同源——
+            # 名称快照进 digest，比对才真的转起来。
+            live_names = await _delete_target_names(
+                session, payload.target_type, payload.project_id,
+                payload.target_ids,
+            )
+        else:
+            live_names = []
+        built = build_delete_payload(
+            target_type=payload.target_type,
+            target_ids=payload.target_ids,
+            project_id=payload.project_id,
+            names=live_names,
+        )
         digest = c4_payload_digest(built)
         if digest != payload.payload_digest:
             raise AppError(
@@ -601,12 +640,15 @@ async def preview_delete(
             key="errors.aiAssistant.deleteTypeRejected",
         ) from exc
     # 载荷摘要一并下发：签票时客户端回传它，服务端重构比对（同 C4/C6）。
-    # names 不进 preview 摘要（此时还没有名称快照）——签票与 apply 都按
-    # 「无 names」构造，执行前重读的名称比对独立于票据摘要（D15 第 3 道）。
+    # names 进摘要（审计 I-5）：preview 已查出实时名称——名称快照必须
+    # 进 digest，确认时点与执行时点才绑定同一份名称（改名后旧票作废，
+    # 名称比对这道 D15 第 3 道才真的转起来）。签票与 apply 的 names 都
+    # 由服务端重查，客户端传不传都不参与（不可信输入）。
     built = build_delete_payload(
         target_type=payload.target_type,
         target_ids=payload.target_ids,
         project_id=payload.project_id,
+        names=[t["name"] for t in impact["targets"]],
     )
     impact["payload_digest"] = c4_payload_digest(built)
     return impact
@@ -626,12 +668,17 @@ async def apply_delete(
     if payload.project_id is not None:
         project = await load_project_or_404(session, payload.project_id)
         await assert_member_strict(session, project, current_user)
+    # 名称快照服务端重查（审计 I-5）：preview/签票/apply 三处同源——
+    # 客户端传的 names 不参与构造（不可信输入），digest 三方一致才放行。
+    live_names = await _delete_target_names(
+        session, payload.target_type, payload.project_id, payload.target_ids,
+    )
     try:
         built = build_delete_payload(
             target_type=payload.target_type,
             target_ids=payload.target_ids,
             project_id=payload.project_id,
-            names=payload.names,
+            names=live_names,
         )
     except ValueError as exc:
         raise AppError(

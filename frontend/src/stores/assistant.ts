@@ -354,7 +354,8 @@ export const useAssistantStore = defineStore('assistant', () => {
         project_id: card.project_id ?? 0,
         target_type: card.target_type,
         target_ids: card.target_ids,
-        names: card.names ?? null,
+        // names 服务端重查（I-5：三端同源，客户端值不参与）——传 null 占位
+        names: null,
         confirm_token: tokenRes.token,
       })
       card.kind = 'applied'

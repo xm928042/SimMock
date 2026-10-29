@@ -890,8 +890,10 @@ async def test_c7_apply_audit_uses_server_side_ids_and_names(session):
     from app.services.confirm_token import issue as issue_token
 
     # 票据按去重后 [v1.id] 签；客户端 apply 传重复 ID + 不带 names
+    # 票据按 I-5 新口径签：names 与服务端重查同源（[v1.name]）
     payload = build_delete_payload(
         target_type="bank_variable", target_ids=[v1.id], project_id=proj.id,
+        names=[v1.name],
     )
     token = issue_token(
         c4_payload_digest(payload), None,
@@ -1106,3 +1108,61 @@ async def test_c4_apply_audit_before_is_pre_change_value(session):
     assert (audit.snapshot_before or {}).get("response_body") == '{"old": 1}', (
         f"审计 before 必须是旧值，实际 {audit.snapshot_before}")
     assert (audit.snapshot_after or {}).get("response_body") == '{"new": 2}'
+
+
+async def test_c7_name_change_after_confirm_invalidates_token(session):
+    """I-5：确认后目标改名 → 旧票 apply 必须拒绝。
+
+    修复前名称比对空转（preview/签票不带 names → digest 绑 names=[]，
+    apply 空数组跳过比对）：目标改名后旧票依然有效，用户确认卡上看到的
+    名称与删除时点可以不同。修复后三端同源重查名称进 digest——改名即
+    digest 变，比对真的转起来。
+    """
+    owner, proj = await _seed_owner(session, "t7i5name")
+    conv = await _conv(session, owner, proj.id)
+    v = BankVariable(project_id=proj.id, api_id=None, name="i5var",
+                     value="1", scope="global", source="手动")
+    session.add(v)
+    await session.commit()
+    await session.refresh(v)
+    url = "/api/v1/ai/assistant/actions/delete"
+    async with _client() as c:
+        # 正常流程：preview 拿摘要 → 签票
+        r = await c.post(
+            f"{url}/preview",
+            json={"conversation_id": conv.id, "project_id": proj.id,
+                  "target_type": "bank_variable", "target_ids": [v.id]},
+            headers=_bearer("t7i5name"),
+        )
+        assert r.status_code == 200, r.text[:300]
+        digest = r.json()["payload_digest"]
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/confirm-token",
+            json={"conversation_id": conv.id, "kind": "delete",
+                  "project_id": proj.id, "target_type": "bank_variable",
+                  "target_ids": [v.id], "payload_digest": digest},
+            headers=_bearer("t7i5name"),
+        )
+        assert r.status_code == 200, r.text[:300]
+        token = r.json()["token"]
+        # 确认之后、执行之前，目标被人改名
+        from sqlalchemy import update as _upd
+
+        await session.execute(
+            _upd(BankVariable).where(BankVariable.id == v.id)
+            .values(name="renamed_var"))
+        await session.commit()
+        # 旧票 apply → 服务端重查名称已变 → digest 不一致 → 拒
+        r = await c.post(
+            f"{url}/apply",
+            json={"conversation_id": conv.id, "project_id": proj.id,
+                  "target_type": "bank_variable", "target_ids": [v.id],
+                  "confirm_token": token},
+            headers=_bearer("t7i5name"),
+        )
+        assert r.status_code == 400, (
+            f"改名后旧票必须拒，实际 {r.status_code}: {r.text[:200]}")
+    row = (await session.execute(
+        BankVariable.__table__.select().where(BankVariable.id == v.id)
+    )).first()
+    assert row is not None, "拒绝后数据必须完好"
