@@ -73,15 +73,15 @@ function ctxNum(ctx: unknown, key: string): number | null {
 /**
  * 有字段名就把字段名带进提示（用户要知道是哪个参数错了）；没有就不硬凑。
  *
- * 冒号与括号走目录（`errors.detail.withField` / `withBound`）而不是写死全角：
+ * 冒号与括号走目录（`errors.validation.withField` / `withBound`）而不是写死全角：
  * 英文界面必须是 `Value must not be greater than: page_size (100)`。
  */
 function withField(field: string, head: string, tail = ''): string {
-  const body = field ? i18n.global.t('errors.detail.withField', { head, field }) : head
-  return tail ? i18n.global.t('errors.detail.withBound', { body, tail }) : body
+  const body = field ? i18n.global.t('errors.validation.withField', { head, field }) : head
+  return tail ? i18n.global.t('errors.validation.withBound', { body, tail }) : body
 }
 
-/** `errors.detail.*` 的取值入口。键全部是本文件里写死的字面量，不来自后端。 */
+/** `errors.validation.*` 的取值入口。键全部是本文件里写死的字面量，不来自后端。 */
 const d = (key: string, named?: Record<string, unknown>): string =>
   i18n.global.t(key, named ?? {}) as string
 
@@ -101,83 +101,83 @@ function mapItem(item: DetailItem): string {
     case 'less_than_equal': {
       const le = ctxNum(ctx, 'le')
       return le === null
-        ? withField(field, d('errors.detail.outOfRange'))
-        : withField(field, d('errors.detail.le'), String(le))
+        ? withField(field, d('errors.validation.outOfRange'))
+        : withField(field, d('errors.validation.le'), String(le))
     }
     case 'greater_than_equal': {
       const ge = ctxNum(ctx, 'ge')
       return ge === null
-        ? withField(field, d('errors.detail.outOfRange'))
-        : withField(field, d('errors.detail.ge'), String(ge))
+        ? withField(field, d('errors.validation.outOfRange'))
+        : withField(field, d('errors.validation.ge'), String(ge))
     }
     case 'greater_than': {
       const gt = ctxNum(ctx, 'gt')
       return gt === null
-        ? withField(field, d('errors.detail.outOfRange'))
-        : withField(field, d('errors.detail.gt'), String(gt))
+        ? withField(field, d('errors.validation.outOfRange'))
+        : withField(field, d('errors.validation.gt'), String(gt))
     }
     case 'less_than': {
       const lt = ctxNum(ctx, 'lt')
       return lt === null
-        ? withField(field, d('errors.detail.outOfRange'))
-        : withField(field, d('errors.detail.lt'), String(lt))
+        ? withField(field, d('errors.validation.outOfRange'))
+        : withField(field, d('errors.validation.lt'), String(lt))
     }
     // ---- 缺失 / 类型 ----
     case 'missing':
-      return withField(field, d('errors.detail.missing'))
+      return withField(field, d('errors.validation.missing'))
     case 'int_parsing':
     case 'float_parsing':
     case 'decimal_parsing':
-      return withField(field, d('errors.detail.number'))
+      return withField(field, d('errors.validation.number'))
     case 'bool_parsing':
-      return withField(field, d('errors.detail.boolean'))
+      return withField(field, d('errors.validation.boolean'))
     case 'int_type':
-      return withField(field, d('errors.detail.integer'))
+      return withField(field, d('errors.validation.integer'))
     case 'float_type':
     case 'decimal_type':
-      return withField(field, d('errors.detail.number'))
+      return withField(field, d('errors.validation.number'))
     case 'string_type':
-      return withField(field, d('errors.detail.text'))
+      return withField(field, d('errors.validation.text'))
     case 'string_pattern_mismatch':
     case 'string_pattern':
-      return withField(field, d('errors.detail.pattern'))
+      return withField(field, d('errors.validation.pattern'))
     case 'uuid_type':
     case 'uuid_parsing':
-      return withField(field, d('errors.detail.uuid'))
+      return withField(field, d('errors.validation.uuid'))
     case 'url_parsing':
-      return withField(field, d('errors.detail.url'))
+      return withField(field, d('errors.validation.url'))
     case 'url_scheme':
-      return withField(field, d('errors.detail.urlScheme'))
+      return withField(field, d('errors.validation.urlScheme'))
     case 'json_invalid':
-      return d('errors.detail.json')
+      return d('errors.validation.json')
     case 'datetime_parsing':
     case 'datetime_type':
     case 'datetime_from_date_parsing':
-      return withField(field, d('errors.detail.datetime'))
+      return withField(field, d('errors.validation.datetime'))
     case 'date_parsing':
     case 'date_type':
-      return withField(field, d('errors.detail.date'))
+      return withField(field, d('errors.validation.date'))
     // ---- 长度 ----
     case 'too_short':
     case 'string_too_short': {
       const min = ctxNum(ctx, 'min_length')
       return min === null
-        ? withField(field, d('errors.detail.tooShort'))
-        : withField(field, d('errors.detail.atLeast'), d('errors.detail.chars', { n: min }))
+        ? withField(field, d('errors.validation.tooShort'))
+        : withField(field, d('errors.validation.atLeast'), d('errors.validation.chars', { n: min }))
     }
     case 'too_long':
     case 'string_too_long': {
       const max = ctxNum(ctx, 'max_length')
       return max === null
-        ? withField(field, d('errors.detail.tooLong'))
-        : withField(field, d('errors.detail.atMost'), d('errors.detail.chars', { n: max }))
+        ? withField(field, d('errors.validation.tooLong'))
+        : withField(field, d('errors.validation.atMost'), d('errors.validation.chars', { n: max }))
     }
     // ---- 取值域 ----
     case 'enum':
     case 'literal_error':
-      return withField(field, d('errors.detail.enumValue'))
+      return withField(field, d('errors.validation.enumValue'))
     case 'extra_forbidden':
-      return field ? withField(field, d('errors.detail.extra')) : d('errors.detail.extraBare')
+      return field ? withField(field, d('errors.validation.extra')) : d('errors.validation.extraBare')
     // ---- 我们自己抛的：msg 是人写的，去掉框架前缀原样留 ----
     case 'value_error':
     case 'assertion_error':
@@ -213,17 +213,17 @@ export function detailToUserText(detail: unknown): string {
     // ★未知 type 一律走兜底，**不碰 msg**。理由：msg 就是引擎原文本身，
     //   我们无法证明某个没见过的 type 的 msg 是自己写的中文（5.x 断言钉住这一条）。
     //   只有上面显式列出的 type 才允许读 msg。
-    const text = mapItem(item) || withField(fieldNameOf(item.loc), d('errors.detail.invalid'))
+    const text = mapItem(item) || withField(fieldNameOf(item.loc), d('errors.validation.invalid'))
     parts.push(text)
     if (parts.length >= MAX_ITEMS) break
   }
   // 非空数组却一条都译不出来（全是脏数据）：仍给一句兜底，比让调用方弹
   // 「请求失败，请稍后再试」更贴近真相（确实是请求内容不合法）。
-  if (!parts.length) return d('errors.detail.invalidAll')
+  if (!parts.length) return d('errors.validation.invalidAll')
   const more = detail.length - parts.length
   return (
-    parts.join(d('errors.detail.itemSep')) +
-    (more > 0 ? d('errors.detail.moreItems', { n: detail.length }) : '')
+    parts.join(d('errors.validation.itemSep')) +
+    (more > 0 ? d('errors.validation.moreItems', { n: detail.length }) : '')
   )
 }
 

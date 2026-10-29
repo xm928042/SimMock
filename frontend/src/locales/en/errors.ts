@@ -377,7 +377,7 @@ export default {
     failed: 'Request failed — please try again later.',
   },
   /** Backend 422 (pydantic) details → human copy (utils/errorText.ts). */
-  detail: {
+  validation: {
     withField: '{head}: {field}',
     withBound: '{body} ({tail})',
     itemSep: '; ',

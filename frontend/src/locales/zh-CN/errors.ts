@@ -2,7 +2,7 @@
  * 错误与诊断：前端兜底文案。
  *
  * 先收「后端没起来 / 超时 / 空响应」这三类最常见、原先写死在 client.ts 的话；
- * 再把 422 明细映射（utils/errorText.ts）收进 `detail`。
+ * 再把 422 明细映射（utils/errorText.ts）收进 `validation`。
  * 后端带来的 `message_key` 由 P3 补齐（设计 §6）。
  */
 export default {
@@ -387,7 +387,7 @@ export default {
    * 英文要用半角冒号与空格（`Value must not be greater than: page_size (100)`），
    * 写死在代码里就会让英文界面出现全角「：」「（）」。
    */
-  detail: {
+  validation: {
     withField: '{head}：{field}',
     withBound: '{body}（{tail}）',
     itemSep: '；',
