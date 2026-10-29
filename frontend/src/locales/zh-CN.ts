@@ -14,6 +14,7 @@ import users from './zh-CN/users.ts'
 import logs from './zh-CN/logs.ts'
 import audit from './zh-CN/audit.ts'
 import assets from './zh-CN/assets.ts'
+import workbench from './zh-CN/workbench.ts'
 import apiDetail from './zh-CN/apiDetail.ts'
 
 const zhCN = {
@@ -27,6 +28,7 @@ const zhCN = {
   logs,
   audit,
   assets,
+  workbench,
   apiDetail,
 }
 

@@ -17,7 +17,7 @@
   "src/components/workbench/BodyKvRows.vue": 4,
   "src/components/workbench/CodeTemplateCard.vue": 1,
   "src/components/workbench/DataBankDrawer.vue": 32,
-  "src/components/workbench/DirectoryTree.vue": 52,
+  "src/components/workbench/DirectoryTree.vue": 7,
   "src/components/workbench/ExampleEditor.vue": 142,
   "src/components/workbench/FallbackKvList.vue": 1,
   "src/components/workbench/FunctionLibrary.vue": 15,
@@ -56,6 +56,5 @@
   "src/views/NotFoundView.vue": 3,
   "src/views/ProjectSettingsView.vue": 12,
   "src/views/ProjectVarsView.vue": 35,
-  "src/views/WorkbenchHome.vue": 8,
-  "src/views/WorkbenchView.vue": 45
+  "src/views/WorkbenchHome.vue": 8
 }

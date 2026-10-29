@@ -4,7 +4,7 @@
       <el-input
         v-model="filterText"
         size="small"
-        placeholder="搜索名称/路径/ID/方法（如 POST 订单）"
+        :placeholder="t('workbench.searchPlaceholder')"
         clearable
         @keyup.enter="locateFirstHit"
       >
@@ -16,12 +16,12 @@
         工具条精简：「新建目录 / 新建接口」已经移到上方常显按钮区，
         这里只留一个刷新按钮，鼠标接近搜索框时就能顺手点到。
       -->
-      <el-tooltip content="刷新" placement="bottom">
+      <el-tooltip :content="t('common.action.refresh')" placement="bottom">
         <el-button size="small" @click="reload">
           <el-icon><refresh /></el-icon>
         </el-button>
       </el-tooltip>
-      <el-tooltip :content="multiSelectMode ? '退出多选' : '多选'" placement="bottom" v-if="!readonly">
+      <el-tooltip :content="multiSelectMode ? t('common.action.exitMultiSelect') : t('common.action.multiSelect')" placement="bottom" v-if="!readonly">
         <el-button
           size="small"
           :type="multiSelectMode ? 'primary' : 'default'"
@@ -33,7 +33,7 @@
       </el-tooltip>
       <el-tooltip
         v-if="multiSelectMode"
-        :content="allChecked ? '取消全选' : '全选'"
+        :content="allChecked ? t('common.action.unselectAll') : t('common.action.selectAll')"
         placement="bottom"
       >
         <el-button
@@ -51,9 +51,9 @@
         防止误点后顺手把弹在原地的确认按钮也点了。
       -->
       <span v-if="multiSelectMode && checkedNodes.length > 0" class="dt-del-wrap">
-        <el-tooltip :content="`删除选中的 ${checkedNodes.length} 个节点`" placement="bottom">
+        <el-tooltip :content="t('workbench.deleteSelectedTip', { n: checkedNodes.length })" placement="bottom">
           <el-button size="small" type="danger" plain @click="onBatchDeleteAsk">
-            <el-icon><delete /></el-icon><span>删除({{ checkedNodes.length }})</span>
+            <el-icon><delete /></el-icon><span>{{ t('workbench.deleteCount', { n: checkedNodes.length }) }}</span>
           </el-button>
         </el-tooltip>
       </span>
@@ -154,6 +154,7 @@ import {
 } from '@element-plus/icons-vue'
 import { CopyDocument } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
+import { useI18n } from 'vue-i18n'
 
 import { useCtxMenu } from '@/utils/ctxMenu'
 import { getProjectTree, type TreeDirectory } from '@/api/tree'
@@ -189,6 +190,8 @@ interface TreeNode {
   match_type?: 'exact' | 'template' | 'contains' | 'regex'
   children?: TreeNode[]
 }
+
+const { t } = useI18n()
 
 const props = defineProps<{
   projectId: number
@@ -282,21 +285,21 @@ const currentKey = computed(() =>
  * 只用 1~2 个汉字保证不撑宽窄边栏；
  * 完整含义通过 title tooltip 暴露。
  */
-function matchChipText(t: string | undefined): string {
-  switch (t) {
-    case 'exact': return '精'
-    case 'template': return '参'
-    case 'contains': return '含'
-    case 'regex': return '正'
+function matchChipText(kind: string | undefined): string {
+  switch (kind) {
+    case 'exact': return t('workbench.chipExact')
+    case 'template': return t('workbench.chipTemplate')
+    case 'contains': return t('workbench.chipContains')
+    case 'regex': return t('workbench.chipRegex')
     default: return ''
   }
 }
-function matchChipTitle(t: string | undefined): string {
-  switch (t) {
-    case 'exact': return '精确匹配：URL 完全相等才命中'
-    case 'template': return '路径参数：path 可写 /a/{id} 占位'
-    case 'contains': return '包含匹配：子串包含即命中'
-    case 'regex': return '正则匹配：path 当正则跑'
+function matchChipTitle(kind: string | undefined): string {
+  switch (kind) {
+    case 'exact': return t('workbench.tipExact')
+    case 'template': return t('workbench.tipTemplate')
+    case 'contains': return t('workbench.tipContains')
+    case 'regex': return t('workbench.tipRegex')
     default: return ''
   }
 }
@@ -710,7 +713,7 @@ async function menuCloneApi() {
   if (!node || node.kind !== 'api') return
   try {
     const { data } = await cloneApi(node.id)
-    ElMessage.success(`已克隆为 ${data.name || `${data.method} ${data.path}`}`)
+    ElMessage.success(t('workbench.clonedAs', { name: data.name || `${data.method} ${data.path}` }))
     await reload()
     emit('select', data.id)
   } catch {
@@ -723,17 +726,17 @@ async function menuRename() {
   closeCtxMenu()
   if (!node) return
   try {
-    const { value } = await ElMessageBox.prompt('新名称', '重命名', {
+    const { value } = await ElMessageBox.prompt(t('workbench.renamePrompt'), t('workbench.renameTitle'), {
       inputValue: node.label,
       inputValidator: (v: string) =>
-        (v && v.trim().length > 0) || '名称不能为空',
+        (v && v.trim().length > 0) || t('workbench.nameEmpty'),
     })
     if (node.kind === 'dir') {
       await updateDirectory(node.id, { name: value.trim() })
     } else {
       await updateApi(node.id, { name: value.trim() })
     }
-    ElMessage.success('已重命名')
+    ElMessage.success(t('workbench.renamed'))
     await reload()
   } catch {
     /* 用户取消 */
@@ -747,9 +750,9 @@ async function menuDelete() {
   try {
     await ElMessageBox.confirm(
       node.kind === 'dir'
-        ? `删除目录 "${node.label}" 及其下全部内容？`
-        : `删除接口 "${node.label}"？`,
-      '确认删除',
+        ? t('workbench.deleteDirConfirm', { name: node.label })
+        : t('workbench.deleteApiConfirm', { name: node.label }),
+      t('workbench.deleteTitle'),
       { type: 'warning' },
     )
     if (node.kind === 'dir') {
@@ -758,8 +761,8 @@ async function menuDelete() {
       await deleteApi(node.id)
     }
     ElNotification.success({
-      title: '已删除',
-      message: '删错了？到审计日志中还原整棵子树。',
+      title: t('workbench.deletedTitle'),
+      message: t('workbench.deletedMsg'),
       duration: 6000,
     })
     await reload()
@@ -771,15 +774,15 @@ async function menuDelete() {
 async function promptCreateDir(parentId: number) {
   if (props.readonly) return
   try {
-    const { value } = await ElMessageBox.prompt('目录名称', '新建目录', {
+    const { value } = await ElMessageBox.prompt(t('workbench.dirNamePrompt'), t('workbench.newDirTitle'), {
       inputValidator: (v: string) =>
-        (v && v.trim().length > 0) || '名称不能为空',
+        (v && v.trim().length > 0) || t('workbench.nameEmpty'),
     })
     await createDirectory(props.projectId, {
       name: value.trim(),
       parent_id: parentId,
     })
-    ElMessage.success('已创建')
+    ElMessage.success(t('workbench.created'))
     await reload()
   } catch {
     /* 用户取消 */
@@ -789,20 +792,20 @@ async function promptCreateDir(parentId: number) {
 async function promptCreateApi(directoryId: number) {
   if (props.readonly) return
   try {
-    const path = await ElMessageBox.prompt('路径，例如 /users/{id}', '新建接口', {
+    const path = await ElMessageBox.prompt(t('workbench.pathPrompt'), t('workbench.newApiTitle'), {
       inputValue: '/',
       inputValidator: (v: string) =>
-        (v && v.trim().startsWith('/')) || "路径必须以 '/' 开头",
+        (v && v.trim().startsWith('/')) || t('workbench.pathMustSlash'),
     })
     const p = path.value.trim()
     // 新建接口默认 HTTP 方法为 GET，用户可在右侧详情页修改
     // 路径含 {x} 自动选 template；否则 exact
     const match_type = /\{[^/]+\}/.test(p) ? 'template' : 'exact'
     // REQ-001：新建即强制填写名称（默认带路径，方便辨识）
-    const { value: nm } = await ElMessageBox.prompt('接口名称', '新建接口', {
+    const { value: nm } = await ElMessageBox.prompt(t('workbench.apiNamePrompt'), t('workbench.newApiTitle'), {
       inputValue: p,
       inputValidator: (v: string) =>
-        (v && v.trim().length > 0 && v.trim().length <= 64) || '名称不能为空且不超过 64 字',
+        (v && v.trim().length > 0 && v.trim().length <= 64) || t('workbench.nameLengthRule'),
     })
     const { data } = await createApi(props.projectId, {
       method: 'GET',
@@ -811,7 +814,7 @@ async function promptCreateApi(directoryId: number) {
       directory_id: directoryId,
       name: nm.trim(),
     })
-    ElMessage.success('已创建')
+    ElMessage.success(t('workbench.created'))
     await reload()
     emit('select', data.id)
   } catch {
@@ -839,9 +842,9 @@ async function onNodeDrop(
         parent_id: parentId,
       }))
       await reorderTree(props.projectId, { items })
-      ElMessage.success('已调整排序')
+      ElMessage.success(t('workbench.sorted'))
     } catch {
-      ElMessage.error('排序失败')
+      ElMessage.error(t('workbench.sortFailed'))
     }
     await reload()
     return
@@ -849,7 +852,7 @@ async function onNodeDrop(
 
   // inner: 必须拖入目录
   if (target.kind !== 'dir') {
-    ElMessage.warning('只能把节点拖入目录内部')
+    ElMessage.warning(t('workbench.dropIntoDirOnly'))
     await reload()
     return
   }
@@ -867,7 +870,7 @@ async function onNodeDrop(
         { silent: true },
       )
     }
-    ElMessage.success(`已移动到「${target.label}」`)
+    ElMessage.success(t('workbench.movedTo', { name: target.label }))
     await reload()
   } catch (err: any) {
     // axios 响应错误体一般是 { code, message } 或 { detail: [...] }
@@ -878,8 +881,8 @@ async function onNodeDrop(
         ? data.detail.map((d: any) => d.msg).join('; ')
         : data?.detail) ||
       err?.message ||
-      '移动失败'
-    ElMessage.error(`移动失败：${msg}`)
+      t('workbench.moveFailed')
+    ElMessage.error(t('workbench.moveFailedDetail', { message: msg }))
     await reload()
   }
 }
@@ -897,9 +900,12 @@ async function onBatchDeleteAsk() {
   const dirCount = checkedNodes.value.filter((n) => n.kind === 'dir').length
   try {
     await ElMessageBox.confirm(
-      `确认删除选中的 ${total} 个节点？${dirCount ? `其中含 ${dirCount} 个目录，其下接口将一并删除。` : ''}删除后可在审计日志中逐条还原。`,
-      '确认删除',
-      { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消' },
+      t('workbench.batchDeleteConfirm', {
+        n: total,
+        dirHint: dirCount ? t('workbench.batchDeleteDirHint', { n: dirCount }) : '',
+      }),
+      t('workbench.batchDeleteTitle'),
+      { type: 'warning', confirmButtonText: t('workbench.batchDeleteButton'), cancelButtonText: t('common.action.cancel') },
     )
   } catch {
     return /* 用户取消 */
@@ -982,7 +988,7 @@ async function onBatchDelete() {
 }
 
 .node-icon {
-  color: #e6a23c;
+  color: var(--mp-chip-template);
 }
 
 .node-label {
@@ -1061,7 +1067,7 @@ async function onBatchDelete() {
   margin: 0;
   padding: 4px 0;
   background: #fff;
-  border: 1px solid #e4e7ed;
+  border: 1px solid var(--mp-color-border);
   border-radius: 4px;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
   z-index: 9999;
@@ -1075,7 +1081,7 @@ async function onBatchDelete() {
   padding: 6px 12px;
   cursor: pointer;
   font-size: 13px;
-  color: #303133;
+  color: var(--mp-color-text-primary);
 }
 
 .ctx-menu li:hover {
@@ -1083,6 +1089,6 @@ async function onBatchDelete() {
 }
 
 .ctx-menu li.danger {
-  color: #f56c6c;
+  color: var(--mp-chip-delete);
 }
 </style>

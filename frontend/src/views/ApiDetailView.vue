@@ -166,10 +166,10 @@
                 <template #dropdown>
                   <el-dropdown-menu>
                     <el-dropdown-item command="toggle-multi">
-                      <el-icon><operation /></el-icon>{{ multiSelectMode ? t('apiDetail.exitMulti') : t('apiDetail.multi') }}
+                      <el-icon><operation /></el-icon>{{ multiSelectMode ? t('common.action.exitMultiSelect') : t('common.action.multiSelect') }}
                     </el-dropdown-item>
                     <el-dropdown-item v-if="multiSelectMode" command="toggle-all">
-                      <el-icon><finished /></el-icon>{{ allStubChecked ? t('apiDetail.unselectAll') : t('apiDetail.selectAll') }}
+                      <el-icon><finished /></el-icon>{{ allStubChecked ? t('common.action.unselectAll') : t('common.action.selectAll') }}
                     </el-dropdown-item>
                     <el-dropdown-item
                       v-if="multiSelectMode && checkedStubIds.length > 0"

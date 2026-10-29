@@ -3,10 +3,12 @@
     左侧：项目目录 / 接口树（DirectoryTree）
     右侧：根据子路由展示 接口详情 / 调用日志 / 空态
 
-  **三个「不针对某个接口」的页面走全屏**（`isFullWidthRoute`）：调用日志、
-  全局变量、资源库。它们与接口树没有操作关系——日志/变量/资源都从属于当前项目，
-  树在这里既选不中什么、也改不了什么，留着只是把内容挤窄。于是隐藏左栏，
-  让表格独占整宽。
+  **四个「不针对某个接口」的页面走全屏**（`isFullWidthRoute`）：调用日志、
+  全局变量、资源库、调用统计。它们与接口树没有操作关系——日志/变量/资源/统计
+  都从属于当前项目，树在这里既选不中什么、也改不了什么，留着只是把内容挤窄。
+  于是隐藏左栏，让表格/图表独占整宽。
+  ⚠️ 调用统计是 2026-10-29 补进来的（用户截图圈出左栏：「调用统计里不展示
+  接口目录，与其余页面保持一致」）——它和调用日志是同一类页面，此前被漏掉。
 
   用 `v-show`（而非 `v-if`）是关键：切回工作台时树状态（展开/选中/滚动）
   与数据都还在，无需重拉、也不会闪一下。
@@ -26,15 +28,15 @@
         v-show="!isFullWidthRoute && !isNarrow"
         class="mp-peek-rail mp-peek-rail--3seg"
         role="group"
-        aria-label="目录与模板感应条"
+        :aria-label="t('workbench.sensorAria')"
       >
         <!-- 上段：API 目录 -->
         <div
           class="mp-seg mp-seg--dir"
           :class="{ 'is-on': segDirOn, 'is-hot': hotSeg === 'dir' }"
-          :title="segDirOn ? 'API 目录悬停：开（悬停展开，点击关闭）' : 'API 目录悬停：关（点击开启）'"
+          :title="segDirOn ? t('workbench.dirHoverOn') : t('workbench.dirHoverOff')"
           role="button"
-          aria-label="切换目录悬停"
+          :aria-label="t('workbench.dirHoverAria')"
           tabindex="0"
           @mouseenter="onSegEnter('dir')"
           @mouseleave="onSegLeave('dir')"
@@ -45,9 +47,9 @@
         <div
           class="mp-seg mp-seg--taiji"
           :class="{ 'is-hot-dir': hotSeg === 'dir' || hotSeg === 'taiji', 'is-hot-stub': hotSeg === 'stub' || hotSeg === 'taiji' }"
-          :title="taijiActive ? '两边有展开（点击同时关闭）' : '两边都收起（点击同时开启）'"
+          :title="taijiActive ? t('workbench.bothOpen') : t('workbench.bothClosed')"
           role="button"
-          aria-label="同时开关目录与模板"
+          :aria-label="t('workbench.bothAria')"
           tabindex="0"
           @mouseenter="onSegEnter('taiji')"
           @mouseleave="onSegLeave('taiji')"
@@ -69,9 +71,9 @@
         <div
           class="mp-seg mp-seg--stub"
           :class="{ 'is-on': segStubOn, 'is-hot': hotSeg === 'stub' }"
-          :title="segStubOn ? '模板悬停：开（悬停展开，点击关闭）' : '模板悬停：关（点击开启）'"
+          :title="segStubOn ? t('workbench.stubHoverOn') : t('workbench.stubHoverOff')"
           role="button"
-          aria-label="切换模板悬停"
+          :aria-label="t('workbench.stubHoverAria')"
           tabindex="0"
           @mouseenter="onSegEnter('stub')"
           @mouseleave="onSegLeave('stub')"
@@ -93,7 +95,7 @@
           <!-- 项目标题行：悬停开关已移到左侧太极胶囊（上半单控目录），此处不再放 -->
           <div class="wb-title-row">
             <span class="wb-title-dot"></span>
-            <span class="wb-title">{{ project?.name || '加载中...' }}</span>
+            <span class="wb-title">{{ project?.name || t('workbench.loading') }}</span>
           </div>
           <!--
             侧栏顶部操作菜单：
@@ -103,47 +105,47 @@
             「更多」下拉收纳低频项：导出 / 导入 / 数据银行。
             日志 / 设置 / 手册已移入全局左侧菜单，这里不再重复放。
           -->
-          <nav class="wb-actions" role="toolbar" aria-label="项目操作">
+          <nav class="wb-actions" role="toolbar" :aria-label="t('workbench.projectActionsAria')">
             <el-tooltip
-              :content="canEditProject ? '在根节点下新建目录' : '公开项目仅成员可编辑，可到项目设置页申请加入'"
+              :content="canEditProject ? t('workbench.newDirTip') : t('workbench.readonlyProjectTip')"
               placement="bottom"
             >
               <span>
                 <button class="wb-action" :disabled="!canEditProject" @click="onCreateDir">
                   <el-icon><folder-add /></el-icon>
-                  <span>新建目录</span>
+                  <span>{{ t('workbench.newDir') }}</span>
                 </button>
               </span>
             </el-tooltip>
             <el-tooltip
-              :content="canEditProject ? '在根节点下新建接口' : '公开项目仅成员可编辑，可到项目设置页申请加入'"
+              :content="canEditProject ? t('workbench.newApiTip') : t('workbench.readonlyProjectTip')"
               placement="bottom"
             >
               <span>
                 <button class="wb-action" :disabled="!canEditProject" @click="onCreateApi">
                   <el-icon><plus /></el-icon>
-                  <span>新建接口</span>
+                  <span>{{ t('workbench.newApi') }}</span>
                 </button>
               </span>
             </el-tooltip>
             <el-dropdown v-if="canEditProject" trigger="click" @command="onMoreCommand">
               <button class="wb-action">
                 <el-icon><more-filled /></el-icon>
-                <span>更多</span>
+                <span>{{ t('workbench.more') }}</span>
               </button>
               <template #dropdown>
                 <el-dropdown-menu>
                   <el-dropdown-item command="export" :disabled="exporting">
-                    <el-icon><download /></el-icon>导出
+                    <el-icon><download /></el-icon>{{ t('workbench.export') }}
                   </el-dropdown-item>
                   <el-dropdown-item command="import" :disabled="importing">
-                    <el-icon><upload /></el-icon>导入
+                    <el-icon><upload /></el-icon>{{ t('workbench.import') }}
                   </el-dropdown-item>
                   <el-dropdown-item command="bank">
-                    <el-icon><coin /></el-icon>数据银行
+                    <el-icon><coin /></el-icon>{{ t('workbench.dataBank') }}
                   </el-dropdown-item>
                   <el-dropdown-item command="toggle-auto-collapse" divided>
-                    <el-icon><fold /></el-icon>{{ autoCollapseOnSelect ? '关闭选后自动收起' : '选中接口后自动收起' }}
+                    <el-icon><fold /></el-icon>{{ autoCollapseOnSelect ? t('workbench.autoCollapseOff') : t('workbench.autoCollapseOn') }}
                   </el-dropdown-item>
                 </el-dropdown-menu>
               </template>
@@ -191,7 +193,7 @@
             class="wb-dir-fab"
             @click="sideOverlayOpen = true"
           >
-            <el-icon><fold /></el-icon><span>目录</span>
+            <el-icon><fold /></el-icon><span>{{ t('workbench.dirTab') }}</span>
           </button>
           <!--
             窄屏下三段感应条隐藏（v-show 关），收起的响应模板列表否则无任何展开入口。
@@ -202,7 +204,7 @@
             class="wb-dir-fab"
             @click="emitStubEvent(STUB_TOGGLE_EVENT)"
           >
-            <el-icon><document /></el-icon><span>{{ stubIsCollapsed ? '模板' : '收起模板' }}</span>
+            <el-icon><document /></el-icon><span>{{ stubIsCollapsed ? t('workbench.stubTab') : t('workbench.stubCollapse') }}</span>
           </button>
         </div>
         <router-view @api-basic-saved="treeRef?.reload()" />
@@ -228,21 +230,20 @@
     <!-- 导入三步向导之预览：新增清单 / 冲突清单 + 策略三选 -->
     <el-dialog
       v-model="importDialogVisible"
-      title="导入预览"
+      :title="t('workbench.importTitle')"
       width="640px"
       :close-on-click-modal="false"
     >
       <div v-if="importPreview" class="import-preview">
         <div class="ip-summary">
-          新增 {{ importPreview.new_apis.length }} 个接口，
-          冲突 {{ importPreview.conflicts.length }} 个
+          {{ t('workbench.importSummary', { apis: importPreview.new_apis.length, conflicts: importPreview.conflicts.length }) }}
         </div>
         <div class="ip-strategy">
-          <span class="ip-label">冲突策略：</span>
+          <span class="ip-label">{{ t('workbench.conflictStrategy') }}</span>
           <el-radio-group v-model="importStrategy" size="small" :disabled="importPreview.conflicts.length === 0">
-            <el-radio-button value="rename">改名导入</el-radio-button>
-            <el-radio-button value="skip">跳过冲突</el-radio-button>
-            <el-radio-button value="overwrite">覆盖旧接口</el-radio-button>
+            <el-radio-button value="rename">{{ t('workbench.importRename') }}</el-radio-button>
+            <el-radio-button value="skip">{{ t('workbench.importSkip') }}</el-radio-button>
+            <el-radio-button value="overwrite">{{ t('workbench.importOverwrite') }}</el-radio-button>
           </el-radio-group>
         </div>
         <el-alert
@@ -252,40 +253,40 @@
           show-icon
           class="ip-warn"
         >
-          <template #title>覆盖将删除旧接口及其全部响应模板（可审计追溯），请确认</template>
+          <template #title>{{ t('workbench.overwriteWarn') }}</template>
         </el-alert>
         <div v-if="importPreview.conflicts.length > 0" class="ip-section">
-          <div class="ip-section-title">冲突（{{ importPreview.conflicts.length }}）</div>
+          <div class="ip-section-title">{{ t('workbench.conflictsTitle', { n: importPreview.conflicts.length }) }}</div>
           <el-table :data="importPreview.conflicts" size="small" max-height="220">
-            <el-table-column prop="method" label="方法" width="80" />
-            <el-table-column prop="path" label="路径" min-width="160" />
-            <el-table-column label="既有 → 导入" min-width="180">
+            <el-table-column prop="method" :label="t('workbench.colMethod')" width="80" />
+            <el-table-column prop="path" :label="t('workbench.colPath')" min-width="160" />
+            <el-table-column :label="t('workbench.colExistingToIncoming')" min-width="180">
               <template #default="{ row }">
-                {{ row.existing_name || '（未命名）' }}（{{ row.existing_examples }} 模板）
+                {{ row.existing_name || t('workbench.unnamed') }}{{ t('workbench.templateCountSuffix', { n: row.existing_examples }) }}
                 →
-                {{ row.incoming_name || '（未命名）' }}（{{ row.incoming_examples }} 模板）
+                {{ row.incoming_name || t('workbench.unnamed') }}{{ t('workbench.templateCountSuffix', { n: row.incoming_examples }) }}
               </template>
             </el-table-column>
           </el-table>
         </div>
         <div v-if="importPreview.new_apis.length > 0" class="ip-section">
-          <div class="ip-section-title">新增（{{ importPreview.new_apis.length }}）</div>
+          <div class="ip-section-title">{{ t('workbench.incomingTitle', { n: importPreview.new_apis.length }) }}</div>
           <el-table :data="importPreview.new_apis" size="small" max-height="180">
-            <el-table-column prop="method" label="方法" width="80" />
-            <el-table-column prop="path" label="路径" min-width="160" />
-            <el-table-column prop="name" label="名称" min-width="140" />
-            <el-table-column prop="incoming_examples" label="模板数" width="80" />
+            <el-table-column prop="method" :label="t('workbench.colMethod')" width="80" />
+            <el-table-column prop="path" :label="t('workbench.colPath')" min-width="160" />
+            <el-table-column prop="name" :label="t('workbench.colName')" min-width="140" />
+            <el-table-column prop="incoming_examples" :label="t('workbench.colTemplateCount')" width="80" />
           </el-table>
         </div>
       </div>
       <template #footer>
-        <el-button @click="importDialogVisible = false">取消</el-button>
+        <el-button @click="importDialogVisible = false">{{ t('common.action.cancel') }}</el-button>
         <el-button
           :type="importStrategy === 'overwrite' ? 'danger' : 'primary'"
           :loading="importConfirming"
           @click="onConfirmImport"
         >
-          确认导入
+          {{ t('workbench.confirmImport') }}
         </el-button>
       </template>
     </el-dialog>
@@ -295,6 +296,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import {
   Coin,
   Document,
@@ -325,6 +327,7 @@ import {
 } from '@/api/port'
 import { invalidateBankVars } from '@/utils/bankVarNames'
 
+const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
@@ -671,11 +674,18 @@ const selectedApiId = computed(() =>
   route.params.apiId ? Number(route.params.apiId) : null,
 )
 /**
- * 「不针对某个接口」的三个页面走全屏：调用日志 / 全局变量 / 资源库。
+ * 「不针对某个接口」的四个页面走全屏：调用日志 / 全局变量 / 资源库 / 调用统计。
  * 它们的入口都在全局侧栏，与接口树没有操作关系；树留着只会把内容挤窄。
  * 侧栏、拖拽手柄、三段感应条、遮罩都跟着它走（见模板里 5 处 v-show）。
+ * ⚠️ 新增此类页面时必须加进这个集合 —— 少了就会出现「同一类页面，有的带
+ *    目录树有的不带」的不一致（调用统计 2026-10-29 就是被用户这样发现的）。
  */
-const FULL_WIDTH_ROUTES = new Set(['workbench-logs', 'workbench-vars', 'workbench-assets'])
+const FULL_WIDTH_ROUTES = new Set([
+  'workbench-logs',
+  'workbench-vars',
+  'workbench-assets',
+  'workbench-stats',
+])
 const isFullWidthRoute = computed(() => FULL_WIDTH_ROUTES.has(route.name as string))
 
 onMounted(async () => {
@@ -735,7 +745,7 @@ function onMoreCommand(cmd: string) {
   else if (cmd === 'toggle-auto-collapse') {
     autoCollapseOnSelect.value = !autoCollapseOnSelect.value
     saveAutoCollapse()
-    ElMessage.success(autoCollapseOnSelect.value ? '已开启：选中接口后自动收起目录' : '已关闭自动收起目录')
+    ElMessage.success(autoCollapseOnSelect.value ? t('workbench.autoCollapseEnabled') : t('workbench.autoCollapseDisabled'))
   }
 }
 
@@ -765,7 +775,7 @@ async function onExport() {
     a.click()
     document.body.removeChild(a)
     URL.revokeObjectURL(url)
-    ElMessage.success('已导出 JSON 文件')
+    ElMessage.success(t('workbench.exportedJson'))
   } finally {
     exporting.value = false
   }
@@ -798,7 +808,7 @@ async function onImportFile(event: Event) {
   try {
     // REQ-046：前端 10MB 预警，超限不读文件直接拒
     if (file.size > 10 * 1024 * 1024) {
-      ElMessage.error('文件超过 10MB 上限，请拆分后导入')
+      ElMessage.error(t('workbench.fileTooLarge'))
       return
     }
     const text = await file.text()
@@ -806,11 +816,11 @@ async function onImportFile(event: Event) {
     try {
       parsed = JSON.parse(text) as PortExport
     } catch (e) {
-      ElMessage.error('文件不是合法 JSON')
+      ElMessage.error(t('workbench.invalidJson'))
       return
     }
     if (parsed.schema_version !== 1 && parsed.schema_version !== 2 && !(parsed as any).openapi) {
-      ElMessage.error(`不支持的文件格式（原生 schema_version=1/2，或 OpenAPI 3）`)
+      ElMessage.error(t('workbench.unsupportedFormat'))
       return
     }
     // REQ-043：OpenAPI 专线（无预览，冲突按改名；可在导入后到列表整理）
@@ -818,18 +828,20 @@ async function onImportFile(event: Event) {
       const nPaths = Object.keys((parsed as any).paths || {}).length
       try {
         await ElMessageBox.confirm(
-          `检测到 OpenAPI ${String((parsed as any).openapi)}，含 ${nPaths} 个路径，` +
-            `将按原生规则导入（path 冲突自动改名），确认？`,
-          '导入 OpenAPI',
-          { type: 'info', confirmButtonText: '确认导入', cancelButtonText: '取消' },
+          t('workbench.openApiConfirm', { version: String((parsed as any).openapi), n: nPaths }),
+          t('workbench.openApiTitle'),
+          { type: 'info', confirmButtonText: t('workbench.confirmImport'), cancelButtonText: t('common.action.cancel') },
         )
       } catch { return }
       importing.value = true
       try {
         const { data: summary } = await importOpenApi(projectId.value, parsed as any)
         ElMessage.success(
-          `OpenAPI 导入完成：接口 ${summary.apis_created}（改名 ${summary.apis_renamed}），` +
-            `Stub ${summary.examples_created}`,
+          t('workbench.openApiImported', {
+            apis: summary.apis_created,
+            renamed: summary.apis_renamed,
+            stubs: summary.examples_created,
+          }),
         )
         await treeRef.value?.reload()
       } finally {
@@ -859,18 +871,18 @@ async function onConfirmImport() {
       projectId.value, importPayload.value, importStrategy.value,
     )
     const parts = [
-      `新建目录 ${summary.directories_created}`,
-      `接口 ${summary.apis_created}`,
+      t('workbench.summaryDirs', { n: summary.directories_created }),
+      t('workbench.summaryApis', { n: summary.apis_created }),
     ]
-    if (summary.apis_renamed) parts.push(`改名 ${summary.apis_renamed}`)
-    if (summary.apis_skipped) parts.push(`跳过 ${summary.apis_skipped}`)
-    if (summary.apis_overwritten) parts.push(`覆盖 ${summary.apis_overwritten}`)
+    if (summary.apis_renamed) parts.push(t('workbench.summaryRenamed', { n: summary.apis_renamed }))
+    if (summary.apis_skipped) parts.push(t('workbench.summarySkipped', { n: summary.apis_skipped }))
+    if (summary.apis_overwritten) parts.push(t('workbench.summaryOverwritten', { n: summary.apis_overwritten }))
     parts.push(`Stub ${summary.examples_created}`)
-    ElMessage.success(`导入完成：${parts.join('，')}`)
+    ElMessage.success(t('workbench.importDone', { list: parts.join(t('common.sep.list')) }))
     if ((summary.warnings || []).length > 0) {
       ElMessage.warning({
-        message: `注意：${summary.warnings[0]}` +
-          (summary.warnings.length > 1 ? `（等 ${summary.warnings.length} 项）` : ''),
+        message: t('workbench.warningNotice', { first: summary.warnings[0] }) +
+          (summary.warnings.length > 1 ? t('workbench.warningMore', { n: summary.warnings.length }) : ''),
         duration: 8000,
         showClose: true,
       })
@@ -930,7 +942,7 @@ async function onConfirmImport() {
   gap: 4px;
   padding: 6px 12px;
   font-size: 13px;
-  color: #409eff;
+  color: var(--mp-color-primary);
   background: #ecf5ff;
   border: 1px solid #d9ecff;
   border-radius: 6px;
@@ -941,7 +953,7 @@ async function onConfirmImport() {
   flex: 0 0 auto;
   width: 360px;
   background: #fff;
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--mp-color-border-light);
   border-radius: var(--mp-radius-md);
   display: flex;
   flex-direction: column;
@@ -1002,7 +1014,7 @@ async function onConfirmImport() {
 /* 导入预览框 */
 .import-preview .ip-summary {
   font-size: 13px;
-  color: #606266;
+  color: var(--mp-color-text-regular);
   margin-bottom: 12px;
 }
 .import-preview .ip-strategy {
@@ -1013,7 +1025,7 @@ async function onConfirmImport() {
 }
 .import-preview .ip-label {
   font-size: 13px;
-  color: #303133;
+  color: var(--mp-color-text-primary);
   flex-shrink: 0;
 }
 .import-preview .ip-warn {
@@ -1105,7 +1117,7 @@ async function onConfirmImport() {
      列表卡片比 app-main 直下的两页（审计日志/用户管理）窄 2px、矮 2px ——
      实测五页卡片宽 1201 vs 1203、高 896 vs 898，「几个菜单来回点感觉宽高
      有点不一样」就是这 2px。inset shadow 视觉上是同一条 1px 线，但不占位。 */
-  box-shadow: inset 0 0 0 1px #ebeef5;
+  box-shadow: inset 0 0 0 1px var(--mp-color-border-light);
   border-radius: var(--mp-radius-md);
   min-width: 0;
   display: flex;
