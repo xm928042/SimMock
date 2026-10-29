@@ -25,6 +25,8 @@ export default {
     refresh: '刷新',
     search: '查询',
     reset: '重置',
+    format: '格式化',
+    expand: '放大编辑',
     retry: '重试',
     setDefault: '设为默认',
     deleted: '已删除',
@@ -37,6 +39,7 @@ export default {
     private: '私有',
     enabled: '启用',
     default: '默认',
+    failed: '失败',
   },
   all: '全部',
   filter: {

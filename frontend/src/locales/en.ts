@@ -17,6 +17,7 @@ import audit from './en/audit.ts'
 import assets from './en/assets.ts'
 import workbench from './en/workbench.ts'
 import tryit from './en/try.ts'
+import bankOp from './en/bankOp.ts'
 import apiDetail from './en/apiDetail.ts'
 
 const en: MessageSchema = {
@@ -32,6 +33,7 @@ const en: MessageSchema = {
   assets,
   workbench,
   try: tryit,
+  bankOp,
   apiDetail,
 }
 

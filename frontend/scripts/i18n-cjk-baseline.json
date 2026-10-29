@@ -13,7 +13,6 @@
   "src/components/workbench/ApiStepsPane.vue": 21,
   "src/components/workbench/AssetPicker.vue": 5,
   "src/components/workbench/AssetRefCell.vue": 4,
-  "src/components/workbench/BankOpDialog.vue": 194,
   "src/components/workbench/BodyKvRows.vue": 4,
   "src/components/workbench/CodeTemplateCard.vue": 1,
   "src/components/workbench/DataBankDrawer.vue": 32,

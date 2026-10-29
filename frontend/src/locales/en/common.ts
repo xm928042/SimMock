@@ -23,6 +23,8 @@ export default {
     refresh: 'Refresh',
     search: 'Search',
     reset: 'Reset',
+    format: 'Format',
+    expand: 'Edit enlarged',
     retry: 'Retry',
     setDefault: 'Set as default',
     deleted: 'Deleted',
@@ -35,6 +37,7 @@ export default {
     private: 'Private',
     enabled: 'Enabled',
     default: 'Default',
+    failed: 'Failed',
   },
   all: 'All',
   filter: {

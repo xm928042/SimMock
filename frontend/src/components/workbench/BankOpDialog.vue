@@ -60,32 +60,32 @@
 <template>
   <el-dialog
     v-model="dialogVisible"
-    :title="opForm.id ? '编辑操作' : '新建操作'"
+    :title="opForm.id ? t('bankOp.titleEdit') : t('bankOp.titleNew')"
     width="min(920px, 94vw)"
     append-to-body
     :close-on-click-modal="false"
   >
     <el-form :model="opForm" label-width="90px" size="small">
-      <el-form-item label="名称" required>
+      <el-form-item :label="t('common.field.name')" required>
         <el-input v-model="opForm.name" maxlength="100" :disabled="readonly" />
       </el-form-item>
-      <el-form-item label="类型" required>
+      <el-form-item :label="t('bankOp.type')" required>
         <el-radio-group v-model="opForm.op_type" :disabled="!!opForm.id || readonly">
-          <el-radio-button value="db_query">数据库查询</el-radio-button>
-          <el-radio-button value="http_request">接口请求</el-radio-button>
+          <el-radio-button value="db_query">{{ t('bankOp.typeDbQuery') }}</el-radio-button>
+          <el-radio-button value="http_request">{{ t('bankOp.typeHttpRequest') }}</el-radio-button>
         </el-radio-group>
       </el-form-item>
 
       <template v-if="opForm.op_type === 'db_query'">
-        <el-form-item label="数据源" required>
-          <el-select v-model="opForm.datasource_id" :disabled="readonly" placeholder="选择项目数据源（项目设置 → 数据源）">
+        <el-form-item :label="t('bankOp.datasource')" required>
+          <el-select v-model="opForm.datasource_id" :disabled="readonly" :placeholder="t('bankOp.datasourcePlaceholder')">
             <el-option v-for="d in datasources" :key="d.id" :value="d.id"
               :label="`${d.name}（${d.host}:${d.port}/${d.database_name}）`" />
           </el-select>
         </el-form-item>
 
         <!-- SQL Code 卡：头栏（左 类型标识·行数 / 右 ✎⧉⛶ ▶ ✦）→ 编辑器 → 预览 -->
-        <el-form-item :label="opForm.is_write ? 'SQL（写入）' : 'SQL（只读）'" required>
+        <el-form-item :label="opForm.is_write ? t('bankOp.sqlLabelWrite') : t('bankOp.sqlLabelRead')" required>
           <code-template-card
             class="op-code-card"
             :preview-collapsed="previewCollapsed"
@@ -119,7 +119,7 @@
                     class="cc-knob-input"
                     type="text"
                     inputmode="numeric"
-                    aria-label="超时(ms)"
+                    :aria-label="t('bankOp.timeoutAria')"
                     @click.stop
                     @blur="commitKnob('timeout', 100, 30000)"
                     @keydown.enter.prevent.stop="commitKnob('timeout', 100, 30000)"
@@ -127,7 +127,7 @@
                   >
                   <span class="cc-knob-unit">ms</span>
                 </template>
-                <template v-else>超时 <b>{{ opForm.timeout_ms }}</b> ms</template>
+                <template v-else>{{ t('bankOp.timeoutLabel') }} <b>{{ opForm.timeout_ms }}</b> ms</template>
               </span>
               <span
                 v-if="opForm.op_type === 'db_query'"
@@ -145,30 +145,30 @@
                     class="cc-knob-input"
                     type="text"
                     inputmode="numeric"
-                    aria-label="行数上限"
+                    :aria-label="t('bankOp.maxRowsAria')"
                     @click.stop
                     @blur="commitKnob('maxRows', 1, 1000)"
                     @keydown.enter.prevent.stop="commitKnob('maxRows', 1, 1000)"
                     @keydown.esc.prevent.stop="cancelKnob"
                   >
                 </template>
-                <template v-else>行上限 <b>{{ opForm.max_rows }}</b></template>
+                <template v-else>{{ t('bankOp.maxRowsLabel') }} <b>{{ opForm.max_rows }}</b></template>
               </span>
-              <el-tag v-if="opForm.is_write" size="small" type="danger" effect="dark">写入</el-tag>
+              <el-tag v-if="opForm.is_write" size="small" type="danger" effect="dark">{{ t('bankOp.writeTag') }}</el-tag>
             </template>
             <template #actions>
-              <el-tooltip content="格式化" placement="top">
+              <el-tooltip :content="t('common.action.format')" placement="top">
                 <el-button size="small" link class="cc-btn" :loading="formatting === 'sql'" :disabled="readonly" @click="onFormat('sql')">
                   <el-icon><brush /></el-icon>
                 </el-button>
               </el-tooltip>
-              <el-tooltip content="复制 SQL" placement="top">
+              <el-tooltip :content="t('bankOp.copySql')" placement="top">
                 <el-button size="small" link class="cc-btn" @click="onCopy(opForm.sql_text, 'SQL')">
                   <el-icon><document-copy /></el-icon>
                 </el-button>
               </el-tooltip>
-              <el-tooltip content="放大编辑" placement="top">
-                <el-button size="small" link class="cc-btn" :disabled="readonly" aria-label="放大编辑" @click="expandField = 'sql'">
+              <el-tooltip :content="t('common.action.expand')" placement="top">
+                <el-button size="small" link class="cc-btn" :disabled="readonly" :aria-label="t('common.action.expand')" @click="expandField = 'sql'">
                   <el-icon><full-screen /></el-icon>
                 </el-button>
               </el-tooltip>
@@ -229,7 +229,7 @@
                     :loading="writeRunLoading" :disabled="readonly || runDisabled"
                     @click="onRunAndWrite"
                   >
-                    <el-icon><upload /></el-icon>{{ hasApiId ? '写入变量' : '写入全局' }}
+                    <el-icon><upload /></el-icon>{{ hasApiId ? t('bankOp.writeBtnWithApi') : t('bankOp.writeBtnNoApi') }}
                   </el-button>
                 </span>
               </el-tooltip>
@@ -246,14 +246,14 @@
                 v-model="opForm.sql_text" class="op-code-input" rows="6" spellcheck="false"
                 :readonly="readonly"
                 :placeholder="opForm.is_write
-                  ? '单条 INSERT / UPDATE / DELETE，例如：\nUPDATE users SET status = 1 WHERE id = 1'
-                  : '仅允许 SELECT 语句，例如：\nSELECT id, name FROM users WHERE status = 1'"
+                  ? t('bankOp.sqlPlaceholderWrite')
+                  : t('bankOp.sqlPlaceholderRead')"
               />
               <p v-if="formatErr?.field === 'sql'" class="cc-err">{{ formatErr.msg }}</p>
             </template>
             <template v-if="hasPreview" #preview>
               <p class="cc-preview-status">
-                <el-tag v-if="runError" size="small" type="danger">失败</el-tag>
+                <el-tag v-if="runError" size="small" type="danger">{{ t('common.state.failed') }}</el-tag>
                 <el-tag v-else size="small" type="success">{{ runView.status }}</el-tag>
                 <span v-if="runElapsed" class="cc-dim">{{ runElapsed }} ms</span>
               </p>
@@ -267,27 +267,27 @@
                   :target-path="dragPath"
                   :test-derived="testDerived"
                   max-height="320px"
-                  empty-text="（结果为空）"
+                  :empty-text="t('bankOp.emptyResult')"
                   @pick="applyPick" @pick-range="applyPick"
                 />
                 <div v-if="captureEntries.length" class="cc-capture">
-                  <span class="cc-dim">捕获：</span>
+                  <span class="cc-dim">{{ t('bankOp.captureLabel') }}</span>
                   <el-tag v-for="c in captureEntries" :key="c.name" size="small" type="info">
                     {{ c.name }} = {{ c.value }}
                   </el-tag>
                 </div>
                 <!-- 第 53 轮：预算耗尽被短路的规则条数（否则与"真没捕获到"不可区分） -->
                 <div v-if="runCaptureSkipped > 0" class="cc-capture">
-                  <span class="cc-dim">注意：本次 {{ runCaptureSkipped }} 条规则因请求预算耗尽，按未命中处理</span>
+                  <span class="cc-dim">{{ t('bankOp.captureSkipped', { n: runCaptureSkipped }) }}</span>
                 </div>
               </template>
             </template>
           </code-template-card>
         </el-form-item>
 
-        <el-form-item label="允许写入">
+        <el-form-item :label="t('bankOp.allowWrite')">
           <el-switch v-model="opForm.is_write" :disabled="readonly" />
-          <span class="db-hint">仅允许单条写 SQL，仅自建源；试运行会先给行数再让你确认</span>
+          <span class="db-hint">{{ t('bankOp.allowWriteHint') }}</span>
         </el-form-item>
       </template>
 
@@ -306,7 +306,7 @@
              哪个页签无关，任何页签下都得能点；塞进页签就会只对那一个可见。
              label 用「请求」而不是「URL」：这一行里现在有方法、URL、试运行三样，
              必填标记盖的是整行（真正必填的只有 URL，方法有默认值）。 -->
-        <el-form-item label="请求" required>
+        <el-form-item :label="t('bankOp.requestLabel')" required>
           <code-template-card
             class="op-code-card"
             :preview-collapsed="previewCollapsed"
@@ -319,7 +319,7 @@
                      原生控件 + 自己的类，样式 100% 可控。 -->
                 <select
                   v-model="opForm.http_method" class="op-native-sel op-method"
-                  :disabled="readonly" aria-label="请求方法"
+                  :disabled="readonly" :aria-label="t('bankOp.methodAria')"
                 >
                   <option v-for="m in ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']" :key="m" :value="m">{{ m }}</option>
                 </select>
@@ -327,16 +327,16 @@
                   <input
                     v-model="opForm.http_url" class="op-native-input op-url-input" type="text"
                     placeholder="https://example.com/api/xxx" :disabled="readonly" spellcheck="false"
-                    aria-label="请求 URL"
+                    :aria-label="t('bankOp.urlAria')"
                   />
                   <span class="op-url-acts">
-                    <el-tooltip content="复制 URL" placement="top">
+                    <el-tooltip :content="t('bankOp.copyUrl')" placement="top">
                       <el-button size="small" link class="cc-btn" @click="onCopy(opForm.http_url || '', 'URL')">
                         <el-icon><document-copy /></el-icon>
                       </el-button>
                     </el-tooltip>
-                    <el-tooltip content="放大编辑" placement="top">
-                      <el-button size="small" link class="cc-btn" :disabled="readonly" aria-label="放大编辑" @click="expandField = 'url'">
+                    <el-tooltip :content="t('common.action.expand')" placement="top">
+                      <el-button size="small" link class="cc-btn" :disabled="readonly" :aria-label="t('common.action.expand')" @click="expandField = 'url'">
                         <el-icon><full-screen /></el-icon>
                       </el-button>
                     </el-tooltip>
@@ -348,7 +348,7 @@
                       size="small" type="primary" class="op-run"
                       :loading="runLoading" :disabled="readonly || runDisabled" @click="onRun"
                     >
-                      <el-icon><video-play /></el-icon>试运行
+                      <el-icon><video-play /></el-icon>{{ t('bankOp.run') }}
                     </el-button>
                   </span>
                 </el-tooltip>
@@ -360,20 +360,20 @@
                    pane 包装）与「页签必须落在卡片自己的分隔线上、卡壳/actions/预览
                    都由 CodeTemplateCard 提供」不匹配，:deep() 改造成本高于页签条本身。
                    ARIA 按变量表同一套工艺补（roving tabindex + 方向键）。 -->
-              <div class="op-tabs" role="tablist" aria-label="请求组成">
+              <div class="op-tabs" role="tablist" :aria-label="t('bankOp.tabsAria')">
                 <button
-                  v-for="t in httpTabs" :key="t.key" type="button" class="op-tab"
-                  :class="{ 'is-on': activeTab === t.key }" role="tab"
-                  :id="`op-tab-${t.key}`" :aria-controls="`op-pane-${t.key}`"
-                  :aria-selected="activeTab === t.key ? 'true' : 'false'"
-                  :tabindex="activeTab === t.key ? 0 : -1"
-                  @click="activeTab = t.key" @keydown="onTabKeydown($event, t.key)"
+                  v-for="tab in httpTabs" :key="tab.key" type="button" class="op-tab"
+                  :class="{ 'is-on': activeTab === tab.key }" role="tab"
+                  :id="`op-tab-${tab.key}`" :aria-controls="`op-pane-${tab.key}`"
+                  :aria-selected="activeTab === tab.key ? 'true' : 'false'"
+                  :tabindex="activeTab === tab.key ? 0 : -1"
+                  @click="activeTab = tab.key" @keydown="onTabKeydown($event, tab.key)"
                 >
-                  {{ t.label }}
+                  {{ tab.label }}
                   <!-- 徽标 = 「会发出去多少条」。0 与 null（解析不出/没有条目）
                        都不显示，不显示一个错的数。 -->
-                  <span v-if="t.count" class="op-tab-n">{{ t.count }}</span>
-                  <span v-if="t.key === 'body' && bodyHasBody" class="op-tab-dot" aria-label="已设置正文" />
+                  <span v-if="tab.count" class="op-tab-n">{{ tab.count }}</span>
+                  <span v-if="tab.key === 'body' && bodyHasBody" class="op-tab-dot" :aria-label="t('bankOp.bodySetAria')" />
                 </button>
               </div>
             </template>
@@ -389,14 +389,14 @@
                   </el-button>
                 </span>
               </el-tooltip>
-              <el-tooltip content="复制当前页签的内容" placement="top">
+              <el-tooltip :content="t('bankOp.copyTabTip')" placement="top">
                 <span>
                   <el-button size="small" link class="cc-btn" :disabled="readonly || !canCopyTab" @click="onCopyTab()">
                     <el-icon><document-copy /></el-icon>
                   </el-button>
                 </span>
               </el-tooltip>
-              <el-tooltip content="放大编辑" placement="top">
+              <el-tooltip :content="t('common.action.expand')" placement="top">
                 <span>
                   <el-button size="small" link class="cc-btn" :disabled="readonly || !canExpandTab" @click="onExpandTab()">
                     <el-icon><full-screen /></el-icon>
@@ -414,7 +414,7 @@
                   v-model="paramRows" mode="params" :project-id="projectId" :readonly="readonly"
                 />
                 <p class="op-pane-note">
-                  改动会即时写回上面的 URL 查询串；关掉的参数不出现在 URL 里，但留在表里。
+                  {{ t('bankOp.paramsHint') }}
                 </p>
               </div>
 
@@ -432,7 +432,7 @@
                        在深色卡上要靠一路覆盖才能变深，而覆盖一旦不生效就是一块白
                        （用户连着五轮反馈的就是它）。改成普通 button + 自己的类，
                        样式 100% 可控。ARIA 按 radio 组补：roving tabindex + 方向键。 -->
-                  <div class="op-fmt-group" role="radiogroup" aria-label="Body 格式" @keydown="onFmtKeydown">
+                  <div class="op-fmt-group" role="radiogroup" :aria-label="t('bankOp.bodyFormatAria')" @keydown="onFmtKeydown">
                     <button
                       v-for="f in BODY_FORMATS" :key="f.value" type="button" class="op-fmt-btn"
                       :class="{ 'is-on': bodyFormat === f.value }"
@@ -445,14 +445,14 @@
                   </div>
                   <select
                     v-if="bodyFormat === 'raw'" v-model="bodyRawType"
-                    class="op-native-sel op-fmt-raw" :disabled="readonly" aria-label="raw 子类型"
+                    class="op-native-sel op-fmt-raw" :disabled="readonly" :aria-label="t('bankOp.rawTypeAria')"
                   >
                     <option v-for="r in RAW_TYPES" :key="r.value" :value="r.value">{{ r.label }}</option>
                   </select>
                 </div>
 
                 <p v-if="bodyFormat === 'none'" class="op-pane-note">
-                  该请求不带 Body。正文文本先保留着，切回 raw / urlencoded 还在。
+                  {{ t('bankOp.bodyNoneHint') }}
                 </p>
                 <template v-else-if="bodyFormat === 'raw'">
                   <textarea
@@ -471,9 +471,11 @@
                     v-model="formDataRows" mode="form_data" :project-id="projectId" :readonly="readonly"
                   />
                   <p class="op-pane-note">
-                    多部分由执行端用 httpx 的 <code>files=</code> / <code>data=</code> 编码，
-                    boundary 自动生成 —— 所以这里没有、也不该有 Content-Type 输入框。
-                    文件字段只能选资产库的<b>上传型</b>（URL 型不存字节）。
+                    <i18n-t keypath="bankOp.formDataHint" tag="span">
+                      <template #files><code>files=</code></template>
+                      <template #data><code>data=</code></template>
+                      <template #upload><b>{{ t('bankOp.uploadAsset') }}</b></template>
+                    </i18n-t>
                   </p>
                 </template>
               </div>
@@ -484,7 +486,7 @@
                  （见文件头承重前提 3） -->
             <template v-if="hasPreview" #preview>
               <p class="cc-preview-status">
-                <el-tag v-if="runError" size="small" type="danger">失败</el-tag>
+                <el-tag v-if="runError" size="small" type="danger">{{ t('common.state.failed') }}</el-tag>
                 <el-tag v-else size="small" type="success">{{ runView.status }}</el-tag>
                 <span v-if="runElapsed" class="cc-dim">{{ runElapsed }} ms</span>
               </p>
@@ -498,18 +500,18 @@
                   :target-path="dragPath"
                   :test-derived="testDerived"
                   max-height="320px"
-                  empty-text="（响应正文为空）"
+                  :empty-text="t('bankOp.emptyResp')"
                   @pick="applyPick" @pick-range="applyPick"
                 />
                 <div v-if="captureEntries.length" class="cc-capture">
-                  <span class="cc-dim">捕获：</span>
+                  <span class="cc-dim">{{ t('bankOp.captureLabel') }}</span>
                   <el-tag v-for="c in captureEntries" :key="c.name" size="small" type="info">
                     {{ c.name }} = {{ c.value }}
                   </el-tag>
                 </div>
                 <!-- 第 53 轮：预算耗尽被短路的规则条数（否则与"真没捕获到"不可区分） -->
                 <div v-if="runCaptureSkipped > 0" class="cc-capture">
-                  <span class="cc-dim">注意：本次 {{ runCaptureSkipped }} 条规则因请求预算耗尽，按未命中处理</span>
+                  <span class="cc-dim">{{ t('bankOp.captureSkipped', { n: runCaptureSkipped }) }}</span>
                 </div>
               </template>
             </template>
@@ -530,10 +532,10 @@
       <el-form-item>
         <div class="op-vars">
           <div class="db-section-title">
-            变量
-            <span class="db-hint">在上面的结果预览里点一个值，它会填进高亮的那一行</span>
+            {{ t('bankOp.varsTitle') }}
+            <span class="db-hint">{{ t('bankOp.varsHint') }}</span>
             <el-button v-if="!readonly" size="small" class="op-add-var" @click="addRule()">
-              <el-icon><plus /></el-icon>新增变量
+              <el-icon><plus /></el-icon>{{ t('bankOp.addVar') }}
             </el-button>
           </div>
           <!-- 「全局」列的静态说明（2026-10-12）。为什么必须写出来：全局变量的写入
@@ -551,27 +553,28 @@
                  措辞里不出现"不落库"以外的第三种说法：旧模型「不勾 = 请求期不落库」
                  在新模型已不成立（fallback 只进内存是唯一例外）。 -->
             <template v-if="hasApiId">
-              <span class="hint-lead">不勾 = 写入当前接口的接口级变量（立即落库）｜勾 = 写项目级</span>
-              （模板里分别用 <code>${vars.interface.变量名}</code> /
-              <code>${vars.global.变量名}</code> 引用）。两者都由
-              <b>接口被真实调用</b>时写入：需先把本操作挂到某个接口的前置/后置步骤。
-              本弹窗的「试运行」只做预览、不落库；要立刻写一次，用旁边的「写入变量」。
+              <span class="hint-lead">{{ t('bankOp.globalLeadWithApi') }}</span>
+              <i18n-t keypath="bankOp.globalBodyWithApi" tag="span">
+                <template #iface><code>{{ t('bankOp.refInterface') }}</code></template>
+                <template #glob><code>{{ t('bankOp.refGlobal') }}</code></template>
+                <template #strong><b>{{ t('bankOp.apiCalledWhen') }}</b></template>
+              </i18n-t>
             </template>
             <template v-else>
-              <span class="hint-lead">勾「全局」= 写回全局变量</span>
-              （模板里用 <code>${vars.global.变量名}</code> 引用）。它由
-              <b>接口被真实调用</b>时写入：需先把本操作挂到某个接口的前置/后置步骤。
-              本弹窗的「试运行」只做预览，不写全局变量；要立刻写一次，用旁边的
-              「写入全局」。
+              <span class="hint-lead">{{ t('bankOp.globalLeadNoApi') }}</span>
+              <i18n-t keypath="bankOp.globalBodyNoApi" tag="span">
+                <template #glob><code>{{ t('bankOp.refGlobal') }}</code></template>
+                <template #strong><b>{{ t('bankOp.apiCalledWhen') }}</b></template>
+              </i18n-t>
             </template>
           </p>
-          <div class="op-var-table" role="grid" aria-label="变量表">
+          <div class="op-var-table" role="grid" :aria-label="t('bankOp.varsGridAria')">
             <div class="op-var-head" role="row">
-              <span role="columnheader">变量名</span>
-              <span role="columnheader" class="op-var-global" title="勾选后写回全局变量">全局</span>
-              <span role="columnheader">路径</span>
-              <span role="columnheader">正则</span>
-              <span role="columnheader">操作</span>
+              <span role="columnheader">{{ t('bankOp.colVar') }}</span>
+              <span role="columnheader" class="op-var-global" :title="t('bankOp.globalColTitle')">{{ t('bankOp.colGlobal') }}</span>
+              <span role="columnheader">{{ t('bankOp.colPath') }}</span>
+              <span role="columnheader">{{ t('bankOp.colRegex') }}</span>
+              <span role="columnheader">{{ t('common.actions') }}</span>
             </div>
             <!-- aria-label 是**行**的：role 族（grid/row/cell）只给读屏结构，不给名字，
                  不写的话焦点落在行上只会念「row」—— 与它承载的信息（这是第几行变量）
@@ -581,7 +584,7 @@
               v-for="(r, i) in opForm.captureRules" :key="r.uid"
               class="op-var-row" role="row"
               :class="{ 'is-active': i === activeRule }"
-              :aria-label="`第 ${i + 1} 行变量`"
+              :aria-label="t('bankOp.rowAria', { n: i + 1 })"
               :aria-selected="i === activeRule" tabindex="0"
               :ref="(el) => setRowEl(i, el as HTMLElement | null)"
               @click="activeRule = i"
@@ -591,7 +594,7 @@
                 <span v-if="i === activeRule" class="op-var-caret" aria-hidden="true">▶</span>
                 <el-input
                   v-model="r.var" size="small" :readonly="readonly"
-                  placeholder="如 latest_user_id"
+                  :placeholder="t('bankOp.varNamePlaceholder')"
                 />
               </span>
               <!-- 「全局」复选框（2026-10-12），取代手输 `global.` 前缀。前缀那套
@@ -605,27 +608,27 @@
               <span class="op-var-cell op-var-global" role="cell">
                 <el-checkbox
                   v-model="r.global" size="small" :disabled="readonly"
-                  :aria-label="`第 ${i + 1} 行变量写回全局变量`"
+                  :aria-label="t('bankOp.rowGlobalAria', { n: i + 1 })"
                   @click.stop
                 />
               </span>
               <span class="op-var-cell op-var-path" role="cell">
                 <el-input
                   v-model="r.path" size="small" :readonly="readonly"
-                  placeholder="JSONPath，如 $.rows[0].id"
+                  :placeholder="t('bankOp.pathPlaceholder')"
                 />
               </span>
               <span v-if="showRegex(i)" class="op-var-cell op-var-regex" role="cell">
                 <el-input
                   v-model="r.regex" size="small" :readonly="readonly"
-                  placeholder="可选：从值里再抠一段"
+                  :placeholder="t('bankOp.regexPlaceholder')"
                 />
               </span>
               <span v-else class="op-var-cell op-var-regex is-empty" role="cell">
                 <button
                   v-if="!readonly" type="button" class="cc-link" @click.stop="revealRegex(r.uid)"
-                  title="这个变量需要一个正则（例如从 Bearer eyJ... 里只取 JWT 本体）"
-                >＋正则</button>
+                  :title="t('bankOp.revealRegexTitle')"
+                >{{ t('bankOp.revealRegex') }}</button>
               </span>
               <!-- 原来这里有一列「填到…」下拉（每行一个 el-select），2026-09-30 用户要求删掉。
                    删的理由是它把**全局** activeRule 显示成**每行一格**：界面上看着像
@@ -644,7 +647,7 @@
                     <el-button
                       size="small" text :icon="Aim"
                       :loading="testState[r.uid]?.loading || autoRunUid === r.uid"
-                      :disabled="!canTest" :aria-label="`测试第 ${i + 1} 行变量`"
+                      :disabled="!canTest" :aria-label="t('bankOp.rowTestAria', { n: i + 1 })"
                       @click.stop="onTestRule(i)"
                     />
                   </span>
@@ -660,25 +663,25 @@
                      「收起」按钮仍在，用户看得到「上次测出 1 个」这个事实。 -->
                 <el-alert
                   v-if="isStaleTest(r.uid)" type="warning" :closable="false"
-                  title="路径或正则已改，请重新测试" class="cc-err-alert"
+                  :title="t('bankOp.staleTest')" class="cc-err-alert"
                 />
                 <p v-else class="op-var-test-head">
                   <el-tag
                     v-if="testState[r.uid]!.error" size="small" type="danger"
-                  >求值失败</el-tag>
+                  >{{ t('bankOp.evalFailed') }}</el-tag>
                   <el-tag
                     v-else-if="!testState[r.uid]!.values.length" size="small" type="info"
-                  >无命中</el-tag>
+                  >{{ t('bankOp.noHit') }}</el-tag>
                   <el-tag
                     v-else-if="testState[r.uid]!.values.length === 1" size="small" type="success"
-                  >命中 1 个</el-tag>
-                  <el-tag v-else size="small" type="warning">命中 {{ testState[r.uid]!.values.length }} 个</el-tag>
+                  >{{ t('bankOp.hitOne') }}</el-tag>
+                  <el-tag v-else size="small" type="warning">{{ t('bankOp.hitN', { n: testState[r.uid]!.values.length }) }}</el-tag>
                   <!-- 2026-10-10 删掉这里的「整段正文 + path + regex」回显：
                        它逐字重复**上一行**输入框里的内容，而这行结论只可能在
                        path/regex 没被改过的时候显示（改过走 isStaleTest 那条
                        黄条），所以两者永远一致 —— 是纯冗余，还把「收起」挤远。
                        快照本身没丢：isStaleTest 判过期、note 条靠它对比。 -->
-                  <button type="button" class="cc-link" @click.stop="hideTest(r.uid)">收起</button>
+                  <button type="button" class="cc-link" @click.stop="hideTest(r.uid)">{{ t('bankOp.hideTest') }}</button>
                 </p>
                 <el-alert
                   v-if="testState[r.uid]!.error" type="error" :closable="false"
@@ -698,14 +701,14 @@
             </div>
           </div>
           <p v-if="!opForm.captureRules.length" class="db-hint op-var-empty">
-            还没有变量。点上面的「＋新增变量」，或在结果预览里点一个值（会自动新建一行）。
+            {{ t('bankOp.varsEmpty') }}
           </p>
         </div>
       </el-form-item>
 
       <!-- 超时 / 行数上限已移进 SQL 卡片头部（替代「N 行」），此处不再重复，
            避免同一个值两处可编辑导致口径打架。 -->
-      <el-form-item label="备注">
+      <el-form-item :label="t('common.field.notes')">
         <el-input v-model="opForm.description" type="textarea" :rows="2" maxlength="500" :disabled="readonly" />
       </el-form-item>
     </el-form>
@@ -714,10 +717,10 @@
         <!-- 语义分开（规格 §4.6）：这里是「重置表单」，「清空对话」在 AI 面板。
              放页脚而不是 AI 面板里：它清的是**表单**，面板关闭时也得能用。
              试运行结果没有独立的手动清除入口：重置表单会带上预览区，再点一次 ▶ 也能刷新。 -->
-        <el-button v-if="!readonly" size="small" text @click="onResetForm">重置表单</el-button>
+        <el-button v-if="!readonly" size="small" text @click="onResetForm">{{ t('bankOp.resetTitle') }}</el-button>
         <span class="op-foot-right">
-          <el-button size="small" @click="dialogVisible = false">取消</el-button>
-          <el-button size="small" type="primary" :loading="saving" :disabled="readonly || detailLoadFailed || detailLoading" @click="onSaveOp">保存</el-button>
+          <el-button size="small" @click="dialogVisible = false">{{ t('common.action.cancel') }}</el-button>
+          <el-button size="small" type="primary" :loading="saving" :disabled="readonly || detailLoadFailed || detailLoading" @click="onSaveOp">{{ t('common.action.save') }}</el-button>
         </span>
       </div>
     </template>
@@ -767,12 +770,12 @@
   <ai-panel-shell
     ref="aiShellRef"
     v-model="aiSqlVisible"
-    title="AI 生成 SQL"
+    :title="t('bankOp.aiTitle')"
     :mode="aiMode"
     :head-title="aiHeadTitle"
     :empty-hint="aiEmptyHint"
     :history-hint="aiHistoryHint"
-    loading-hint="AI 正在生成并在本数据源真实试运行…（期间历史与「继续编辑」锁住）"
+    :loading-hint="t('bankOp.aiLoadingHint')"
     :stream-error="aiMsgsError"
     :loading="aiSqlLoading"
     :convs="aiConvs"
@@ -789,8 +792,8 @@
          仍可达：openAiSql 只挡 readonly / 非 db_query / 没选数据源，**不看 AI 是否启用**。 -->
     <template #top>
       <el-alert v-if="aiStatusInfo && !aiStatusInfo.enabled" type="info" :closable="false" show-icon
-        title="AI 未启用"
-        description="请先到「项目设置 → AI 配置」新建并启用一个 AI 供应商配置。" class="db-hint-alert" />
+        :title="t('bankOp.aiNotEnabled')"
+        :description="t('bankOp.aiNotEnabledDesc')" class="db-hint-alert" />
     </template>
 
     <!-- 每条 AI 消息的内部内容。壳给的 `msg` 只有 `{key, role}`（它不认识
@@ -801,23 +804,23 @@
     <template #assistant="{ index }">
       <template v-for="m in [aiTurnAt(index)]" :key="m.key">
         <div class="db-ai-msg-status">
-          <el-tag v-if="m.turn.runOk" size="small" type="success">试运行通过</el-tag>
-          <el-tag v-else size="small" type="danger">未通过<template v-if="m.turn.attempts">（第 {{ m.turn.attempts }} 轮）</template></el-tag>
+          <el-tag v-if="m.turn.runOk" size="small" type="success">{{ t('bankOp.aiRunOk') }}</el-tag>
+          <el-tag v-else size="small" type="danger">{{ t('bankOp.aiRunFail') }}<template v-if="m.turn.attempts">{{ t('bankOp.aiAttempt', { n: m.turn.attempts }) }}</template></el-tag>
         </div>
         <el-alert v-if="m.turn.error" type="error" :closable="false" :title="m.turn.error" class="cc-err-alert" />
-        <div v-if="m.turn.sql" class="db-section-title">生成的 SQL</div>
+        <div v-if="m.turn.sql" class="db-section-title">{{ t('bankOp.aiGeneratedSql') }}</div>
         <body-preview-box v-if="m.turn.sql" :text="m.turn.sql" format="text" max-height="180px" />
-        <div v-if="m.sampleRows.length" class="db-section-title">样例数据（{{ m.sampleRows.length }} 行）</div>
+        <div v-if="m.sampleRows.length" class="db-section-title">{{ t('bankOp.aiSampleRows', { n: m.sampleRows.length }) }}</div>
         <body-preview-box v-if="m.sampleRows.length" :text="formatJson(m.sampleRows)" format="json" max-height="220px" />
-        <div v-if="m.turn.explain" class="db-section-title">解释</div>
+        <div v-if="m.turn.explain" class="db-section-title">{{ t('bankOp.aiExplain') }}</div>
         <p v-if="m.turn.explain" class="db-ai-explain">{{ m.turn.explain }}</p>
         <template v-if="m.turn.suggestions.length">
-          <div class="db-section-title">捕获建议（回填时会一起写进变量表）</div>
+          <div class="db-section-title">{{ t('bankOp.aiSuggestions') }}</div>
           <div class="db-var-list">
             <div v-for="(s, si) in m.turn.suggestions" :key="si" class="db-var-row">
               <el-tag size="small">{{ s.var }}</el-tag>
               <span class="db-hint">{{ s.path }}</span>
-              <el-button size="small" text type="primary" @click="applyCaptureSuggestion(s)">应用</el-button>
+              <el-button size="small" text type="primary" @click="applyCaptureSuggestion(s)">{{ t('bankOp.aiApply') }}</el-button>
             </div>
           </div>
         </template>
@@ -827,21 +830,21 @@
     <template #composer>
       <!-- 输入区：历史浏览态是只读的（要接上先点「继续编辑」） -->
       <div v-if="aiMode === 'browse'" class="db-ai-browse-tip">
-        <span class="db-hint">只读浏览。点「继续编辑」即可接着追问，或用「回填」把这一轮的 SQL 写进编辑器。</span>
+        <span class="db-hint">{{ t('bankOp.aiBrowseTip') }}</span>
       </div>
       <template v-else>
         <el-form label-position="top" size="small" @submit.prevent>
           <el-form-item
-            :label="aiSqlConvId ? '继续对话：描述要修改的地方（同一数据源）' : '想查什么？（自然语言描述，AI 会自动读取本数据源的表结构）'"
+            :label="aiSqlConvId ? t('bankOp.aiContinueLabel') : t('bankOp.aiIntentLabel')"
             required
           >
             <el-input
               ref="aiInputRef" v-model="aiSqlIntent" type="textarea" :rows="3" class="db-ai-input"
-              placeholder="例如：查最近 10 个注册用户的用户名和创建时间"
+              :placeholder="t('bankOp.aiIntentPlaceholder')"
               @keydown="onAiIntentKeydown"
             />
           </el-form-item>
-          <el-form-item label="AI 源">
+          <el-form-item :label="t('bankOp.aiSourceLabel')">
             <ai-source-select v-model="aiSqlSource" :sources="aiSqlSources" :loading="aiSqlSourcesLoading" />
           </el-form-item>
         </el-form>
@@ -850,26 +853,26 @@
             type="primary" size="small" :loading="aiSqlLoading"
             :disabled="!canSendAi || aiSqlLoading" @click="onGenerateSql"
           >
-            <el-icon><promotion /></el-icon>{{ aiSqlConvId ? '发送（继续修复）' : '生成并在本数据源试运行' }}
+            <el-icon><promotion /></el-icon>{{ aiSqlConvId ? t('bankOp.aiSendContinue') : t('bankOp.aiSendNew') }}
           </el-button>
-          <span class="db-hint">⌘/Ctrl + Enter 发送</span>
+          <span class="db-hint">{{ t('bankOp.aiShortcut') }}</span>
           <span class="cc-sep" />
           <!-- 两个「清空」语义分开（规格 §4.6）：这里是「清空对话」，
                「重置表单」在表单页脚。 -->
           <button
             type="button" class="cc-link" :disabled="!aiSqlConvId || aiClearingConv || aiSqlLoading"
             @click="onClearAiConversation"
-          >{{ aiClearingConv ? '清空中…' : '清空对话' }}</button>
+          >{{ aiClearingConv ? t('bankOp.aiClearing') : t('bankOp.aiClear') }}</button>
         </div>
       </template>
     </template>
 
     <template #footer>
       <span class="db-ai-foot-hint">{{ aiBackfillTip }}</span>
-      <el-button size="small" @click="aiSqlVisible = false">关闭</el-button>
-      <el-button size="small" :disabled="!aiFillable" @click="onBackfillAiSql(false)">回填</el-button>
+      <el-button size="small" @click="aiSqlVisible = false">{{ t('common.action.close') }}</el-button>
+      <el-button size="small" :disabled="!aiFillable" @click="onBackfillAiSql(false)">{{ t('bankOp.backfill') }}</el-button>
       <el-button size="small" type="primary" :disabled="!aiFillable" @click="onBackfillAiSql(true)">
-        回填并试运行
+        {{ t('bankOp.backfillRun') }}
       </el-button>
     </template>
   </ai-panel-shell>
@@ -877,6 +880,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   Brush, Delete, DocumentCopy, FullScreen, Promotion, Aim, VideoPlay, Upload, Plus,
@@ -948,6 +952,8 @@ import {
   latestFillableTurn, needsOverwriteConfirm, panelMode, parseSqlTurn, planCaptureMerge,
   sortConvsByRecency, turnCount, type AiPanelMode, type SqlTurnView,
 } from '@/utils/aiSqlPanel'
+
+const { t } = useI18n()
 
 const props = defineProps<{
   /** 弹窗开关（v-model） */
@@ -1142,7 +1148,7 @@ const bodyFormat = ref<BodyFormat>('raw')
 const bodyRawType = ref<RawType>('json')
 const rawPlaceholder = computed(() =>
   bodyRawType.value === 'json' ? '{"key": "value"}'
-    : bodyRawType.value === 'xml' ? '<root>\n  <item/>\n</root>' : '纯文本 body')
+    : bodyRawType.value === 'xml' ? '<root>\n  <item/>\n</root>' : t('bankOp.rawTextPlaceholder'))
 
 /** Params ↔ URL 双向同步的相等性判据：内容一致就不再赋值，否则两个 watcher 会互相触发。 */
 const sameRows = (a: BodyFormRow[], b: BodyFormRow[]) => JSON.stringify(a) === JSON.stringify(b)
@@ -1288,11 +1294,11 @@ const canFormat = computed(() => {
 })
 
 const fmtTip = computed(() => {
-  if (activeTab.value === 'params') return 'Params 是键值对，没有可格式化的文本'
+  if (activeTab.value === 'params') return t('bankOp.fmtTipParams')
   if (activeTab.value === 'body' && !(bodyFormat.value === 'raw' && bodyRawType.value === 'json')) {
-    return '只有 raw · JSON 能格式化'
+    return t('bankOp.fmtTipRawJsonOnly')
   }
-  return '格式化'
+  return t('common.action.format')
 })
 
 const canCopyTab = computed(() =>
@@ -1316,7 +1322,7 @@ function currentTabText(): string {
 
 function onCopyTab() {
   const label = activeTab.value === 'headers' ? 'Headers'
-    : activeTab.value === 'body' ? 'Body' : '查询串'
+    : activeTab.value === 'body' ? 'Body' : t('bankOp.queryTabLabel')
   onCopy(currentTabText(), label)
 }
 
@@ -1347,7 +1353,7 @@ async function onSaveOp() {
       try {
         headers = JSON.parse(f.httpHeadersText)
       } catch {
-        ElMessage.error('Headers 不是合法 JSON')
+        ElMessage.error(t('bankOp.headersInvalid'))
         return
       }
     }
@@ -1390,8 +1396,8 @@ async function onSaveOp() {
     opForm.value.id = saved.data.id
     // 保存成功 ⇒ 库里那份就是眼前这份，指纹对齐。之后 onRunAndWrite 才敢放行。
     savedRulesFingerprint.value = rulesFingerprint(opForm.value.captureRules)
-    ElMessage.success('操作已保存')
-    if (bindFail) ElMessage.warning(AI_BIND_FAIL_TEXT)
+    ElMessage.success(t('bankOp.saved'))
+    if (bindFail) ElMessage.warning(aiBindFailText())
     dialogVisible.value = false
     emit('saved')
   } finally {
@@ -1400,7 +1406,7 @@ async function onSaveOp() {
 }
 
 /** 补绑失败的那一句（保存时与迟到响应时**同一句**，两处各写一遍必然漂）。 */
-const AI_BIND_FAIL_TEXT = 'AI 记录没能关联到这个操作：下次点 ✦ 看不到这次的历史（重新生成一次即可）'
+const aiBindFailText = () => t('bankOp.aiBindFail')
 
 /**
  * 把本次弹窗里用过的 AI 会话逐个绑到刚保存的操作上。
@@ -1460,7 +1466,7 @@ async function lateBindAiConv(
     savedOpId: aiSavedOpByEpoch.get(epoch) ?? null,
   })
   if (!opId) return
-  if (await bindAiSessionsToOp(opId, [convId])) ElMessage.warning(AI_BIND_FAIL_TEXT)
+  if (await bindAiSessionsToOp(opId, [convId])) ElMessage.warning(aiBindFailText())
 }
 
 // ---- 试运行（草稿预览，不落库）----
@@ -1502,8 +1508,8 @@ function emptyView(): StepTestResult {
 const hasPreview = computed(() => runView.value.status !== '' || !!runError.value)
 
 const runTip = computed(() => (props.readonly
-  ? '只读模式下不能试运行'
-  : '先看结果再保存：不用保存就能跑。只在本弹窗内预览，不写全局变量'))
+  ? t('bankOp.runTipReadonly')
+  : t('bankOp.runTip')))
 const runDisabled = computed(() => {
   if (props.readonly) return true
   if (opForm.value.op_type === 'db_query') {
@@ -1520,9 +1526,8 @@ const runDisabled = computed(() => {
  */
 const hasApiId = computed(() => props.apiId != null)
 const writeRunTip = computed(() => (hasApiId.value
-  ? '用已保存的配置跑一次：不勾「全局」的变量写入当前接口的接口级变量（立即落库），'
-    + '勾了的写进全局变量（同名变量会被覆盖）'
-  : '用已保存的配置跑一次，把勾了「全局」的变量写进全局变量（同名变量会被覆盖）'))
+  ? t('bankOp.writeRunTipWithApi')
+  : t('bankOp.writeRunTipNoApi')))
 const writeRunLoading = ref(false)
 
 /**
@@ -1551,7 +1556,7 @@ async function onRunAndWrite() {
   // 「没有勾选『全局』的变量」——而屏幕上那行复选框明明勾着，结论与界面相反。
   // 拦下来比放行后说反话要好：反话会让人怀疑自己眼睛。
   if (rulesFingerprint(opForm.value.captureRules) !== savedRulesFingerprint.value) {
-    ElMessage.warning('捕获规则有改动还没保存。请先点「保存」，再点写入（写入用的是已保存的配置）')
+    ElMessage.warning(t('bankOp.rulesUnsaved'))
     return
   }
   writeRunLoading.value = true
@@ -1568,9 +1573,9 @@ async function onRunAndWrite() {
     const iWritten = Object.keys(data.interface_written_vars || {})
     const gWritten = Object.keys(data.written_vars || {})
     const writtenText = [
-      iWritten.length ? `接口级：${iWritten.join('、')}` : '',
-      gWritten.length ? `全局：${gWritten.join('、')}` : '',
-    ].filter(Boolean).join('；')
+      iWritten.length ? t('bankOp.writtenInterface', { list: iWritten.join(t('common.sep.list')) }) : '',
+      gWritten.length ? t('bankOp.writtenGlobal', { list: gWritten.join(t('common.sep.list')) }) : '',
+    ].filter(Boolean).join(t('common.sep.semicolon'))
     const skipped = [
       ...(data.interface_skipped_vars || []), ...(data.skipped_vars || []),
     ]
@@ -1578,22 +1583,22 @@ async function onRunAndWrite() {
     // /run 面板同一口径），否则用户会把"预算不够没跑"当成"规则写错了"。
     const captureSkipped = data.capture_skipped || 0
     const budgetHint = captureSkipped > 0
-      ? `（另有 ${captureSkipped} 条规则因请求预算耗尽未处理）`
+      ? t('bankOp.budgetMore', { n: captureSkipped })
       : ''
     if (skipped.length) {
-      ElMessage.warning(
-        `已写入：${writtenText || '（无）'}；`
-        + `没写进去：${skipped.map((s) => `${s.name}（${s.reason}）`).join('；')}`
-        + budgetHint,
-      )
+      ElMessage.warning(t('bankOp.writtenMixed', {
+        written: writtenText || t('bankOp.writtenNone'),
+        skipped: skipped.map((sk) => t('bankOp.skippedItem', { name: sk.name, reason: sk.reason }))
+          .join(t('common.sep.semicolon')),
+      }) + budgetHint)
     } else if (writtenText) {
-      ElMessage.success(`已写入：${writtenText}${budgetHint}`)
+      ElMessage.success(t('bankOp.writtenDone', { written: writtenText }) + budgetHint)
     } else if (hasApiId.value) {
       // 带接口上下文却一条都没写：捕获规则全零命中，或这个操作压根没有规则。
-      ElMessage.info(`这次没捕获到可写入的变量，本次未写入${budgetHint}`)
+      ElMessage.info(t('bankOp.writeNothingWithApi') + budgetHint)
     } else {
       // 一条都没写：多半是没有任何规则勾了「全局」。这也是个结论，该说。
-      ElMessage.info(`没有勾选「全局」的变量，本次未写入任何全局变量${budgetHint}`)
+      ElMessage.info(t('bankOp.writeNothingNoApi') + budgetHint)
     }
     // 通知抽屉刷变量列表：写入成功了，但变量 Tab 用的还是打开抽屉时那一份，
     // 不刷的话用户切过去看不到新变量，会再次以为"没写进去"——正是这次改造
@@ -1604,19 +1609,17 @@ async function onRunAndWrite() {
     // 后端会 400「需在 request_ctx…」。前端刻意不前置判定占位（判据的唯一真相
     // 是后端 sql_bind_placeholders，见 utils/bankWriteGuard.ts:108 的同一立场），
     // 所以只在这句后面补一条可操作的指引，不让用户对着一句 request_ctx 发呆。
-    const msg = errText(e, '写入变量失败')
-    ElMessage.error(/request_ctx/.test(msg)
-      ? `${msg}。该操作的 SQL 依赖请求上下文，请改用 ▶ 试运行（它会先采集参数）`
-      : msg)
+    const msg = errText(e, t('bankOp.writeFailed'))
+    ElMessage.error(/request_ctx/.test(msg) ? t('bankOp.writeNeedsCtx', { msg }) : msg)
   } finally {
     writeRunLoading.value = false
   }
 }
 const aiTip = computed(() => {
-  if (props.readonly) return '只读模式下不能使用 AI'
-  if (opForm.value.op_type !== 'db_query') return 'AI 生成目前只支持数据库查询操作'
-  if (!opForm.value.datasource_id) return '先选择数据源'
-  return '用自然语言生成 SQL'
+  if (props.readonly) return t('bankOp.aiTipReadonly')
+  if (opForm.value.op_type !== 'db_query') return t('bankOp.aiTipNotDbQuery')
+  if (!opForm.value.datasource_id) return t('bankOp.aiTipNoDatasource')
+  return t('bankOp.aiTip')
 })
 const aiDisabled = computed(() => props.readonly
   || opForm.value.op_type !== 'db_query' || !opForm.value.datasource_id)
@@ -1645,7 +1648,7 @@ function buildPayload(requestCtx?: Record<string, unknown> | null): OperationPre
       try {
         headers = JSON.parse(f.httpHeadersText)
       } catch {
-        return { error: 'Headers 不是合法 JSON，无法试运行' }
+        return { error: t('bankOp.headersInvalidRun') }
       }
     }
     base.http_method = f.http_method ?? 'GET'
@@ -1714,7 +1717,7 @@ async function onRun(): Promise<boolean> {
   } catch (e: any) {
     if (seq !== runSeq) return false
     clearRun()
-    runError.value = errText(e, '试运行失败')
+    runError.value = errText(e, t('bankOp.runFailed'))
     return false
   } finally {
     // 只有当前这一发才放下 loading：被丢弃的旧请求不该把新请求的转圈停掉
@@ -1732,7 +1735,7 @@ function applyPreview(data: OperationPreviewResult, t0: number) {
   clearRun()
   const f = opForm.value
   const view = buildStepTestResult(
-    { name: f.name || '草稿', op_type: f.op_type } as BankOperation,
+    { name: f.name || t('bankOp.draftName'), op_type: f.op_type } as BankOperation,
     0, Math.round(performance.now() - t0), data,
   )
   // 不拼「影响 N 行」：那要求后端在**带票执行**后回填 affected_rows，
@@ -1761,12 +1764,14 @@ async function confirmDraftWrite(
   const byParam = Object.keys(requestCtx ?? {}).length > 0
   const countText = data.count_unavailable || data.affected_rows == null
     ? COUNT_UNAVAILABLE_TEXT
-    : `${data.affected_rows} 行${byParam ? '（按你给的参数预览）' : ''}`
+    : byParam
+      ? t('bankOp.countRowsPreview', { n: data.affected_rows })
+      : t('bankOp.countRows', { n: data.affected_rows })
   try {
     await ElMessageBox.confirm(
       draftWriteConfirmText(sql, countText, hasWhere),
-      '写入确认',
-      { type: 'error', confirmButtonText: '确认执行', cancelButtonText: '取消' },
+      t('bankOp.confirmWriteTitle'),
+      { type: 'error', confirmButtonText: t('bankOp.confirmWriteOk'), cancelButtonText: t('common.action.cancel') },
     )
     return true
   } catch {
@@ -1809,10 +1814,9 @@ const expandVisible = computed({
   get: () => expandField.value !== null,
   set: (v: boolean) => { if (!v) expandField.value = null },
 })
-const expandTitle = computed(() => ({
-  sql: 'SQL（放大编辑）', headers: 'Headers（放大编辑）',
-  body: 'Body（放大编辑）', url: 'URL（放大编辑）',
-}[expandField.value || 'sql']))
+const expandTitle = computed(() => t('bankOp.expandTitle', {
+  field: { sql: 'SQL', headers: 'Headers', body: 'Body', url: 'URL' }[expandField.value || 'sql'],
+}))
 /** 放大弹窗里的格式化规则：sql 走 SQL 那套、headers/body 是 JSON、url 是纯文本。
  *  与卡内那排 ✎ 的规则逐字段一致（onFormat 里 field==='sql' 走 formatSql）——
  *  同一个字段在卡内和弹窗里按不同规则美化，用户会以为其中一个是坏的。
@@ -1864,8 +1868,8 @@ const canFormatBody = computed(() => {
   try { JSON.parse(s); return true } catch { return false }
 })
 const bodyFormatTip = computed(() => (canFormatBody.value
-  ? '格式化'
-  : 'Body 不是合法 JSON，无法格式化（可以原样保存）'))
+  ? t('common.action.format')
+  : t('bankOp.bodyNotJson')))
 
 async function onFormat(field: FormatField) {
   if (formatting.value) return
@@ -1900,7 +1904,7 @@ async function onFormat(field: FormatField) {
     try {
       parsed = JSON.parse(src)
     } catch (e: any) {
-      formatErr.value = { field, msg: `不是合法 JSON，已保留原文不动：${e?.message || e}` }
+      formatErr.value = { field, msg: t('bankOp.formatJsonFailed', { detail: e?.message || e }) }
       return
     }
     // ⚠️ 保精度美化：不用 JSON.stringify(parsed, null, 2) —— 那一趟会把 20 位以上的
@@ -1915,14 +1919,14 @@ async function onFormat(field: FormatField) {
 
 async function onCopy(text: string | null | undefined, what: string) {
   if (!text) {
-    ElMessage.warning(`${what} 是空的，没有可复制的内容`)
+    ElMessage.warning(t('bankOp.whatEmpty', { what }))
     return
   }
   try {
     await copyToClipboard(text)
-    ElMessage.success(`已复制${what}`)
+    ElMessage.success(t('bankOp.copied', { what }))
   } catch {
-    ElMessage.warning('复制失败，请手动选中复制')
+    ElMessage.warning(t('common.copy.failed'))
   }
 }
 
@@ -2107,8 +2111,8 @@ const dragPath = computed<string>(() => {
 const canTest = computed(() => !props.readonly && !runDisabled.value)
 /** 悬浮注释只说「干了什么」，不复述样例来源、也不给操作指引。 */
 const testTip = computed(() => (props.readonly
-  ? '只读模式下不能测试'
-  : (runDisabled.value ? '先选数据源并写 SQL' : '按当前 SQL 试运行后测试这一行')))
+  ? t('bankOp.testTipReadonly')
+  : (runDisabled.value ? t('bankOp.testTipDisabled') : t('bankOp.testTip'))))
 /** 正在为这一行代跑试运行的 uid：让图标按钮转圈（testState.loading 那时还没建）。 */
 const autoRunUid = ref<number | null>(null)
 
@@ -2158,11 +2162,11 @@ const SAMPLE_MAX = 1_000_000
  */
 function evaluateOnDocument(regex: string): DerivedTestResult {
   if (runView.value.truncated) {
-    return { ok: false, hits: 0, message: '正文已截断（预览只有前 200KB），在截断视图上求值给出的命中数不可信；请调小行数上限或改写正则' }
+    return { ok: false, hits: 0, message: t('bankOp.testTruncated') }
   }
   const T = canonicalTextFromSource(runView.value.body)
   if (T === null) {
-    return { ok: false, hits: 0, message: '这段正文不是 JSON，只填正则的规则跑在规范 JSON 正文上；请改用 JSONPath' }
+    return { ok: false, hits: 0, message: t('bankOp.testNotJson') }
   }
   const r = matchDocument(T, regex)
   if (!r.ok) return { ok: false, hits: 0, message: r.reason }
@@ -2171,10 +2175,10 @@ function evaluateOnDocument(regex: string): DerivedTestResult {
     // `ok` 仍是 false —— 应用闸必须继续关着，零命中的规则落库后每次捕获都是 null。
     return {
       ok: false, hits: 0, zeroHit: true, values: [],
-      message: '在这段正文上零命中（0 个）；换个框选范围或手写正则',
+      message: t('bankOp.testZeroHit'),
     }
   }
-  return { ok: true, hits: r.values.length, message: `在这段正文上命中 ${r.values.length} 个`, values: r.values }
+  return { ok: true, hits: r.values.length, message: t('bankOp.testHitDocument', { n: r.values.length }), values: r.values }
 }
 
 /**
@@ -2188,17 +2192,17 @@ function evaluateOnDocument(regex: string): DerivedTestResult {
  */
 async function testDerived(req: DerivedTestRequest): Promise<DerivedTestResult> {
   if (req.scope === 'document') return evaluateOnDocument(req.regex)
-  if (props.readonly) return { ok: false, hits: 0, message: '只读模式下不能测试' }
+  if (props.readonly) return { ok: false, hits: 0, message: t('bankOp.testTipReadonly') }
   const target = capturePathForPick(
     opForm.value.op_type === 'http_request' ? 'http_request' : 'db_query', req.kind, req.path,
   )
   if (!target.ok) return { ok: false, hits: 0, message: target.reason }
   if (lastResult.value === null) {
-    return { ok: false, hits: 0, message: '请先试运行：求值用的样例来自试运行结果' }
+    return { ok: false, hits: 0, message: t('bankOp.testNeedRun') }
   }
   const sample = safeStringify(lastResult.value)
   if (sample.length > SAMPLE_MAX) {
-    return { ok: false, hits: 0, message: `试运行结果有 ${sample.length} 字符，超过 ${SAMPLE_MAX}，无法作为求值样例` }
+    return { ok: false, hits: 0, message: t('bankOp.sampleTooLarge', { n: sample.length, max: SAMPLE_MAX }) }
   }
   try {
     const { data } = await testJsonPath(props.projectId, sample, target.path, req.regex)
@@ -2209,11 +2213,11 @@ async function testDerived(req: DerivedTestRequest): Promise<DerivedTestResult> 
       // 零命中标 `zeroHit`：与「只填正则」那条同口径（2026-09-30 修缺陷 2）。
       // `ok:false` 依旧关着应用闸。
       zeroHit: values.length === 0,
-      message: values.length ? `命中 ${values.length} 个` : '零命中（0 个）；换个框选范围或手写正则',
+      message: values.length ? t('bankOp.hitN', { n: values.length }) : t('bankOp.testZeroHit'),
       values,
     }
   } catch (e: any) {
-    return { ok: false, hits: 0, message: errText(e, '求值失败') }
+    return { ok: false, hits: 0, message: errText(e, t('bankOp.evalFailed')) }
   }
 }
 
@@ -2227,7 +2231,7 @@ async function onTestRule(i: number) {
   // 2026-09-30：`path` 可选（规格 §2.1），所以**两者都空**才提示，
   // 不再是「缺 path 就拒」—— 只填正则的行照样能测。
   if (!path && !regex) {
-    ElMessage.warning('先填路径或正则，或在上面的结果预览里点一个值')
+    ElMessage.warning(t('bankOp.needPathOrRegex'))
     return
   }
   const uid = r.uid
@@ -2270,9 +2274,9 @@ async function onTestRule(i: number) {
     // http_request 的表单里**根本没有它**，而超 1MB 恰恰是 http 响应的常态 ——
     // 对着不存在的输入框让人去调，比不说还糟。两条路各给各的出路。
     const how = opForm.value.op_type === 'db_query'
-      ? '调小「行数上限」再试'
-      : '接口请求没有行数上限，改为收窄路径范围（让路径少取些内容）或拆成多次调用'
-    ElMessage.warning(`试运行结果有 ${sample.length} 字符，超过 ${SAMPLE_MAX}，无法作为求值样例（${how}）`)
+      ? t('bankOp.rowsAdjust')
+      : t('bankOp.httpNoRowLimit')
+    ElMessage.warning(t('bankOp.sampleTooLargeHow', { n: sample.length, max: SAMPLE_MAX, how }))
     return
   }
   const prev = testState.value[uid] || {
@@ -2290,8 +2294,8 @@ async function onTestRule(i: number) {
       hits: (data.values ?? []).length,
       zeroHit: (data.values ?? []).length === 0,
       message: (data.values ?? []).length
-        ? `命中 ${(data.values ?? []).length} 个`
-        : '零命中（0 个）；换个框选范围或手写正则',
+        ? t('bankOp.hitN', { n: (data.values ?? []).length })
+        : t('bankOp.testZeroHit'),
       values: data.values ?? [],
     })
     testState.value[uid] = {
@@ -2303,7 +2307,7 @@ async function onTestRule(i: number) {
     if (seq !== testSeq) return
     testState.value[uid] = {
       ...testState.value[uid], loading: false,
-      values: [], error: errText(e, '求值失败'), hint: '',
+      values: [], error: errText(e, t('bankOp.evalFailed')), hint: '',
     }
   }
 }
@@ -2351,7 +2355,7 @@ function zeroHitDocHint(pattern: string): string {
   const lit = literalInPattern(pattern, T)
   if (!lit) return ''
   const shown = lit.length <= 20 ? lit : lit.slice(0, 20) + '…'
-  return `模式里的「${shown}」在数据里不存在`
+  return t('bankOp.literalAbsent', { lit: shown })
 }
 
 function testText(values: unknown[]): string {
@@ -2398,7 +2402,7 @@ function applyPick(d: PickDetail | PickRangeDetail) {
     // 判据与按钮同一个函数（captureTargets.applyGateOpen），命中数由 note 条那次
     // 测试回传 —— 将来谁把按钮的 disabled 改漏了，值也落不下去。
     if (!applyGateOpen({ tested: (det.testedHits ?? 0) > 0, ok: (det.testedHits ?? 0) > 0 })) {
-      ElMessage.warning('这条正则还没测过（或没命中），先在预览里点「测试」通过后再应用')
+      ElMessage.warning(t('bankOp.gateClosed'))
       return
     }
     let i = pickTargetRow(activeRule.value, opForm.value.captureRules.length)
@@ -2411,7 +2415,7 @@ function applyPick(d: PickDetail | PickRangeDetail) {
     // 变量名给不出建议（没有路径可推末段）→ 留空让用户自己想一个，比塞一个
     // 叫 `regex` 的变量然后被校验打回要好。
     activeRule.value = i
-    ElMessage.info('已回填为「只填正则」：路径留空，正则跑在整段规范正文上')
+    ElMessage.info(t('bankOp.backfilledRegexOnly'))
     return
   }
   const target = capturePathForPick(opForm.value.op_type === 'http_request' ? 'http_request' : 'db_query', d.kind, d.path)
@@ -2439,7 +2443,7 @@ function applyPick(d: PickDetail | PickRangeDetail) {
     // opCaptureRules.capturePathForPick 的 text 分支），点第 3 行拿到的仍是
     // **整个** $.body。说「整行」会让用户以为只回填了那一行，然后去核对
     // 正则命中范围时对不上——文案在描述一个并不存在的粒度。
-    ElMessage.info('已按整段正文回填到 $.body；要抠出一段，在预览里拖选或手写正则')
+    ElMessage.info(t('bankOp.backfilledBody'))
   }
 }
 
@@ -2624,30 +2628,29 @@ const aiMode = computed<AiPanelMode>(() => panelMode({
 const aiDatasourceLabel = computed(() => {
   const id = opForm.value.datasource_id
   const ds = datasources.value.find((d) => d.id === id)
-  return ds ? ds.name : (id ? `数据源 #${id}` : '未选数据源')
+  return ds ? ds.name : (id ? t('bankOp.aiDatasourceFallback', { id }) : t('bankOp.aiNoDatasource'))
 })
 /** 头栏标题：会话标题（= 首条意图）；新会话没有会话，说清楚从哪开始。 */
 const aiHeadTitle = computed(() => {
-  if (aiMode.value === 'new') return `${aiDatasourceLabel.value} · 空白开始`
+  if (aiMode.value === 'new') return t('bankOp.aiHeadNew', { ds: aiDatasourceLabel.value })
   return convTitle(aiConvs.value.find((c) => c.id === aiSqlConvId.value))
 })
 const aiHistoryHint = computed(() => {
-  if (!aiOpId.value) return '新建操作还没有编号，保存一次后才有这个操作的 AI 历史。'
-  return `只列当前操作（${aiDatasourceLabel.value}）的会话。`
+  if (!aiOpId.value) return t('bankOp.aiHistoryNoId')
+  return t('bankOp.aiHistoryOnlyCurrent', { ds: aiDatasourceLabel.value })
 })
 const aiEmptyHint = computed(() => {
-  if (aiMode.value === 'browse') return '这个会话没有消息。'
-  if (aiMode.value === 'last') return '上一次会话还没有消息（可能生成中断了）。'
-  return '用一句话描述你想查什么，AI 会读本数据源的表结构并在这里真实试运行。'
+  if (aiMode.value === 'browse') return t('bankOp.aiEmptyBrowse')
+  if (aiMode.value === 'last') return t('bankOp.aiEmptyLast')
+  return t('bankOp.aiEmptyNew')
 })
 const canSendAi = computed(() => !!aiSqlIntent.value.trim() && !!opForm.value.datasource_id)
 
 /** 可回填的那一轮（最近一条 `run_ok=true`）。null = 两个回填按钮都置灰。 */
 const aiFillable = computed(() => !!latestFillableTurn(aiTurns.value))
-const aiBackfillTip = computed(() => {
-  if (aiFillable.value) return '回填只写编辑器与变量表，不会保存操作。'
-  return '这一轮没有通过试运行的 SQL，先让它跑通才能回填。'
-})
+const aiBackfillTip = computed(() => (aiFillable.value
+  ? t('bankOp.aiBackfillTip')
+  : t('bankOp.aiBackfillUnavailable')))
 
 async function openAiSql() {
   if (props.readonly || aiDisabled.value) return
@@ -2749,7 +2752,7 @@ async function openAiConv(id: number, browse = true) {
     await scrollAiStreamToEnd()
   } catch (e: any) {
     if (aiSqlConvId.value !== id) return
-    aiMsgsError.value = errText(e, '读取会话记录失败')
+    aiMsgsError.value = errText(e, t('bankOp.aiReadFailed'))
   }
 }
 
@@ -2844,7 +2847,7 @@ async function onGenerateSql() {
     return
   }
   if (!props.projectId || !opForm.value.datasource_id) {
-    ElMessage.warning('请先选择数据源')
+    ElMessage.warning(t('bankOp.aiNeedDatasource'))
     return
   }
   if (aiSqlLoading.value) return
@@ -2954,7 +2957,7 @@ async function onGenerateSql() {
     // 上一句问的是什么、为什么没成（不弹第二遍 toast）。
     // 会话已经换掉 / 面板被归零时同样丢弃：这条报错属于别的会话，不能钉到它的流上方。
     if (seq !== aiGenSeq || conv !== aiSqlConvId.value) return
-    aiMsgsError.value = errText(e, '生成失败')
+    aiMsgsError.value = errText(e, t('bankOp.aiGenFailed'))
     await scrollAiStreamToEnd()
   } finally {
     aiSqlLoading.value = false
@@ -2972,9 +2975,9 @@ async function onClearAiConversation() {
   // 必须能核对自己要删的是哪一条，而不是回头去数左列。
   const name = convTitle(aiConvs.value.find((c) => c.id === id))
   const ok = await confirmDialog(
-    `删除这个 AI 会话及其全部历史消息，无法恢复。SQL、变量、试运行结果都不受影响。\n会话：${name}`,
-    '清空对话',
-    '删除并清空',
+    t('bankOp.aiClearConfirm', { name }),
+    t('bankOp.aiClearTitle'),
+    t('bankOp.aiClearOk'),
   )
   if (!ok) return
   aiClearingConv.value = true
@@ -2986,9 +2989,9 @@ async function onClearAiConversation() {
     aiSqlBrowsing.value = false
     aiTurns.value = []
     await loadAiConvs()
-    ElMessage.success('已清空对话')
+    ElMessage.success(t('bankOp.aiCleared'))
   } catch (e: any) {
-    ElMessage.error(errText(e, '清空对话失败'))
+    ElMessage.error(errText(e, t('bankOp.aiClearFailed')))
   } finally {
     aiClearingConv.value = false
   }
@@ -3004,16 +3007,15 @@ async function onBackfillAiSql(alsoRun: boolean) {
   if (props.readonly) return
   const fill = latestFillableTurn(aiTurns.value)
   if (!fill) {
-    ElMessage.warning('这一轮没有通过试运行的 SQL，先让它跑通')
+    ElMessage.warning(t('bankOp.aiBackfillNeedRun'))
     return
   }
   const cur = opForm.value.sql_text || ''
   if (needsOverwriteConfirm(cur, fill.sql)) {
     const ok = await confirmDialog(
-      `编辑器里已经有 SQL 了（${lineCount(cur)} 行），用 AI 这次生成的覆盖它？`
-      + '原内容就没了（AI 历史里也找不回来，那是会话记录不是编辑器备份）。',
-      '覆盖已有 SQL',
-      '覆盖',
+      t('bankOp.aiOverwriteConfirm', { n: lineCount(cur) }),
+      t('bankOp.aiOverwriteTitle'),
+      t('bankOp.aiOverwriteOk'),
     )
     if (!ok) return
   }
@@ -3026,11 +3028,11 @@ async function onBackfillAiSql(alsoRun: boolean) {
   aiSqlVisible.value = false
   const note = captureMergeNote(plan)
   if (plan.skipped > 0) {
-    ElMessage.warning(`已回填 SQL；${note}`)
+    ElMessage.warning(t('bankOp.aiBackfilledWithSkips', { note }))
   } else if (plan.added > 0) {
-    ElMessage.success(`已回填 SQL，${note}（记得点「试运行」看一眼结果，再保存）`)
+    ElMessage.success(t('bankOp.aiBackfilledAdded', { note }))
   } else {
-    ElMessage.success('已回填 SQL（记得点「试运行」看一眼结果，再保存）')
+    ElMessage.success(t('bankOp.aiBackfilled'))
   }
   if (alsoRun) await runAfterBackfill()
 }
@@ -3047,11 +3049,11 @@ async function onBackfillAiSql(alsoRun: boolean) {
 async function runAfterBackfill() {
   await onRun()
   if (runError.value) {
-    ElMessage.error(`回填后试运行失败：${runError.value}`)
+    ElMessage.error(t('bankOp.aiBackfillRunFailed', { msg: runError.value }))
   } else if (hasPreview.value) {
-    ElMessage.success('已回填并试运行通过（结果在上方预览里，确认无误再保存）')
+    ElMessage.success(t('bankOp.aiBackfillRunOk'))
   } else {
-    ElMessage.info('已回填 SQL；试运行已取消')
+    ElMessage.info(t('bankOp.aiBackfillRunCancelled'))
   }
 }
 
@@ -3072,15 +3074,15 @@ function applyCaptureSuggestion(s: { var: string; path: string }) {
   const plan = planCaptureMerge(opForm.value.captureRules, [s])
   const row = plan.rows[0]
   if (!row || row.action === 'invalid') {
-    ElMessage.error(`变量名 ${s.var} 不合法：字母开头，仅字母数字下划线`)
+    ElMessage.error(t('bankOp.varNameInvalid', { name: s.var }))
     return
   }
   if (row.action === 'conflict') {
-    ElMessage.warning(`已有同名变量 ${row.var}，没有覆盖（要改就在变量表里改那一行）`)
+    ElMessage.warning(t('bankOp.varNameConflict', { name: row.var }))
     return
   }
   addRule({ var: row.var, path: row.path })
-  ElMessage.success(`已添加变量 ${row.var}`)
+  ElMessage.success(t('bankOp.varAdded', { name: row.var }))
 }
 
 /**
@@ -3091,13 +3093,13 @@ function applyCaptureSuggestion(s: { var: string; path: string }) {
 async function onResetForm() {
   if (props.readonly) return
   const isSaved = !!opForm.value.id
-  const scope = 'SQL 清空、变量表清空、试运行结果清空、AI 面板关闭'
+  const scope = t('bankOp.resetScope')
   const ok = await confirmDialog(
     isSaved
-      ? `重置表单会丢掉当前未保存的改动（${scope}）。库里已保存的操作不会被删除，保存后重开这个弹窗就回来了。`
-      : `重置表单会清空刚填的内容（${scope}）。`,
-    '重置表单',
-    '重置',
+      ? t('bankOp.resetConfirmSaved', { scope })
+      : t('bankOp.resetConfirmNew', { scope }),
+    t('bankOp.resetTitle'),
+    t('bankOp.resetOk'),
   )
   if (!ok) return
   // 重置同样要走未脱敏那一份：直接 fillForm(props.op) 会把 Header 打回掩码值，
@@ -3111,14 +3113,14 @@ async function onResetForm() {
   rowEls.length = 0
   resetAiPanelState()
   aiSqlVisible.value = false
-  ElMessage.success('已重置表单（已保存的内容重开弹窗就回来了）')
+  ElMessage.success(t('bankOp.resetDone'))
 }
 
 /** 统一确认框：返回 false = 用户取消（内部消化，避免 unhandled rejection）。 */
 async function confirmDialog(message: string, title: string, okText: string): Promise<boolean> {
   try {
     await ElMessageBox.confirm(message, title, {
-      type: 'warning', confirmButtonText: okText, cancelButtonText: '取消',
+      type: 'warning', confirmButtonText: okText, cancelButtonText: t('common.action.cancel'),
     })
     return true
   } catch {
@@ -3175,7 +3177,7 @@ watch(() => props.modelValue, async (open) => {
       // 列表行里的 http_url/http_body/sql_text 是掩码值，绝不能当原文回填保存：
       // 详情拉不到就禁用保存，否则用户改一个字段会把 "***" 静默写进库。
       detailLoadFailed.value = true
-      ElMessage.warning('操作详情加载失败，已禁用保存；请关闭后重试，避免把掩码值写回')
+      ElMessage.warning(t('bankOp.detailLoadFailed'))
     } finally {
       // 迟到响应不能把新一次打开的 loading 关掉；代次相同才收尾。
       if (myDetailEpoch === detailEpoch) detailLoading.value = false
