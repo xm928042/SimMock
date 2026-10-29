@@ -1441,6 +1441,56 @@
    "en": "Write timed out ({p1}s) — increase timeout_ms"
   },
   {
+   "template": "缺少有效的 JSON 值（可能多了逗号、漏写内容或写了非法字符）",
+   "key": "errors.template.json_expecting_value",
+   "en": "No valid JSON value here (an extra comma, missing content, or an illegal character)"
+  },
+  {
+   "template": "JSON 结束后还有多余内容",
+   "key": "errors.template.json_extra_data",
+   "en": "Extra content after the end of the JSON"
+  },
+  {
+   "template": "字符串中含有非法控制字符",
+   "key": "errors.template.json_invalid_control_char",
+   "en": "The string contains an illegal control character"
+  },
+  {
+   "template": "非法的转义字符",
+   "key": "errors.template.json_invalid_escape",
+   "en": "Illegal escape character"
+  },
+  {
+   "template": "缺少冒号",
+   "key": "errors.template.json_missing_colon",
+   "en": "Missing a colon"
+  },
+  {
+   "template": "缺少逗号分隔符",
+   "key": "errors.template.json_missing_comma",
+   "en": "Missing a comma separator"
+  },
+  {
+   "template": "无法解析为 JSON 对象",
+   "key": "errors.template.json_not_json_object",
+   "en": "Cannot be parsed as a JSON object"
+  },
+  {
+   "template": "属性名必须用双引号包裹",
+   "key": "errors.template.json_property_name_unquoted",
+   "en": "Property names must be wrapped in double quotes"
+  },
+  {
+   "template": "最后一项后面多了一个逗号",
+   "key": "errors.template.json_trailing_comma",
+   "en": "There is an extra comma after the last item"
+  },
+  {
+   "template": "字符串未闭合",
+   "key": "errors.template.json_unterminated_string",
+   "en": "Unterminated string"
+  },
+  {
    "template": "${repeat(...)} 后面必须跟至少一个模板元素",
    "key": "errors.template.repeat_missing_template",
    "en": "A ${repeat(...)} must be followed by at least one template element"
@@ -1511,9 +1561,59 @@
    "en": "The value of `$if` is a **literal** (not an expression string), so the engine treats it as a truth value (`1`/`true` are true; `0`/`null`/`[]` are false). Write the condition as a string instead, e.g. `\"request.json.vip == true\"`"
   },
   {
+   "template": "缺少有效的 JSON 值（可能多了逗号、漏写内容或写了非法字符）",
+   "key": "errors.validate.json_expecting_value",
+   "en": "No valid JSON value here (an extra comma, missing content, or an illegal character)"
+  },
+  {
+   "template": "JSON 结束后还有多余内容",
+   "key": "errors.validate.json_extra_data",
+   "en": "Extra content after the end of the JSON"
+  },
+  {
+   "template": "字符串中含有非法控制字符",
+   "key": "errors.validate.json_invalid_control_char",
+   "en": "The string contains an illegal control character"
+  },
+  {
+   "template": "非法的转义字符",
+   "key": "errors.validate.json_invalid_escape",
+   "en": "Illegal escape character"
+  },
+  {
+   "template": "缺少冒号",
+   "key": "errors.validate.json_missing_colon",
+   "en": "Missing a colon"
+  },
+  {
+   "template": "缺少逗号分隔符",
+   "key": "errors.validate.json_missing_comma",
+   "en": "Missing a comma separator"
+  },
+  {
+   "template": "无法解析为 JSON 对象",
+   "key": "errors.validate.json_not_json_object",
+   "en": "Cannot be parsed as a JSON object"
+  },
+  {
+   "template": "属性名必须用双引号包裹",
+   "key": "errors.validate.json_property_name_unquoted",
+   "en": "Property names must be wrapped in double quotes"
+  },
+  {
    "template": "模板 JSON 嵌套过深，解析超出递归上限；请减少嵌套层数。",
    "key": "errors.validate.json_too_deep",
    "en": "The template JSON is nested too deeply and exceeds the recursion limit; reduce the nesting depth."
+  },
+  {
+   "template": "最后一项后面多了一个逗号",
+   "key": "errors.validate.json_trailing_comma",
+   "en": "There is an extra comma after the last item"
+  },
+  {
+   "template": "字符串未闭合",
+   "key": "errors.validate.json_unterminated_string",
+   "en": "Unterminated string"
   },
   {
    "template": "$repeat 不能作为对象 key 使用；请改写为数组首元素 \"${repeat(...)}\"",

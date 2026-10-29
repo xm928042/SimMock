@@ -23,6 +23,8 @@ from app.models.preset_grant import AIConfigGrant, DataSourcePresetGrant
 from app.models.ai_config_user_grant import AIConfigUserGrant
 from app.models.datasource_user_grant import DataSourceUserGrant
 from app.models.ai_conversation import AIConversation, AIMessage
+from app.models.ai_capability_grant import AICapabilityGrant
+from app.models.ai_action import AIAction
 from app.models.system_setting import SystemSetting
 from app.models.confirm_token_use import ConfirmTokenUse
 from app.models.asset import Asset  # noqa: F401

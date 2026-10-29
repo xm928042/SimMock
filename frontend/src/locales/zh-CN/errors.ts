@@ -355,10 +355,25 @@ export default {
     writeTimeoutHint: "写入超时（{p1}s），请调大 timeout_ms",
   },
   template: {
+    // ⚠️ 这条不是「JSON 语法错」的细分码，而是 mock.py 回退守卫那条专用文案：
+    //   body 不以 { / [ 开头、却含 $if/$then 这类指令键 —— 回退成文本插值会把
+    //   指令当普通键原样发出去（守卫失效 + 静默错值），所以直接报错。
+    //   2026-10-30 起因错误码细分，它成了 template 域唯一稳定的 json_parse_error。
+    json_parse_error: "这段 body 不以 `{'{'}` / `{'['}` 开头，但里面有**像指令的键**（如 `$if` / `$then`）—— 回退成文本插值会把指令当普通键原样发出去（守卫失效 + 静默错值），所以这里直接报错。请把 body 写成合法 JSON，或把那段文字放进 `$raw`。",
     repeat_missing_template: "${'{'}repeat(...){'}'} 后面必须跟至少一个模板元素",
     set_invalid: "$set 的值必须是对象（变量名→表达式映射）",
     switch_invalid: "$switch 必须是数组",
     template_too_complex: "模板里有过多未闭合的 `${'{'}`（重扫预算耗尽），已中止渲染 —— 继续扫描会把服务拖死。请先修掉这些未闭合的 `${'{'}`。",
+    json_expecting_value: "缺少有效的 JSON 值（可能多了逗号、漏写内容或写了非法字符）",
+    json_extra_data: "JSON 结束后还有多余内容",
+    json_invalid_control_char: "字符串中含有非法控制字符",
+    json_invalid_escape: "非法的转义字符",
+    json_missing_colon: "缺少冒号",
+    json_missing_comma: "缺少逗号分隔符",
+    json_not_json_object: "无法解析为 JSON 对象",
+    json_property_name_unquoted: "属性名必须用双引号包裹",
+    json_trailing_comma: "最后一项后面多了一个逗号",
+    json_unterminated_string: "字符串未闭合",
   },
   token: {
     notFound: "Token {p1} 不存在",
@@ -374,6 +389,16 @@ export default {
     oldPasswordWrong: "旧密码错误",
   },
   validate: {
+    json_trailing_comma: "最后一项后面多了一个逗号",
+    json_expecting_value: "缺少有效的 JSON 值（可能多了逗号、漏写内容或写了非法字符）",
+    json_extra_data: "JSON 结束后还有多余内容",
+    json_invalid_control_char: "字符串中含有非法控制字符",
+    json_invalid_escape: "非法的转义字符",
+    json_missing_colon: "缺少冒号",
+    json_missing_comma: "缺少逗号分隔符",
+    json_not_json_object: "无法解析为 JSON 对象",
+    json_property_name_unquoted: "属性名必须用双引号包裹",
+    json_unterminated_string: "字符串未闭合",
     if_literal_value: "`$if` 的值是**字面量**（不是表达式字符串）：引擎按真值处理（`1`/`true` 为真，`0`/`null`/`[]` 为假）。要写条件请用字符串，如 `\"request.json.vip == true\"`",
     json_too_deep: "模板 JSON 嵌套过深，解析超出递归上限；请减少嵌套层数。",
     repeat_misplaced: "$repeat 不能作为对象 key 使用；请改写为数组首元素 \"${'{'}repeat(...){'}'}\"",

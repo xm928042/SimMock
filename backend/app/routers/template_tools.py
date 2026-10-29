@@ -58,7 +58,7 @@ from app.template.manual import (
 )
 from app.template.sandbox import eval_expression
 from app.services.project_var_writeback import coerce_var_value
-from app.template.errors import _VARS_CENSUS_KEY, friendly_json_error
+from app.template.errors import _VARS_CENSUS_KEY, friendly_json_error_detail
 
 
 router = APIRouter(prefix="/template", tags=["template"])
@@ -1375,7 +1375,7 @@ def _validate_sync(template: str, mode: str) -> dict[str, Any]:
                 )
             )
         except json.JSONDecodeError as e:
-            msg = friendly_json_error(e)
+            cn_code, msg = friendly_json_error_detail(e)
             # 用户最常踩的坑：在 JSON 值位置写裸 ${...} 表达式（非合法 JSON）。
             # 整段 "${expr}" 会被 _render_string 还原为原始类型，这里提示加引号，
             # 顺带澄清"加引号会让 int/bool 退化为字符串"的常见误解。
@@ -1385,10 +1385,15 @@ def _validate_sync(template: str, mode: str) -> dict[str, Any]:
                     "（如 \"${random_int(1,100)}\"），整段表达式会自动"
                     "还原为原始类型（int/bool 不会变成字符串）"
                 )
+            # ★ code 细分（2026-10-30 i18n）：`json_parse_error` 一个 code 对应
+            #   9 种中文，前端无法翻译（设计 §6.3「code 能唯一确定文案」的前提
+            #   在这里不成立）。带 `${...}` 后缀时文案也不唯一，那种退回大 code，
+            #   让前端回退中文 message —— 宁可掉一句中文，不要给错译文。
+            code = f"json_{cn_code}" if (cn_code and "${" not in template) else "json_parse_error"
             issues.append(
                 ValidateIssue(
                     level="error",
-                    code="json_parse_error",
+                    code=code,
                     message=msg,
                     line=e.lineno,
                     column=e.colno,

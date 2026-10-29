@@ -9,8 +9,9 @@
    "sites": 1
   },
   "json_parse_error": {
-   "stable": false,
-   "sites": 2
+   "stable": true,
+   "sites": 1,
+   "zh": "这段 body 不以 `{` / `[` 开头，但里面有**像指令的键**（如 `$if` / `$then`）—— 回退成文本插值会把指令当普通键原样发出去（守卫失效 + 静默错值），所以这里直接报错。请把 body 写成合法 JSON，或把那段文字放进 `$raw`。"
   },
   "method_not_called": {
    "stable": false,
@@ -104,10 +105,6 @@
    "zh": "`$if` 的值是**字面量**（不是表达式字符串）：引擎按真值处理（`1`/`true` 为真，`0`/`null`/`[]` 为假）。要写条件请用字符串，如 `\"request.json.vip == true\"`"
   },
   "internal_error": {
-   "stable": false,
-   "sites": 1
-  },
-  "json_parse_error": {
    "stable": false,
    "sites": 1
   },

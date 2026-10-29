@@ -603,3 +603,90 @@ glossary.md），于是"恢复"把污染态又写了一遍。发现方式是守�
 
 6 例变异验证全过（该拦 5/5 红、该放 1/1 绿）。三守卫当前各自单独跑 rc=0：
 glossary-bans 20/20、user-manual-i18n 12/12、guards-registered 5/5。
+
+---
+
+## 第七轮：截图连报五处漏译（2026-10-30）
+
+用户连续截图报「还是有地方没改好啊」，五处：系统设置页、全局变量来源列、
+JSON 校验错误、表达式补全浮层、全局搜索分类标签。逐一定位后发现**根因
+不是"还有几处忘了译"，而是三个结构性缺陷**：
+
+### 1. 后端直出的文案只有中文（截图 13 两处）
+
+`SETTING_DEFS` 的 `label` / `description` / `group` 是**后端 dict 里的中文字面量**，
+经 `/system-settings` 直出，前端 `SystemSettingsView.vue` 直接渲染。
+`VARIABLE_SOURCES` 同形态：来源列、来源筛选下拉渲染的都是后端中文原值。
+
+修法（建立"中英双列"惯例，与设计文档 §297 的 `label_en` 思路一致）：
+- 17 项 × 3 字段补 `label_en` / `description_en` / `group_en`，出口带出，
+  缺英文时 `or` 兜底回中文（不让界面出现空白）。
+- 变量来源建**单一入口** `frontend/src/utils/varSource.ts`：`value` 用后端
+  中文原值（它是筛选参数，写错就 400），`label` 走 i18n。三个消费者
+  （ProjectVarsView / DataBankDrawer / tplCompletion）全部接到入口上。
+
+⚠️ **这条最容易踩的坑**：`source` 同时是数据值、筛选参数、排序哨兵、界面文案。
+按当前语言做判定，英文界面下 `'手动'` 永远匹配不上 → 补全排序与「自动写入」
+标注**一起静默失效**（不报错、只是顺序变了）。所以入口的判据恒用中文原值。
+
+### 2. JSON 错误码一个 code 对应九种中文（截图 9/11）
+
+`json_parse_error` 一个 code 底下有 9 种 Python `json` 模块的中文文案，
+前端拿 code 取译文时只能取到一条 —— 设计 §6.3「code 能唯一确定文案」的前提
+在这里不成立。已细分为 10 个 `json_*` code，并**实测补齐了 Python 3.13 才有的
+两条**（`Illegal trailing comma before end of object/array`，消息文本与 3.12 不同，
+不实测根本发现不了 —— 那是最高频的两条）。
+
+`validate` 与 `template` 两个命名空间都要有这 10 个键（分别对应校验端点与
+渲染路径）。带 `${` 的模板**故意不细分**：那种文案拼了针对性提示，不唯一，
+退回大 code 让前端回退中文 message —— 宁可掉一句中文，不给错译文。
+
+### 3. 守卫在 i18n 之后整类失效（最危险，因为输出是绿的）
+
+`project-vars.test.mts` 的定位函数按**中文字面量**找按钮
+（`src.indexOf('<span>查询</span>')`），而模板早已改成
+`t('common.action.search')` —— 21 条断言恒假，而它们**照样全绿跑过**。
+这是「自证样本比实现窄」的形态：守卫的存在性依赖一个已经不在的前提。
+
+改成按 i18n 键名定位（键名不随语言漂移、译者改不动）。另修一条
+`canEdit` 门禁判据：它比对两个 `lastIndexOf` 的位置，而锚点本身就在
+template 之内，于是「门禁真被删掉」时也照样绿。
+
+**变异验证**（project-vars）：删掉 `<template v-if="canEdit">` →
+1 条转红、还原后 144/144 绿。新增 `test_i18n_metadata.py` 5 个变异
+（前端常量改一字 / 删 DEFS 的 label_en / 删出口的 label_en /
+label_en 抄成中文 / 删 group_en）全部转红，还原后 4 passed。
+
+### 4. 我这次改动自己引入的一个回归（靠全量测试抓到）
+
+改完 JSON 错误码细分后，`mock.py:504` 的 `if e.code != "json_parse_error": raise`
+漏掉了全部细分子类 → **回退分支整体不执行** → 纯文本 body 里的 `${1/0}`
+不再报 `expression_error` 而报 `json_expecting_value`，
+`knowledge_for_error()` 的知识块也跟着拿错。8 条既有用例当场转红。
+改成 `startswith("json_")` 后 223 passed。
+
+这条值得记的原因：它是一个**等值比较**，而我改的是**被比较的那个值的粒度**。
+粒度一变，所有等值比较都 silently 漏 —— 而漏的方向是「少走一条分支」，
+不是「多走一条」，所以不会有报错，只有行为悄悄变掉。
+
+### 本轮验证证据
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| 后端出口 _en 覆盖 | pytest test_i18n_metadata + test_system_settings + test_bank_variable_source | 39 passed rc=0 |
+| 模板链路回归 | pytest test_mock_template + test_template_json + test_template_tools | 223+96 passed |
+| 前端类型 | `npx vue-tsc --noEmit` | rc=0 |
+| 前端 build | `npm run build` | rc=0（chunk 大小警告为既有） |
+| 前端 i18n 守卫 ×8 | node --experimental-strip-types scripts/*.test.mts | 全 rc=0 |
+
+### 已知未修（诚实记录）
+
+- 前端仍有约 60 处用户可见中文未 i18n（`FunctionLibrary` / `ImagePreviewCard` /
+  `KvEditor` / `WorkbenchHome` / `GlobalSearch` / `ApiDetailView` 的 STUB_TEMPLATES /
+  `CodeExpandDialog` / `FallbackKvList` / `SnippetMenu` / `NotFoundView`）。
+  **这些文件当前被并行会话占用（git status 全为 M）**，按纪律不动，等审计归因后处理。
+- 6 个守卫红（asset-library-edit 55 / page-style 1 / token-drift 3 /
+  heading-hierarchy 2 / mp-ops 9 / no-hardcoded-cjk 2）：既有失效，
+  已派 subagent 逐条归因。
+- 函数库 62 条手写描述 + 346 条 Faker 描述 + 93 个 locale label 的 `_en`
+  完全没做（grep `label_en` 在 backend/app 里 0 命中）。

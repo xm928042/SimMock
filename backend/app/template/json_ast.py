@@ -38,7 +38,7 @@ from app.template.engine import (
     normalize_request_shorthand,
     render_text,
 )
-from app.template.errors import TemplateRenderError, friendly_json_error
+from app.template.errors import TemplateRenderError, friendly_json_error_detail
 from app.template.sandbox import eval_expression
 
 
@@ -932,9 +932,12 @@ def render_json(template_str: str, ctx: dict[str, Any]) -> str:
                 # 避免补引号绕过 `test_fallback_must_not_silently_emit_directive_keys`。
                 # 注意这里看的是**解析结果**，不是原文子串（见 `_tree_has_directive_keys`）。
                 if tree is None or _tree_has_directive_keys(tree):
+                    cn_code, cn_msg = friendly_json_error_detail(e)
                     raise TemplateRenderError(
-                        "json_parse_error",
-                        f"第 {e.lineno} 行第 {e.colno} 列：{friendly_json_error(e)}",
+                        # 细分 code（2026-10-30 i18n）：`json_parse_error` 对应 9 种
+                        # 中文，前端翻不了；详见 friendly_json_error_detail 的注释。
+                        f"json_{cn_code}" if cn_code else "json_parse_error",
+                        f"第 {e.lineno} 行第 {e.colno} 列：{cn_msg}",
                         original=e,
                     ) from e
 

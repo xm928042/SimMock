@@ -50,4 +50,62 @@ ENTRIES = [
      "errors.validate.template_scan_truncated",
      "The template has too many unclosed `${` (the rescan budget was exhausted), so static "
      "validation stopped; fix those unclosed `${` and validate again."),
+    # ---- JSON 解析细分（2026-10-30 i18n，见 app/template/errors.py 的 _JSON_ERR_CN）----
+    # 这 9 条原来共用 `json_parse_error` 一个 code，前端无法翻译（用户实测：
+    # 英文界面下「缺少有效的 JSON 值（可能多了逗号…）」原样显示）。
+    # 后端现在按 Python json.JSONDecodeError.msg 给细分 code `json_<细分>`，
+    # 中文 message 与这里逐字一致（chunk 按中文模板建键，不一致会建不上）。
+    ("缺少有效的 JSON 值（可能多了逗号、漏写内容或写了非法字符）",
+     "errors.validate.json_expecting_value",
+     "No valid JSON value here (an extra comma, missing content, or an illegal character)"),
+    ("属性名必须用双引号包裹", "errors.validate.json_property_name_unquoted",
+     "Property names must be wrapped in double quotes"),
+    ("缺少逗号分隔符", "errors.validate.json_missing_comma",
+     "Missing a comma separator"),
+    ("缺少冒号", "errors.validate.json_missing_colon",
+     "Missing a colon"),
+    ("JSON 结束后还有多余内容", "errors.validate.json_extra_data",
+     "Extra content after the end of the JSON"),
+    ("字符串未闭合", "errors.validate.json_unterminated_string",
+     "Unterminated string"),
+    ("字符串中含有非法控制字符", "errors.validate.json_invalid_control_char",
+     "The string contains an illegal control character"),
+    ("非法的转义字符", "errors.validate.json_invalid_escape",
+     "Illegal escape character"),
+    ("无法解析为 JSON 对象", "errors.validate.json_not_json_object",
+     "Cannot be parsed as a JSON object"),
+    # 对象/数组两种尾随逗号共用一条中文与一个 code：对用户是同一件事
+    #（"最后一项后面多了一个逗号"），分成两条会让 build_map 按重复键报错，
+    # 而报错是对的 —— 同一句中文挂两个键，apply 时挑哪个都是偶然。
+    ("最后一项后面多了一个逗号", "errors.validate.json_trailing_comma",
+     "There is an extra comma after the last item"),
+    # ---- 同一批 JSON 错误在**渲染**路径（template 命名空间）----
+    # ★ 2026-10-30 用户实测第二轮：只在 validate 下建键不够。
+    #   `app/template/json_ast.py` 抛 TemplateRenderError 时用的是同一个细分
+    #   code，前端 `templateErrorText` 查的是 `errors.template.<code>` ——
+    #   那个键不存在，于是英文界面下预览区仍显示
+    #   「第 2 行第 9 列：缺少有效的 JSON 值（…）」整句中文。
+    #   注意：渲染路径的 message **带「第 N 行第 M 列：」前缀**，所以中文模板
+    #   与 validate 侧不同（不含前缀），键也不同 —— build_map 允许同一句中文
+    #   挂两个 diag 键，但不允许同一键两种译文，这里两者都满足。
+    ("缺少有效的 JSON 值（可能多了逗号、漏写内容或写了非法字符）", "errors.template.json_expecting_value",
+     "No valid JSON value here (an extra comma, missing content, or an illegal character)"),
+    ("属性名必须用双引号包裹", "errors.template.json_property_name_unquoted",
+     "Property names must be wrapped in double quotes"),
+    ("缺少逗号分隔符", "errors.template.json_missing_comma",
+     "Missing a comma separator"),
+    ("缺少冒号", "errors.template.json_missing_colon",
+     "Missing a colon"),
+    ("JSON 结束后还有多余内容", "errors.template.json_extra_data",
+     "Extra content after the end of the JSON"),
+    ("字符串未闭合", "errors.template.json_unterminated_string",
+     "Unterminated string"),
+    ("字符串中含有非法控制字符", "errors.template.json_invalid_control_char",
+     "The string contains an illegal control character"),
+    ("非法的转义字符", "errors.template.json_invalid_escape",
+     "Illegal escape character"),
+    ("无法解析为 JSON 对象", "errors.template.json_not_json_object",
+     "Cannot be parsed as a JSON object"),
+    ("最后一项后面多了一个逗号", "errors.template.json_trailing_comma",
+     "There is an extra comma after the last item"),
 ]

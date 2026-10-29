@@ -358,18 +358,33 @@ def _expr_hint(expr: str) -> str:
     return text if len(text) <= _MAX_HINT_CHARS else text[:_MAX_HINT_CHARS] + "…"
 
 
-# 常见 JSON 解析错误（Python json.JSONDecodeError.msg）→ 中文提示。
-# 没命中就原样回退 e.msg，至少不会再把英文裸抛给用户。
-_JSON_ERR_CN: dict[str, str] = {
-    "Expecting value": "缺少有效的 JSON 值（可能多了逗号、漏写内容或写了非法字符）",
-    "Expecting property name enclosed in double quotes": "属性名必须用双引号包裹",
-    "Expecting ',' delimiter": "缺少逗号分隔符",
-    "Expecting ':' delimiter": "缺少冒号",
-    "Extra data": "JSON 结束后还有多余内容",
-    "Unterminated string starting at": "字符串未闭合",
-    "Invalid control character": "字符串中含有非法控制字符",
-    r"Invalid \escape": "非法的转义字符",
-    "No JSON object could be decoded": "无法解析为 JSON 对象",
+# 常见 JSON 解析错误（Python json.JSONDecodeError.msg）→ (细分 code, 中文提示)。
+# 没命中就回退 (None, e.msg)，至少不会再把英文裸抛给用户。
+#
+# ★ 为什么要有细分 code（2026-10-30 i18n）：
+#   设计文档 §6.3 规定「code 能唯一确定文案的才建键」，而 `json_parse_error`
+#   一个 code 对应上面这 9 种中文 —— 前端拿到 code 也不知道该翻哪句，
+#   于是英文界面下整条掉回中文。实测用户截图：编辑器里
+#   「第 2 行第 9 列：缺少有效的 JSON 值（可能多了逗号、漏写内容或写了非法字符）」
+#   在 lang=en 下原样显示。
+#   所以这里给每种 Python 错误一个稳定 code，前端按 `errors.validate.json_<code>`
+#   翻译。code 用 json.JSONDecodeError.msg 的语义命名，不随中文文案改动而变。
+_JSON_ERR_CN: dict[str, tuple[str, str]] = {
+    "Expecting value": ("expecting_value", "缺少有效的 JSON 值（可能多了逗号、漏写内容或写了非法字符）"),
+    "Expecting property name enclosed in double quotes": ("property_name_unquoted", "属性名必须用双引号包裹"),
+    "Expecting ',' delimiter": ("missing_comma", "缺少逗号分隔符"),
+    "Expecting ':' delimiter": ("missing_colon", "缺少冒号"),
+    "Extra data": ("extra_data", "JSON 结束后还有多余内容"),
+    "Unterminated string starting at": ("unterminated_string", "字符串未闭合"),
+    "Invalid control character": ("invalid_control_char", "字符串中含有非法控制字符"),
+    r"Invalid \escape": ("invalid_escape", "非法的转义字符"),
+    "No JSON object could be decoded": ("not_json_object", "无法解析为 JSON 对象"),
+    # ★ Python 3.13 新增的两条（2026-10-30 实测补齐，不是我猜的）。
+    #   尾随逗号是用户最常踩的 JSON 错误，而 CPython 3.13.x 把它从
+    #   "Expecting value" 改成了独立的 "Illegal trailing comma before end of X"。
+    #   不覆盖它 = 最高频的那一类掉回英文 msg（更糟：是 Python 的英文）。
+    "Illegal trailing comma before end of object": ("trailing_comma", "最后一项后面多了一个逗号"),
+    "Illegal trailing comma before end of array": ("trailing_comma", "最后一项后面多了一个逗号"),
 }
 
 
@@ -378,14 +393,29 @@ def friendly_json_error(e: json.JSONDecodeError) -> str:
 
     行/列由调用方自行放到 issue.line / issue.column 字段，避免消息里重复。
     """
+    return friendly_json_error_detail(e)[1]
+
+
+def friendly_json_error_detail(e: json.JSONDecodeError) -> tuple[str | None, str]:
+    """同 `friendly_json_error`，但**同时给出细分 code** 供前端翻译。
+
+    返回 `(code, 中文 message)`；code 为 None 表示这条 Python 错误不在
+    上表里（罕见），调用方应继续用外层的大 code（`json_parse_error`），
+    前端回退中文 message。
+
+    code 与 message 必须**成对改动**：改文案不影响 code（前端键挂在 code 上），
+    加一种 Python 错误就要同时定 code 与中文，否则英文界面又会漏一句。
+    """
     msg = e.msg or ""
-    cn = _JSON_ERR_CN.get(msg)
-    if not cn:
+    hit = _JSON_ERR_CN.get(msg)
+    if not hit:
         for k, v in _JSON_ERR_CN.items():
             if msg.startswith(k):
-                cn = v
+                hit = v
                 break
-    return cn or msg or "JSON 格式错误"
+    if not hit:
+        return None, msg or "JSON 格式错误"
+    return hit
 
 
 class TemplateRenderError(Exception):
