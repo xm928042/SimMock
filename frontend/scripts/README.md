@@ -12,15 +12,24 @@ npm test
 ```
 
 CI（`.github/workflows/ci.yml` 的 frontend job）跑的就是这条。
-`npm test` 依次跑下面 39 个脚本（**数法**：`package.json` 的 `test` 里 `&&` 分段数），任一条红则整条退出码非 0。
+`npm test` 依次跑下面 72 个脚本（**数法**：`package.json` 的 `test` 里 `&&` 分段数），任一条红则整条退出码非 0。
 想单跑某一个，就用「逐个跑法」里的命令。
 
-⚠️ **这个数字已经漂过五次**（21 → 29 → 31 → 39 → 38 → 39）。**2026-10-14 三期 Task 11
-删掉 `capture-snapshot.test.mts`（快照层整体退役）后重数为 38**；同日再加
-`user-manual-markdown.test.mts`（手册渲染形状，见下）→ **39**。两次都按下面那条
-命令实跑核对，不是手写。加新守卫时**必须同步改这里**，否则下一个读者会以为
-落选的那些是"故意不纳入"的。真正的判据是
+⚠️ **这个数字已经漂过六次**（21 → 29 → 31 → 39 → 38 → 39 → 72）。
+前五次的原因见文末；第六次是 2026-10-29 i18n 收口：并行会话与 i18n 各加了
+一批守卫（`visible-cjk-scope` / `glossary-bans` / `mp-ops` / `token-drift` /
+`heading-hierarchy` / `login-reflow` / `query-bar-responsive` /
+`pager-xs-overflow` / `scroll-hint` / `reduced-motion` / `drawer-size` /
+`project-vars` 等），**两次都按下面那条命令实跑核对，不是手写**。
+加新守卫时**必须同步改这里**，否则下一个读者会以为落选的那些是"故意不纳入"的。真正的判据是
 `node -e "console.log((require('./package.json').scripts.test.match(/node --experimental-strip-types/g)||[]).length)"`。
+
+⚠️⚠️ **`&&` 链的第一个红会吞掉其后所有段**（2026-10-29 实测）。
+并行会话有 6 段红时，`npm test` 退出码 1，但**第 18 段之后一次都没跑** ——
+所以「某个守卫单独跑绿」不等于「`npm test` 覆盖到它」，两者必须分开说。
+要知道**当前到底哪几段是红的**，用 `node scripts/run-all-guards.mjs`
+（逐段跑完 + 汇总，约 16 秒；`--only <片段>` 只跑匹配的段）。
+它不修红也不替代 `npm test`，只是一张比 npm 输出更完整的体检表。
 
 **`canonical-fixed-point.test.mts` 不在 `npm test` 里**（它要打真实后端，
 `npm test` 必须保持纯 node 不联网）—— 跑法与理由见文末那一节。
