@@ -35,6 +35,9 @@ import opCaptureRules from './en/opCaptureRules.ts'
 import bankWriteGuard from './en/bankWriteGuard.ts'
 import snippetMenu from './en/snippetMenu.ts'
 import jsonTree from './en/jsonTree.ts'
+import bodyKvRows from './en/bodyKvRows.ts'
+import tplProvider from './en/tplProvider.ts'
+import tplCompletion from './en/tplCompletion.ts'
 
 const en: MessageSchema = {
   common,
@@ -67,6 +70,9 @@ const en: MessageSchema = {
   bankWriteGuard,
   snippetMenu,
   jsonTree,
+  bodyKvRows,
+  tplProvider,
+  tplCompletion,
 }
 
 export default en

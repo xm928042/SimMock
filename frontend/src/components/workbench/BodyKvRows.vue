@@ -21,50 +21,50 @@
     <div class="bkr-row bkr-head">
       <span />
       <span>Key</span>
-      <span v-if="mode === 'form_data'">类型</span>
+      <span v-if="mode === 'form_data'">{{ t('bodyKvRows.type') }}</span>
       <span>Value</span>
       <span />
     </div>
     <div v-for="(r, i) in rows" :key="i" class="bkr-row">
       <input
         type="checkbox" :checked="r.enabled" :disabled="readonly"
-        :aria-label="`启用第 ${i + 1} 行`"
+        :aria-label="t('bodyKvRows.enableRow', { n: i + 1 })"
         @change="onToggle(i, ($event.target as HTMLInputElement).checked)"
       >
       <input
         class="bkr-in" type="text" :value="r.key" :disabled="readonly" placeholder="Key"
-        :aria-label="`第 ${i + 1} 行字段名`"
+        :aria-label="t('bodyKvRows.keyAria', { n: i + 1 })"
         @input="onKey(i, ($event.target as HTMLInputElement).value)"
       >
       <select
         v-if="mode === 'form_data'" class="bkr-in bkr-type" :value="r.type ?? 'text'"
-        :disabled="readonly" :aria-label="`第 ${i + 1} 行类型`"
+        :disabled="readonly" :aria-label="t('bodyKvRows.typeAria', { n: i + 1 })"
         @change="onType(i, ($event.target as HTMLSelectElement).value as 'text' | 'file')"
       >
-        <option value="text">文本</option>
-        <option value="file">文件</option>
+        <option value="text">{{ t('bodyKvRows.typeText') }}</option>
+        <option value="file">{{ t('bodyKvRows.typeFile') }}</option>
       </select>
       <!-- 文件行：Value 位放资产选择，不放文本输入 -->
       <div v-if="mode === 'form_data' && (r.type ?? 'text') === 'file'" class="bkr-file">
         <span v-if="r.assetName" class="bkr-file-name" :title="r.assetName">{{ r.assetName }}</span>
         <button type="button" class="bkr-file-btn" :disabled="readonly" @click="pickAsset(i)">
-          {{ r.assetId ? '更换' : '选择文件' }}
+          {{ r.assetId ? t('bodyKvRows.replaceFile') : t('bodyKvRows.pickFile') }}
         </button>
       </div>
       <input
         v-else class="bkr-in" type="text" :value="r.value" :disabled="readonly" placeholder="Value"
-        :aria-label="`第 ${i + 1} 行字段值`"
+        :aria-label="t('bodyKvRows.valueAria', { n: i + 1 })"
         @input="onValue(i, ($event.target as HTMLInputElement).value)"
       >
       <button
-        type="button" class="bkr-del" :disabled="readonly" :aria-label="`删除第 ${i + 1} 行`"
+        type="button" class="bkr-del" :disabled="readonly" :aria-label="t('bodyKvRows.deleteAria', { n: i + 1 })"
         @click="onRemove(i)"
       >
         <el-icon><delete /></el-icon>
       </button>
     </div>
     <button v-if="!readonly" type="button" class="bkr-add" @click="onAdd">
-      <el-icon><plus /></el-icon>{{ mode === 'form_data' ? '新增字段' : '新增参数' }}
+      <el-icon><plus /></el-icon>{{ mode === 'form_data' ? t('bodyKvRows.addField') : t('bodyKvRows.addParam') }}
     </button>
 
     <asset-picker v-model="pickerVisible" :project-id="projectId" @pick="onPicked" />
@@ -73,6 +73,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 // ElMessage 不随 app.use(ElementPlus) 全局注册，必须显式导入（与 BankOpDialog 同）
 import { ElMessage } from 'element-plus'
 import { Delete, Plus } from '@element-plus/icons-vue'
@@ -88,6 +89,7 @@ const props = defineProps<{
   readonly?: boolean
 }>()
 const emit = defineEmits<{ (e: 'update:modelValue', v: BodyFormRow[]): void }>()
+const { t } = useI18n()
 
 const rows = computed(() => props.modelValue)
 const pickerVisible = ref(false)
@@ -142,7 +144,7 @@ function onPicked(asset: Asset) {
   pickingIndex.value = null
   if (i === null) return
   if (asset.kind !== 'upload') {
-    ElMessage.warning(`${asset.name} 是外部链接，不保存文件内容，不能作为请求体`)
+    ElMessage.warning(t('bodyKvRows.urlAssetRejected', { name: asset.name }))
     return
   }
   const next = rows.value.slice()

@@ -44,6 +44,14 @@ import {
 } from '@/utils/tplCompletion'
 import { loadBankVars, invalidateBankVars, getCachedBankVars } from '@/utils/bankVarNames'
 
+/**
+ * 取译文。**必须**在调用时取（`tr(...)` 而不是模块级常量）：`t()` 在 import
+ * 时求值会把语言冻在那一刻，之后切语言这些补全项不会变。
+ */
+import { i18n } from '@/locales/index.ts'
+const tr = (key: string, named?: Record<string, unknown>): string =>
+  i18n.global.t(key, named ?? {}) as string
+
 /** 自定义语言 id。TemplateEditor 的 monarch 注册与这里的 provider 注册共用它，
  *  两边必须是同一个字符串，否则 provider 注册到一个没人用的语言上。 */
 export const LANG_ID = 'mockapi-template'
@@ -85,39 +93,38 @@ export interface TplCompletionDeps {
 
 // 上下文里能直接访问的变量名（来自 build_default_context）
 const CTX_VARS = [
-  { label: 'request', detail: '请求对象（method/path/headers/query/body/...）' },
-  { label: 'path', detail: '路径参数 dict' },
-  { label: 'faker', detail: 'faker 命名空间（faker.name() 等）' },
+  { label: 'request', detailKey: 'tplProvider.ctxRequest' },
+  { label: 'path', detailKey: 'tplProvider.ctxPath' },
+  { label: 'faker', detailKey: 'tplProvider.ctxFaker' },
   // ⚠️ **没有裸 `client_ip`**：它在引擎里是 `request.client_ip`（手册 §7.2 明写
   // "必须带 `request.` 前缀，裸写会报变量未定义"）。这里原来列了裸名，补出来必然报错
   // （2026-10-16 全局审计）。`request.client_ip` 在 REQUEST_PROPS 里 ✓。
 ]
 
 const REQUEST_PROPS = [
-  { label: 'method', detail: 'HTTP 方法' },
-  { label: 'path', detail: '请求路径（不含 query）' },
-  { label: 'headers', detail: '请求头 dict（key 大小写敏感）' },
-  { label: 'query', detail: '查询参数 dict' },
-  { label: 'body', detail: '原始 body 字符串' },
+  { label: 'method', detailKey: 'tplProvider.propMethod' },
+  { label: 'path', detailKey: 'tplProvider.propPath' },
+  { label: 'headers', detailKey: 'tplProvider.propHeaders' },
+  { label: 'query', detailKey: 'tplProvider.propQuery' },
+  { label: 'body', detailKey: 'tplProvider.propBody' },
   // ⚠️ **没有 `request.path_params`**：路径参数是**顶层**的 `path.x` / `path_params.x`
   // （`_RequestNs` 上没有这个属性），补出来必然报变量未定义（2026-10-16 全局审计）。
-  { label: 'client_ip', detail: '客户端 IP 字符串' },
+  { label: 'client_ip', detailKey: 'tplProvider.propClientIp' },
 ]
 
 // Mock API Platform 指令 key 的描述（hover 时展示）；与 monarch tokenizer 同步维护
-const DIRECTIVE_DOCS: Record<string, { signature: string; description: string }> = {
+const DIRECTIVE_DOCS: Record<string, { signature: string; descriptionKey: string }> = {
   $if: {
     signature: '"$if": "<expr>", "$then": <node>, "$else": <node>',
-    description:
-      '条件分支：表达式为真取 $then，否则取 $else；缺 $else 时该节点被移除。',
+    descriptionKey: 'tplProvider.directiveIf',
   },
   $then: {
     signature: '"$then": <node>',
-    description: '$if 为真时使用的子节点。',
+    descriptionKey: 'tplProvider.directiveThen',
   },
   $else: {
     signature: '"$else": <node>',
-    description: '$if 为假时使用的子节点。可省略。',
+    descriptionKey: 'tplProvider.directiveElse',
   },
   // ⚠️ **没有 `$repeat` 这个指令**（2026-10-16 全局审计）：数组循环的写法是
   // 「数组首元素是 `"${repeat(数组, as='x')}"`」—— 由函数库的 `${repeat(...)}`
@@ -126,19 +133,18 @@ const DIRECTIVE_DOCS: Record<string, { signature: string; description: string }>
   // （引擎现在会对未知 `$` 键报 `unknown_directive`，但编辑器不该先教错）。
   $set: {
     signature: '"$set": { "name": <value>, ... }',
-    description: '声明局部变量；同对象其它键可直接引用这些名字。',
+    descriptionKey: 'tplProvider.directiveSet',
   },
   $switch: {
     // ⚠️ 原来写的是 `"$switch": "<expr>", "branches": {...}` + `$default` ——
     // **引擎里没有 branches / $default 这两个名字**（2026-10-16 全局审计实测：
     // 引擎要求 `$switch` 的值必须是**数组**，否则报 `switch_must_be_list`）。
     signature: '"$switch": [ { "$if": "<expr>", "$then": <node> }, ..., { "$else": <node> } ]',
-    description:
-      '多分支选择：值是**数组**，按顺序取第一个 $if 为真的分支；末尾可加 { "$else": ... } 兜底。',
+    descriptionKey: 'tplProvider.directiveSwitch',
   },
   $raw: {
     signature: '"$raw": <node>',
-    description: '原样输出，跳过模板渲染。常用于把整段 JSON 直接透出。',
+    descriptionKey: 'tplProvider.directiveRaw',
   },
 }
 
@@ -308,7 +314,7 @@ export function registerTplCompletion(
             label: p.label,
             kind: monacoRef!.languages.CompletionItemKind.Field,
             insertText: `request.${p.label}`,
-            detail: p.detail,
+            detail: tr(p.detailKey),
             range,
           })),
         }
@@ -378,7 +384,7 @@ export function registerTplCompletion(
           monacoRef!.languages.CompletionItemInsertTextRule.InsertAsSnippet,
         detail: `${f.signature} -> ${f.returns}`,
         documentation: {
-          value: f.description + '\n\n示例：`' + f.example + '`',
+          value: f.description + '\n\n' + tr('tplProvider.examplePrefix') + f.example + '`',
         },
         range,
       }))
@@ -386,7 +392,7 @@ export function registerTplCompletion(
         label: v.label,
         kind: monacoRef!.languages.CompletionItemKind.Variable,
         insertText: v.label,
-        detail: v.detail,
+        detail: tr(v.detailKey),
         range,
       }))
       return { incomplete: true, suggestions: [...fnItems, ...varItems] }
@@ -427,9 +433,9 @@ export function registerTplCompletion(
               word.endColumn,
             ),
             contents: [
-              { value: `**${dollarKey}** — Mock API Platform 指令` },
+              { value: tr('tplProvider.directiveHeader', { key: dollarKey }) },
               { value: '```\n' + d.signature + '\n```' },
-              { value: d.description },
+              { value: tr(d.descriptionKey) },
             ],
           }
         }
@@ -451,7 +457,7 @@ export function registerTplCompletion(
                 value: '```\n' + fn.signature + ' -> ' + fn.returns + '\n```',
               },
               { value: fn.description },
-              { value: '示例：`' + fn.example + '`' },
+              { value: tr('tplProvider.examplePrefix') + fn.example + '`' },
             ],
           }
         }
@@ -460,7 +466,7 @@ export function registerTplCompletion(
         const ctx = CTX_VARS.find((v) => v.label === token)
         if (ctx) {
           return {
-            contents: [{ value: `**${ctx.label}** — ${ctx.detail}` }],
+            contents: [{ value: `**${ctx.label}** — ${tr(ctx.detailKey)}` }],
           }
         }
 

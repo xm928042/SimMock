@@ -1,0 +1,30 @@
+/**
+ * Monaco 模板补全的上下文变量与指令文档（utils/tplCompletionProvider.ts）。
+ *
+ * ⚠️ `directiveSwitch` 里的花括号必须写成 `{'{'}` / `{'}'}`：裸 `{ ... }` 会被
+ * vue-i18n 当成占位符（`{ "$else": ... }` 这种带引号的内容会直接抛
+ * "Invalid token in placeholder"）。英文同理。
+ */
+export default {
+  ctxRequest: '请求对象（method/path/headers/query/body/...）',
+  ctxPath: '路径参数 dict',
+  ctxFaker: 'faker 命名空间（faker.name() 等）',
+
+  propMethod: 'HTTP 方法',
+  propPath: '请求路径（不含 query）',
+  propHeaders: '请求头 dict（key 大小写敏感）',
+  propQuery: '查询参数 dict',
+  propBody: '原始 body 字符串',
+  propClientIp: '客户端 IP 字符串',
+
+  directiveIf: '条件分支：表达式为真取 $then，否则取 $else；缺 $else 时该节点被移除。',
+  directiveThen: '$if 为真时使用的子节点。',
+  directiveElse: '$if 为假时使用的子节点。可省略。',
+  directiveSet: '声明局部变量；同对象其它键可直接引用这些名字。',
+  directiveSwitch:
+    "多分支选择：值是**数组**，按顺序取第一个 $if 为真的分支；末尾可加 {'{'} \"$else\": ... {'}'} 兜底。",
+  directiveRaw: '原样输出，跳过模板渲染。常用于把整段 JSON 直接透出。',
+
+  directiveHeader: '**{key}** — Mock API Platform 指令',
+  examplePrefix: '示例：`',
+}

@@ -35,6 +35,11 @@ const kved = readFileSync(join(here, '..', 'src', 'components', 'workbench', 'Kv
 const mcr = readFileSync(join(here, '..', 'src', 'components', 'workbench', 'MatchCondRow.vue'), 'utf8')
 // AI 助手抽屉（第 8 个消费点名单位：它的名单是**全局**语义，与另 7 处相反）
 const drawer = readFileSync(join(here, '..', 'src', 'components', 'workbench', 'AiAssistDrawer.vue'), 'utf8')
+/* 2026-10-29（i18n 迁移后）：两个区块标题的**文案**搬进了目录，模板里只剩
+ * `:label="t('aiAssist.xxx')"`。所以「标题写着 vars.global.」这条断言必须拆成
+ * 两半：模板取哪个键 + 该键的中文文案确实写着那条路径。只查模板会退化成
+ * 「有没有这个人名」，只查目录则换键名也不红。 */
+const aiCatalog = readFileSync(join(here, '..', 'src', 'locales', 'zh-CN', 'aiAssist.ts'), 'utf8')
 // 变量列表的传输层：抽屉那两条按 scope 的查询要真的到得了后端，靠的是这里的透传。
 const bankApi = readFileSync(join(here, '..', 'src', 'api', 'bank.ts'), 'utf8')
 
@@ -408,8 +413,10 @@ eq(
     true,
     '★ 预填只收本命名空间的行（同名跨 scope 不许互相串味——服务端已按 scope 过滤，这是第二道）',
   )
-  eq(/喂 \$\{vars\.global\.变量名\}/.test(drawer), true, '★ 全局区块标题写着 vars.global.，与 payload 同口径')
-  eq(/喂 \$\{vars\.interface\.变量名\}/.test(drawer), true, '★ 接口区块标题写着 vars.interface.，与 payload 同口径')
+  eq(/t\('aiAssist\.globalVarsLabel'\)/.test(drawer), true, '★ 全局区块标题取目录键 aiAssist.globalVarsLabel')
+  eq(/globalVarsLabel:[^\n]*vars\.global\.变量名/.test(aiCatalog), true, '★ 该文案写着 vars.global.变量名，与 payload 同口径')
+  eq(/t\('aiAssist\.ifaceVarsLabel'\)/.test(drawer), true, '★ 接口区块标题取目录键 aiAssist.ifaceVarsLabel')
+  eq(/ifaceVarsLabel:[^\n]*vars\.interface\.变量名/.test(aiCatalog), true, '★ 该文案写着 vars.interface.变量名，与 payload 同口径')
   // apiId：接口级样例值要按「当前接口」取 —— 契约位与父组件绑定都得在
   eq(/^  apiId\?: number \| null$/m.test(drawer), true, '★ AiAssistDrawer 声明了 apiId prop（接口级样例值的取数维度）')
   eq(/:api-id="props\.modelValue\?\.api_id"/.test(dTag), true, '★ ExampleEditor 把当前接口 id 透传给抽屉')
@@ -421,12 +428,12 @@ eq(
   // 判据必须**同时**锚住 `v-if` 的取值与它所在的 el-form-item（锚在 `v-for`
   // 那一行上会恒真——那一行的名单本来就是 interfaceCaptureVars）。
   eq(
-    /v-if="interfaceCaptureVars\.length"[^>]*label="接口级变量示例值/.test(drawer),
+    /v-if="interfaceCaptureVars\.length"[^>]*:label="t\('aiAssist\.ifaceVarsLabel'\)"/.test(drawer),
     true,
     '★ 接口区 el-form-item 的 v-if 吃 interfaceCaptureVars.length（变 false / 换 captureVars 都红）',
   )
   eq(
-    /v-if="captureVars\.length"[^>]*label="全局变量示例值/.test(drawer),
+    /v-if="captureVars\.length"[^>]*:label="t\('aiAssist\.globalVarsLabel'\)"/.test(drawer),
     true,
     '★ 全局区 el-form-item 的 v-if 吃 captureVars.length（同理，按命名空间各吃各的名单）',
   )

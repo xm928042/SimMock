@@ -34,6 +34,9 @@ import opCaptureRules from './zh-CN/opCaptureRules.ts'
 import bankWriteGuard from './zh-CN/bankWriteGuard.ts'
 import snippetMenu from './zh-CN/snippetMenu.ts'
 import jsonTree from './zh-CN/jsonTree.ts'
+import bodyKvRows from './zh-CN/bodyKvRows.ts'
+import tplProvider from './zh-CN/tplProvider.ts'
+import tplCompletion from './zh-CN/tplCompletion.ts'
 
 const zhCN = {
   common,
@@ -66,6 +69,9 @@ const zhCN = {
   bankWriteGuard,
   snippetMenu,
   jsonTree,
+  bodyKvRows,
+  tplProvider,
+  tplCompletion,
 }
 
 export type MessageSchema = typeof zhCN

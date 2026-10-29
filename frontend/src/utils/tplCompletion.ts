@@ -8,6 +8,14 @@
  * 于是这一层独立成文件，判据由 node 单测守住，SFC 只做薄适配。
  */
 
+/**
+ * 取译文。**必须**在调用时取（`tr(...)` 而不是模块级常量）：`t()` 在 import
+ * 时求值会把语言冻在那一刻，之后切语言这些补全项不会变。
+ */
+import { i18n } from '@/locales/index.ts'
+const tr = (key: string, named?: Record<string, unknown>): string =>
+  i18n.global.t(key, named ?? {}) as string
+
 /** 一条全局变量的补全元数据。**刻意不带 value**：变量常存 token/口令，
  *  列表页默认就是掩码口径（ProjectVarsView 头部约定），补全浮层更不该显示。 */
 export interface BankVarMeta {
@@ -123,16 +131,14 @@ export function matchVarsPrefix(inner: string): VarsMatch | null {
 }
 
 /** 每个命名空间给用户的说明。两个层级必须说清差别，否则用户不知道挑哪个。 */
-const NS_DOC: Record<VarsNamespace, { detail: string; documentation: string }> = {
+const NS_DOC: Record<VarsNamespace, { detailKey: string; documentationKey: string }> = {
   interface: {
-    detail: '接口级变量（本接口）',
-    documentation:
-      '挂在**当前接口**下的变量：上次落库的持久值 + 本次请求期前置/后置步骤捕获出的值（本次优先）。换一个接口就看不到。还没值时用 `default()` 兜底。',
+    detailKey: 'tplCompletion.nsInterfaceDetail',
+    documentationKey: 'tplCompletion.nsInterfaceDoc',
   },
   global: {
-    detail: '项目级变量（数据银行落库）',
-    documentation:
-      '数据银行里的项目级变量，跨接口共享。变量名由 `^[a-zA-Z_][a-zA-Z0-9_]*$` 约束。',
+    detailKey: 'tplCompletion.nsGlobalDetail',
+    documentationKey: 'tplCompletion.nsGlobalDoc',
   },
 }
 
@@ -150,8 +156,8 @@ export function buildVarsNamespaceSeeds(token: string): CompletionSeed[] {
     label: ns,
     kind: 'Field' as const,
     insertText: token === 'vars' ? `.${ns}` : ns,
-    detail: NS_DOC[ns].detail,
-    documentation: NS_DOC[ns].documentation,
+    detail: tr(NS_DOC[ns].detailKey),
+    documentation: tr(NS_DOC[ns].documentationKey),
     filterText: ns,
     sortText: ns === 'interface' ? '0_interface' : '1_global',
   }))
@@ -175,7 +181,7 @@ export function buildInterfaceVarSeeds(caps: string[], typed: string): Completio
       label: name,
       kind: 'Variable' as const,
       insertText: name,
-      detail: '接口级变量（本接口：持久值 + 本次捕获）',
+      detail: tr('tplCompletion.ifaceVarDetail'),
       filterText: name,
       sortText: `0_${name}`,
     })
@@ -204,7 +210,9 @@ export function buildGlobalVarSeeds(vars: BankVarMeta[], typed: string): Complet
       label: v.name,
       kind: 'Variable',
       insertText: v.name,
-      detail: desc || (v.source === '自动写入' ? '全局变量（来自接口写回）' : '全局变量'),
+      detail: desc || (v.source === '自动写入'
+        ? tr('tplCompletion.globalFromWriteback')
+        : tr('tplCompletion.globalPlain')),
       documentation: desc || undefined,
       filterText: v.name,
       sortText: `${v.source === '自动写入' ? '1' : '0'}_${v.name}`,
