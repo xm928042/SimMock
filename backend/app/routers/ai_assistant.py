@@ -615,6 +615,12 @@ async def apply_delete(
 ) -> dict:
     """C7 执行：每次都要票据（D8）；载荷由服务端构造（ID+名称快照）。"""
     conv = await _conversation_of(session, payload.conversation_id, current_user)
+    # RBAC 门（审计 C-1）：票据只绑定签发时刻的状态，验证不携带成员资格
+    # ——被移出成员在 TTL 内的重放必须在这里被挡（每次执行都重新过 RBAC，
+    # 与 C4 apply、undo 同一口径）。project 目标的归属校验在服务层（C-2）。
+    if payload.project_id is not None:
+        project = await load_project_or_404(session, payload.project_id)
+        await assert_member_strict(session, project, current_user)
     try:
         built = build_delete_payload(
             target_type=payload.target_type,

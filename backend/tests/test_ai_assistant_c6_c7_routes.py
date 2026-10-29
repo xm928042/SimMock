@@ -740,3 +740,70 @@ async def test_c7_project_target_ownership_enforced_end_to_end(session):
         Project.__table__.select().where(Project.id == proj_b.id)
     )).first()
     assert row is not None, "他人项目 B 必须完好无损"
+
+
+async def test_c7_apply_rejected_for_removed_member_with_valid_token(session):
+    """C-1：被移出成员 + TTL 内有效票据 → apply 必须 403。
+
+    攻击链（修复前全通）：成员走 preview → 签票拿到删除票据（600s TTL），
+    被移出项目后在 TTL 内直接 apply——RBAC 门只在签票时刻存在，执行时刻
+    缺席，删除成功。票据验证只比 HMAC/摘要/消费态，不带成员状态。
+    """
+    owner, proj = await _seed_owner(session, "t7c1rem")
+    member = User(username="t7c1mem", password_hash=hash_password("p"))
+    session.add(member)
+    await session.commit()
+    await session.refresh(member)
+    from app.models.project import ProjectMember
+
+    session.add(ProjectMember(project_id=proj.id, user_id=member.id,
+                              role="member"))
+    await session.commit()
+    conv = await _conv(session, member, proj.id)
+    v = BankVariable(project_id=proj.id, api_id=None, name="c1var",
+                     value="1", scope="global", source="手动")
+    session.add(v)
+    await session.commit()
+    await session.refresh(v)
+    from app.services.ai_assistant.write_actions import (
+        build_delete_payload,
+        c4_payload_digest,
+    )
+    from app.services.confirm_token import issue as issue_token
+
+    payload = build_delete_payload(
+        target_type="bank_variable", target_ids=[v.id], project_id=proj.id,
+        names=[v.name],
+    )
+    token = issue_token(
+        c4_payload_digest(payload), None,
+        {"project_id": proj.id, "impact": payload["impact_digest"]}, True,
+    )
+    # 模拟移出：删成员行 + owner 转给别人（owner_id 也算写权限）
+    from sqlalchemy import delete as _del
+    from sqlalchemy import update as _upd
+
+    other = User(username="t7c1own2", password_hash=hash_password("p"))
+    session.add(other)
+    await session.commit()
+    await session.refresh(other)
+    await session.execute(
+        _upd(Project).where(Project.id == proj.id).values(owner_id=other.id))
+    await session.execute(
+        _del(ProjectMember).where(ProjectMember.project_id == proj.id))
+    await session.commit()
+
+    async with _client() as c:
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/delete/apply",
+            json={"conversation_id": conv.id, "project_id": proj.id,
+                  "target_type": "bank_variable", "target_ids": [v.id],
+                  "names": [v.name], "confirm_token": token},
+            headers=_bearer("t7c1mem"),
+        )
+        assert r.status_code == 403, (
+            f"被移出成员 apply 必须 403，实际 {r.status_code}: {r.text[:200]}")
+    row = (await session.execute(
+        BankVariable.__table__.select().where(BankVariable.id == v.id)
+    )).first()
+    assert row is not None, "非成员不得删除任何数据"
