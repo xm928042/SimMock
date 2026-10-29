@@ -16,13 +16,13 @@
           <el-option v-for="m in METHODS" :key="m" :label="m" :value="m" />
         </el-select>
         <el-input v-model="form.path" class="path-input path-input--mono" size="small" placeholder="/api/path" :disabled="!canEdit" />
-        <span class="ad-api-id" title="接口 ID">#{{ apiId }}</span>
+        <span class="ad-api-id" :title="t('apiDetail.apiIdTitle')">#{{ apiId }}</span>
         <div class="ad-name-wrap">
           <el-input
             v-model="form.name"
             class="name-input"
             size="small"
-            placeholder="接口名称（必填）"
+            :placeholder="t('apiDetail.namePlaceholder')"
             maxlength="64"
             show-word-limit
             :disabled="!canEdit"
@@ -32,9 +32,9 @@
           <!-- 2026-10-12：按钮文案从「保存接口+模板」收成「保存」—— 用户要求「改成保存，
                不要其余描述」。那句补充说明（保存接口基本信息 + 当前模板、其他模板不受影响）
                搬到 tooltip 里，需要的人才悬停看，按钮上只留动作本身。 -->
-          <el-tooltip content="保存接口基本信息 + 当前模板（其他模板不受影响）；无修改时点击会提示" placement="top">
+          <el-tooltip :content="t('apiDetail.saveTip')" placement="top">
             <span>
-              <el-button v-if="canEdit" type="primary" size="small" :disabled="saving" :loading="saving" @click="onSaveAll">保存</el-button>
+              <el-button v-if="canEdit" type="primary" size="small" :disabled="saving" :loading="saving" @click="onSaveAll">{{ t('common.action.save') }}</el-button>
             </span>
           </el-tooltip>
         </div>
@@ -44,7 +44,7 @@
           v-model="form.description"
           class="ad-desc-input"
           size="small"
-          placeholder="选填：用途、负责人"
+          :placeholder="t('apiDetail.descPlaceholder')"
           maxlength="200"
           :disabled="!canEdit"
         />
@@ -52,13 +52,13 @@
 
       <div class="ad-meta-grid">
         <div class="ad-meta-cell">
-          <div class="ad-field-label">Mock 调用</div>
+          <div class="ad-field-label">{{ t('apiDetail.mockCall') }}</div>
           <div class="ad-url-box">
-            <code class="mock-url-text" @click="onCopyMockUrl" title="点击复制 Mock URL">
+            <code class="mock-url-text" @click="onCopyMockUrl" :title="t('apiDetail.copyMockUrlTitle')">
               <span class="mock-url-value" :title="mockUrl">{{ mockUrl }}</span>
               <el-icon class="mock-url-copy-icon"><document-copy /></el-icon>
             </code>
-            <el-tooltip content="复制 curl 命令" placement="top">
+            <el-tooltip :content="t('apiDetail.copyCurlTip')" placement="top">
               <el-button size="small" @click="onCopyCurl">
                 <el-icon><promotion /></el-icon>
                 <span>cURL</span>
@@ -67,8 +67,8 @@
           </div>
         </div>
         <div class="ad-meta-cell">
-          <div class="ad-field-label">路由匹配
-            <help-icon tip="路径匹配方式说明；点击打开手册" anchor="match-conditions" />
+          <div class="ad-field-label">{{ t('apiDetail.matchLabel') }}
+            <help-icon :tip="t('apiDetail.matchTip')" anchor="match-conditions" />
           </div>
           <!-- 路径匹配方式：决定请求 URL 如何与本接口注册的 path 比对
                * exact：完全相等才命中（默认，最常用）
@@ -83,31 +83,31 @@
             :disabled="!canEdit"
             @change="onMatchTypeChange"
           >
-            <el-option label="精确匹配" value="exact">
+            <el-option :label="t('apiDetail.matchExact')" value="exact">
               <div class="mt-opt">
-                <span class="mt-opt-label">精确匹配</span>
+                <span class="mt-opt-label">{{ t('apiDetail.matchExact') }}</span>
               </div>
             </el-option>
-            <el-option label="路径参数" value="template">
+            <el-option :label="t('apiDetail.matchTemplate')" value="template">
               <div class="mt-opt">
-                <span class="mt-opt-label">路径参数</span>
+                <span class="mt-opt-label">{{ t('apiDetail.matchTemplate') }}</span>
               </div>
             </el-option>
-            <el-option label="包含匹配" value="contains">
+            <el-option :label="t('apiDetail.matchContains')" value="contains">
               <div class="mt-opt">
-                <span class="mt-opt-label">包含匹配</span>
+                <span class="mt-opt-label">{{ t('apiDetail.matchContains') }}</span>
               </div>
             </el-option>
-            <el-option label="正则匹配" value="regex">
+            <el-option :label="t('apiDetail.matchRegex')" value="regex">
               <div class="mt-opt">
-                <span class="mt-opt-label">正则匹配</span>
+                <span class="mt-opt-label">{{ t('apiDetail.matchRegex') }}</span>
               </div>
             </el-option>
           </el-select>
         </div>
         <div class="ad-meta-cell">
-          <div class="ad-field-label">优先级
-            <el-tooltip placement="top" content="同一 method 下多个接口同时命中同一请求时，数字越大越先命中">
+          <div class="ad-field-label">{{ t('apiDetail.priorityLabel') }}
+            <el-tooltip placement="top" :content="t('apiDetail.priorityTip')">
               <span class="ad-help-q">?</span>
             </el-tooltip>
           </div>
@@ -133,32 +133,32 @@
           show-icon
           class="sl-no-default"
         >
-          <template #title>无默认兜底：条件之外的请求将返回 406</template>
+          <template #title>{{ t('apiDetail.noDefaultTitle') }}</template>
           <template #default>
-            <el-button link type="danger" size="small" @click="onCreateFallback">新建兜底响应</el-button>
+            <el-button link type="danger" size="small" @click="onCreateFallback">{{ t('apiDetail.createFallback') }}</el-button>
           </template>
         </el-alert>
         <div class="sl-head">
-          <span class="sl-title">响应模板 ({{ examples.length }})</span>
+          <span class="sl-title">{{ t('apiDetail.stubListTitle', { n: examples.length }) }}</span>
           <div class="sl-head-actions">
             <!-- 悬停单控已移到左侧太极胶囊下半，此处不再放 -->
             <template v-if="canEdit">
-            <el-tooltip content="新增响应模板" placement="bottom">
+            <el-tooltip :content="t('apiDetail.newStubTip')" placement="bottom">
               <el-dropdown trigger="click" @command="onCreateExample">
                 <el-button size="small" type="primary" plain>
                   <el-icon><plus /></el-icon>
                 </el-button>
                 <template #dropdown>
                   <el-dropdown-menu>
-                    <el-dropdown-item command="blank">空 JSON</el-dropdown-item>
-                    <el-dropdown-item command="page">列表分页</el-dropdown-item>
-                    <el-dropdown-item command="error">错误体</el-dropdown-item>
+                    <el-dropdown-item command="blank">{{ t('apiDetail.tplBlank') }}</el-dropdown-item>
+                    <el-dropdown-item command="page">{{ t('apiDetail.tplPage') }}</el-dropdown-item>
+                    <el-dropdown-item command="error">{{ t('apiDetail.tplError') }}</el-dropdown-item>
                   </el-dropdown-menu>
                 </template>
               </el-dropdown>
             </el-tooltip>
             <!-- 多选/全选/批量删除收进更多，避免标题栏拥挤 -->
-            <el-tooltip content="更多操作" placement="bottom">
+            <el-tooltip :content="t('apiDetail.moreOps')" placement="bottom">
               <el-dropdown trigger="click" @command="onStubMoreCommand">
                 <el-button size="small">
                   <el-icon><more-filled /></el-icon>
@@ -166,17 +166,17 @@
                 <template #dropdown>
                   <el-dropdown-menu>
                     <el-dropdown-item command="toggle-multi">
-                      <el-icon><operation /></el-icon>{{ multiSelectMode ? '退出多选' : '多选' }}
+                      <el-icon><operation /></el-icon>{{ multiSelectMode ? t('apiDetail.exitMulti') : t('apiDetail.multi') }}
                     </el-dropdown-item>
                     <el-dropdown-item v-if="multiSelectMode" command="toggle-all">
-                      <el-icon><finished /></el-icon>{{ allStubChecked ? '取消全选' : '全选' }}
+                      <el-icon><finished /></el-icon>{{ allStubChecked ? t('apiDetail.unselectAll') : t('apiDetail.selectAll') }}
                     </el-dropdown-item>
                     <el-dropdown-item
                       v-if="multiSelectMode && checkedStubIds.length > 0"
                       command="batch-delete"
                       class="is-danger"
                     >
-                      <el-icon><delete /></el-icon>删除选中 ({{ checkedStubIds.length }})
+                      <el-icon><delete /></el-icon>{{ t('apiDetail.deleteSelected', { n: checkedStubIds.length }) }}
                     </el-dropdown-item>
                   </el-dropdown-menu>
                 </template>
@@ -212,12 +212,12 @@
                 <span class="sl-item-status">{{ ex.status_code }}</span>
               </div>
               <div class="sl-item-meta">
-                <el-tag v-if="ex.is_default" size="small" type="success" effect="plain">默认</el-tag>
-                <el-tag v-if="ex.is_recorded" size="small" type="warning" effect="plain">录制</el-tag>
+                <el-tag v-if="ex.is_default" size="small" type="success" effect="plain">{{ t('apiDetail.defaultTag') }}</el-tag>
+                <el-tag v-if="ex.is_recorded" size="small" type="warning" effect="plain">{{ t('apiDetail.recordedTag') }}</el-tag>
                 <span class="sl-item-body-preview">{{ ex.response_body?.slice(0, 40) || '' }}</span>
               </div>
               <div class="sl-item-footer">
-                <span class="sl-item-id" title="响应模板 ID">#{{ idx + 1 }} · 模板 #{{ ex.id }}</span>
+                <span class="sl-item-id" :title="t('apiDetail.stubIdTitle')">#{{ idx + 1 }} · 模板 #{{ ex.id }}</span>
               </div>
             </div>
           </div>
@@ -233,16 +233,16 @@
         @click.stop
       >
         <li @click="menuCreateStub">
-          <el-icon><plus /></el-icon>新建模板
+          <el-icon><plus /></el-icon>{{ t('apiDetail.newStub') }}
         </li>
         <li v-if="stubCtxMenu.stub && !stubCtxMenu.stub.is_default" @click="menuSetDefaultStub">
-          <el-icon><star /></el-icon>设为默认
+          <el-icon><star /></el-icon>{{ t('common.action.setDefault') }}
         </li>
         <li @click="menuCloneStub">
-          <el-icon><copy-document /></el-icon>克隆
+          <el-icon><copy-document /></el-icon>{{ t('apiDetail.clone') }}
         </li>
         <li class="danger" @click="menuDeleteStub">
-          <el-icon><delete /></el-icon>删除
+          <el-icon><delete /></el-icon>{{ t('common.action.delete') }}
         </li>
       </ul>
 
@@ -255,7 +255,7 @@
         @click.stop
       >
         <li @click="menuCreateStubFromList">
-          <el-icon><plus /></el-icon>新建模板
+          <el-icon><plus /></el-icon>{{ t('apiDetail.newStub') }}
         </li>
       </ul>
 
@@ -276,7 +276,7 @@
           :api-post-steps="form.post_steps"
           @saved="onExampleSaved"
         />
-        <el-empty v-else description="请选择左侧响应模板进行编辑" />
+        <el-empty v-else :description="t('apiDetail.selectStubHint')" />
       </section>
     </main>
   </div>
@@ -289,6 +289,7 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, 
 import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { CopyDocument, Delete, DocumentCopy, Expand, Finished, MoreFilled, Operation, Plus, Promotion, Star } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
+import { useI18n } from 'vue-i18n'
 
 import {
   getApi,
@@ -328,6 +329,7 @@ const METHODS: HttpMethod[] = [
 ]
 
 
+const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const apiId = computed(() => Number(route.params.apiId))
@@ -593,8 +595,8 @@ function condCounts(ex: ApiExample): [number, number, number, number] {
 function condSummary(ex: ApiExample): string {
   const [h, q, b, p] = condCounts(ex)
   const total = h + q + b + p
-  if (!total) return ex.is_default ? '兜底' : '无条件'
-  const mode = (ex as any).match_mode === 'any' ? '任一' : '全满足'
+  if (!total) return ex.is_default ? t('apiDetail.condFallback') : t('apiDetail.condUnconditional')
+  const mode = (ex as any).match_mode === 'any' ? t('apiDetail.condAny') : t('apiDetail.condAll')
   return `H${h} Q${q} B${b} P${p}·${mode}`
 }
 async function loadExampleHits() {
@@ -608,7 +610,7 @@ async function loadExampleHits() {
 async function onCreateFallback() {
   if (!canEdit.value) return
   const { data } = await createExample(apiId.value, {
-    name: '默认响应',
+    name: t('apiDetail.fallbackName'),
     status_code: 200,
     is_default: true,
     response_body: '{\n  "ok": true\n}',
@@ -616,7 +618,7 @@ async function onCreateFallback() {
   })
   examples.value.push(data)
   currentExampleId.value = data.id
-  ElMessage.success('已新建默认兜底响应')
+  ElMessage.success(t('apiDetail.fallbackCreated'))
 }
 const currentExampleId = ref<number | null>(null)
 
@@ -694,13 +696,15 @@ async function onBatchDeleteStubs() {
       checkedStubIds.value.length > 0 &&
       examples.value.filter((e) => e.is_default).every((e) => checkedStubIds.value.includes(e.id))
     await ElMessageBox.confirm(
-      `确认删除选中的 ${checkedStubIds.value.length} 个响应模板？` +
-        (killsDefault ? '注意：这将删光默认兜底，条件之外的请求会返回 406。' : ''),
-      '批量删除',
-      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
+      t('apiDetail.batchDeleteConfirm', {
+        n: checkedStubIds.value.length,
+        detail: killsDefault ? t('apiDetail.batchDeleteDetailDefault') : '',
+      }),
+      t('apiDetail.batchDeleteTitle'),
+      { type: 'warning', confirmButtonText: t('common.action.delete'), cancelButtonText: t('common.action.cancel') },
     )
     await batchDeleteExamples(apiId.value, checkedStubIds.value)
-    ElMessage.success(`已删除 ${checkedStubIds.value.length} 个响应模板`)
+    ElMessage.success(t('apiDetail.deletedCount', { n: checkedStubIds.value.length }))
     // 从本地列表移除已删除的
     const deletedIds = new Set(checkedStubIds.value)
     examples.value = examples.value.filter((e) => !deletedIds.has(e.id))
@@ -745,11 +749,11 @@ async function onCopyMockUrl() {
     await copyToClipboard(mockUrlForCopy.value)
     ElMessage.success(
       mockUrlHasParams.value
-        ? 'Mock URL 已复制（{param} 已替换为 1，可在试一试中修改）'
-        : 'Mock URL 已复制到剪贴板',
+        ? t('apiDetail.copyMockWithParams', { param: '{param}' })
+        : t('apiDetail.copyMock'),
     )
   } catch {
-    ElMessage.error('复制失败，请手动复制')
+    ElMessage.error(t('apiDetail.copyFailed'))
   }
 }
 
@@ -787,10 +791,10 @@ async function onCopyCurl() {
   try {
     await copyToClipboard(parts.join(' '))
     ElMessage.success(
-      qrys.length ? 'curl 命令已复制（含当前模板的查询参数）' : 'curl 命令已复制',
+      qrys.length ? t('apiDetail.copyCurlWithParams') : t('apiDetail.copyCurl'),
     )
   } catch {
-    ElMessage.error('复制失败，请手动复制')
+    ElMessage.error(t('apiDetail.copyFailed'))
   }
 }
 
@@ -833,7 +837,7 @@ async function load() {
       } else {
         const def = ex.find((e) => e.is_default) || ex[0]
         currentExampleId.value = def?.id ?? null
-        ElMessage.warning(`模板 #${requested} 不存在或已删除，已定位默认模板`)
+        ElMessage.warning(t('apiDetail.stubNotFound', { n: requested }))
       }
     } else {
       // 优先选默认 example
@@ -847,7 +851,7 @@ async function load() {
     // 清掉这条失效记录并退回工作台空态——空态是安全的一侧。
     clearSelection(form.project_id)
     const pid = Number(route.params.id)
-    ElMessage.warning('上次看的接口已不存在，已回到工作台')
+    ElMessage.warning(t('apiDetail.apiGone'))
     router.replace(
       Number.isFinite(pid) && pid > 0
         ? { name: 'workbench-home', params: { id: pid } }
@@ -883,7 +887,7 @@ watch(
     if (!Number.isInteger(n) || n <= 0) return
     if (n === currentExampleId.value) return
     if (!examples.value.some((e) => e.id === n)) {
-      ElMessage.warning(`模板 #${n} 不存在或已删除`)
+      ElMessage.warning(t('apiDetail.stubGone', { n }))
       return
     }
     if ((await confirmDiscardIfDirty()) === false) {
@@ -922,12 +926,12 @@ async function confirmDiscardIfDirty(): Promise<boolean> {
   if (!hasBasicChanges() && !hasStubChanges()) return true
   try {
     await ElMessageBox.confirm(
-      '当前接口或响应模板有未保存的修改（包含基本信息、名称、状态码、响应模板、匹配条件等），离开后将丢失。是否继续？',
-      '未保存的修改',
+      t('apiDetail.discardConfirm'),
+      t('apiDetail.discardTitle'),
       {
         type: 'warning',
-        confirmButtonText: '放弃修改并离开',
-        cancelButtonText: '继续编辑',
+        confirmButtonText: t('apiDetail.leaveConfirm'),
+        cancelButtonText: t('apiDetail.keepEditing'),
       },
     )
     return true
@@ -981,12 +985,12 @@ async function onMatchTypeChange(v: string) {
         // 截断有两种来源（扫描时间预算 / 结果条数上限），文案统一说"已达上限"
         // 而不是"时间上限"；ElMessageBox 默认纯文本，不能用 Markdown 的 **。
         const more = truncated
-          ? `\n……已达扫描上限，以上仅为已扫描到的 ${shadowed.length} 个，请手动核对其余接口`
-          : (shadowed.length > 8 ? `\n……等共 ${shadowed.length} 个` : '')
+          ? t('apiDetail.shadowTruncated', { n: shadowed.length })
+          : (shadowed.length > 8 ? t('apiDetail.shadowMore', { n: shadowed.length }) : '')
         await ElMessageBox.confirm(
-          `宽泛匹配会吞掉同方法接口的流量，请确认不受影响：\n${list}${more}`,
-          '覆盖预警',
-          { type: 'warning', confirmButtonText: '确认切换', cancelButtonText: '取消' },
+          t('apiDetail.shadowConfirm', { list, more }),
+          t('apiDetail.shadowTitle'),
+          { type: 'warning', confirmButtonText: t('apiDetail.switchConfirm'), cancelButtonText: t('common.action.cancel') },
         )
       }
     } catch {
@@ -1003,9 +1007,9 @@ async function onMatchTypeChange(v: string) {
   if (affected.length === 0) return
   try {
     await ElMessageBox.confirm(
-      `切换匹配方式后 ${affected.length} 个模板的 Path 条件将失效，是否一并清除？`,
-      '清理死条件',
-      { type: 'warning', confirmButtonText: '清除并继续', cancelButtonText: '取消' },
+      t('apiDetail.clearDeadConfirm', { n: affected.length }),
+      t('apiDetail.clearDeadTitle'),
+      { type: 'warning', confirmButtonText: t('apiDetail.clearAndContinue'), cancelButtonText: t('common.action.cancel') },
     )
   } catch {
     return
@@ -1015,21 +1019,21 @@ async function onMatchTypeChange(v: string) {
     const idx = examples.value.findIndex((e) => e.id === ex.id)
     if (idx >= 0) examples.value[idx] = updated
   }
-  ElMessage.success(`已清除 ${affected.length} 个模板的 Path 条件`)
+  ElMessage.success(t('apiDetail.clearedDead', { n: affected.length }))
 }
 
 async function onSaveAll() {
   if (!canEdit.value) return
   // REQ-001：名称必填，空名称禁存（否则目录树与日志无法辨识）
   if (!(form.name || '').trim()) {
-    ElMessage.warning('请填写接口名称')
+    ElMessage.warning(t('apiDetail.nameRequired'))
     return
   }
   // 按需对比一次，决定本次保存什么；都没改就直接提示返回，避免空 PUT
   const needBasic = hasBasicChanges()
   const needStub = hasStubChanges()
   if (!needBasic && !needStub) {
-    ElMessage.info('没有需要保存的修改')
+    ElMessage.info(t('apiDetail.noChanges'))
     return
   }
   saving.value = true
@@ -1046,12 +1050,12 @@ async function onSaveAll() {
     // 保存当前 Stub（如果有修改）—— onSave 内部会弹带模板名的提示，直接返回
     if (needStub && editorRef.value?.onSave) {
       await editorRef.value.onSave()
-      if (savedBasic) ElMessage.success('接口基本信息已保存')
+      if (savedBasic) ElMessage.success(t('apiDetail.basicSaved'))
       return
     }
     // 仅保存了基本信息时才弹提示
     if (savedBasic) {
-      ElMessage.success('接口基本信息已保存')
+      ElMessage.success(t('apiDetail.basicSaved'))
     }
   } catch (e: any) {
     // updateApi / updateExample 失败时 axios 拦截器已弹错误 toast，这里静默
@@ -1076,7 +1080,7 @@ async function onCreateExample(kind: string = 'blank') {
   if (!canEdit.value) return
   const tpl = STUB_TEMPLATES[kind] || STUB_TEMPLATES.blank
   const { data } = await createExample(apiId.value, {
-    name: `响应 ${examples.value.length + 1}`,
+    name: t('apiDetail.stubName', { n: examples.value.length + 1 }),
     status_code: tpl.status_code,
     is_default: examples.value.length === 0,
     response_body: tpl.body,
@@ -1109,7 +1113,7 @@ async function onSetDefault(ex: ApiExample) {
     examples.value = examples.value.map((e) =>
       e.id === ex.id ? data : { ...e, is_default: false },
     )
-    ElMessage.success(`已将「${ex.name}」设为默认响应`)
+    ElMessage.success(t('apiDetail.defaultSet', { name: ex.name }))
   } finally {
     settingDefaultId.value = null
   }
@@ -1137,14 +1141,14 @@ async function onCloneExample(ex: ApiExample) {
     if (hasConds && !data.is_default) {
       try {
         await ElMessageBox.confirm(
-          `「${data.name}」已复制源模板的全部匹配条件，改名不代表生效，建议先验证命中。`,
-          '克隆成功',
-          { type: 'info', confirmButtonText: '去试一试验证', cancelButtonText: '知道了' },
+          t('apiDetail.cloneHasConds', { name: data.name }),
+          t('apiDetail.cloneTitle'),
+          { type: 'info', confirmButtonText: t('apiDetail.goTry'), cancelButtonText: t('apiDetail.gotIt') },
         )
         editorRef.value?.openTry?.()
       } catch { /* 用户选知道了 */ }
     } else {
-      ElMessage.success(`已克隆为「${data.name}」`)
+      ElMessage.success(t('apiDetail.cloned', { name: data.name }))
     }
   } finally {
     cloningExampleId.value = null
@@ -1162,8 +1166,8 @@ async function onDeleteExample(id: number) {
   await deleteExample(id)
   // REQ-042：删错指引（内容改错→历史版本回滚；整条删错→审计还原）
   ElNotification.success({
-    title: '已删除',
-    message: '删错了？到审计日志中还原；模板内容改错可用历史版本回滚。',
+    title: t('apiDetail.deletedNotifyTitle'),
+    message: t('apiDetail.deletedNotifyMsg'),
     duration: 6000,
   })
   onExampleDeleted(id)
@@ -1238,9 +1242,11 @@ async function menuDeleteStub() {
     const isLastDefault =
       ex.is_default && examples.value.filter((e) => e.is_default).length <= 1
     await ElMessageBox.confirm(
-      `确认删除「${ex.name}」？` +
-        (isLastDefault ? '这是唯一的默认兜底，删除后条件之外的请求将返回 406。' : ''),
-      '确认删除',
+      t('apiDetail.deleteConfirm', {
+        name: ex.name,
+        detail: isLastDefault ? t('apiDetail.deleteDetailDefault') : '',
+      }),
+      t('apiDetail.deleteTitle'),
       { type: 'warning' },
     )
     await onDeleteExample(ex.id)
@@ -1286,7 +1292,7 @@ async function onDrop(event: DragEvent, toIdx: number) {
   const items = list.map((ex, i) => ({ id: ex.id, sort_order: i }))
   try {
     await reorderExamples(apiId.value, items)
-    ElMessage.success('已调整排序')
+    ElMessage.success(t('apiDetail.sorted'))
   } catch {
     await load()
   }
@@ -1336,7 +1342,7 @@ function onDragEnd() {
 }
 .ad-prio-label {
   font-size: 12px;
-  color: #909399;
+  color: var(--mp-color-text-secondary);
   white-space: nowrap;   /* 防止「优」「先」「级」被压成竖排 */
   margin-right: 2px;
 }
@@ -1348,7 +1354,7 @@ function onDragEnd() {
 .match-type-select { width: 100%; max-width: 150px; min-width: 0; }
 .ad-prio-hint {
   font-size: 11px;
-  color: #909399;
+  color: var(--mp-color-text-secondary);
   white-space: nowrap;
   cursor: help;
 }
@@ -1360,7 +1366,7 @@ function onDragEnd() {
 .ad-api-id {
   font-size: 11px;
   font-weight: 600;
-  color: #409eff;
+  color: var(--mp-color-primary);
   background: #ecf5ff;
   border: 1px solid #d9ecff;
   padding: 1px 6px;
@@ -1444,7 +1450,7 @@ function onDragEnd() {
 .ad-meta-cell { padding: 0 16px; min-width: 0; }
 .ad-meta-cell:first-child { padding-left: 0; }
 .ad-meta-cell + .ad-meta-cell { border-left: 1px solid var(--mp-color-border-light, #eef0f3); }
-.ad-field-label { font-size: 12px; color: #909399; margin-bottom: 6px; display: flex; align-items: center; gap: 6px; }
+.ad-field-label { font-size: 12px; color: var(--mp-color-text-secondary); margin-bottom: 6px; display: flex; align-items: center; gap: 6px; }
 .ad-help-q { width: 15px; height: 15px; border-radius: 50%; background: #eef2ff; color: #2f6fed; font-size: 11px; display: inline-flex; align-items: center; justify-content: center; cursor: help; }
 .ad-url-box { display: flex; align-items: center; gap: 6px; }
 .ad-url-box .mock-url-text { flex: 1 1 auto; }
@@ -1542,8 +1548,8 @@ function onDragEnd() {
   min-width: 0;
 }
 .sl-item:hover {
-  background: #f0f2f5;
-  border-color: #e4e7ed;
+  background: var(--mp-color-bg-soft);
+  border-color: var(--mp-color-border);
 }
 .sl-item.active {
   background: #ecf5ff;
@@ -1571,7 +1577,7 @@ function onDragEnd() {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 10px;
   font-weight: 600;
-  color: #e6a23c;
+  color: var(--mp-chip-template);
   background: #fdf6ec;
   border: 1px solid #faecd8;
   padding: 0 5px;
@@ -1581,7 +1587,7 @@ function onDragEnd() {
 .sl-item-status {
   font-size: 12px;
   font-weight: 600;
-  color: #67c23a;
+  color: var(--mp-chip-get);
   padding: 0 4px;
 }
 .sl-item-meta {
@@ -1591,7 +1597,7 @@ function onDragEnd() {
 }
 .sl-item-body-preview {
   font-size: 11px;
-  color: #909399;
+  color: var(--mp-color-text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1615,7 +1621,7 @@ function onDragEnd() {
   cursor: grabbing;
 }
 .sl-item--drag-over {
-  border-top: 2px solid #409eff !important;
+  border-top: 2px solid var(--mp-color-primary) !important;
 }
 
 /* Stub 右键菜单（复用目录树 ctx-menu 风格） */
@@ -1626,7 +1632,7 @@ function onDragEnd() {
   margin: 0;
   padding: 4px 0;
   background: #fff;
-  border: 1px solid #e4e7ed;
+  border: 1px solid var(--mp-color-border);
   border-radius: var(--mp-radius-md);
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.1);
   min-width: 140px;
@@ -1638,14 +1644,14 @@ function onDragEnd() {
   padding: 6px 14px;
   font-size: 13px;
   cursor: pointer;
-  color: #606266;
+  color: var(--mp-color-text-regular);
   transition: background 0.12s;
 }
 .stub-ctx-menu li:hover {
   background: #f5f7fa;
 }
 .stub-ctx-menu li.danger {
-  color: #f56c6c;
+  color: var(--mp-chip-delete);
 }
 .stub-ctx-menu li.danger:hover {
   background: #fef0f0;

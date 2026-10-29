@@ -11,6 +11,7 @@ import projects from './zh-CN/projects.ts'
 import errors from './zh-CN/errors.ts'
 import settings from './zh-CN/settings.ts'
 import users from './zh-CN/users.ts'
+import apiDetail from './zh-CN/apiDetail.ts'
 
 const zhCN = {
   common,
@@ -20,6 +21,7 @@ const zhCN = {
   errors,
   settings,
   users,
+  apiDetail,
 }
 
 export type MessageSchema = typeof zhCN
