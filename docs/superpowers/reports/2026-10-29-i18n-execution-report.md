@@ -95,6 +95,28 @@ p3/p4 互换后 V3/V4 都还在。原注释还写着「不查顺序：英文可�
 另：中途手写 `json.dump(indent=2)` 改生成物，把 1529 行全部重写，
 已改用 `build_map.py` 重新生成（diff 回到 1 增 1 删）。
 
+### 手册排版（typeset 前置评估）
+
+手册的"排版"在渲染层，不在 markdown 源：`ManualDrawer.vue` 用 marked 渲染，
+样式是 `.manual-body`（容器）+ `.markdown-body :deep(...)`（19 个元素规则）。
+已实测的结论，其中两条是**我先误判、读全后更正**的，一并记下：
+
+| 判据 | 初判 | 读全后的实测 |
+|---|---|---|
+| 正文 line-height | "只有 margin，没设 line-height" → 误判 | `.manual-body` 有 `font-size:14px / line-height:1.7`，`.markdown-body` 是其子元素，正文**继承**到位 |
+| 中文粗体发虚 | "723 处粗体会伪粗" → 误判 | 全局字体栈是 `-apple-system / PingFang SC`，PingFang **有真粗体**，不发虚 |
+| measure 45–75ch | "无 max-width 会超宽" → 降级 | 抽屉 `useDrawerSize('62%','95%')`（有 resize 监听 + theme.css 兜底），桌面下正文约 45–50 字/行，**达标**；仅窗口拉超宽才会超 |
+| 粗体/斜体无专属规则 | — | **真缺口但非硬伤**：723/716 处 `**粗体**`、71/484 处 `*斜体*` 在 19 个 `:deep()` 规则里没有对应选择器，全部继承默认。同一字重表达多种语义，无可辨分层 |
+| 代码/表格字号 | — | 12.5px / 13px，在阅读面上偏小（typeset 的 16px 底线对密集角色可例外） |
+
+**机械扫描的真实覆盖**：`impeccable detect --scope type` 对 `.vue` **只跑正则规则**，
+需要解析页面的 element 规则（tiny-text / low-contrast 等）不跑，工具自己声明
+"findings are an undercount, not a clean bill of health"。实测印证：同一份坏样式
+（7px + line-height 1.1）写成 `.html` 报 2 条，写成 `.vue` 报 **0 条**。
+所以 `.vue` 上的 `[]` **不能**当作"排版没问题"的证据 —— 这正是「0 处命中与真没问题
+输出一样」那条坑。要拿真结果必须扫渲染后的页面（dev server 或构建产物），
+而手册内容是运行时从 API 拉的，静态 dist 里没有。
+
 ## 5. 已知限制（诚实记录，未修）
 
 1. **32 个动态 AppError 点无键**（25 个 `str(e)` + 7 个其它表达式）。
