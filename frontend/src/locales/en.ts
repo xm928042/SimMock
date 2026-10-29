@@ -26,6 +26,7 @@ import projectVars from './en/projectVars.ts'
 import apiDetail from './en/apiDetail.ts'
 import importRequest from './en/importRequest.ts'
 import apiSteps from './en/apiSteps.ts'
+import assetLibrary from './en/assetLibrary.ts'
 
 const en: MessageSchema = {
   common,
@@ -49,6 +50,7 @@ const en: MessageSchema = {
   apiDetail,
   importRequest,
   apiSteps,
+  assetLibrary,
 }
 
 export default en

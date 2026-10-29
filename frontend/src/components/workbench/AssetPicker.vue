@@ -29,7 +29,7 @@
       <el-input v-model="keyword" placeholder="搜索资源名" clearable class="ap-search"
                 @keyup.enter="search()" @clear="search()" />
       <el-select v-model="kindFilter" class="ap-kind" @change="search()">
-        <el-option v-for="o in ASSET_KIND_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+        <el-option v-for="o in ASSET_KIND_OPTIONS" :key="o.value" :label="t(o.labelKey)" :value="o.value" />
       </el-select>
       <el-input v-model="assetIdRaw" placeholder="资源 ID" clearable class="ap-id"
                 @keyup.enter="search()" @clear="search()" />
@@ -108,6 +108,7 @@
 
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 // ⚠️ `Link` 在 setup 里起别名 LinkIcon，模板里用 `<LinkIcon />` 而不是 `<link />`：
 // `link` 是 HTML 原生 **void 标签**，Vue 编译器不把它当组件解析 —— 渲染成空元素，
 // 而 `vue-tsc` 与 `vite build` **都不报错**（本项目已踩过这个坑）。
@@ -136,6 +137,8 @@ import {
   type ThumbCache,
 } from '@/utils/assetLibrary'
 import AssetRefCell from './AssetRefCell.vue'
+
+const { t } = useI18n()
 
 const visible = defineModel<boolean>({ default: false })
 const props = defineProps<{ projectId: number }>()
@@ -333,7 +336,7 @@ onBeforeUnmount(() => {
   cursor: text;
 }
 .ap-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; }
-.ap-total { font-size: 12px; color: #909399; }
-.ap-hint { font-size: 12px; color: #909399; margin: 8px 0 0; }
+.ap-total { font-size: 12px; color: var(--mp-color-text-secondary); }
+.ap-hint { font-size: 12px; color: var(--mp-color-text-secondary); margin: 8px 0 0; }
 .ap-hint code { background: #f5f7fa; padding: 0 4px; border-radius: 3px; }
 </style>

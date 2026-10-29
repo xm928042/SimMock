@@ -23,7 +23,6 @@
   "src/components/workbench/VarInput.vue": 16,
   "src/harness.ts": 1,
   "src/utils/aiSqlPanel.ts": 13,
-  "src/utils/assetLibrary.ts": 26,
   "src/utils/auditDiff.ts": 4,
   "src/utils/bankWriteGuard.ts": 19,
   "src/utils/captureTargets.ts": 11,

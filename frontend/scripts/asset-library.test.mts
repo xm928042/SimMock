@@ -1709,18 +1709,22 @@ console.log('\n== 11) 资源库列表的资源 ID 列（★「不知道用什么
   //   它们是 el-form-item、也写 label="X"，全文搜索会先命中筛选框而不是表格列。
   //   后果：下面三条「资源 ID 列」断言全部假红，而实际叠在的是另一处
   //   引入的 <style scoped> 里。判据用 `<el-table-column` 前缀而不是裸 label=。
-  const columnStart = (label: string): number => {
+  // ⚠️ 2026-10-29（i18n 迁移）后的改法：列头不再写中文字面量，而是
+  //   `:label="t('assets.idPlaceholder')"`。判据跟着改成**认目录键**——
+  //   目录键是这一列的稳定身份（中文只是它的一种译文），比中文串更抗改。
+  //   只改锚点、不改意图：钉的仍是「有没有这一列 / 排在哪 / 多宽 / 是否被 gate」。
+  const columnStart = (labelKey: string): number => {
     let from = 0
     for (;;) {
       const hit = view.indexOf('<el-table-column', from)
       if (hit < 0) return -1
       const tagEnd = view.indexOf('>', hit)
-      if (view.slice(hit, tagEnd).includes(`label="${label}"`)) return hit
+      if (view.slice(hit, tagEnd).includes(`t('${labelKey}')`)) return hit
       from = hit + 1
     }
   }
-  const columnOf = (label: string): string => {
-    const at = columnStart(label)
+  const columnOf = (labelKey: string): string => {
+    const at = columnStart(labelKey)
     if (at < 0) return ''
     // 末列后面没有下一个 <el-table-column>（-1），退回 </el-table> 收尾
     const next = view.indexOf('<el-table-column', at + 1)
@@ -1730,15 +1734,15 @@ console.log('\n== 11) 资源库列表的资源 ID 列（★「不知道用什么
 
   // ── 1. 有没有这一列，以及排在哪 ──────────────────────────────────────────
   // 缺陷：列表里压根没有 id 列，用户配引用时无从得知该填什么
-  yes(/<el-table-column[^>]*label="资源 ID"/.test(view), '列表有「资源 ID」列')
+  yes(/<el-table-column[^>]*t\('assets\.idPlaceholder'\)/.test(view), '列表有「资源 ID」列')
   // 缺陷：插在「操作」（fixed="right"）之后会被固定列盖住，或要横向滚动才看得到
-  const nameColAt = columnStart('名称')
-  const refColAt = columnStart('资源 ID')
-  const refCol = columnOf('资源 ID')
+  const nameColAt = columnStart('common.field.name')
+  const refColAt = columnStart('assets.idPlaceholder')
+  const refCol = columnOf('assets.idPlaceholder')
   yes(nameColAt > -1 && refColAt > nameColAt, '「资源 ID」列排在「名称」列之后')
   // 缺陷：排在「操作」（fixed="right"）之后 → 被固定列盖住，或得横向滚动才看得到。
   //   第一版只钉了「在名称之后」，实测「挪到操作列之后」这个变异 ESCAPED，已补。
-  const opsColAt = columnStart('操作')
+  const opsColAt = columnStart('common.actions')
   yes(opsColAt > -1 && refColAt < opsColAt, '「资源 ID」列排在「操作」列之前（不被固定列盖住）')
   // 缺陷：新列抢「名称」的余量 → 窄屏下名称被挤扁（窄屏布局由 8a01a3f 钉过）
   yes(/\swidth="\d+"/.test(refCol) && !/min-width/.test(refCol),
@@ -1751,10 +1755,11 @@ console.log('\n== 11) 资源库列表的资源 ID 列（★「不知道用什么
   //   意图，设计已反转 —— 断言留着会让主干 npm test 常红一条。
   //   「操作列可达」改由下面两条承担：排在末列（见下一行）+ 窄屏不藏列可横向滚
   //   （f7f1ede 那一轮，别处已钉）。
-  yes(!/label="操作"[^>]*fixed=/.test(view), '操作列不再 fixed（EP 克隆表会与主表错位）')
+  const opsTag = opsColAt < 0 ? '' : view.slice(opsColAt, view.indexOf('>', opsColAt))
+  yes(opsColAt > -1 && !/fixed=/.test(opsTag), '操作列不再 fixed（EP 克隆表会与主表错位）')
   // 可达性本体：操作列必须是主表最后一列，横向滚到底才轮到它 —— 这正是撤掉
   // fixed 后替代「钉在右边」的机制。若有人把新列插到操作列之后，这条红。
-  const opsColTag = columnOf('操作')
+  const opsColTag = columnOf('common.actions')
   const afterOps = view.indexOf('<el-table-column', opsColAt + 1)
   yes(afterOps < 0 || afterOps > view.indexOf('</el-table>', opsColAt),
      '操作列是主表最后一列（撤掉 fixed 后靠横向滚可达）')
@@ -1813,8 +1818,11 @@ console.log('\n== 11) 资源库列表的资源 ID 列（★「不知道用什么
      && !/class="a[rl]-ref"[^>]*v-if="canEdit"/.test(view + picker),
      '复制入口本身也没有被 v-if="canEdit" 包住（含插槽写法）')
   // 反面对照：为了做上面两条把只读保护拆了，同样是缺陷
-  yes(columnOf('操作').includes('v-if="canEdit"'),
-     '只读保护没被顺手拆掉：操作列仍受 canEdit 管')
+  // 2026-10-29：gate 从「列上 v-if」下沉到「插槽内的 v-if + v-else 只读占位」，
+  //   意图不变（只读用户没有编辑/删除入口），锚点跟着实现走。
+  const opsColBody = columnOf('common.actions')
+  yes(opsColBody.includes('v-if="canEdit"') && opsColBody.includes('v-else'),
+     '只读保护没被顺手拆掉：操作列内仍有 canEdit 门 + 只读占位')
 
   // ── 5. 这串是干什么的，得写在脸上 ───────────────────────────────────────
   // 缺陷：只显示 `asset:12` 而不说往哪填，用户仍不知道该粘到哪

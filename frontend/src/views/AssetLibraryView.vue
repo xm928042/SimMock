@@ -123,7 +123,7 @@
           <div class="mp-fld">
             <span class="mp-fld-l">{{ t('assets.colKind') }}</span>
             <el-select v-model="kindFilter" class="page-filter-input">
-              <el-option v-for="o in ASSET_KIND_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+              <el-option v-for="o in ASSET_KIND_OPTIONS" :key="o.value" :label="t(o.labelKey)" :value="o.value" />
             </el-select>
           </div>
           <div class="mp-fld">
@@ -466,7 +466,7 @@
         <el-table-column :label="t('assets.colKind')" width="110">
           <template #default="{ row }">
             <el-tag :type="row.kind === 'url' ? 'warning' : 'success'" size="small" effect="light">
-              {{ ASSET_KIND_OPTIONS.find((o) => o.value === row.kind)?.label ?? row.kind }}
+              {{ kindLabel(row.kind) }}
             </el-tag>
           </template>
         </el-table-column>
@@ -621,6 +621,12 @@ import {
 
 const { t } = useI18n()
 const route = useRoute()
+
+/** 类型筛选项的文案：值（'' / upload / url）是后端契约，文案走目录键 */
+function kindLabel(kind: string): string {
+  const opt = ASSET_KIND_OPTIONS.find((o) => o.value === kind)
+  return opt ? t(opt.labelKey) : kind
+}
 
 /** 项目 id 挂在父路由上；切项目时同一组件会复用，所以要跟着 route 走 */
 const projectId = computed(() => Number(route.params.id) || 0)

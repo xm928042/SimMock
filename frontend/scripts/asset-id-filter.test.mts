@@ -17,7 +17,7 @@
  *   所以下面全部是对**具体输入 → 具体输出**的判定，没有一条是「函数存在」。
  */
 import {
-  ASSET_ID_INVALID_MESSAGE,
+  assetIdInvalidMessage,
   ASSET_KIND_OPTIONS,
   assetKindParam,
   parseAssetIdFilter,
@@ -87,14 +87,14 @@ console.log('\n== 3) 非法值一律拒绝，且话术唯一 ==')
   ] as const
   for (const raw of bad) {
     if (raw.trim() === '') continue   // 组 1 的职责，别在这里重复计数
-    yes(parseAssetIdFilter(raw), { ok: false, message: ASSET_ID_INVALID_MESSAGE },
+    yes(parseAssetIdFilter(raw), { ok: false, message: assetIdInvalidMessage() },
        `「${raw}」被拒`)
   }
   // 0 单独列：它能通过 /^\d+$/ 但后端 ge=1 不放行，所以前端必须先拦
-  yes(parseAssetIdFilter('0'), { ok: false, message: ASSET_ID_INVALID_MESSAGE },
+  yes(parseAssetIdFilter('0'), { ok: false, message: assetIdInvalidMessage() },
      '「0」被拒（后端 ge=1 不放行，前端先拦）')
   // 超出安全整数：后端列是 INT(32 位)，这种值本来就不存在
-  yes(parseAssetIdFilter('99999999999999999999'), { ok: false, message: ASSET_ID_INVALID_MESSAGE },
+  yes(parseAssetIdFilter('99999999999999999999'), { ok: false, message: assetIdInvalidMessage() },
      '超出安全整数的值被拒（后端列是 INT，不可能有这么大）')
 }
 
@@ -103,12 +103,12 @@ console.log('\n== 3) 非法值一律拒绝，且话术唯一 ==')
  * ========================================================================= */
 console.log('\n== 4) 提示话术不能是占位符或空串 ==')
 {
-  yes(typeof ASSET_ID_INVALID_MESSAGE === 'string' && ASSET_ID_INVALID_MESSAGE.length > 0, true,
+  yes(typeof assetIdInvalidMessage() === 'string' && assetIdInvalidMessage().length > 0, true,
      '话术是非空字符串')
   // ⚠️ 这一条挡住「先写个 TODO 占位，等下再补文案」这种半成品
-  yes(/TODO|FIXME|待定|xxx/i.test(ASSET_ID_INVALID_MESSAGE), false, '话术里没有 TODO/待定')
+  yes(/TODO|FIXME|待定|xxx/i.test(assetIdInvalidMessage()), false, '话术里没有 TODO/待定')
   // 话术要点名「资源 ID」，否则用户不知道自己哪个框填错了
-  yes(ASSET_ID_INVALID_MESSAGE.includes('资源') && ASSET_ID_INVALID_MESSAGE.includes('ID'), true,
+  yes(assetIdInvalidMessage().includes('资源') && assetIdInvalidMessage().includes('ID'), true,
      '话术点明是「资源 ID」出了问题')
   // 两处非法必须给**同一句**话：两个页面各写一句就等于让用户看到两种说法
   yes(parseAssetIdFilter('abc').message === parseAssetIdFilter('-1').message, true,
@@ -135,10 +135,11 @@ console.log('\n== 5) 类型筛选：空串映射成 null（不撞 Literal 的 42
 console.log('\n== 6) 类型下拉的三个选项（两个页面共用这一份） ==')
 {
   yes(ASSET_KIND_OPTIONS.map((o) => o.value), ['', 'upload', 'url'], '恰有三个选项且顺序固定')
-  yes(ASSET_KIND_OPTIONS.map((o) => o.label), ['全部类型', '本地上传', '外部链接'], '标签文案')
+  yes(ASSET_KIND_OPTIONS.map((o) => o.labelKey),
+    ['assetLibrary.kindAll', 'assetLibrary.kindUpload', 'assetLibrary.kindUrl'], '标签走目录键（切语言才跟着变）')
   // 每个选项的值都必须过得了 assetKindParam，否则点一下就 422
   for (const o of ASSET_KIND_OPTIONS) {
-    yes(assetKindParam(o.value), o.value === '' ? null : o.value, `选项「${o.label}」可用`)
+    yes(assetKindParam(o.value), o.value === '' ? null : o.value, `选项「${o.value}」可用`)
   }
   // 恰好两个「真」类型：与后端 Literal 的取值一一对应，加一个就要同步改后端
   yes(ASSET_KIND_OPTIONS.filter((o) => o.value !== '').length, 2, '真类型恰好两个（与后端 Literal 对齐）')

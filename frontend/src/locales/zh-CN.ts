@@ -25,6 +25,7 @@ import projectVars from './zh-CN/projectVars.ts'
 import apiDetail from './zh-CN/apiDetail.ts'
 import importRequest from './zh-CN/importRequest.ts'
 import apiSteps from './zh-CN/apiSteps.ts'
+import assetLibrary from './zh-CN/assetLibrary.ts'
 
 const zhCN = {
   common,
@@ -48,6 +49,7 @@ const zhCN = {
   apiDetail,
   importRequest,
   apiSteps,
+  assetLibrary,
 }
 
 export type MessageSchema = typeof zhCN

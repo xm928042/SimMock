@@ -27,7 +27,10 @@
  * - 不可以：enum、namespace、构造器参数属性、`declare` 的运行时含义
  * 详见 `scripts/README.md`。
  *
- * 本文件**刻意零 import**（连 vue 都不引），这样 `node` 能直接加载它。
+ * 本文件**唯一的 import 是 i18n 单例**（`src/locales/index.ts`），文案必须跟着
+ * 当前语言走。它会顺带拉进 vue 与 element-plus 的语言包，但 `node
+ * --experimental-strip-types` 照样能直接加载（errorText.ts 早就是这么做的，
+ * `scripts/error-text.test.mts` 一直全绿）。除此之外不引任何东西。
  *
  * ### 关于「共享」为什么是结构事实而不是测试断言
  *
@@ -41,6 +44,12 @@
  * 「共享」变成了结构事实（一个模块只加载一份，只有一个 state），
  * 不需要测试来证明，也不存在「忘了传参数」这种退化路径。
  */
+
+import { i18n } from '../locales/index.ts'
+
+/** 目录取值：调用时取，切语言后立即生效。 */
+const tr = (key: string, named?: Record<string, unknown>): string =>
+  i18n.global.t(key, named ?? {}) as string
 
 /* ===========================================================================
  * 一、缩略图缓存
@@ -214,7 +223,7 @@ export async function cacheThumbBytes(
     const blob = await fetchBytes()
     // createObjectURL 只吃 Blob：拿到别的东西（代理换了响应类型、mock 返回字符串）
     // 会直接抛，而那个抛点若在调用方 try 之外就是 unhandledrejection，缩略图永远不出来。
-    if (!(blob instanceof Blob)) throw new TypeError('预览响应不是 Blob')
+    if (!(blob instanceof Blob)) throw new TypeError('preview response is not a Blob')
     url = io.createUrl(blob)
     bytes = blob.size
   } catch {
@@ -722,8 +731,8 @@ export function logPreviewGate(
 export function logPreviewGateText(gate: LogPreviewGate): string {
   if (gate.ok) return ''
   return gate.reason === 'no-example'
-    ? '该条日志没有关联响应模板（未命中，或模板已被删除），无法预览'
-    : '拿不到所属项目，无法定位响应模板'
+    ? tr('assetLibrary.logGateNoExample')
+    : tr('assetLibrary.logGateNoProject')
 }
 
 /**
@@ -785,14 +794,14 @@ export function shaHintOf(
   cause: ShaUnknownCause | null = null,
 ): string {
   if (!hasPreview || kind === 'url') return ''
-  if (verdict === 'changed') return '图已变更（这是当前版本）'
+  if (verdict === 'changed') return tr('assetLibrary.shaChanged')
   if (verdict === 'unknown') {
     switch (cause) {
-      case 'no-digest': return '无法核对是否变更（当前环境不支持计算指纹）'
-      case 'no-baseline': return '无法核对是否变更（这条日志没有可比对的指纹）'
-      case 'dirty-baseline': return '无法核对是否变更（日志里的指纹格式异常）'
-      case 'short-digest': return '无法核对是否变更（当前内容的指纹异常）'
-      default: return '无法核对是否变更'
+      case 'no-digest': return tr('assetLibrary.shaUnknownNoDigest')
+      case 'no-baseline': return tr('assetLibrary.shaUnknownNoBaseline')
+      case 'dirty-baseline': return tr('assetLibrary.shaUnknownDirtyBaseline')
+      case 'short-digest': return tr('assetLibrary.shaUnknownShortDigest')
+      default: return tr('assetLibrary.shaUnknown')
     }
   }
   return ''
@@ -912,8 +921,8 @@ export function shaVerdictOf(logSha: string | null | undefined, currentHex: stri
 export function redirectNotice(finalUrl: string | null | undefined): string {
   const u = (finalUrl || '').trim()
   return u
-    ? `响应发生了跳转，下面显示的是跳转终点的内容：${u}`
-    : '响应发生了跳转，下面显示的是跳转终点的内容'
+    ? tr('assetLibrary.redirectWithUrl', { url: u })
+    : tr('assetLibrary.redirectPlain')
 }
 
 /**
@@ -937,10 +946,7 @@ export function tryFetchErrorText(e: unknown): string {
   // TypeError 是 fetch 层网络失败的形态（连响应头都没拿到）；
   // 其余异常类型信息未知，一律走同一句，不给兜不住的分类。
   const isNetwork = (e as { name?: unknown })?.name === 'TypeError'
-  return isNetwork
-    ? '请求失败：浏览器没有收到响应。若该响应跳转到外部地址，'
-      + '可能是浏览器跨站策略拦截，或目标站点不可达。'
-    : '请求失败：浏览器没有收到响应。'
+  return tr(isNetwork ? 'assetLibrary.fetchFailedNetwork' : 'assetLibrary.fetchFailedOther')
 }
 
 /* ===========================================================================
@@ -1188,20 +1194,22 @@ export const UPLOAD_FAILURE_SHOWN = 3
  */
 export function reportUploadResult(ok: number, failures: UploadFailure[]): UploadResult {
   if (failures.length === 0) {
-    return ok > 0 ? { level: 'success', text: `已上传 ${ok} 个文件` } : { level: 'none', text: '' }
+    return ok > 0 ? { level: 'success', text: tr('assetLibrary.uploadDone', { n: ok }) } : { level: 'none', text: '' }
   }
   const shown = failures
     .slice(0, UPLOAD_FAILURE_SHOWN)
-    .map((x) => (shouldPrefixFileName(x.file, x.reason) ? `${x.file}（${x.reason}）` : x.reason))
+    .map((x) => (shouldPrefixFileName(x.file, x.reason)
+      ? tr('assetLibrary.uploadFailureItem', { file: x.file, reason: x.reason })
+      : x.reason))
     .join('；')
   const rest =
     failures.length > UPLOAD_FAILURE_SHOWN
-      ? `；另有 ${failures.length - UPLOAD_FAILURE_SHOWN} 个失败`
+      ? tr('assetLibrary.uploadMore', { n: failures.length - UPLOAD_FAILURE_SHOWN })
       : ''
-  const prefix = ok > 0 ? `成功 ${ok} 个，` : ''
+  const prefix = ok > 0 ? tr('assetLibrary.uploadDonePrefix', { n: ok }) : ''
   return {
     level: 'warning',
-    text: `${prefix}${failures.length} 个上传失败：${shown}${rest}`,
+    text: `${prefix}${tr('assetLibrary.uploadFailed', { fail: failures.length, list: shown })}${rest}`,
   }
 }
 
@@ -1240,7 +1248,7 @@ export function binaryShapeWarningFor(
   if (!b) return ''
   return /^asset:\d+$/.test(b)
     ? ''
-    : '正文不是 asset:<资源ID> 形态，保存后取不到资源；可点右上「引用资源」'
+    : tr('assetLibrary.assetBodyHint')
 }
 
 /* ===========================================================================
@@ -1270,8 +1278,11 @@ export type AssetIdFilterResult =
   | { ok: true; value: number | null }
   | { ok: false; message: string }
 
-/** 资源 ID 非法时的统一话术。有意只此一句，UI 与测试都引用它。 */
-export const ASSET_ID_INVALID_MESSAGE = '资源 ID 只能是正整数'
+/** 资源 ID 非法时的统一话术。有意只此一句，UI 与测试都引用它。
+ *  是函数而不是常量：常量在 import 时求值一次，切语言后会停在旧语言。 */
+export function assetIdInvalidMessage(): string {
+  return tr('assetLibrary.idInvalid')
+}
 
 /**
  * 把输入框原始字符串判成「要查的 id」或「不给 id」。
@@ -1286,17 +1297,17 @@ export const ASSET_ID_INVALID_MESSAGE = '资源 ID 只能是正整数'
 export function parseAssetIdFilter(raw: string | null | undefined): AssetIdFilterResult {
   const s = (raw ?? '').trim()
   if (s === '') return { ok: true, value: null }
-  if (!/^\d+$/.test(s)) return { ok: false, message: ASSET_ID_INVALID_MESSAGE }
+  if (!/^\d+$/.test(s)) return { ok: false, message: assetIdInvalidMessage() }
   const n = Number(s)
-  if (!Number.isSafeInteger(n) || n <= 0) return { ok: false, message: ASSET_ID_INVALID_MESSAGE }
+  if (!Number.isSafeInteger(n) || n <= 0) return { ok: false, message: assetIdInvalidMessage() }
   return { ok: true, value: n }
 }
 
 /** 类型筛选下拉的三个选项。空串 = 不过滤（不是「什么都不返回」）。 */
-export const ASSET_KIND_OPTIONS: ReadonlyArray<{ value: '' | 'upload' | 'url'; label: string }> = [
-  { value: '', label: '全部类型' },
-  { value: 'upload', label: '本地上传' },
-  { value: 'url', label: '外部链接' },
+export const ASSET_KIND_OPTIONS: ReadonlyArray<{ value: '' | 'upload' | 'url'; labelKey: string }> = [
+  { value: '', labelKey: 'assetLibrary.kindAll' },
+  { value: 'upload', labelKey: 'assetLibrary.kindUpload' },
+  { value: 'url', labelKey: 'assetLibrary.kindUrl' },
 ]
 
 /**
