@@ -268,7 +268,7 @@ def test_json_looking_body_whose_fallback_is_still_invalid_json_is_loud(body: st
 
     with pytest.raises(TemplateRenderError) as ei:
         render_body_with_fallback(body, _body_ctx(), is_json_mode=True)
-    assert ei.value.code == "json_parse_error", body
+    assert ei.value.code.startswith("json_"), body
 
 
 @pytest.mark.parametrize("body", ["hello", "line1\nline2", "  plain text", ""])
@@ -442,7 +442,7 @@ def test_fallback_must_not_silently_emit_directive_keys(body: str, why: str) -> 
 
     with pytest.raises(TemplateRenderError) as ei:
         render_body_with_fallback(body, _body_ctx(), is_json_mode=True)
-    assert ei.value.code == "json_parse_error", why
+    assert ei.value.code.startswith("json_"), why
 
 
 # ---------------------------------------------------------------------------
@@ -592,7 +592,7 @@ def test_fallback_guard_sees_through_every_invisible_prefix(ch: str) -> None:
     raw = ch + '{"a": ${request.json.n}, "$if": "false", "$then": {"secret": 1}}'
     with pytest.raises(TemplateRenderError) as ei:
         render_body_with_fallback(raw, ctx, is_json_mode=True)
-    assert ei.value.code == "json_parse_error", repr(ch)
+    assert ei.value.code.startswith("json_"), repr(ch)
 
 
 @pytest.mark.parametrize("ch", _INVISIBLE_CHARS)
@@ -651,7 +651,7 @@ def test_unassigned_and_private_use_prefixes_are_seen_through(cp: int) -> None:
     raw = chr(cp) + '{"a": ${request.json.n}, "$if": "false", "$then": {"secret": 1}}'
     with pytest.raises(TemplateRenderError) as ei:
         render_body_with_fallback(raw, ctx, is_json_mode=True)
-    assert ei.value.code == "json_parse_error", f"U+{cp:04X}"
+    assert ei.value.code.startswith("json_"), f"U+{cp:04X}"
 
 
 def test_mock_render_goes_through_a_thread() -> None:

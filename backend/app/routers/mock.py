@@ -501,7 +501,14 @@ def render_body_with_fallback(
     try:
         return render_json(raw_body, ctx)
     except TemplateRenderError as e:
-        if e.code != "json_parse_error":
+        # ⚠️ 判据是**前缀** `json_` 而不是等值 `json_parse_error`（2026-10-30 i18n）：
+        # json_ast 已把 JSON 解析失败细分成 json_expecting_value / json_trailing_comma
+        # 等 10 个 code（前端按 code 取译文，见 errors.py::friendly_json_error_detail）。
+        # 这里写成等值会漏掉全部细分子类 → 回退分支整体不执行 → 纯文本 body 里的
+        # `${1/0}` 不再报 expression_error 而报 json_expecting_value，
+        # `knowledge_for_error()` 的知识块也跟着拿错（实测 8 条用例因此转红）。
+        # 前缀的界：本函数只关心「是不是 JSON 解析这一步失败的」。
+        if not e.code.startswith("json_"):
             raise
         # ⚠️ 前缀判据必须连 **BOM / 零宽字符**一起跳过（2026-10-17 第 6 轮审计 F4）：
         # `lstrip()` 不认 `\ufeff`（BOM）、`\u200b`（零宽空格）、`\u2060`（word-joiner）

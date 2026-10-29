@@ -164,7 +164,7 @@ def test_render_failure_includes_path():
 def test_invalid_json_template():
     with pytest.raises(TemplateRenderError) as ei:
         render_json("{not json", _ctx())
-    assert ei.value.code == "json_parse_error"
+    assert ei.value.code.startswith("json_")
 
 
 def test_spec_example_nested():

@@ -151,11 +151,14 @@ async def test_validate_bad_json(session):
         )
     body = r.json()
     assert body["ok"] is False
-    assert any(i["code"] == "json_parse_error" for i in body["issues"])
+    # ⚠️ 前缀而不是等值（2026-10-30 i18n）：JSON 解析错误已细分为 10 个
+    # json_* code（前端按 code 取译文）。这条断言的意图是「报了 JSON 解析类
+    # 错误」，不是「必须是哪一个」。
+    assert any(i["code"].startswith("json_") for i in body["issues"])
     # M9-A：JSON 解析错误必须带 1-based 行 / 列，前端用它在 Monaco 编辑器
     # 上 setMarkers 高亮错误位置。这里只校验存在性和数据类型，
     # 不强求具体值（Python json 模块在不同小版本上列号可能差 1）。
-    bad = next(i for i in body["issues"] if i["code"] == "json_parse_error")
+    bad = next(i for i in body["issues"] if i["code"].startswith("json_"))
     assert isinstance(bad["line"], int) and bad["line"] >= 1
     assert isinstance(bad["column"], int) and bad["column"] >= 1
 
@@ -173,8 +176,14 @@ async def test_validate_bare_expr_hint(session):
         )
     body = r.json()
     assert body["ok"] is False
+    # ⚠️ 这里断**等值**而不是前缀（2026-10-30 i18n）：带 ${...} 的模板后端
+    # **故意**不细分 code（routers/template_tools.py：带 ${} 后缀时文案也不唯一，
+    # 退回大 code 让前端回退中文 message）。写成前缀就再也抓不到「这条路径被误
+    # 细分」—— 细分后前端按 json_expecting_value 取通用文案，
+    # 「需用引号包裹」那句针对性提示会被整段丢掉。
     bad = next(i for i in body["issues"] if i["code"] == "json_parse_error")
     assert "引号" in bad["message"]
+    assert "原始类型" in bad["message"]
     assert "原始类型" in bad["message"]
 
 
@@ -522,7 +531,7 @@ async def test_validate_skips_very_large_template_with_warning(session):
     async with await _client() as c:
         r = await c.post("/api/v1/template/validate", headers=headers,
                          json={"template": '{"a": ,}', "mode": "json"})
-    assert [i["code"] for i in r.json()["issues"]] == ["json_parse_error"]
+    assert [i["code"] for i in r.json()["issues"]] == ["json_expecting_value"]
     # ⚠️ **边界样本**（2026-10-17 第 6 轮守卫质量审计 F3）：把判据从 `>` 改成 `>=`
     # 时，原来那组用例全绿 —— 恰好等长的模板会静默从"正常校验"变成"跳过 + warning"。
     _edge = '{"a": "' + "x" * (VALIDATE_MAX_CHARS - len('{"a": ""}')) + '"}'
@@ -1440,7 +1449,7 @@ async def test_preview_endpoint_is_json_flag_forces_json_semantics(session):
     assert r.status_code == 200
     body = r.json()
     assert body["ok"] is False, body
-    assert body["error"]["code"] == "json_parse_error", body
+    assert body["error"]["code"].startswith("json_"), body
 
 
 # ---------------------------------------------------------------------------
