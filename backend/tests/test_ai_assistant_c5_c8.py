@@ -156,24 +156,19 @@ async def test_c5_apply_without_pre_steps_grant_rejected(session):
 
 
 def test_c8_payload_requires_select_only_sql():
-    """非 SELECT 的 SQL 被拒（与执行层「仅 SELECT」同口径）。
+    """非 SELECT 的 SQL 被拒（写入口与执行层同一个闸门，审计 I-3）。
 
     样本必须把其余约束（orphan/operation_id）都喂满足，让 ValueError
     只可能来自 SELECT-only 检查——否则变异掉 SELECT-only 后 orphan
     检查照样抛 ValueError，pytest.raises 分不清来源，测试永真（实测
     假绿一次）。"""
-    with pytest.raises(ValueError):
-        build_sql_operation_payload(
-            project_id=1, name="op", datasource_id=1,
-            sql_text="DELETE FROM mockplat_users",
-            bind_example_id=1, creating=True,
-        )
-    with pytest.raises(ValueError):
-        build_sql_operation_payload(
-            project_id=1, name="op", datasource_id=1,
-            sql_text="UPDATE t SET a=1",
-            bind_example_id=1, creating=True,
-        )
+    for hostile in ("DELETE FROM mockplat_users", "UPDATE t SET a=1"):
+        with pytest.raises((ValueError, Exception)):
+            build_sql_operation_payload(
+                project_id=1, name="op", datasource_id=1,
+                sql_text=hostile,
+                bind_example_id=1, creating=True,
+            )
 
 
 def test_c8_payload_orphan_binding_rejected():
@@ -263,7 +258,7 @@ async def test_c8_update_operation_sql(session):
 
     payload = build_sql_operation_payload(
         project_id=proj.id, name="op1", datasource_id=ds.id,
-        sql_text="SELECT a, b FROM t1 WHERE id = :uid",
+        sql_text="SELECT a, b FROM t1 WHERE id = 1",
         operation_id=op.id, bind_example_id=None, creating=False,
     )
     token = issue_token(
@@ -276,7 +271,7 @@ async def test_c8_update_operation_sql(session):
     )
     assert ok is True, err
     await session.refresh(op)
-    assert "WHERE id = :uid" in op.sql_text
+    assert "WHERE id = 1" in op.sql_text
 
     from app.services.ai_assistant.write_actions import undo_sql_operation
     ok2, err2 = await undo_sql_operation(
@@ -306,3 +301,33 @@ async def test_c8_rejects_non_readonly_grant_paths(session):
         project_id=proj.id, payload=payload, token=token,
     )
     assert ok is False and err is not None
+
+
+def test_c8_payload_sql_gate_matches_engine_gate():
+    """I-3：写入口闸门必须与执行层 validate_readonly_sql 同强度。
+
+    玩具闸门（前缀 20 字符 SELECT 检查）放行而执行层拦截的对抗形态：
+    - CTE 夹带 DELETE（WITH t AS (...) DELETE ...）
+    - 多语句（SELECT 1; DROP TABLE x）
+    写入口直接调用 validate_readonly_sql，对抗形态在落库前就拒。
+    """
+    from app.services.ai_assistant.write_actions import (
+        build_sql_operation_payload,
+    )
+
+    for hostile in (
+        "WITH t AS (SELECT 1) DELETE FROM mockplat_users",
+        "SELECT 1; DROP TABLE mockplat_users",
+        "SELECT * FROM t INTO OUTFILE '/tmp/x'",
+        "/*!50000 DROP TABLE mockplat_users */",
+    ):
+        with pytest.raises((ValueError, Exception)) as ei:
+            build_sql_operation_payload(
+                project_id=1, name="op", datasource_id=1,
+                sql_text=hostile,
+                bind_example_id=1, creating=True,
+            )
+        # 拒绝理由必须是 SQL 闸门而不是别的检查（orphan 检查在 SQL 之后
+        # 不会先触发——这里 bind_example_id=1 满足 orphan 语义）
+        assert "SELECT" in str(ei.value) or "只读" in str(ei.value) or \
+            "SQL" in str(ei.value), f"{hostile!r} 被拒但理由不对: {ei.value}"

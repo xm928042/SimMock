@@ -315,16 +315,16 @@ _C8_SENSITIVE_COLUMN_RE = (
 
 
 def _ensure_select_only(sql_text: str) -> None:
-    """只读约束：SQL 必须以 SELECT 开头（与执行层「仅 SELECT」同口径）。
+    """只读约束：写入口直接调执行层的 validate_readonly_sql（审计 I-3）。
 
-    这里是**写入口**的第二道（执行层 step_runner 仍有强校验）：AI 生成的
-    SQL 在落库前就挡掉非只读形态，别等真跑才炸。
+    此前的 20 字符前缀检查是玩具闸门——CTE 夹带 DELETE、多语句、
+    INTO OUTFILE、/*!版本注释 全部放行，承重全靠执行层兜底。换真闸门
+    （step_runner.validate_readonly_sql，同步纯函数）后对抗形态在
+    落库前就拒，两道口同一个强度级。
     """
-    import re
+    from app.services.step_runner import validate_readonly_sql
 
-    head = re.sub(r"\s+", " ", (sql_text or "").strip())[:20].upper()
-    if not head.startswith("SELECT"):
-        raise ValueError("数据银行操作仅允许只读 SQL（SELECT）")
+    validate_readonly_sql(sql_text)
 
 
 def build_sql_operation_payload(
