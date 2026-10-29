@@ -53,6 +53,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.api import Api
 from app.models.example import ApiExample
 from app.models.project import Project
+from app.errors import I18nValueError
 from app.services import off_loop
 from app.utils.datetimes import utc_epoch
 
@@ -1031,14 +1032,20 @@ def validate_match_regexes(*match_dicts: Any, where: str = "") -> int:
             # 一次保存带 100 条 matches 会把事件循环冻 40s。
             checked += 1
             if checked > _MATCH_TRIAL_MAX:
-                raise ValueError(
+                raise I18nValueError(
+                    "errors.validate.matchTooMany",
                     f"{prefix}单个响应模板的 matches 条件过多（{checked} 条，"
                     f"上限 {_MATCH_TRIAL_MAX}）；请拆成多个响应模板"
-                    f"（再导入一次也过不了同一上限）"
+                    f"（再导入一次也过不了同一上限）",
+                    n=checked, limit=_MATCH_TRIAL_MAX,
                 )
             v = str(val or "")
             if len(v) > _REGEX_MAX_LEN:
-                raise ValueError(f"{prefix}匹配条件 {k} 正则超长（>{_REGEX_MAX_LEN} 字符）")
+                raise I18nValueError(
+                    "errors.validate.matchRegexTooLong",
+                    f"{prefix}匹配条件 {k} 正则超长（>{_REGEX_MAX_LEN} 字符）",
+                    field=k, limit=_REGEX_MAX_LEN,
+                )
             try:
                 re.compile(v)
             except re.error as e:
@@ -1048,14 +1055,18 @@ def validate_match_regexes(*match_dicts: Any, where: str = "") -> int:
                 logger.warning(
                     "matches 正则编译失败 k=%r pattern=%r: %s", k, v[:200], e
                 )
-                raise ValueError(
-                    f"{prefix}匹配条件 {k} 正则非法：请检查括号、方括号、量词、分组名与反斜杠转义（如 \\d、\\w）；后顾断言需定长"
+                raise I18nValueError(
+                    "errors.validate.matchRegexInvalid",
+                    f"{prefix}匹配条件 {k} 正则非法：请检查括号、方括号、量词、分组名与反斜杠转义（如 \\d、\\w）；后顾断言需定长",
+                    field=k,
                 ) from None
             if not _regex_trial_safe(v):
                 # 同 capture：超时可能是回溯风险，也可能是环境繁忙，文案两者都提。
-                raise ValueError(
+                raise I18nValueError(
+                    "errors.validate.matchRegexBacktrack",
                     f"{prefix}匹配条件 {k} 的正则存在灾难性回溯风险（或安全试跑超时），"
-                    "已拒绝（换等价写法，如用 contains 或收紧量词；若是环境抖动，约 1 分钟后重试）"
+                    "已拒绝（换等价写法，如用 contains 或收紧量词；若是环境抖动，约 1 分钟后重试）",
+                    field=k,
                 )
     return checked
 

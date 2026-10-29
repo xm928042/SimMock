@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
 from app.deps import assert_member, assert_member_strict, get_current_user, load_project_or_404
-from app.errors import AppError, ErrorCode
+from app.errors import AppError, ErrorCode, app_error_from_value_error
 from app.utils.datetimes import utc_epoch
 from app.models.api import Api
 from app.models.example import ApiExample
@@ -192,7 +192,7 @@ async def create_example(
             body.match_path_params, where="创建响应",
         )
     except ValueError as e:
-        raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+        raise app_error_from_value_error(e, ErrorCode.BAD_REQUEST) from e
 
     example = ApiExample(
         api_id=api.id,        name=body.name,
@@ -348,7 +348,7 @@ async def update_example(
             body.match_path_params, where="更新响应",
         )
     except ValueError as e:
-        raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+        raise app_error_from_value_error(e, ErrorCode.BAD_REQUEST) from e
 
     provided = body.model_dump(exclude_unset=True)
     # 存量 >1MB 模板/256KB 响应头的整表单 PUT 兼容（2026-10-22 P3-4）：

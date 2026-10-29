@@ -405,6 +405,10 @@ export default {
     set_must_be_dict: "The value of $set must be an object",
     switch_branch_shape: "Each `$switch` branch must be {'{'}\"$if\": condition, \"$then\": result{'}'} or {'{'}\"$else\": result{'}'}",
     switch_must_be_list: "The value of $switch must be an array",
+    matchRegexBacktrack: "The regex for match condition {field} risks catastrophic backtracking (or the safety trial timed out), so it was rejected. Rewrite it equivalently — use contains, or tighten the quantifier; if the environment was just busy, retry in about a minute.",
+    matchRegexInvalid: "The regex for match condition {field} is invalid: check parentheses, brackets, quantifiers, group names and backslash escapes (such as \\d, \\w); lookbehind assertions must be fixed-length.",
+    matchRegexTooLong: "The regex for match condition {field} is too long (over {limit} characters)",
+    matchTooMany: "One response stub has too many matches conditions ({n}, limit {limit}); split them across several stubs (importing again will not lift the same limit)",
     template_scan_truncated: "The template has too many unclosed `${'{'}` (the rescan budget was exhausted), so static validation stopped; fix those unclosed `${'{'}` and validate again.",
   },
   // ---- END GENERATED ----

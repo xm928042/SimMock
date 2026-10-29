@@ -171,3 +171,77 @@ def test_ai_source_disabled_reason_keys_exist():
                 assert m.group(1) == pairs[k], (
                     f"zh 的 errors.ai.{k} 与后端原文不一致："
                     f"locale={m.group(1)!r} 后端={pairs[k]!r}")
+
+
+def test_i18n_value_error_flows_through_app_error():
+    """`I18nValueError` 的键必须真的传到 AppError 上（2026-10-30）。
+
+    断三层，少一层就是洞：
+      1. 抛得出（键 + 中文 message 都在异常对象上）；
+      2. `app_error_from_value_error` 把键搬到 AppError（这是路由层唯一入口）；
+      3. 普通 ValueError 走同一条路时**没有**键（老调用点响应形状不变）。
+
+    ⚠️ 别只断第 1 层：路由层 31 个 `except ValueError` 点只要有一个还在手写
+       `AppError(code, str(e))`，键就断在那 —— 这条测试断的是第 2 层的搬运。
+    """
+    from app.errors import AppError, ErrorCode, I18nValueError, app_error_from_value_error
+
+    e = I18nValueError("errors.validate.matchRegexInvalid", "匹配条件 X 正则非法", field="X")
+    assert e.i18n_key == "errors.validate.matchRegexInvalid"
+    assert str(e) == "匹配条件 X 正则非法", "中文 message 必须逐字保留（知识库按它匹配）"
+
+    app = app_error_from_value_error(e, ErrorCode.BAD_REQUEST)
+    assert isinstance(app, AppError)
+    assert app.key == "errors.validate.matchRegexInvalid"
+    assert app.params == {"field": "X"}
+    assert app.status == 400
+    assert app.message == "匹配条件 X 正则非法", "message 不许被 key 取代"
+
+    plain = app_error_from_value_error(ValueError("普通中文"), ErrorCode.BAD_REQUEST)
+    assert plain.key is None and plain.params is None
+    assert plain.message == "普通中文"
+
+
+def test_validate_match_regexes_raises_keyed_errors():
+    """service 层四条 matches 校验必须抛带键的 I18nValueError。
+
+    文案与键的配对是**静态**核对的：改文案忘改键（或反之）都会在这里红。
+    不真跑正则试跑（那要 spawn 子进程，慢且依赖环境）—— 用四条各自的触发条件。
+    """
+    import re as _re
+    import pathlib
+
+    from app.errors import I18nValueError
+    from app.services.mock_router import (
+        _MATCH_TRIAL_MAX,
+        _REGEX_MAX_LEN,
+        validate_match_regexes,
+    )
+
+    def _key_of(fn) -> str:
+        try:
+            fn()
+        except I18nValueError as e:
+            return e.i18n_key
+        raise AssertionError("这条校验没抛 I18nValueError")
+
+    # 1) 条数过多：_MATCH_TRIAL_MAX + 1 条 matches
+    many = {f"k{i}": {"operator": "matches", "value": "a"} for i in range(_MATCH_TRIAL_MAX + 1)}
+    assert _key_of(lambda: validate_match_regexes(many)) == "errors.validate.matchTooMany"
+    # 2) 超长
+    assert _key_of(lambda: validate_match_regexes(
+        {"k": {"operator": "matches", "value": "a" * (_REGEX_MAX_LEN + 1)}})
+    ) == "errors.validate.matchRegexTooLong"
+    # 3) 非法正则
+    assert _key_of(lambda: validate_match_regexes(
+        {"k": {"operator": "matches", "value": "["}})) == "errors.validate.matchRegexInvalid"
+    # 4) 灾难性回溯
+    assert _key_of(lambda: validate_match_regexes(
+        {"k": {"operator": "matches", "value": "(a+)+$"}})) == "errors.validate.matchRegexBacktrack"
+
+    # 中文原文与 locale 值逐字一致（防翻译漂移改坏了知识库匹配）
+    src = (pathlib.Path(__file__).resolve().parents[1] / "app/services/mock_router.py").read_text()
+    for zh in ("匹配条件", "正则超长", "正则非法", "回溯"):
+        assert zh in src, f"mock_router.py 里找不到原文 {zh!r}"
+    for key in ("matchRegexInvalid", "matchTooMany", "matchRegexTooLong", "matchRegexBacktrack"):
+        assert f'"errors.validate.{key}"' in src, f"源码里没引用 errors.validate.{key}"

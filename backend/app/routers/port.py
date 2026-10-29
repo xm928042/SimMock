@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
 from app.deps import require_token_or_member, require_token_or_reader
-from app.errors import AppError, ErrorCode
+from app.errors import AppError, ErrorCode, app_error_from_value_error
 from app.i18n import default_example_name
 from app.models.api import Api
 from app.models.directory import Directory
@@ -866,7 +866,7 @@ async def _execute_import(
                     where=f"导入响应「{ex_validated.name or '默认响应'}」",
                 )
             except ValueError as e:
-                raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+                raise app_error_from_value_error(e, ErrorCode.BAD_REQUEST) from e
             if trial_budget[0] < 0:
                 raise AppError(
                     ErrorCode.BAD_REQUEST,

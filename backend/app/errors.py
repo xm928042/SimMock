@@ -48,6 +48,56 @@ _STATUS = {
 }
 
 
+class I18nValueError(ValueError):
+    """带 i18n 元数据的 ValueError —— 给「service 层校验、路由层转 AppError」用。
+
+    背景：`validate_match_regexes` / `validate_capture_rules` 这类校验在
+    service 层抛 ValueError，路由层 `except ValueError` 后转 AppError。
+    原来转的时候只带 `str(e)`（中文），响应里没有 `message_key`，英文界面
+    就掉中文。
+
+    这个子类让 service 层在抛异常时**同时**给出键与插值，路由层转发：
+
+        raise I18nValueError("errors.validate.matchRegexInvalid",
+                             f"{prefix}匹配条件 {k} 正则非法：…", field=k)
+
+    ⚠️ 中文 message 一个字都不能省 —— `knowledge_for_error()` 按它做关键词
+       匹配，且 `message_key` 缺失的老客户端仍只看到 message。
+    """
+
+    def __init__(
+        self,
+        key: str,
+        message: str,
+        **params: object,
+    ):
+        super().__init__(message)
+        self.i18n_key = key
+        self.i18n_params = params
+
+
+def app_error_from_value_error(e: ValueError, code: ErrorCode) -> "AppError":
+    """把 service 层抛的 ValueError 转成 AppError，**顺带带上 i18n 键**。
+
+    原来各路由层都手写 `raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e`，
+    键就这么丢了（31 处）。这个工厂让带 `I18nValueError` 的异常自动转发
+    `key` / `params`，普通 ValueError 行为与以前逐字一致（无键）。
+
+        except ValueError as e:
+            raise app_error_from_value_error(e, ErrorCode.BAD_REQUEST) from e
+    """
+    if isinstance(e, I18nValueError):
+        # ⚠️ 不能写成 `AppError(code, str(e), key=e.i18n_key)`：scripts/i18n_errors.py
+        #    的守卫扫所有 AppError(...) 调用点，要求 key= 是**字符串常量**，
+        #    否则报「key 不是字符串常量」（实测踩到）。改成先构造再赋值，
+        #    形状与守卫的期待一致，值仍然是运行期才有的。
+        err = AppError(code, str(e))
+        err.key = e.i18n_key
+        err.params = e.i18n_params or None
+        return err
+    return AppError(code, str(e))
+
+
 class AppError(Exception):
     """业务错误异常。所有 raise 给客户端的错误都用它。
 

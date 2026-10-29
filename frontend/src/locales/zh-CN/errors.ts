@@ -412,6 +412,10 @@ export default {
     set_must_be_dict: "$set 的值必须是对象",
     switch_branch_shape: "$switch 的每个分支必须是 {'{'}\"$if\": 条件, \"$then\": 结果{'}'} 或 {'{'}\"$else\": 结果{'}'}",
     switch_must_be_list: "$switch 的值必须是数组",
+    matchRegexBacktrack: "匹配条件 {field} 的正则存在灾难性回溯风险（或安全试跑超时），已拒绝（换等价写法，如用 contains 或收紧量词；若是环境抖动，约 1 分钟后重试）",
+    matchRegexInvalid: "匹配条件 {field} 正则非法：请检查括号、方括号、量词、分组名与反斜杠转义（如 \\d、\\w）；后顾断言需定长",
+    matchRegexTooLong: "匹配条件 {field} 正则超长（>{limit} 字符）",
+    matchTooMany: "单个响应模板的 matches 条件过多（{n} 条，上限 {limit}）；请拆成多个响应模板（再导入一次也过不了同一上限）",
     template_scan_truncated: "模板里有过多未闭合的 `${'{'}`（重扫预算耗尽），静态校验已中止；请先修掉这些未闭合的 `${'{'}` 再校验。",
   },
   // ---- END GENERATED ----
