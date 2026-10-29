@@ -144,6 +144,42 @@ yes(pipeEatsContent.length === 0,
   `英文管道不吞内容（${pipeEatsContent.length} 条）`,
   pipeEatsContent.slice(0, 10).join('\n    '))
 
+/* ★ 句子级参数的拼接处要有分隔符（2026-10-29 对抗审计 P1-1）。
+ *
+ * 模板里写 `{dirHint}Every…`，而 dirHint 的值是**一整句**（以句号结尾），
+ * 渲染出来就是 "…deleted as well.Every deletion…" —— 两句英文黏连。
+ * 中文侧不暴露是因为中文标点自带视觉分隔；英文句号没有。
+ *
+ * ⚠️ 判据怎么写很重要，我写错三次（前两次记在这里，避免再踩）：
+ * 1. 用"本条文案自身"当参数值 → 模板里的 `{n}` 不会被二次解析，渲染结果留着
+ *    字面 `{dirHint}`，制造假形态，真正要查的黏连被淹没。变异验证全绿（假绿）。
+ * 2. 布尔条件写成 `A.test(x) === false && B.test(x)`，而 A 为真时 B 必为真
+ *    —— 永假。
+ * 3. 给**所有**参数塞"以句号结尾的探针句"再查黏连 → 命中 21 条，逐条看过
+ *    全是误报（`{p1}MB` / `{p1}s` / `:request.{p1}` 的参数真实值是数字或
+ *    字段名，永远不会是句子）。静态上无法知道一个参数会拿到什么值，
+ *    所以"全都当句子"必然滥杀。
+ *
+ * 最终口径：只对**句子级参数**生效 —— 参数名本身就是"这里会放一整句话"的
+ * 约定（hint / detail / message / reason / desc / summary / note）。
+ * 这些参数的模板里 `}` 后必须跟空格或句末标点，不能紧跟字母。
+ */
+const SENTENCE_PARAM_RE = /^(?:.*)(?:hint|detail|message|reason|desc|summary|note)$/i
+const gluedParams: string[] = []
+for (const k of enKeys) {
+  const v = enFlat.get(k) || ''
+  // `}` 后紧跟**字母或数字**才算缺分隔符。`)` / `,` / `.` / `:` 是正当的
+  // （`…({reason})` 这种括号闭合；实测 4 处命中全是它，第一版滥杀了）。
+  for (const m of v.matchAll(/\{([a-zA-Z_][a-zA-Z0-9_]*)\}([A-Za-z0-9])/g)) {
+    const [, name, next] = m
+    if (!SENTENCE_PARAM_RE.test(name)) continue
+    gluedParams.push(`${k} 的 {${name}} 后紧跟 ${JSON.stringify(next)}（句子级参数后要留分隔符）`)
+  }
+}
+yes(gluedParams.length === 0,
+  `句子级参数拼接处有分隔符（${gluedParams.length} 处缺失）`,
+  gluedParams.slice(0, 10).join('\n    '))
+
 /* 每条消息都要真的编译一次。vue-i18n 的编译是**惰性**的：加载目录不编译，
    直到某个用户在页面上真的看到那句话才编译并抛错（2026-10 实际踩过两次：
    `&quot;name&quot;` 被当成占位符、`{'@'}id` 引号未转义把整条字符串截断）。

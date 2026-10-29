@@ -44,7 +44,10 @@ export default {
   movedTo: 'Moved to “{name}”',
   moveFailed: 'Move failed',
   moveFailedDetail: 'Move failed: {message}',
-  batchDeleteConfirm: 'Delete the {n} selected nodes? {dirHint}Every deletion can be restored individually from the audit log.',
+  // {dirHint} 后面必须留空格：dirHint 自身以句号结尾，不留空格会渲染成
+  // "…deleted as well.Every deletion…"（2026-10-29 审计实测）。中文侧不需要
+  // 是因为中文标点自带视觉分隔，英文句号没有 —— 这是中英标点差异，不是笔误。
+  batchDeleteConfirm: 'Delete the {n} selected nodes? {dirHint} Every deletion can be restored individually from the audit log.',
   batchDeleteDirHint: 'This includes {n} directories; the APIs under them are deleted as well.',
   batchDeleteTitle: 'Confirm Delete',
   batchDeleteButton: 'Delete',
