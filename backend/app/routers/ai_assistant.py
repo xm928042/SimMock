@@ -621,6 +621,23 @@ async def apply_delete(
             ErrorCode.BAD_REQUEST, err or "执行被拒绝",
             key="errors.aiAssistant.applyRejected",
         )
+    # 删除必须留痕（Task 8 实测抓到的缺口；与 C6/C4 apply、undo 同一约束）。
+    # 名称快照从载荷取（执行前重读比对已通过，载荷 names 即删除时点名称）。
+    from app.services.audit_writer import write_audit
+
+    audit_type = {"bank_variable": "bank_variable", "api": "api",
+                  "project": "project"}.get(payload.target_type,
+                                            payload.target_type)
+    for tid, tname in zip(payload.target_ids,
+                          payload.names or [""] * len(payload.target_ids)):
+        await write_audit(
+            session, project_id=payload.project_id,
+            user=f"ai:{current_user.username}"[:50], action="delete",
+            resource_type=audit_type, resource_id=tid,
+            resource_name=tname,
+            snapshot_before={"via": "ai_assistant", "confirm": "token"},
+            snapshot_after=None,
+        )
     await session.commit()
     return {"applied": True, "action_id": action_id,
             "target_type": payload.target_type}

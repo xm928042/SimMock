@@ -105,3 +105,134 @@ def test_extract_form_code_not_confused_with_common_words():
     # 「订单中心」是 name（叫 X 形态），code 为 None
     assert form["name"] == "订单中心"
     assert form["code"] is None
+
+
+# ---------------------------------------------------------------------------
+# C7 删除目标定位（Task 8 接线）：唯一匹配给 delete 卡，零/多个不猜
+# ---------------------------------------------------------------------------
+
+
+def test_extract_delete_keyword_strips_verb_and_object():
+    """「删除变量 t7delvar」→ 关键词 t7delvar（剥掉动词与对象词）。"""
+    from app.services.ai_assistant.capabilities import extract_delete_keyword
+
+    assert extract_delete_keyword("删除变量 t7delvar") == "t7delvar"
+    assert extract_delete_keyword("把 g1 这个变量删掉") == "g1"
+    assert extract_delete_keyword("删除项目 demo-99") == "demo-99"
+    assert extract_delete_keyword("删除这个接口") == ""
+
+
+def test_delete_targets_zero_or_multi_match_never_guesses():
+    """定位只认唯一匹配（D15 不猜）：零个/多个匹配都返回空（回手册）。"""
+    from app.services.ai_assistant.capabilities import extract_delete_keyword
+
+    # 「删除这个接口」关键词为空 → 上层无定位词 → 不给卡
+    assert extract_delete_keyword("删除这个接口") == ""
+
+
+def test_delete_plan_carries_object_type():
+    """delete_targets 计划带对象类型（bank_variable/project/api），供定位收窄。"""
+    plan = plan_capability("删除变量 t7delvar")
+    assert plan.capability == "delete_targets"
+    assert plan.args["object_type"] == "bank_variable"
+    assert plan.args["keyword"] == "t7delvar"
+    plan2 = plan_capability("删除项目 demo-99")
+    assert plan2.args["object_type"] == "project"
+    plan3 = plan_capability("删除接口 /users")
+    assert plan3.args["object_type"] == "api"
+
+
+# ---------------------------------------------------------------------------
+# runner._delete_action：关键词定位 → delete 卡（Task 8 C7 接线，带 DB）
+# ---------------------------------------------------------------------------
+
+
+async def test_delete_action_unique_match_builds_card(session):
+    """唯一匹配 → delete 卡带目标；前端拿它走 preview→签票→apply。"""
+    from app.models.bank_variable import BankVariable
+    from app.models.project import Project
+    from app.models.user import User
+    from app.models.ai_conversation import AIConversation
+    from app.services.ai_assistant.runner import run_assistant_turn
+
+    u = User(username="t7dela", password_hash="x")
+    session.add(u)
+    await session.commit()
+    await session.refresh(u)
+    p = Project(code="t7dela", name="t7dela", owner_id=u.id)
+    session.add(p)
+    await session.commit()
+    await session.refresh(u)
+    await session.refresh(p)
+    v = BankVariable(project_id=p.id, api_id=None, name="delme",
+                     value="1", scope="global", source="手动")
+    session.add(v)
+    await session.commit()
+    conv = AIConversation(project_id=p.id, user_id=u.id, scope="global",
+                          kind="assistant", title="t")
+    session.add(conv)
+    await session.commit()
+    await session.refresh(conv)
+
+    turn = await run_assistant_turn(
+        session, u, conversation_id=conv.id,
+        message="删除变量 delme", locale="zh-CN",
+        context={"project_id": p.id},
+    )
+    assert turn.action is not None, "唯一匹配应给 delete 卡而非回落手册"
+    assert turn.action["kind"] == "delete"
+    assert turn.action["target_type"] == "bank_variable"
+    assert turn.action["targets"] == [
+        {"id": v.id, "type": "bank_variable", "name": "delme"},
+    ]
+
+
+async def test_delete_action_ambiguous_or_missing_falls_back(session):
+    """零匹配/多匹配不猜（D15）：action 为 None 回手册，不执行任何删除。"""
+    from app.models.bank_variable import BankVariable
+    from app.models.project import Project
+    from app.models.user import User
+    from app.models.ai_conversation import AIConversation
+    from app.services.ai_assistant.runner import run_assistant_turn
+
+    u = User(username="t7delb", password_hash="x")
+    session.add(u)
+    await session.commit()
+    await session.refresh(u)
+    p = Project(code="t7delb", name="t7delb", owner_id=u.id)
+    session.add(p)
+    await session.commit()
+    await session.refresh(u)
+    await session.refresh(p)
+    # 两个同名变量（不同 api 归属，绕开 uq project+api+name）→ 多匹配
+    from app.models.api import Api as _Api
+
+    api = _Api(project_id=p.id, directory_id=0, method="GET", path="/d")
+    session.add(api)
+    await session.flush()
+    session.add_all([
+        BankVariable(project_id=p.id, api_id=None, name="dup", value="1",
+                     scope="global", source="手动"),
+        BankVariable(project_id=p.id, api_id=api.id, name="dup", value="2",
+                     scope="interface", source="手动"),
+    ])
+    await session.commit()
+    conv = AIConversation(project_id=p.id, user_id=u.id, scope="global",
+                          kind="assistant", title="t")
+    session.add(conv)
+    await session.commit()
+    await session.refresh(conv)
+
+    turn = await run_assistant_turn(
+        session, u, conversation_id=conv.id,
+        message="删除变量 dup", locale="zh-CN",
+        context={"project_id": p.id},
+    )
+    assert turn.action is None, "多匹配不得给卡（不猜删哪个）"
+    # 零匹配
+    turn2 = await run_assistant_turn(
+        session, u, conversation_id=conv.id,
+        message="删除变量 nosuch", locale="zh-CN",
+        context={"project_id": p.id},
+    )
+    assert turn2.action is None, "零匹配也不得给卡"

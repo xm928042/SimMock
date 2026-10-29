@@ -206,8 +206,17 @@ export const useAssistantStore = defineStore('assistant', () => {
             reply.navigate = done.navigate
             reply.error = done.error
             // 写能力动作卡（后端确定性构造）挂到本条回复上——消息正文里的
-            // JSON 不当指令（Task 7 brief 第 1 条），卡片是唯一动作来源
-            if (done.action) reply.action = done.action
+            // JSON 不当指令（Task 7 brief 第 1 条），卡片是唯一动作来源。
+            // C7 delete 卡：后端 targets（{id,type,name}[]）→ 前端 apply 流程
+            // 需要 target_ids（preview/apply/签票都用它），这里同源派生。
+            if (done.action) {
+              const a = done.action as ActionCardState
+              if (a.kind === 'delete' && a.targets?.length) {
+                a.target_type = a.target_type ?? a.targets[0]?.type
+                a.target_ids = a.targets.map((t) => t.id)
+              }
+              reply.action = a
+            }
             const created = conversationId.value !== done.conversation_id
             conversationId.value = done.conversation_id
             if (created) void refreshConversations()

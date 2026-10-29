@@ -378,6 +378,17 @@ async def test_c7_apply_deletes_with_token(session):
             {"i": v.id},
         )).first()
         assert gone is None, "变量应已被删除"
+        # 删除必须留痕（Task 8 实测抓到的缺口：C7 apply 漏审计）
+        from sqlalchemy import text as _t2
+
+        audit = (await session.execute(
+            _t2("SELECT id, username, action, resource_type, resource_id "
+                "FROM mockplat_audit_logs WHERE username = 'ai:t7c7apply' "
+                "ORDER BY id DESC LIMIT 1")
+        )).first()
+        assert audit is not None, "C7 apply 必须写审计（ai: 前缀）"
+        assert audit[2] == "delete" and audit[3] == "bank_variable"
+        assert audit[4] == v.id
 
 
 async def test_c7_apply_without_token_rejected(session):

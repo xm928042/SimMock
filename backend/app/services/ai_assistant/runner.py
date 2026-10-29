@@ -155,9 +155,80 @@ async def _write_action(
             "code": plan.args.get("code"),
             "name": plan.args.get("name"),
         }
-    # C7/C4 的卡片化在后续任务接线（C7 目标定位、C4 模板生成走 preview）；
-    # 本任务只把确定性提取与 C6 打通。None → 手册回落。
+    # C7（Task 8 接线）：按对象类型 + 关键词定位目标，唯一匹配才给 delete 卡。
+    # C7 无授权落库（D8 每次现问）——卡上不带 grant 五元组，前端 apply 流程
+    # 走 preview→issueConfirmToken→apply，每次都重新确认。
+    # 定位只认唯一匹配（D15 不猜）：零个或多个匹配 → None 回手册让用户点名。
+    if plan.capability == "delete_targets":
+        return await _delete_action(session, user, conv, plan, ctx)
+    # C4 的卡片化在后续任务接线（模板生成走 preview）；
+    # 本任务只把确定性提取与 C6/C7 打通。None → 手册回落。
     return None
+
+
+async def _delete_action(
+    session: AsyncSession,
+    user: User,
+    conv,
+    plan,
+    ctx: dict[str, Any],
+) -> dict[str, Any] | None:
+    """C7 delete 卡：关键词定位目标（唯一匹配），卡片带目标清单 + 摘要。"""
+    from app.models.api import Api
+    from app.models.bank_variable import BankVariable
+    from app.models.project import Project
+
+    keyword = (plan.args.get("keyword") or "").strip()
+    obj_type = plan.args.get("object_type")
+    if not keyword or obj_type is None:
+        return None
+    # 无项目上下文的变量删除无法定位（变量按项目隔离）：回手册引导
+    project_id = ctx.get("project_id")
+    lowered = (plan.args.get("raw") or "").lower()
+
+    targets: list[dict[str, Any]] = []
+    if obj_type == "project":
+        rows = (await session.execute(
+            select(Project).where(Project.code == keyword).limit(2)
+        )).scalars().all()
+        # 编码精确匹配是唯一强定位；成员资格在 preview/apply 再严格校验
+        if len(rows) != 1:
+            return None
+        targets = [{"id": rows[0].id, "type": "project", "name": rows[0].name}]
+    elif obj_type == "bank_variable":
+        if project_id is None:
+            return None
+        rows = (await session.execute(
+            select(BankVariable).where(
+                BankVariable.project_id == project_id,
+                BankVariable.name == keyword,
+            ).limit(2)
+        )).scalars().all()
+        if len(rows) != 1:
+            return None
+        targets = [{"id": rows[0].id, "type": "bank_variable", "name": rows[0].name}]
+    elif obj_type == "api":
+        if project_id is None:
+            return None
+        rows = (await session.execute(
+            select(Api).where(
+                Api.project_id == project_id,
+                Api.path == keyword,
+            ).limit(2)
+        )).scalars().all()
+        if len(rows) != 1:
+            return None
+        targets = [{"id": rows[0].id, "type": "api", "name": rows[0].path}]
+    else:
+        return None
+    return {
+        "kind": "delete",
+        "capability": "delete",
+        "action": "delete",
+        "target_type": obj_type,
+        "targets": targets,
+        "project_id": project_id,
+    }
 
 
 async def run_assistant_turn(

@@ -24,6 +24,7 @@ _QUERY_WORDS = ("哪些", "列表", "我的", "查", "有什么", "多少")
 _CREATE_VERBS = ("创建项目", "新建项目", "建个项目", "建项目", "创建一个项目")
 _DELETE_VERBS = ("删除", "删掉", "删了", "移除")
 _DELETE_OBJECTS = ("项目", "接口", "变量", "api", "示例")
+_DELETE_FILLERS = ("这个", "那个", "一下", "把", "的", "这个变量", "个")
 _TEMPLATE_VERBS = ("生成响应模板", "生成模板", "修复响应模板", "修复模板",
                    "写个模板", "改模板")
 
@@ -67,7 +68,19 @@ def plan_capability(message: str, context: dict[str, Any] | None = None) -> Plan
             return Plan("manual_answer", {"query": text})
         if any(v in text for v in _DELETE_VERBS) and any(o in text or o in lowered
                                                         for o in _DELETE_OBJECTS):
-            return Plan("delete_targets", {"keyword": text})
+            # 从消息里推断对象类型与定位关键词（Task 8 C7 接线）：
+            # 「删除变量 x」→ bank_variable + x；「删除项目 x」→ project + x。
+            obj: str | None = None
+            if "变量" in text:
+                obj = "bank_variable"
+            elif "项目" in text:
+                obj = "project"
+            elif "接口" in text or "api" in lowered:
+                obj = "api"
+            return Plan("delete_targets", {
+                "keyword": extract_delete_keyword(text),
+                "object_type": obj,
+            })
 
     # 1) 导航：动词 + 目标别名同时出现才算（避免「设置怎么配」被当成跳转）
     if any(verb in text for verb in _NAV_VERBS):
@@ -94,6 +107,27 @@ _CODE_TOKEN_RE = r"[a-zA-Z][a-zA-Z0-9_-]{2,49}"
 _CODE_AFTER = ("编码", "code", "code:")
 _NAME_QUOTED = ("「", "『", '"', "「")
 _NAME_AFTER = ("名称", "名字", "name", "叫")
+
+
+def extract_delete_keyword(text: str) -> str:
+    """从删除意图消息里提取定位关键词（Task 8 C7 接线）。
+
+    「删除变量 t7delvar」→ t7delvar；「把 g1 这个变量删掉」→ g1。
+    剥掉动词、对象词与口语填充词后剩下的 token；剩下的仍是对象词本身
+    （「删除这个接口」）→ 空串——上层无定位词不给卡，回手册让用户点名
+    （D15 不猜：零个或多个匹配都不替用户决定删什么）。
+    """
+    import re as _re
+
+    out = text
+    for w in (*_DELETE_VERBS, "把", "个", "这个", "那个", "一下", "这个变量",
+              *_DELETE_OBJECTS):
+        out = out.replace(w, " ")
+    out = out.strip()
+    # 剩下的优先取英文/数字 token（变量名/项目编码形态）；纯中文残余不算
+    # 定位词（「订单中心」这类名称交回手册问答更稳，名称定位靠重读比对）。
+    m = _re.search(r"[A-Za-z0-9_][A-Za-z0-9_-]*", out)
+    return m.group(0) if m else ""
 
 
 def extract_project_form(text: str) -> dict[str, Any]:
