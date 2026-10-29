@@ -95,6 +95,14 @@ console.log('\n== 上下文随页面更新（spec D3）==')
 yes(/watch\(\s*\(\)\s*=>\s*route\.fullPath/.test(dockCode), 'watch 路由变化')
 yes(/updateContext\(currentContext\(\)\)/.test(dockCode), '路由变化时更新 store 上下文')
 
+console.log('\n== 中文输入法回车不得误发 ==')
+// 输入拼音时按回车是**选候选词**，不是发送。el-input 的 keydown 此时带着
+// isComposing=true（部分浏览器是 keyCode 229）。不挡的话，半成品拼音会被
+// 当成消息发出，草稿同时清空——中文用户每条消息都可能踩到。
+yes(/@keydown\.enter\.exact\.prevent="onEnter"/.test(dockCode), '回车走 onEnter 包装')
+yes(/e\.isComposing/.test(dockCode), 'onEnter 检查 isComposing')
+yes(/keyCode\s*===\s*229/.test(dockCode), 'onEnter 兼容 keyCode 229')
+
 console.log('\n== 双语文案 ==')
 const zhKeys = Object.keys(zhAssistant).sort()
 const enKeys = Object.keys(enAssistant).sort()

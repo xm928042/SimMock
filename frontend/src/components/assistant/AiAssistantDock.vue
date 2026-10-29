@@ -84,7 +84,7 @@
           :maxlength="MESSAGE_LIMIT"
           show-word-limit
           :placeholder="t('aiAssistant.placeholder')"
-          @keydown.enter.exact.prevent="submit"
+          @keydown.enter.exact.prevent="onEnter"
         />
         <el-button v-if="store.sending" @click="store.stop()">{{ t('aiAssistant.stop') }}</el-button>
         <el-button v-else type="primary" :disabled="!canSend" @click="submit">
@@ -157,6 +157,17 @@ watch(
   () => route.fullPath,
   () => store.updateContext(currentContext()),
 )
+
+/** 回车发送，但输入法组词时不发。
+ *
+ * 拼音输入中按回车是「选候选词」，此时 keydown 带 isComposing（部分浏览器
+ * 是 keyCode 229）。不挡的话半成品拼音被当成消息发出，草稿还清空 ——
+ * 中文用户每条消息都可能踩到。
+ */
+function onEnter(e: KeyboardEvent) {
+  if (e.isComposing || e.keyCode === 229) return
+  void submit()
+}
 
 async function submit() {
   const text = draft.value
