@@ -36,7 +36,6 @@ export default {
   latencyTip: '渲染 {render} + 延迟 {delay}',
   selectedTitle: '已选日志',
   emptySelected: '暂无已选',
-  remove: '移除',
   clear: '清空',
   deleteSelectedConfirm: '确认删除选中的 {n} 条日志？此操作不可恢复',
   deleteSelectedTitle: '删除选中日志',

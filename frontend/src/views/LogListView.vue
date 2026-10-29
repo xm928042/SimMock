@@ -304,7 +304,7 @@
         </el-table-column>
         <el-table-column :label="t('common.actions')" width="80" align="right">
           <template #default="{ row }">
-            <el-button link type="danger" size="small" @click="unselectLog(row.id)">{{ t('logs.remove') }}</el-button>
+            <el-button link type="danger" size="small" @click="unselectLog(row.id)">{{ t('common.action.remove') }}</el-button>
           </template>
         </el-table-column>
       </el-table>

@@ -12,6 +12,7 @@ export default {
     delete: 'Delete',
     edit: 'Edit',
     create: 'Create',
+    remove: 'Remove',
     close: 'Close',
     confirm: 'Confirm',
     copy: 'Copy',

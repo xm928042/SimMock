@@ -29,7 +29,7 @@
        ⚠️ 页面描述已移除（2026-10-10 用户「把页面描述去掉，没什么用」）。 -->
   <div class="mp-page" ref="pageRef">
     <div class="mp-sec mp-head">
-      <h1 class="mp-title">资源库</h1>
+      <h1 class="mp-title">{{ t('assets.title') }}</h1>
       <!-- 页头右侧：存储配额。原来是页面上方一整条 el-alert / <p>，
            常驻占一行宽度、还和标题抢视觉权重；改成小号计量条后只在
            超限时才变红告警（超限的那条 alert 仍在，见下方 mp-query 之后）。 -->
@@ -40,7 +40,7 @@
             ×1.33 的口径说明从常驻正文搬进 tooltip：它只是细究时才需要的解释，
             常驻占一行宽度。悬浮在一个 info 图标上，信息一点没少。
           -->
-          <el-tooltip content="按原始字节计；库里存的是 base64，实际入库约 ×1.33">
+          <el-tooltip :content="t('assets.quotaTip')">
             <span class="al-quota-note"><el-icon><info-filled /></el-icon></span>
           </el-tooltip>
         </span>
@@ -85,7 +85,7 @@
         show-icon
         :closable="false"
         :title="quotaText"
-        description="管理员已把配额调小。已有资源照常可用（不会自动删），但新上传会被拦。请先清理。"
+        :description="t('assets.overQuotaDesc')"
         class="al-quota"
       />
     </div>
@@ -110,56 +110,43 @@
     -->
     <div class="mp-sec mp-query">
       <form class="mp-query-body" @submit.prevent="applyFilters()">
-        <div class="mp-grid mp-grid-fixed">
+        <div class="mp-grid mp-grid-fixed mp-grid--4">
           <div class="mp-fld">
-            <span class="mp-fld-l">资源名</span>
+            <span class="mp-fld-l">{{ t('assets.nameLabel') }}</span>
             <el-input
               v-model="keyword"
-              placeholder="搜索资源名"
+              :placeholder="t('assets.namePlaceholder')"
               clearable
               class="page-filter-input"
             />
           </div>
           <div class="mp-fld">
-            <span class="mp-fld-l">类型</span>
+            <span class="mp-fld-l">{{ t('assets.colKind') }}</span>
             <el-select v-model="kindFilter" class="page-filter-input">
               <el-option v-for="o in ASSET_KIND_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
             </el-select>
           </div>
           <div class="mp-fld">
-            <span class="mp-fld-l">资源 ID</span>
+            <span class="mp-fld-l">{{ t('assets.idPlaceholder') }}</span>
             <el-input
               v-model="assetIdRaw"
-              placeholder="资源 ID"
+              :placeholder="t('assets.idPlaceholder')"
               clearable
               class="page-filter-input"
             />
           </div>
-          <!-- ⚠️ 按钮是栅格最后一项（3 个按钮占 2 列，故 mp-acts--wide）——
-               与输入框共享列基准、真正并排。 -->
-          <div class="mp-acts mp-acts--wide">
+          <!-- ⚠️ 按钮是栅格最后一项，与输入框共享列基准、真正并排。
+               只剩「查询/重置」两个，但仍保留 --wide（占 2 列）：5 列档
+               3 筛选项 + 2 列 = 5 满行；4 列档 --wide 的 span 已降到 1 列
+               （见 theme.css 1199 档），3 + 1 = 4 也满行。
+               「新增」2026-10-29 移到列表操作栏（用户要求：查询栏只留查询/重置）。 -->
+          <div class="mp-acts">
             <el-button type="primary" :loading="loading" @click="applyFilters()">
-              <el-icon><search /></el-icon><span>查询</span>
+              <el-icon><search /></el-icon><span>{{ t('common.action.search') }}</span>
             </el-button>
             <el-button @click="onResetFilters">
-              <el-icon><refresh-left /></el-icon><span>重置</span>
+              <el-icon><refresh-left /></el-icon><span>{{ t('common.action.reset') }}</span>
             </el-button>
-            <el-dropdown v-if="canEdit" trigger="click" @command="onAddCommand">
-              <el-button type="primary" plain>
-                <el-icon><plus /></el-icon><span>新增</span>
-                <el-icon class="mp-act-arrow"><ArrowDown /></el-icon>
-              </el-button>
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item command="upload">
-                    <el-icon><upload /></el-icon>上传文件
-                  </el-dropdown-item>
-                  <el-dropdown-item command="url">
-                    <el-icon><Link /></el-icon>添加外部链接
-                  </el-dropdown-item>
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
           </div>
         </div>
       </form>
@@ -174,23 +161,27 @@
       ⚠️ 只读用户整组不渲染 —— 本页的删除还带缩略图 objectURL 回收，只读用户
          点不了删除，给个灰按钮只会误导。
     -->
-    <div class="mp-sec mp-bar">
+    <div ref="barRef" class="mp-sec mp-bar">
       <div class="mp-bar-l">
-        <span class="mp-sel">共 <b>{{ total }}</b> 条</span>
+        <i18n-t keypath="common.list.totalItems" tag="span" class="mp-sel">
+          <template #n><b>{{ total }}</b></template>
+        </i18n-t>
         <template v-if="canEdit">
           <!-- 计数可点：弹出来看选了哪些、能单条移除。与调用日志页同一处置 ——
                只显示一个数字的话，选多了想核对得回表格里逐行找。 -->
-          <span class="mp-sel">已选
-            <el-button
-              link
-              type="primary"
-              class="al-sel-count"
-              :disabled="selectedIds.length === 0"
-              @click="selectedVisible = true"
-            >{{ selectedIds.length }}</el-button>
-            条</span>
+          <i18n-t keypath="logs.selectedItems" tag="span" class="mp-sel">
+            <template #n>
+              <el-button
+                link
+                type="primary"
+                class="al-sel-count"
+                :disabled="selectedIds.length === 0"
+                @click="selectedVisible = true"
+              >{{ selectedIds.length }}</el-button>
+            </template>
+          </i18n-t>
           <el-button link type="primary" :disabled="selectedIds.length === 0" @click="clearSelection">
-            <el-icon><close /></el-icon><span>清空</span>
+            <el-icon><close /></el-icon><span>{{ t('logs.clear') }}</span>
           </el-button>
           <el-button
             type="danger"
@@ -199,11 +190,32 @@
             :loading="batchDeleting"
             @click="onBatchDelete"
           >
-            <el-icon><delete /></el-icon><span>删除选中</span>
+            <el-icon><delete /></el-icon><span>{{ t('logs.deleteSelected') }}</span>
           </el-button>
+          <!-- 2026-10-29（用户：「之前让你改的几个页面新增功能都有问题，应该放在左侧，
+             和批量重置等功能一样放在同一个背景里」）：新增类按钮归操作行**左侧**，
+             与计数 / 批量操作同组；右侧（.mp-bar-r）不再单挂一个主按钮 ——
+             那会让它在窄屏压到批量按钮上（用户截图：新建用户盖住批量禁用）。
+             ⚠️ 顺序放在批量操作之后：批量按钮作用于「已选中的行」，新增作用于
+             整张表，视觉上从"对选中做什么"收尾到"造一条新的"。 -->
+          <el-dropdown trigger="click" @command="onAddCommand">
+            <el-button type="primary" plain>
+              <el-icon><plus /></el-icon><span>{{ t('assets.newAsset') }}</span>
+              <el-icon class="mp-act-arrow"><ArrowDown /></el-icon>
+            </el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="upload">
+                  <el-icon><upload /></el-icon>{{ t('assets.uploadFile') }}
+                </el-dropdown-item>
+                <el-dropdown-item command="url">
+                  <el-icon><Link /></el-icon>{{ t('assets.addUrl') }}
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
         </template>
       </div>
-      <div class="mp-bar-r" />
     </div>
 
     <!-- 表格外包 .mp-tbl-scroll：列宽保持自然宽度，窄屏在容器内横向滚。
@@ -223,8 +235,8 @@
         <!-- 行号列：跨页连续（服务端分页，否则每页都从 1 重来）。
              列宽 96px 与调用日志/用户管理一致 —— .cell 左右各 12px padding 吃掉
              24px，数字放不下会逐字换行；96px 覆盖到 7 位数。 -->
-        <el-table-column type="index" label="#" width="96" :index="rowIndex" :resizable="false" />
-      <el-table-column label="预览" width="72" align="center" resizable>
+        <el-table-column type="index" label="#" min-width="64" :index="rowIndex" :resizable="false" />
+      <el-table-column :label="t('assets.colPreview')" width="72" align="center" resizable>
         <template #default="{ row }">
           <!-- 图片：原字节 + CSS 缩放，不生成服务端缩略图。
                刻意不加 loading="lazy"：字节在 prefetchThumbs 里就已进缓存，
@@ -266,7 +278,7 @@
           <el-icon v-else class="al-icon"><document /></el-icon>
         </template>
       </el-table-column>
-      <el-table-column prop="name" label="名称" min-width="160" show-overflow-tooltip resizable />
+      <el-table-column prop="name" :label="t('common.field.name')" min-width="160" show-overflow-tooltip resizable />
       <!--
         资源 ID：**显示的就是引用串 `asset:<id>`，不是裸数字**。
         用户往响应模板「资源」格式正文里要粘的就是这一串（后端严格口径见
@@ -285,13 +297,13 @@
         136 能把 `asset:9999999999` 整串放下不截断。给固定 width 而不是 min-width，
         是为了让「名称」继续吃掉剩余余量（窄屏布局见 8a01a3f）。
       -->
-      <el-table-column label="资源 ID" width="136" resizable>
+      <el-table-column :label="t('assets.idPlaceholder')" width="136" resizable>
         <template #default="{ row }"><AssetRefCell :id="row.id" /></template>
       </el-table-column>
-      <el-table-column label="类型" width="110" resizable>
+      <el-table-column :label="t('assets.colKind')" width="90" resizable>
         <template #default="{ row }">
           <el-tag size="small" :type="row.kind === 'upload' ? 'success' : 'warning'">
-            {{ row.kind === 'upload' ? '本地上传' : '外部链接' }}
+            {{ row.kind === 'upload' ? t('assets.kindUpload') : t('assets.kindUrl') }}
           </el-tag>
         </template>
       </el-table-column>
@@ -306,17 +318,17 @@
         把它显示出来等于告诉用户「这是个二进制文件」，而他填的是张 png。
         与「大小」列对 url 型的同一套写法（那里是 size_bytes 恒为 0）。
       -->
-      <el-table-column label="文件格式" width="120" resizable>
+      <el-table-column :label="t('assets.colFormat')" width="120" resizable>
         <template #default="{ row }">
           {{ row.kind === 'url' ? '—' : row.mime }}
         </template>
       </el-table-column>
-      <el-table-column label="大小" width="96" align="right" resizable>
+      <el-table-column :label="t('assets.colSize')" width="96" align="right" resizable>
         <template #default="{ row }">
           {{ row.kind === 'url' ? '—' : formatBytes(row.size_bytes) }}
         </template>
       </el-table-column>
-      <el-table-column label="尺寸" width="96" align="right" resizable>
+      <el-table-column :label="t('assets.colDimensions')" width="80" align="right" resizable>
         <template #default="{ row }">
           {{ row.width && row.height ? `${row.width}×${row.height}` : '—' }}
         </template>
@@ -330,7 +342,7 @@
         注意 0 **不等于一定删得掉**：绕过 ORM 的写库会让派生列失准，
         真正的删除保护口径见手册 §7.13。
       -->
-      <el-table-column label="引用" width="76" align="right" resizable>
+      <el-table-column :label="t('assets.colRefs')" width="68" align="right" resizable>
         <template #default="{ row }">{{ row.ref_count ?? 0 }}</template>
       </el-table-column>
       <!--
@@ -354,44 +366,61 @@
            **响应怎么交付** —— 预览 = 直接把这张图显示出来；
            下载 = 带下载头、浏览器自己弹框（不需要用户先点一下）。
       -->
-      <!--
-        操作列：编辑（改名 + 改网址）/ 展示档位滑块 / 删除。
-
-        ⚠️ 仍受 `canEdit` 管，且**只有**它受管：「资源 ID」列刻意留在 gate 外
-        （只读用户也要能在响应模板里引用资源，见那一列的注释）。
-
-        「改展示」从两个互斥按钮换成 el-switch（2026-10-09）：
-        两个按钮（改为下载/改为预览）在这一行里挤掉近一半宽度，而用户读到的是
-        **否定式**表述 —— 「改为下载」得在脑子里取一次反才知道当前是预览。
-        滑块把当前档位直接画出来，开/关两态一目了然。
-
-        宽度 200 → 130（2026-10-10）：档位列删掉后这一列只剩
-        编辑(≈32) + 滑块(40) + 删除(32) + gap(8×2) + 内边距(16) ≈ 130。
-        滑块本身一个字都没动（两态值 / inline-prompt / 两态文案 / @change 全在）。
-      -->
-      <!-- 148：编辑(≈28) + gap10 + 滑块(≈40) + gap10 + 删除(≈28) = 116，
-               加格内左右各 8px 边距 = 132。原 130 是**三个控件零间距**
-               时代的值（.al-ops 当时没有 gap），挤在一起看着像一坨
-               （对抗审计 D/E 项截图实测）。 --><el-table-column label="操作" width="148" align="center" resizable>
+      <!-- 操作列：编辑（改名 + 改网址）/ 展示档位滑块 / 删除。
+           宽度沿革 200 → 148（2026-10-10 删档位列）→ 136（2026-10-29 图标化）。
+           仍受 `canEdit` 管，且**只有**它受管：「资源 ID」列刻意留在 gate 外
+           （只读用户也要能在响应模板里引用资源）。
+           「改展示」从两个互斥按钮换成 el-switch（2026-10-09）：两个按钮读起来
+           是**否定式**表述（「改为下载」得在脑子里取反才知道当前是预览），
+           滑块把当前档位直接画出来。 -->
+      <!-- 「交付方式」独立一列（2026-10-29，用户：「下载开关和编辑按钮换个
+           位置，或单独一列」）。选后者，理由：
+           ① 滑块是**行级属性**（这条资源怎么交付），编辑/删除是**动作**，
+              性质不同，挤在同一格里只是历史遗留（2026-10-09 从两个互斥按钮
+              换成滑块时顺手留在了操作列）；
+           ② 三控件 108px 挤在 136px 格里，图标只有 30px 见方，滑块紧贴
+              编辑/删除，误点风险高；
+           ③ 只读用户此前**看不到**这一档（整格被 canEdit 挡住只显示「只读」），
+              但「这条资源是怎么交付的」是他本来就该读到的信息。拆出来后滑块
+              对只读可见、置灰不可动（:disabled），比整格消失更准确。
+           列宽 84 = 滑块 40 + .cell 24 + 余量 20。 -->
+      <el-table-column :label="t('assets.colDelivery')" width="84" align="center" resizable>
         <template #default="{ row }">
-          <div v-if="canEdit" class="al-ops">
-            <el-button link size="small" type="primary" @click="openEdit(row)">编辑</el-button>
-            <!-- 资源库这一级是**默认值来源**，模板级可以覆盖它，所以这里没有
-                 「继承」这一态 —— 两态滑块就是完整的取值域。 -->
-            <el-tooltip content="响应的展示方式：预览=直接显示，下载=带下载头" placement="top">
-              <el-switch
-                :model-value="row.delivery"
-                active-value="inline"
-                inactive-value="attachment"
-                active-text="预览"
-                inactive-text="下载"
-                inline-prompt
-                @change="onDeliveryChange(row, $event as Delivery)"
-              />
+          <!-- 资源库这一级是**默认值来源**，模板级可以覆盖它，所以这里没有
+               「继承」这一态 —— 两态滑块就是完整的取值域。 -->
+          <el-tooltip
+            :content="t('assets.deliveryTip', { current: row.delivery === 'inline' ? t('assets.deliveryPreview') : t('assets.deliveryDownload') })"
+            placement="top"
+          >
+            <el-switch
+              :model-value="row.delivery"
+              active-value="inline"
+              inactive-value="attachment"
+              :disabled="!canEdit"
+              @change="onDeliveryChange(row, $event as Delivery)"
+            />
+          </el-tooltip>
+        </template>
+      </el-table-column>
+
+      <!-- 操作列：图标按钮（2026-10-29 与其余四页统一，规格见 theme.css
+           的 .mp-ops/.mp-op）。滑块搬走后这里只剩编辑/删除两枚，
+           列宽 136 → 96（2×30 + gap 4 + .cell 24 = 88，留 8 余量）。 -->
+      <el-table-column :label="t('common.actions')" width="96" align="center" resizable>
+        <template #default="{ row }">
+          <div v-if="canEdit" class="mp-ops">
+            <el-tooltip :content="t('assets.editAsset')" placement="top">
+              <button type="button" class="mp-op" :aria-label="t('assets.editAsset')" @click="openEdit(row)">
+                <el-icon :size="18"><Edit /></el-icon>
+              </button>
             </el-tooltip>
-            <el-button link size="small" type="danger" @click="onDelete(row)">删除</el-button>
+            <el-tooltip :content="t('assets.deleteAsset')" placement="top">
+              <button type="button" class="mp-op is-danger" :aria-label="t('assets.deleteAsset')" @click="onDelete(row)">
+                <el-icon :size="18"><Delete /></el-icon>
+              </button>
+            </el-tooltip>
           </div>
-          <span v-else class="al-empty">只读</span>
+          <span v-else class="al-empty">{{ t('assets.readonly') }}</span>
         </template>
       </el-table-column>
     </el-table>
@@ -422,46 +451,46 @@
     -->
     <!-- 已选资源：与调用日志页同一处置（可核对、可单条移除）。
          ⚠️ 放在 .mp-page **外面**：.mp-page 有 overflow:hidden，留在里面会被裁。 -->
-    <el-dialog v-model="selectedVisible" title="已选资源" width="920px">
-      <el-table :data="selectedRows" empty-text="暂无已选" max-height="360">
+    <el-dialog v-model="selectedVisible" :title="t('assets.selectedTitle')" width="920px">
+      <el-table :data="selectedRows" :empty-text="t('assets.emptySelected')" max-height="360">
         <el-table-column type="index" label="#" width="72" />
-        <el-table-column prop="name" label="名称" min-width="160" show-overflow-tooltip />
+        <el-table-column prop="name" :label="t('common.field.name')" min-width="160" show-overflow-tooltip />
         <!-- ⚠️ 资源 ID / 类型两列必须与主表**同一套渲染**：主表用 AssetRefCell
              渲染成 `asset:14`（可点复制），类型用 el-tag 上色。早前这里写的是
              裸 `prop="id"`（显示 14）和纯文字标签，用户截图对比出不一致。
              弹窗里少一层 tag 颜色还能忍，但 ID 的表示法必须一致 —— 同一个东西
              在同一个页面两种写法会让人以为是两个字段。 -->
-        <el-table-column label="资源 ID" width="136">
+        <el-table-column :label="t('assets.idPlaceholder')" width="136">
           <template #default="{ row }"><AssetRefCell :id="row.id" /></template>
         </el-table-column>
-        <el-table-column label="类型" width="110">
+        <el-table-column :label="t('assets.colKind')" width="110">
           <template #default="{ row }">
             <el-tag :type="row.kind === 'url' ? 'warning' : 'success'" size="small" effect="light">
               {{ ASSET_KIND_OPTIONS.find((o) => o.value === row.kind)?.label ?? row.kind }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="updated_at" label="更新时间" width="170">
+        <el-table-column prop="updated_at" :label="t('assets.colUpdated')" width="170">
           <template #default="{ row }">
             <span v-if="row.updated_at" :title="utcTitle(row.updated_at)">{{ formatTime(row.updated_at) }}</span>
             <span v-else>—</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="80" align="right">
+        <el-table-column :label="t('common.actions')" width="80" align="right">
           <template #default="{ row }">
-            <el-button link type="danger" size="small" @click="unselectAsset(row.id)">移除</el-button>
+            <el-button link type="danger" size="small" @click="unselectAsset(row.id)">{{ t('common.action.remove') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
       <template #footer>
-        <el-button @click="clearSelection">清空</el-button>
-        <el-button type="primary" @click="selectedVisible = false">关闭</el-button>
+        <el-button @click="clearSelection">{{ t('logs.clear') }}</el-button>
+        <el-button type="primary" @click="selectedVisible = false">{{ t('common.action.close') }}</el-button>
       </template>
     </el-dialog>
 
     <el-dialog
       v-model="editDialog"
-      title="编辑资源"
+      :title="t('assets.editTitle')"
       width="520px"
       :close-on-click-modal="false"
       @closed="resetEditForm"
@@ -486,34 +515,34 @@
         show-icon
         :closable="false"
         class="al-edit-warn"
-        :title="`该资源被 ${editRow?.ref_count} 个响应模板引用，改网址后它们会全部指向新地址`"
+        :title="t('assets.refWarn', { n: editRow?.ref_count })"
       />
       <el-form ref="editFormRef" :model="editForm" :rules="editRules" label-width="64px" size="small">
-        <el-form-item label="名称" prop="name">
-          <el-input v-model="editForm.name" placeholder="字母/数字/下划线/连字符/中文" maxlength="100" />
+        <el-form-item :label="t('assets.fieldName')" prop="name">
+          <el-input v-model="editForm.name" :placeholder="t('assets.nameRulePlaceholder')" maxlength="100" />
         </el-form-item>
-        <el-form-item v-if="editRow?.kind === 'url'" label="网址" prop="url">
+        <el-form-item v-if="editRow?.kind === 'url'" :label="t('assets.fieldUrl')" prop="url">
           <el-input v-model="editForm.url" placeholder="https://example.com/a.png" maxlength="2048" />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button size="small" @click="editDialog = false">取消</el-button>
-        <el-button size="small" type="primary" :loading="editSaving" @click="onSaveEdit">保存</el-button>
+        <el-button size="small" @click="editDialog = false">{{ t('common.action.cancel') }}</el-button>
+        <el-button size="small" type="primary" :loading="editSaving" @click="onSaveEdit">{{ t('common.action.save') }}</el-button>
       </template>
     </el-dialog>
 
     <el-dialog
       v-model="urlDialog"
-      title="添加外部链接"
+      :title="t('assets.addUrl')"
       width="520px"
       :close-on-click-modal="false"
       @closed="resetUrlForm"
     >
       <el-form ref="urlFormRef" :model="urlForm" :rules="urlRules" label-width="64px" size="small">
-        <el-form-item label="名称" prop="name">
-          <el-input v-model="urlForm.name" placeholder="字母/数字/下划线/连字符/中文" maxlength="100" />
+        <el-form-item :label="t('assets.fieldName')" prop="name">
+          <el-input v-model="urlForm.name" :placeholder="t('assets.nameRulePlaceholder')" maxlength="100" />
         </el-form-item>
-        <el-form-item label="网址" prop="url">
+        <el-form-item :label="t('assets.fieldUrl')" prop="url">
           <el-input v-model="urlForm.url" placeholder="https://example.com/a.png" maxlength="2048" />
         </el-form-item>
       </el-form>
@@ -521,12 +550,12 @@
         type="info"
         :closable="false"
         show-icon
-        title="外部链接不会被平台抓取"
-        description="响应时直接 302 跳转到该地址。外部站点挂了，这个资源也会失效；浏览器可能因对方 CORS 而无法直接预览。"
+        :title="t('assets.urlWarnTitle')"
+        :description="t('assets.urlWarnDesc')"
       />
       <template #footer>
-        <el-button size="small" @click="urlDialog = false">取消</el-button>
-        <el-button size="small" type="primary" :loading="urlSaving" @click="onCreateUrl">创建</el-button>
+        <el-button size="small" @click="urlDialog = false">{{ t('common.action.cancel') }}</el-button>
+        <el-button size="small" type="primary" :loading="urlSaving" @click="onCreateUrl">{{ t('common.action.create') }}</el-button>
       </template>
     </el-dialog>
 </template>
@@ -536,14 +565,17 @@
 // 避免 fragment 根节点下的 extraneous non-emits listener 告警。本页不会 emit 该事件。
 defineEmits<{ (e: 'api-basic-saved'): void }>()
 import { computed, inject, onBeforeUnmount, onMounted, ref, useTemplateRef, watch, type Ref } from 'vue'
+import { useScrollHint } from '@/composables/useScrollHint'
 import { useTableColumnResize } from '@/utils/useContainerNarrow'
 import { useRoute } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import {
   ArrowDown,
   Close,
   Delete,
   Document,
+  Edit,
   InfoFilled,
   Link,
   Plus,
@@ -587,6 +619,7 @@ import {
   type UploadFailure,
 } from '@/utils/assetLibrary'
 
+const { t } = useI18n()
 const route = useRoute()
 
 /** 项目 id 挂在父路由上；切项目时同一组件会复用，所以要跟着 route 走 */
@@ -596,6 +629,10 @@ const projectId = computed(() => Number(route.params.id) || 0)
 const canEdit = inject<Ref<boolean>>('canEditProject', ref(true))
 
 const rows = ref<Asset[]>([])
+/* 窄屏下工具条横向溢出时，useScrollHint 会加 .mp-bar--scrollable，
+   theme.css 用 mask 做右端渐隐。不加这个，按钮能滚但用户不知道要滚。 */
+const barRef = ref<HTMLElement | null>(null)
+const syncBarHint = useScrollHint(barRef)
 /** `.mp-page` 卡片自身的 ref —— 容器宽度变化的观察目标（见 useContainerNarrow.ts） */
 const pageRef = ref<HTMLElement>()
 /** 主表 ref：容器宽度变化时让 EP 重算列宽（它的 observer 挂在表格自己身上，
@@ -697,7 +734,7 @@ function onResetFilters() {
 }
 
 const quotaText = computed(
-  () => `已用 ${formatBytes(usedBytes.value)} / 上限 ${formatBytes(quotaBytes.value)}`,
+  () => t('assets.quotaText', { used: formatBytes(usedBytes.value), quota: formatBytes(quotaBytes.value) }),
 )
 /** 超限判定放在页面而不是后端：后端只给两个数字，「超没超」由前端比 */
 const overQuota = computed(() => quotaBytes.value > 0 && usedBytes.value > quotaBytes.value)
@@ -901,7 +938,7 @@ async function drainQueue() {
       } catch (e) {
         failures.push({
           file: f.name,
-          reason: errorTextOf(e, '上传失败，请稍后再试', detailToUserText),
+          reason: errorTextOf(e, t('assets.uploadFailed'), detailToUserText),
         })
       }
     }
@@ -925,7 +962,7 @@ async function drainQueue() {
 
 /** 名称：字母/数字/下划线/连字符/中文，1~100 字符 */
 const NAME_PATTERN = /^[A-Za-z0-9_\u4e00-\u9fa5-]{1,100}$/
-const NAME_MSG = '只能含字母/数字/下划线/连字符/中文，1~100 字符'
+const nameMsg = () => t('assets.nameRuleMsg')
 /**
  * 网址：http/https 开头 + 不含空白。
  * ⚠️ **i flag 不可省**：后端 `_URL_RE` 带 `re.IGNORECASE`，
@@ -941,11 +978,11 @@ const urlFormRef = ref<FormInstance>()
 const urlForm = ref({ name: '', url: '' })
 const urlRules: FormRules = {
   name: [
-    { required: true, message: '请输入名称', trigger: 'blur' },
-    { pattern: NAME_PATTERN, message: NAME_MSG, trigger: 'blur' },
+    { required: true, message: t('assets.nameRequired'), trigger: 'blur' },
+    { pattern: NAME_PATTERN, message: nameMsg(), trigger: 'blur' },
   ],
   url: [
-    { required: true, message: '请输入网址', trigger: 'blur' },
+    { required: true, message: t('assets.urlRequired'), trigger: 'blur' },
     { pattern: URL_PATTERN, message: URL_MSG, trigger: 'blur' },
   ],
 }
@@ -968,7 +1005,7 @@ async function onCreateUrl() {
       name: urlForm.value.name,
       url: urlForm.value.url,
     })
-    ElMessage.success('已创建')
+    ElMessage.success(t('assets.created'))
     urlDialog.value = false
     await reload(1)
   } catch {
@@ -998,13 +1035,13 @@ const editForm = ref({ name: '', url: '' })
 const editRules = computed<FormRules>(() => {
   const rules: FormRules = {
     name: [
-      { required: true, message: '请输入名称', trigger: 'blur' },
-      { pattern: NAME_PATTERN, message: NAME_MSG, trigger: 'blur' },
+      { required: true, message: t('assets.nameRequired'), trigger: 'blur' },
+      { pattern: NAME_PATTERN, message: nameMsg(), trigger: 'blur' },
     ],
   }
   if (editRow.value?.kind === 'url') {
     rules.url = [
-      { required: true, message: '请输入网址', trigger: 'blur' },
+      { required: true, message: t('assets.urlRequired'), trigger: 'blur' },
       { pattern: URL_PATTERN, message: URL_MSG, trigger: 'blur' },
     ]
   }
@@ -1034,14 +1071,14 @@ async function onSaveEdit() {
   if (editRow.value.kind === 'url') body.url = editForm.value.url
   try {
     await updateAsset(projectId.value, editRow.value.id, body)
-    ElMessage.success(body.url === undefined ? '已改名' : '已更新名称与网址')
+    ElMessage.success(body.url === undefined ? t('assets.renamed') : t('assets.updated'))
     editDialog.value = false
     await reload(page.value)
   } catch {
     // 拦截器已提示后端文案（含「资源名已存在，请换一个名字」等）。
     // 这里只补一句兜底：否则在「拦截器恰好没提示」的路径下用户点了没反应，
     // 会以为已经改成功了（页面上的名字却没动）。
-    ElMessage.error('保存失败，请手动确认当前资源信息')
+    ElMessage.error(t('assets.saveFailedManual'))
   } finally {
     editSaving.value = false
   }
@@ -1115,7 +1152,7 @@ function clearSelection() {
 async function onBatchDelete() {
   if (selectedIds.value.length === 0) return
   const n = selectedIds.value.length
-  if (!(await confirmAction(`删除选中的 ${n} 个资源？被响应模板引用的删不掉。`, '批量删除确认'))) return
+  if (!(await confirmAction(t('assets.batchDeleteConfirm', { n }), t('assets.batchDeleteTitle')))) return
   batchDeleting.value = true
   try {
     // ⚠️ api.post 返回的是 AxiosResponse，正文在 .data（本仓的信封约定，
@@ -1131,13 +1168,16 @@ async function onBatchDelete() {
       }
     }
     if (res.failed.length === 0) {
-      ElMessage.success(`已删除 ${res.deleted.length} 个资源`)
+      ElMessage.success(t('assets.deletedCount', { n: res.deleted.length }))
     } else if (res.deleted.length === 0) {
-      ElMessage.error(`一个都没删掉：${res.failed.map((f) => `#${f.id} ${f.reason}`).join('；')}`)
+      ElMessage.error(t('assets.allFailed', { reasons: res.failed.map((f) => `#${f.id} ${f.reason}`).join(t('common.sep.semicolon')) }))
     } else {
       ElMessage.warning(
-        `已删除 ${res.deleted.length} 个，${res.failed.length} 个删不掉：` +
-          res.failed.map((f) => `#${f.id} ${f.reason}`).join('；'),
+        t('assets.partialFailed', {
+          deleted: res.deleted.length,
+          failed: res.failed.length,
+          reasons: res.failed.map((f) => `#${f.id} ${f.reason}`).join(t('common.sep.semicolon')),
+        }),
       )
     }
     clearSelection()
@@ -1148,10 +1188,10 @@ async function onBatchDelete() {
 }
 
 async function onDelete(row: Asset) {
-  if (!(await confirmAction(`删除资源「${row.name}」？`, '删除确认'))) return
+  if (!(await confirmAction(t('assets.deleteConfirm', { name: row.name }), t('assets.deleteTitle')))) return
   try {
     await deleteAsset(projectId.value, row.id)
-    ElMessage.success('已删除')
+    ElMessage.success(t('assets.deleted'))
     // 缩略图缓存按 id 存，删掉后顺手回收它的 objectURL
     const url = thumbUrlFor(cache, row.id)
     if (url !== undefined) releaseThumbUrl(url)
@@ -1193,6 +1233,11 @@ watch(projectId, () => {
   2026-10-10 三轮：`.al-actions` 也随之删除 —— 上传 / 添加外部链接两个按钮
   已搬进查询栏右侧的 `.mp-acts`（图 3 决定：查询、重置、新增都在查询栏），
   页头右侧现在只剩配额计量条。
+  2026-10-29 四轮（用户要求「查询栏只留查询/重置」）：新增（上传/外部链接）
+  从查询栏移到**列表操作栏左侧** `.mp-bar-l` —— 用户随后明确「新增功能应该
+  放在左侧，和批量重置等功能一样放在同一个背景里」（放右侧 `.mp-bar-r` 时，
+  窄屏会压到批量按钮上）。查询栏只留 2 个按钮，故去掉 `mp-acts--wide`
+  （span2）；栅格此时统一为 `mp-grid--4`，3 项 + span1 = 4 格满行。
 
   ⚠️ 这里原本写的是 HTML 注释 `<!-- … -->`，而它**在 `<style>` 段里**：
   Vue 的 SFC 编译器把 style 段交给 postcss，postcss 认 HTML 注释但认不完整，
@@ -1285,14 +1330,9 @@ watch(projectId, () => {
 
 /* 「引用串」一格的等宽样式已搬进 AssetRefCell.vue（弹窗那一格要用同一份） */
 
-/* gap 是必须的：原先这里**没有间距**，编辑/滑块/删除三个控件直接贴死，
-   在 130px 格里读起来像一坨而不是三个动作（对抗审计实测）。 */
-.al-ops {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-}
+/* 2026-10-29：.al-ops 已删 —— 操作列改用全局 .mp-ops/.mp-op
+   （theme.css），间距 10px 随之变成统一的 4px（图标按钮比文字按钮窄，
+   10px 在 30×30 的小方块之间会显得散）。 */
 .al-empty {
   font-size: 12px;
   color: var(--mp-color-text-secondary);

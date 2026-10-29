@@ -36,7 +36,6 @@ export default {
   latencyTip: 'render {render} + delay {delay}',
   selectedTitle: 'Selected Logs',
   emptySelected: 'Nothing selected',
-  remove: 'Remove',
   clear: 'Clear',
   deleteSelectedConfirm: 'Delete the {n} selected logs? This cannot be undone.',
   deleteSelectedTitle: 'Delete Selected Logs',

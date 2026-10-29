@@ -14,6 +14,7 @@ export default {
     delete: '删除',
     edit: '编辑',
     create: '创建',
+    remove: '移除',
     close: '关闭',
     confirm: '确定',
     copy: '复制',

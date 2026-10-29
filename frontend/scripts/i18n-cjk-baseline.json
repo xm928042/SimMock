@@ -51,7 +51,7 @@
   "src/utils/tryRequestCard.ts": 2,
   "src/utils/useContainerNarrow.ts": 1,
   "src/views/ApiDetailView.vue": 2,
-  "src/views/AssetLibraryView.vue": 48,
+  "src/views/AssetLibraryView.vue": 1,
   "src/views/LoginView.vue": 1,
   "src/views/NotFoundView.vue": 3,
   "src/views/ProjectSettingsView.vue": 12,
