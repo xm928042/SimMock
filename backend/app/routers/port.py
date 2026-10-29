@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_session
 from app.deps import require_token_or_member, require_token_or_reader
 from app.errors import AppError, ErrorCode
+from app.i18n import default_example_name
 from app.models.api import Api
 from app.models.directory import Directory
 from app.models.example import ApiExample
@@ -850,7 +851,11 @@ async def _execute_import(
                     ErrorCode.BAD_REQUEST,
                     f"example 「{ex_raw.get('name') or '默认响应'}」字段不合法：{loc}",
                     key="errors.import.badExampleField",
-                    params={"p1": str(ex_raw.get('name') or '默认响应'), "p2": str(loc)},
+                    # 兜底名用中性值：params 会流到英文模板（`Invalid field in
+                    # example “{p1}”`），原先兜底「默认响应」渲染出
+                    # `Invalid field in example "默认响应"` —— 中文嵌在英文句子里。
+                    # 导入文件缺 name 字段是常见形态，不是边角。
+                    params={"p1": str(ex_raw.get('name') or 'untitled example'), "p2": str(loc)},
                 )
             # matches 正则落库校验（与创建/更新接口同规则，R2 红队 D1）
             try:
@@ -908,7 +913,23 @@ async def _execute_import(
                     ErrorCode.BAD_REQUEST,
                     f"接口 {method} {path} 的模板「{ex.name}」：{e}",
                     key="errors.import.badStub",
-                    params={"p1": str(method), "p2": str(path), "p3": str(ex.name), "p4": str(e)},
+                    # p3 用中性兜底：`ExampleBase.name` 的 Pydantic 默认值是中文
+                    # 「默认响应」（schemas/example.py:95），导入文件缺 name 字段时
+                    # `ex.name` 真的就是它，英文模板 `stub “{p3}”` 渲染出
+                    # `stub "默认响应"`。DB server_default 同值（models/example.py:59），
+                    # 那是数据层默认、改它会动存量语义，故只改 params 侧。
+                    # 走 `default_example_name('en')` 而不是在表达式里写 'Untitled'：
+                    # 这是那个函数的第一个消费点，默认名的语言归属应该只有一处真源。
+                    params={
+                        "p1": str(method),
+                        "p2": str(path),
+                        "p3": (
+                            str(ex.name)
+                            if ex.name != default_example_name("zh-CN")
+                            else default_example_name("en")
+                        ),
+                        "p4": str(e),
+                    },
                 ) from e
             ex.upstream_refs = refs_to_column(_refs)
             ex._upstream_refs_precomputed = True
@@ -1002,7 +1023,9 @@ def openapi_to_native(spec: dict[str, Any]) -> dict[str, Any]:
             ErrorCode.BAD_REQUEST,
             f"仅支持 OpenAPI 3.x，收到 openapi={ver or '缺失'}",
             key="errors.openapi.badVersion",
-            params={"p1": str(ver or '缺失')},
+            # 兜底用中性值：params 流到英文模板（`got openapi={p1}`），
+            # 原先兜底「缺失」渲染出 `got openapi=缺失`。
+            params={"p1": str(ver or 'missing')},
         )
     paths = spec.get("paths")
     if not isinstance(paths, dict) or not paths:

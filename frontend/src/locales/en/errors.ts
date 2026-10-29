@@ -135,7 +135,7 @@ export default {
     projectScopeRejectsApiId: "Project-level variables do not accept api_id (got {p1}); pass scope='interface' to create an interface-level variable",
     projectScopeRejectsApiIdAttach: "Project-level variables do not accept api_id (got {p1}); pass scope='interface' to attach it to an interface",
     systemFollowReadOnly: "System follow rows are read-only — please contact an administrator",
-    valueTooLarge: "The value of variable “{p1}” could not be stored: the value is {p2}, over the {p3}-byte per-value limit",
+    valueTooLarge: "The value of variable “{p1}” could not be stored: {p2} characters, over the {p3}-byte per-value limit",
     valueTooLong: "The value of variable “{p1}” is too long: {p2} characters, {p3} bytes — over the {p4}-byte per-value limit",
     valueTooLongUnencodable: "The value of variable “{p1}” is too long: {p2} characters, including characters that cannot be stored in the database (lone surrogates such as U+D800). Replace it with normal text",
     writeOnlySelfBuilt: "Writes are only allowed to self-built datasources",

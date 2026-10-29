@@ -1327,11 +1327,23 @@ def derive_count_sql(sql: str) -> tuple[str, int | None]:
     return f"SELECT COUNT(*) AS _cnt FROM {table_tok}{where_clause}", clamp
 
 
-# 类型中文化：规格 §8 硬性条款「不出现英文异常类名」
+# 类型名。规格 §8 硬性条款「不出现英文异常类名」说的是**中文 message** ——
+# 但 params 会流到英文模板，所以 params 必须传**中性类型名**（`_type_key`），
+# 中文侧再映射成「布尔/数字/…」。原先 params 直接传 `_type_zh(v)`，
+# 英文模板 `{p1} resolves to {p2}` 渲染出「…resolves to 数字」。
+_TYPE_KEY: dict[type, str] = {
+    type(None): "null", bool: "boolean", int: "number", float: "number",
+    str: "string", list: "array", dict: "object",
+}
+# 中文 message 用的本地化名。与 _TYPE_KEY 的键集合**必须相同**（有测试钉住）。
 _TYPE_ZH: dict[type, str] = {
     type(None): "null", bool: "布尔", int: "数字", float: "数字",
     str: "字符串", list: "数组", dict: "对象",
 }
+
+
+def _type_key(v: Any) -> str:
+    return _TYPE_KEY.get(type(v), "unknown")
 
 
 def _type_zh(v: Any) -> str:
@@ -1522,7 +1534,7 @@ def apply_capture_regex(
                 ErrorCode.BAD_REQUEST,
                 f"{prefix} 取到的是{_type_zh(v)}，正则只能作用于字符串",
                 key="errors.capture.notString",
-                params={"p1": str(prefix), "p2": str(_type_zh(v))},
+                params={"p1": str(prefix), "p2": str(_type_key(v))},
             )
         if len(v) > MAX_VALUE_LEN:
             # 报字符数而不是 KB：8000 字节整除 1024 得 7，说「7KB」会让用户

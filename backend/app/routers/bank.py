@@ -1583,6 +1583,13 @@ def _reject_oversize_value(name: str | None, value: str | None) -> None:
         #    整段传看着省事（一个参数覆盖两个分支），代价是英文不可读。
         chars = len(value)
         size = utf8_size(value)
+        # params 里的变量名兜底用**中性值**，中文 message 里仍写「未命名」：
+        # 两者是不同语言的同一含义，不能共用一个字面量。原先 params 也传「未命名」，
+        # 英文模板 `The value of variable “{p1}” is too long` 渲染出 `"未命名"`。
+        # 用法处仍写 str(name_key)：`test_error_contract.py` 要求每个 params 值的
+        # **源码文本**以 str(/repr( 开头（它防的是把对象塞 params 导致 json.dumps
+        # 500 逃逸）。这里包一层是冗余的，但比放宽那条守卫安全。
+        name_key = str(name or 'unnamed variable')
         if size is None:
             raise AppError(
                 ErrorCode.BAD_REQUEST,
@@ -1590,14 +1597,14 @@ def _reject_oversize_value(name: str | None, value: str | None) -> None:
                 f"值有 {chars} 个字符，其中含存不进数据库的字符"
                 "（U+D800 一类的孤立代理），请改成正常文本",
                 key="errors.bankVar.valueTooLongUnencodable",
-                params={"p1": str(name or "未命名"), "p2": str(chars)},
+                params={"p1": str(name_key), "p2": str(chars)},
             )
         raise AppError(
             ErrorCode.BAD_REQUEST,
             value_size_message(name or "未命名", value, action="的值超长"),
             key="errors.bankVar.valueTooLong",
             params={
-                "p1": str(name or "未命名"),
+                "p1": str(name_key),
                 "p2": str(chars),
                 "p3": str(size),
                 "p4": str(VALUE_MAX_BYTES),
@@ -1618,7 +1625,10 @@ def _store_refused_error(name: str, value: str) -> AppError:
         f"变量「{name}」的值没能存进数据库：值{value_size_facts(value)}，"
         f"单值上限 {VALUE_MAX_BYTES} 字节",
         key="errors.bankVar.valueTooLarge",
-        params={"p1": str(name), "p2": str(value_size_facts(value)), "p3": str(VALUE_MAX_BYTES)},
+        # p2/p3 传**数值**，不传 value_size_facts() 的中文整段。整段传时英文模板
+        # `the value is {p2}` 渲染出「the value is 有 70000 个字符、70000 字节」
+        # —— 中文嵌在英文句子里。与 _reject_oversize_value 同口径（那边早就改了）。
+        params={"p1": str(name), "p2": str(len(value)), "p3": str(VALUE_MAX_BYTES)},
     )
 
 
@@ -2051,7 +2061,7 @@ async def create_variable(
             f"变量 {payload.name!r} 已存在"
             f"（{'接口级' if payload.scope == 'interface' else '项目级'}），请直接编辑",
             key="errors.bankVar.exists",
-            params={"p1": repr(payload.name), "p2": str('接口级' if payload.scope == 'interface' else '项目级')},
+            params={"p1": repr(payload.name), "p2": str(payload.scope)},
         )
     _reject_oversize_value(payload.name, payload.value)
     var = BankVariable(project_id=project.id, **payload.model_dump())
@@ -2066,7 +2076,7 @@ async def create_variable(
             f"变量 {payload.name!r} 已存在"
             f"（{'接口级' if payload.scope == 'interface' else '项目级'}），请直接编辑",
             key="errors.bankVar.exists",
-            params={"p1": repr(payload.name), "p2": str('接口级' if payload.scope == 'interface' else '项目级')},
+            params={"p1": repr(payload.name), "p2": str(payload.scope)},
         )
     except DataError:
         # 列装不下（实测驱动抛的是 DataError(1406)，不是 IntegrityError ——
@@ -2185,7 +2195,7 @@ async def update_variable(
             f"变量 {effective_name!r} 已存在"
             f"（{'接口级' if new_scope == 'interface' else '项目级'}），请直接编辑",
             key="errors.bankVar.exists",
-            params={"p1": repr(effective_name), "p2": str('接口级' if new_scope == 'interface' else '项目级')},
+            params={"p1": repr(effective_name), "p2": str(new_scope)},
         )
 
     for key, value in changes.items():

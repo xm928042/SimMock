@@ -1,0 +1,7 @@
+{
+  "cjk_params": [
+    "app/routers/port.py:912 params['p3'] ← '默认响应'",
+    "app/services/ai_assist.py:2851 params['p1'] ← 'base_url 无效或为空'",
+    "app/services/ai_assist.py:3031 params['p1'] ← '不限制（用模型自身上限）'"
+  ]
+}
