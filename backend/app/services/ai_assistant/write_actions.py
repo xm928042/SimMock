@@ -792,10 +792,23 @@ async def deletion_impact_preview(
             raise LookupError(f"目标不存在: {sorted(missing)}")
         return {"targets": targets, "recoverable": False}
 
-    # project：只报计数，删除走全量级联
+    # project：只报计数，删除走全量级联。
+    # 归属校验（审计 C-2）：人类删项目的口径是 require_owner——AI 链同口径，
+    # 任一目标不是当前用户拥有的项目 → 404 语义（存在性/结构不泄露）。
+    if project_id is None or user is None or user.id is None:
+        raise LookupError("目标不存在")
+    owned_ids = set((await session.execute(
+        select(Project.id).where(
+            Project.id.in_(target_ids), Project.owner_id == user.id,
+        )
+    )).scalars().all())
     rows = (await session.execute(
         select(Project).where(Project.id.in_(target_ids))
     )).scalars().all()
+    for p in rows:
+        if p.id not in owned_ids:
+            # 不区分「不存在」与「不是你的」：不给探测者回显他人项目结构
+            raise LookupError("目标不存在")
     for p in rows:
         n_api = (await session.execute(
             select(func.count()).select_from(Api)
@@ -855,8 +868,14 @@ async def confirm_and_delete_targets(
             if row is None or row.project_id != project_id:
                 return False, f"目标 {tid} 不存在或不属于当前项目，已中止", None
     else:  # project
+        # 归属校验（审计 C-2）：与 preview 同口径——只删当前用户拥有的项目。
+        # 重读与删除谓词都带 owner 条件，两处同堵（谓词是最后一道）。
+        if project_id is None or user is None or user.id is None:
+            return False, "目标不存在，已中止", None
         rows = (await session.execute(
-            select(Project).where(Project.id.in_(ids))
+            select(Project).where(
+                Project.id.in_(ids), Project.owner_id == user.id,
+            )
         )).scalars().all()
         by_id = {r.id: r for r in rows}
         for tid in ids:
@@ -910,7 +929,8 @@ async def confirm_and_delete_targets(
         from sqlalchemy import delete as _delete
 
         res = await session.execute(
-            _delete(Project).where(Project.id.in_(ids))
+            _delete(Project).where(Project.id.in_(ids),
+                                   Project.owner_id == user.id)
         )
         if res.rowcount != len(ids):
             return False, "删除结果与确认清单不一致，请检查", None

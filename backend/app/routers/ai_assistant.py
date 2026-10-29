@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_session
 from app.deps import get_current_user
 from app.models.ai_config import AIConfig
+from app.models.project import Project
 from app.models.user import User
 from app.services.ai_assist import resolve_ai_settings
 from app.deps import assert_member_strict, load_project_or_404
@@ -534,8 +535,23 @@ async def issue_confirm_token(
         except ValueError as exc:
             raise AppError(ErrorCode.BAD_REQUEST, str(exc),
                            key="errors.aiAssistant.deleteTypeRejected") from exc
-        # RBAC：删除目标所在项目的可写成员才能拿到票据
-        if payload.project_id is not None:
+        # RBAC：删除目标所在项目的可写成员才能拿到票据。
+        # project 类型目标（审计 C-2）：目标本身就是项目，仅校验
+        # payload.project_id 的成员资格不够——目标项目的归属必须单独校验，
+        # 口径对齐人类删除（require_owner）：不是你的项目不给票。
+        if payload.target_type == "project":
+            owned = (await session.execute(
+                _sa_select(Project).where(
+                    Project.id.in_(payload.target_ids),
+                    Project.owner_id == current_user.id,
+                )
+            )).scalars().all()
+            if len(owned) != len(set(payload.target_ids)):
+                raise AppError(
+                    ErrorCode.NOT_FOUND, "目标不存在",
+                    key="errors.aiAssistant.deleteTargetNotFound",
+                )
+        elif payload.project_id is not None:
             project = await load_project_or_404(session, payload.project_id)
             await assert_member_strict(session, project, current_user)
         digest = c4_payload_digest(built)

@@ -667,3 +667,76 @@ async def test_undo_rejected_for_removed_member(session):
     assert row is not None and row.response_body == '{"v":2}', (
         "非成员撤销不得改数据"
     )
+
+
+# ---------------------------------------------------------------------------
+# final review C-2：project 类型目标的归属校验（三处同堵）
+# ---------------------------------------------------------------------------
+
+
+async def test_c7_project_target_ownership_enforced_end_to_end(session):
+    """C-2：成员用自己项目作 project_id 删他人项目 → 三步全拒。
+
+    攻击链（修复前全通）：preview 泄露 B 的内部结构（name/api_count）→
+    签票只校验 project_id=A 的成员资格 → apply 的删除谓词无归属条件，
+    cascade_delete_projects 把 B 全级联删掉。人类删除项目的口径是
+    require_owner（projects.py），AI 删除链必须同口径。
+    """
+    victim, proj_b = await _seed_owner(session, "t7c2victim")
+    member, proj_a = await _seed_owner(session, "t7c2member")
+    conv = await _conv(session, member, proj_a.id)
+    url = "/api/v1/ai/assistant/actions/delete"
+    async with _client() as c:
+        # 1) preview：跨项目目标必须拒（404 语义：不泄露 B 的存在与结构）
+        r = await c.post(
+            f"{url}/preview",
+            json={"conversation_id": conv.id, "project_id": proj_a.id,
+                  "target_type": "project", "target_ids": [proj_b.id]},
+            headers=_bearer("t7c2member"),
+        )
+        assert r.status_code in (400, 403, 404), (
+            f"跨项目 preview 必须拒，实际 {r.status_code}: {r.text[:200]}")
+        body = r.json()
+        assert "name" not in str(body.get("detail", "")), "不得回显他人项目名"
+
+        # 2) 签票：也必须拒（不能给无归属目标签出票据）
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/confirm-token",
+            json={"conversation_id": conv.id, "kind": "delete",
+                  "project_id": proj_a.id, "target_type": "project",
+                  "target_ids": [proj_b.id],
+                  "payload_digest": "x" * 32},
+            headers=_bearer("t7c2member"),
+        )
+        assert r.status_code in (400, 403, 404), (
+            f"跨项目签票必须拒，实际 {r.status_code}: {r.text[:200]}")
+
+        # 3) apply：即便伪造票据也不得删 B
+        from app.services.ai_assistant.write_actions import (
+            build_delete_payload,
+            c4_payload_digest,
+        )
+        from app.services.confirm_token import issue as issue_token
+
+        payload = build_delete_payload(
+            target_type="project", target_ids=[proj_b.id],
+            project_id=proj_a.id,
+        )
+        token = issue_token(
+            c4_payload_digest(payload), None,
+            {"project_id": proj_a.id, "impact": payload["impact_digest"]},
+            True,
+        )
+        r = await c.post(
+            f"{url}/apply",
+            json={"conversation_id": conv.id, "project_id": proj_a.id,
+                  "target_type": "project", "target_ids": [proj_b.id],
+                  "confirm_token": token},
+            headers=_bearer("t7c2member"),
+        )
+        assert r.status_code in (400, 403, 404), (
+            f"跨项目删除必须拒，实际 {r.status_code}: {r.text[:200]}")
+    row = (await session.execute(
+        Project.__table__.select().where(Project.id == proj_b.id)
+    )).first()
+    assert row is not None, "他人项目 B 必须完好无损"
