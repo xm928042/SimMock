@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 from starlette.requests import Request
@@ -107,3 +108,45 @@ async def test_manual_route_default_stays_chinese():
     body, _ = await _call(None)
     assert body["lang"] == "zh-CN"
     assert body["content"].lstrip().startswith("# 用户手册")
+
+
+# ---------------- 打包与部署（P4 设计 §313） ----------------
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _dockerignore_rules() -> list[str]:
+    p = ROOT / ".dockerignore"
+    if not p.exists():
+        return []
+    return [ln.strip() for ln in p.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.strip().startswith("#")]
+
+
+def test_english_manual_is_shipped_in_the_image():
+    """容器内必须拿得到英文手册，否则英文请求静默回退中文（设计 §313）。
+
+    判据不是"文件存在"（那在本仓库里永远为真），而是**两件事同时成立**：
+    Dockerfile 真的 COPY 了 docs，且 .dockerignore 没有把英文手册排除掉。
+    只测文件存在的话，有人加一条 `docs/*.md` 排除规则时本测试照样绿，
+    而线上英文界面已经掉回中文。
+    """
+    dockerfile = ROOT / "Dockerfile"
+    assert dockerfile.exists(), "找不到 Dockerfile"
+    copy_lines = [ln.strip() for ln in dockerfile.read_text(encoding="utf-8").splitlines()
+                  if ln.strip().upper().startswith("COPY ") and " docs" in ln]
+    assert copy_lines, "Dockerfile 没有 COPY docs —— 手册不会进镜像"
+
+    rules = _dockerignore_rules()
+    offenders = [
+        r for r in rules
+        if r.rstrip("/").endswith("user-manual.en.md")
+        or (r.rstrip("/") == "docs")
+        or r.startswith("docs/*")
+    ]
+    assert not offenders, f".dockerignore 排掉了英文手册：{offenders}"
+
+
+def test_english_manual_exists_for_the_route():
+    """接口回退链的最后一环：文件真的在仓库里。"""
+    assert (ROOT / "docs" / "user-manual.en.md").exists(), "缺 docs/user-manual.en.md"
