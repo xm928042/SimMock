@@ -1,0 +1,333 @@
+<!--
+  全局 AI 助手面板（悬浮球 + 面板）。
+
+  设计口径（spec D2/M8）：
+  - 全局唯一、跟着人走：切页面不丢会话，只有用户点「新开会话」才断开；
+  - 每次发送都带上当前页面上下文（route / project_id / api_id）；
+  - 手册引用点击后走 inject('openManual')（抽屉挂在 App.vue，见 Task 12）；
+  - 跳转是 router.push，不是给用户一条链接。
+-->
+<template>
+  <div class="ai-dock">
+    <!-- 收起态：悬浮球 -->
+    <button
+      v-if="!store.open"
+      class="ai-ball"
+      type="button"
+      :aria-label="t('aiAssistant.button')"
+      :title="t('aiAssistant.button')"
+      @click="toggle"
+    >
+      <el-icon :size="22"><ChatDotRound /></el-icon>
+    </button>
+
+    <!-- 展开态：面板 -->
+    <section
+      v-else
+      class="ai-panel"
+      role="dialog"
+      :aria-label="t('aiAssistant.title')"
+      @keydown.esc="store.closeAssistant()"
+    >
+      <header class="ai-head">
+        <div class="ai-head-main">
+          <span class="ai-title">{{ t('aiAssistant.title') }}</span>
+          <span v-if="configLine" class="ai-model">{{ configLine }}</span>
+        </div>
+        <div class="ai-head-acts">
+          <el-tooltip :content="t('aiAssistant.newChat')" placement="bottom" :show-after="150">
+            <button class="ai-icon-btn" type="button" :aria-label="t('aiAssistant.newChat')" @click="store.newChat()">
+              <el-icon><Plus /></el-icon>
+            </button>
+          </el-tooltip>
+          <el-dropdown v-if="store.conversations.length" trigger="click" @command="onSelectConversation">
+            <button class="ai-icon-btn" type="button" :aria-label="t('aiAssistant.history')">
+              <el-icon><Clock /></el-icon>
+            </button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item v-for="c in store.conversations" :key="c.id" :command="c.id">
+                  <span class="ai-history-item">{{ c.title || `#${c.id}` }}</span>
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+          <button class="ai-icon-btn" type="button" :aria-label="t('aiAssistant.close')" @click="store.closeAssistant()">
+            <el-icon><Close /></el-icon>
+          </button>
+        </div>
+      </header>
+
+      <div ref="bodyEl" class="ai-body">
+        <p v-if="!store.messages.length" class="ai-empty">{{ t('aiAssistant.empty') }}</p>
+        <AssistantMessage
+          v-for="(m, i) in store.messages"
+          :key="m.id ?? `local-${i}`"
+          :message="m"
+          @open-manual="openManual"
+          @navigate="onNavigate"
+        />
+      </div>
+
+      <div v-if="store.config && !store.config.configured" class="ai-warn">
+        <span class="ai-warn-text">{{ t('aiAssistant.notConfigured') }}</span>
+        <el-button size="small" @click="goSettings">{{ t('aiAssistant.settings') }}</el-button>
+      </div>
+
+      <footer class="ai-foot">
+        <el-input
+          ref="inputRef"
+          v-model="draft"
+          type="textarea"
+          :rows="2"
+          resize="none"
+          :placeholder="t('aiAssistant.placeholder')"
+          @keydown.enter.exact.prevent="submit"
+        />
+        <el-button v-if="store.sending" @click="store.stop()">{{ t('aiAssistant.stop') }}</el-button>
+        <el-button v-else type="primary" :disabled="!canSend" @click="submit">
+          {{ t('aiAssistant.send') }}
+        </el-button>
+      </footer>
+    </section>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, inject, nextTick, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
+import { ChatDotRound, Clock, Close, Plus } from '@element-plus/icons-vue'
+
+import AssistantMessage from '@/components/assistant/AssistantMessage.vue'
+import { useAssistantStore } from '@/stores/assistant'
+import type { AssistantContext } from '@/api/aiAssistant'
+
+const { t } = useI18n()
+const route = useRoute()
+const router = useRouter()
+const store = useAssistantStore()
+
+// 手册抽屉由 App.vue 提供（Task 12）；默认空函数保证单独挂载时不炸
+const openManual = inject<(anchor?: string) => void>('openManual', () => {})
+
+const draft = ref('')
+const bodyEl = ref<HTMLElement | null>(null)
+const inputRef = ref<{ focus?: () => void } | null>(null)
+
+const configLine = computed(() => {
+  const cfg = store.config
+  if (!cfg?.configured) return ''
+  return [t('aiAssistant.config'), cfg.name, cfg.model].filter(Boolean).join(' · ')
+})
+
+const canSend = computed(() => !!draft.value.trim() && store.config?.configured !== false)
+
+/** 当前页面上下文；不在项目/接口页时对应 id 为 null。 */
+function currentContext(): AssistantContext {
+  const params = route.params as Record<string, string | string[] | undefined>
+  return {
+    route: route.path,
+    project_id: Number(params.id) || null,
+    api_id: Number(params.apiId) || null,
+  }
+}
+
+function toggle() {
+  void store.openAssistant(currentContext())
+}
+
+function submit() {
+  const text = draft.value
+  if (!canSend.value) return
+  draft.value = ''
+  void store.send(text)
+}
+
+function onNavigate(name: string) {
+  void router.push({ name })
+  store.closeAssistant()
+}
+
+function onSelectConversation(id: number) {
+  void store.selectConversation(id)
+}
+
+function goSettings() {
+  void router.push({ name: 'settings' })
+  store.closeAssistant()
+}
+
+/** 新消息 / 流式增量都滚到底，否则用户看不到正在打的字。 */
+function scrollToBottom() {
+  const el = bodyEl.value
+  if (el) el.scrollTop = el.scrollHeight
+}
+
+watch(
+  () => [store.messages.length, store.messages.at(-1)?.content.length, store.sending] as const,
+  () => { void nextTick(scrollToBottom) },
+)
+
+// 打开面板时把焦点放进输入框
+watch(
+  () => store.open,
+  (isOpen) => {
+    if (isOpen) void nextTick(() => inputRef.value?.focus?.())
+  },
+)
+</script>
+
+<style scoped>
+.ai-dock {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 1800;
+}
+
+/* 悬浮球 */
+.ai-ball {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border: none;
+  border-radius: 50%;
+  background: var(--mp-color-primary);
+  color: #fff;
+  cursor: pointer;
+  box-shadow: var(--mp-shadow-lg);
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+.ai-ball:hover {
+  background: var(--mp-color-primary-hover);
+  transform: translateY(-2px);
+}
+.ai-ball:focus-visible {
+  outline: 2px solid var(--mp-color-primary-active);
+  outline-offset: 2px;
+}
+
+/* 面板 */
+.ai-panel {
+  display: flex;
+  flex-direction: column;
+  width: 380px;
+  max-width: calc(100vw - 32px);
+  height: min(560px, calc(100vh - 48px));
+  border: 1px solid var(--mp-color-border);
+  border-radius: var(--mp-radius-lg);
+  background: var(--mp-color-bg-card);
+  box-shadow: var(--mp-shadow-lg);
+  overflow: hidden;
+}
+
+.ai-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--mp-color-border-light);
+}
+.ai-head-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.ai-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--mp-color-text-primary);
+}
+.ai-model {
+  overflow: hidden;
+  color: var(--mp-color-text-secondary);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-head-acts {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.ai-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--mp-radius-sm);
+  background: transparent;
+  color: var(--mp-color-text-secondary);
+  cursor: pointer;
+}
+.ai-icon-btn:hover {
+  background: var(--mp-color-bg-soft);
+  color: var(--mp-color-text-primary);
+}
+
+.ai-body {
+  flex: 1;
+  min-height: 0;
+  padding: 12px;
+  overflow-y: auto;
+  background: var(--mp-color-bg-page);
+}
+.ai-empty {
+  margin: 24px 12px;
+  color: var(--mp-color-text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.ai-warn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--mp-color-border-light);
+  background: var(--mp-color-warning-soft, #fffbeb);
+}
+.ai-warn-text {
+  flex: 1;
+  color: var(--mp-color-text-regular);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.ai-foot {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--mp-color-border-light);
+}
+.ai-foot :deep(.el-textarea) {
+  flex: 1;
+}
+.ai-history-item {
+  display: block;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 560px) {
+  .ai-dock {
+    right: 12px;
+    bottom: 12px;
+  }
+  .ai-panel {
+    width: calc(100vw - 24px);
+    max-width: none;
+    height: min(560px, calc(100vh - 24px));
+  }
+}
+</style>

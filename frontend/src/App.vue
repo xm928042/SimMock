@@ -7,6 +7,11 @@
 <template>
   <router-view />
   <!--
+    全局 AI 助手：登录后每个页面都在（含不经过 AppShell 的页面），
+    登录页不挂 —— 那里既没有 token，也没有可携带的上下文。
+  -->
+  <AiAssistantDock v-if="showDock" />
+  <!--
     手册抽屉：v-if 而非 v-show —— ManualDrawer 靠 visible 的 false→true 重新
     按 anchor 定位，常驻反而会丢定位（见 stores/manual.ts 的说明）。
   -->
@@ -18,14 +23,19 @@
 </template>
 
 <script setup lang="ts">
-import { provide, watch } from 'vue'
+import { computed, provide, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
+import AiAssistantDock from '@/components/assistant/AiAssistantDock.vue'
 import ManualDrawer from '@/components/workbench/ManualDrawer.vue'
+import { useAuthStore } from '@/stores/auth'
 import { useManualStore } from '@/stores/manual'
 
 const route = useRoute()
 const manual = useManualStore()
+const authStore = useAuthStore()
+
+const showDock = computed(() => route.name !== 'login' && !!authStore.token)
 
 // 深层组件（HelpIcon / ExampleEditor / 助手面板）统一走这个注入键；
 // 键名与三处 inject 逐字一致，守卫见 scripts/manual-provider.test.mts

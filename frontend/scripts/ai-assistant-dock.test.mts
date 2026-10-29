@@ -1,0 +1,84 @@
+/**
+ * 全局助手 dock 守卫（Task 11）。
+ *
+ * 钉三件事：
+ *   1. 面板确实挂在 App.vue，且只在「已登录 + 非登录页」出现 —— 挂错层会让
+ *      登录页也冒出一个悬浮球，或者页面切走后助手消失。
+ *   2. 中英文案键集合逐字相同（缺键在运行期只会渲染出原始 key，不会报错）。
+ *   3. 两个新组件没有中文硬编码 —— 判据复用 CJK 守卫的基线机制：基线里
+ *      **没有**这两个文件，就意味着它们的中文字符串数必须为 0（加基线等于
+ *      给自己开后门，本守卫直接把它判红）。
+ */
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+
+import enAssistant from '../src/locales/en/aiAssistant.ts'
+import zhAssistant from '../src/locales/zh-CN/aiAssistant.ts'
+
+let pass = 0
+let fails = 0
+function yes(cond: boolean, label: string) {
+  if (cond) { pass++; console.log(`✓ ${label}`) }
+  else { console.error(`✗ ${label}`); fails++ }
+}
+
+const root = fileURLToPath(new URL('..', import.meta.url))
+const read = (p: string) => readFileSync(`${root}${p}`, 'utf8')
+/** 只看代码行：注释里出现 `provide(...)` / 组件名是说明文字，不是实现。 */
+const codeOnly = (src: string) =>
+  src
+    .split('\n')
+    .filter((line) => !/^\s*(\*|\/\/|<!--|--)/.test(line))
+    .join('\n')
+
+const appCode = codeOnly(read('src/App.vue'))
+const dock = read('src/components/assistant/AiAssistantDock.vue')
+const bubble = read('src/components/assistant/AssistantMessage.vue')
+const dockCode = codeOnly(dock)
+const bubbleCode = codeOnly(bubble)
+
+console.log('\n== 挂载位置与显示条件 ==')
+yes(/AiAssistantDock\.vue'/.test(appCode), 'App.vue 引入 AiAssistantDock')
+yes(/<AiAssistantDock\b/.test(appCode), 'App.vue 挂载 <AiAssistantDock>')
+yes(/route\.name\s*!==\s*['"]login['"]/.test(appCode), '登录页不显示（按路由名判断）')
+yes(/authStore\.token|useAuthStore\(\)/.test(appCode), '按 auth store 的 token 判断登录')
+
+console.log('\n== 组件契约 ==')
+yes(/useAssistantStore\(\)/.test(dockCode), 'dock 使用 assistant store')
+yes(/inject\b[\s\S]{0,120}['"]openManual['"]/.test(dockCode), 'dock 通过 openManual 打开手册（Task 12 的注入键）')
+yes(/t\(\s*['"]aiAssistant\.button['"]\s*\)/.test(dockCode), '悬浮球 aria-label 走 i18n 的 aiAssistant.button')
+yes(/router\.push\(\s*\{\s*name:/.test(dockCode) || /router\.push\(\s*\{\s*name:/.test(bubbleCode),
+  '跳转按钮走 router.push({ name })')
+yes(/defineProps<\{\s*message:/.test(bubbleCode), 'AssistantMessage 通过 props 接收消息')
+yes(/citations/.test(bubbleCode), 'AssistantMessage 渲染 citations')
+yes(/navigate/.test(bubbleCode), 'AssistantMessage 渲染 navigate')
+
+console.log('\n== 双语文案 ==')
+const zhKeys = Object.keys(zhAssistant).sort()
+const enKeys = Object.keys(enAssistant).sort()
+yes(zhKeys.join(',') === enKeys.join(','), `中英键集合相同（zh=${zhKeys.length} / en=${enKeys.length}）`)
+const required = [
+  'button', 'title', 'placeholder', 'send', 'stop', 'newChat', 'history',
+  'config', 'notConfigured', 'citations', 'openManual', 'navigate', 'empty', 'error',
+]
+const missing = required.filter((k) => !zhKeys.includes(k))
+yes(missing.length === 0, missing.length === 0 ? '必备键齐全' : `缺键：${missing.join(', ')}`)
+const badZh = zhKeys.filter((k) => !(zhAssistant as Record<string, string>)[k]?.trim())
+const badEn = enKeys.filter((k) => !(enAssistant as Record<string, string>)[k]?.trim())
+yes(badZh.length === 0, badZh.length === 0 ? '中文文案均非空' : `中文空值：${badZh.join(', ')}`)
+yes(badEn.length === 0, badEn.length === 0 ? '英文文案均非空' : `英文空值：${badEn.join(', ')}`)
+const cjkInEn = enKeys.filter((k) => /[㐀-䶿一-鿿豈-﫿]/.test((enAssistant as Record<string, string>)[k] ?? ''))
+yes(cjkInEn.length === 0, cjkInEn.length === 0 ? '英文文案无中文残留' : `英文里混了中文：${cjkInEn.join(', ')}`)
+
+console.log('\n== 组件零中文硬编码 ==')
+const baseline = JSON.parse(read('scripts/i18n-cjk-baseline.json')) as Record<string, number>
+for (const p of [
+  'src/components/assistant/AiAssistantDock.vue',
+  'src/components/assistant/AssistantMessage.vue',
+]) {
+  yes(!(p in baseline), `${p} 不在 CJK 基线里（中文字符串数必须为 0）`)
+}
+
+console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)
+if (fails > 0) { console.log('有断言失败'); process.exit(1) }
+console.log('全部通过')

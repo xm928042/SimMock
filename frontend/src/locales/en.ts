@@ -49,6 +49,7 @@ import auditDiff from './en/auditDiff.ts'
 import systemSettingsDraft from './en/systemSettingsDraft.ts'
 import intentGuard from './en/intentGuard.ts'
 import tryRequestCard from './en/tryRequestCard.ts'
+import aiAssistant from './en/aiAssistant.ts'
 
 const en: MessageSchema = {
   common,
@@ -95,6 +96,7 @@ const en: MessageSchema = {
   systemSettingsDraft,
   intentGuard,
   tryRequestCard,
+  aiAssistant,
 }
 
 export default en

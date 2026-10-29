@@ -1,0 +1,144 @@
+<!--
+  助手消息气泡。
+
+  只负责展示与派发事件：手册锚点交给上层（dock 注入的 openManual），
+  跳转交给上层（dock 的 router.push）。这样消息组件不依赖路由与 provide，
+  以后放进别的容器（比如工作台侧栏）也能用。
+-->
+<template>
+  <div class="ai-msg" :class="`ai-msg--${message.role}`">
+    <div class="ai-bubble">
+      <p v-if="message.content" class="ai-text">{{ message.content }}</p>
+      <p v-else-if="message.pending" class="ai-pending">{{ t('aiAssistant.thinking') }}</p>
+
+      <div v-if="message.citations.length" class="ai-cites">
+        <span class="ai-cites-label">{{ t('aiAssistant.citations') }}</span>
+        <button
+          v-for="c in message.citations"
+          :key="c.anchor"
+          type="button"
+          class="ai-chip"
+          :title="t('aiAssistant.openManual')"
+          @click="emit('open-manual', c.anchor)"
+        >
+          {{ c.title }}
+        </button>
+      </div>
+
+      <button
+        v-if="message.navigate"
+        type="button"
+        class="ai-nav"
+        @click="emit('navigate', message.navigate.route)"
+      >
+        <el-icon><Right /></el-icon>{{ t('aiAssistant.navigate') }}
+      </button>
+
+      <p v-if="message.error !== null" class="ai-error">{{ errorText }}</p>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { Right } from '@element-plus/icons-vue'
+
+import type { ChatItem } from '@/stores/assistant'
+
+const props = defineProps<{ message: ChatItem }>()
+const emit = defineEmits<{
+  (e: 'open-manual', anchor: string): void
+  (e: 'navigate', route: string): void
+}>()
+
+const { t } = useI18n()
+
+/**
+ * 错误码 → 文案。空串表示「后端没给文案」（网络中断 / 帧损坏），
+ * 与 null（无错误）是两回事，见 stores/assistant.ts 的 ChatItem 注释。
+ */
+const errorText = computed(() => {
+  const code = props.message.error
+  if (!code) return t('aiAssistant.error')
+  if (code === 'ai_not_configured') return t('aiAssistant.notConfigured')
+  if (code === 'llm_failed') return t('aiAssistant.error')
+  return code
+})
+</script>
+
+<style scoped>
+.ai-msg {
+  display: flex;
+  margin-bottom: 12px;
+}
+.ai-msg--user {
+  justify-content: flex-end;
+}
+.ai-bubble {
+  max-width: 86%;
+  padding: 8px 12px;
+  border-radius: var(--mp-radius-md);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--mp-color-text-primary);
+  background: var(--mp-color-bg-soft);
+  overflow-wrap: anywhere;
+}
+.ai-msg--assistant .ai-bubble {
+  background: var(--mp-color-bg-card);
+  border: 1px solid var(--mp-color-border-light);
+}
+.ai-text {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.ai-pending {
+  margin: 0;
+  color: var(--mp-color-text-secondary);
+}
+.ai-cites {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+.ai-cites-label {
+  font-size: 11px;
+  color: var(--mp-color-text-secondary);
+}
+.ai-chip {
+  padding: 2px 8px;
+  border: 1px solid var(--mp-color-border);
+  border-radius: 999px;
+  background: var(--mp-color-primary-soft);
+  color: var(--mp-color-primary);
+  font-size: 11px;
+  cursor: pointer;
+}
+.ai-chip:hover {
+  border-color: var(--mp-color-primary);
+}
+.ai-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 8px;
+  padding: 4px 10px;
+  border: 1px solid var(--mp-color-primary);
+  border-radius: var(--mp-radius-sm);
+  background: transparent;
+  color: var(--mp-color-primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.ai-nav:hover {
+  background: var(--mp-color-primary-soft);
+}
+.ai-error {
+  margin: 6px 0 0;
+  color: var(--mp-color-danger);
+  font-size: 12px;
+}
+</style>

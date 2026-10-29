@@ -48,6 +48,7 @@ import auditDiff from './zh-CN/auditDiff.ts'
 import systemSettingsDraft from './zh-CN/systemSettingsDraft.ts'
 import intentGuard from './zh-CN/intentGuard.ts'
 import tryRequestCard from './zh-CN/tryRequestCard.ts'
+import aiAssistant from './zh-CN/aiAssistant.ts'
 
 const zhCN = {
   common,
@@ -94,6 +95,7 @@ const zhCN = {
   systemSettingsDraft,
   intentGuard,
   tryRequestCard,
+  aiAssistant,
 }
 
 export type MessageSchema = typeof zhCN
