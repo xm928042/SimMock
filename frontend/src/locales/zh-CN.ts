@@ -37,6 +37,8 @@ import jsonTree from './zh-CN/jsonTree.ts'
 import bodyKvRows from './zh-CN/bodyKvRows.ts'
 import tplProvider from './zh-CN/tplProvider.ts'
 import tplCompletion from './zh-CN/tplCompletion.ts'
+import assetPicker from './zh-CN/assetPicker.ts'
+import varInput from './zh-CN/varInput.ts'
 
 const zhCN = {
   common,
@@ -72,6 +74,8 @@ const zhCN = {
   bodyKvRows,
   tplProvider,
   tplCompletion,
+  assetPicker,
+  varInput,
 }
 
 export type MessageSchema = typeof zhCN

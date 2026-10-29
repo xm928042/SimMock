@@ -79,7 +79,7 @@ const pickerStyle = pickerSrc.slice(pickerSrc.indexOf('<style'))
  * 把表格切成「每个 `<el-table-column` 一段」。
  *
  * ⚠️ 起点必须回退到开标签本身、终点取到**下一个** `<el-table-column` 或 `</el-table>`：
- *   只从 `label="X"` 起取，写在开标签上的属性（`show-overflow-tooltip`、`width`）
+ *   只从标签属性起取，写在开标签上的属性（`show-overflow-tooltip`、`width`）
  *   会整个落在片段之外，那是最自然的一种写法（`asset-library.test.mts` 第 11 组
  *   的 `columnOf` 就是因为这个漏过一条 `v-if="canEdit"` 才补的回退）。
  */
@@ -97,18 +97,36 @@ const columnBlocks: string[] = (() => {
   return out
 })()
 
+/**
+ * 列标签定位器（正则，按列名取）。
+ *
+ * ⚠️ 2026-10-29（i18n 迁移）后标签不再是中文字面量，而是
+ * `:label="t('assets.xxx')"`。所以这里**两种写法都认**：
+ * 命中目录键写法或旧字面量都算 —— 旧写法留着是为了回滚时本文件仍可用。
+ * 定位器写错（两条都不命中）不会静默过关：openTagOf 返回空串，
+ * widthOf 返回 null，随后 `eq(null, 110)` 直接红。
+ */
+const LABEL = {
+  icon: /label=""/,
+  name: /:label="t\('assets\.fieldName'\)"|label="名称"/,
+  id: /:label="t\('assets\.idPlaceholder'\)"|label="资源 ID"/,
+  kind: /:label="t\('assets\.colKind'\)"|label="类型"/,
+  format: /:label="t\('assets\.colFormat'\)"|label="文件格式"/,
+  size: /:label="t\('assets\.colSize'\)"|label="大小"/,
+  refs: /:label="t\('assets\.colRefs'\)"|label="引用"/,
+}
 /** 取某列的**开标签**（`>` 之前的第一个），属性断言只看它 */
-function openTagOf(label: string): string {
-  const blk = columnBlocks.find((b) => b.includes(`label="${label}"`)) ?? ''
+function openTagOf(label: RegExp): string {
+  const blk = columnBlocks.find((b) => label.test(b)) ?? ''
   const gt = blk.indexOf('>')
   return gt < 0 ? '' : blk.slice(0, gt)
 }
 /** 取某列的**整段**（含插槽内容） */
-function blockOf(label: string): string {
-  return columnBlocks.find((b) => b.includes(`label="${label}"`)) ?? ''
+function blockOf(label: RegExp): string {
+  return columnBlocks.find((b) => label.test(b)) ?? ''
 }
 /** 取某列开标签上的 width / min-width（数字）；取不到返回 null（让断言红而不是静默过） */
-function widthOf(label: string): number | null {
+function widthOf(label: RegExp): number | null {
   const tag = openTagOf(label)
   const m = /(?:^|\s)(?:min-)?width="(\d+)"/.exec(tag)
   return m ? Number(m[1]) : null
@@ -117,14 +135,14 @@ function widthOf(label: string): number | null {
 console.log('\n== 1) 新增「文件格式」列 ==')
 {
   // 缺陷（需求①）：弹窗里看不到素材的 mime，用户挑图只能靠猜扩展名。
-  yes(columnBlocks.some((b) => b.includes('label="文件格式"')),
+  yes(columnBlocks.some((b) => LABEL.format.test(b)),
      '★弹窗有「文件格式」列（看不到 mime → 用户挑素材只能靠猜扩展名）')
 
   // 缺陷：位置错了就成了「类型 / 大小 / 文件格式」—— mime 是类型的补充说明，
   //   夹在大小和类型之间会被读成另一维度；放到最后则紧贴「引用」这列无关信息。
-  const atType = table.indexOf('label="类型"')
-  const atFmt = table.indexOf('label="文件格式"')
-  const atSize = table.indexOf('label="大小"')
+  const atType = table.search(LABEL.kind)
+  const atFmt = table.search(LABEL.format)
+  const atSize = table.search(LABEL.size)
   yes(atType > -1 && atFmt > atType,
      '★「文件格式」列排在「类型」之后（mime 是类型的补充，不该插在类型前面）')
   yes(atSize > -1 && atFmt < atSize,
@@ -132,13 +150,13 @@ console.log('\n== 1) 新增「文件格式」列 ==')
 
   // 缺陷：宽度不是 110 → 加宽后的 800px 弹窗装不下 7 列，出现横向滚动条。
   //   这里钉的是**具体值**：只断「有个 width」的话，改成 60px 也照样绿。
-  eq(widthOf('文件格式'), 110, '★「文件格式」列宽 110（钉住具体值，不是「有个宽度」）')
+  eq(widthOf(LABEL.format), 110, '★「文件格式」列宽 110（钉住具体值，不是「有个宽度」）')
   // 反面：用了 min-width 就会去抢「名称」的余量，窄屏下名称被挤扁
-  yes(!/min-width/.test(openTagOf('文件格式')),
+  yes(!/min-width/.test(openTagOf(LABEL.format)),
      '★「文件格式」列用固定 width 而非 min-width（不抢「名称」的余量）')
 
   // 缺陷：列渲染的是 `row.url` 而不是 `row.mime` → 这一列显示的是地址不是格式。
-  const fmtBlock = blockOf('文件格式')
+  const fmtBlock = blockOf(LABEL.format)
   yes(fmtBlock !== '', '（前提）能定位「文件格式」列的整段源码')
   yes(/row\.mime/.test(fmtBlock),
      '★该列渲染的是 row.mime（不是 row.url —— 那是地址不是格式）')
@@ -163,10 +181,10 @@ console.log('\n== 1) 新增「文件格式」列 ==')
   //   静默截断成 `application/vnd…`，用户看不出文件到底什么格式。
   //   ⚠️ 这里钉的是「开标签上写了这个属性」，**不**钉它在 slot 下运行时是否生效
   //   —— 那一条在浏览器里验（见文件头的局限声明）。
-  yes(/show-overflow-tooltip/.test(openTagOf('文件格式')),
+  yes(/show-overflow-tooltip/.test(openTagOf(LABEL.format)),
      '★「文件格式」列开了 show-overflow-tooltip（长 mime 不静默截断）')
   // 反面：写成 `:show-overflow-tooltip="false"` 之类的反向绑定
-  yes(!/:show-overflow-tooltip\s*=\s*"false"/.test(openTagOf('文件格式')),
+  yes(!/:show-overflow-tooltip\s*=\s*"false"/.test(openTagOf(LABEL.format)),
      '★show-overflow-tooltip 没有被反向绑成 false')
 }
 
@@ -189,19 +207,19 @@ console.log('\n== 2) 弹窗加宽到 800px（装得下 7 列的前提） ==')
 console.log('\n== 3) 原有 6 列宽度未被削减（回归钉） ==')
 {
   // 每个值都钉**具体数字**：只断「有 width」的话，56 改成 30 也照样绿。
-  eq(widthOf(''), 56, '★首列（缩略图/图标）宽仍为 56')
-  eq(widthOf('名称'), 160, '★「名称」列仍为 160（唯一吃余量的列，最容易被顺手砍）')
-  eq(widthOf('资源 ID'), 136, '★「资源 ID」列仍为 136（10 位 id 的 `asset:<id>` 不截断）')
-  eq(widthOf('类型'), 110, '★「类型」列仍为 110（放 el-tag「本地上传」四个字）')
-  eq(widthOf('大小'), 96, '★「大小」列仍为 96')
-  eq(widthOf('引用'), 76, '★「引用」列仍为 76')
+  eq(widthOf(LABEL.icon), 56, '★首列（缩略图/图标）宽仍为 56')
+  eq(widthOf(LABEL.name), 160, '★「名称」列仍为 160（唯一吃余量的列，最容易被顺手砍）')
+  eq(widthOf(LABEL.id), 136, '★「资源 ID」列仍为 136（10 位 id 的 `asset:<id>` 不截断）')
+  eq(widthOf(LABEL.kind), 110, '★「类型」列仍为 110（放 el-tag「本地上传」四个字）')
+  eq(widthOf(LABEL.size), 96, '★「大小」列仍为 96')
+  eq(widthOf(LABEL.refs), 76, '★「引用」列仍为 76')
   // 「名称」必须是 min-width（唯一弹性列）：写成固定 width 就抢不到余量了
-  yes(/min-width="160"/.test(openTagOf('名称')),
+  yes(/min-width="160"/.test(openTagOf(LABEL.name)),
      '★「名称」仍是 min-width（唯一吃余量的列，没被钉成固定宽）')
 
   // 合计宽度必须放得进 800px 弹窗的内容区（约 768px）。钉**算式**而不是
   // 钉一个魔数：任何人再加一列（>24px）这里立刻红，而不是等到浏览器里看到滚动条。
-  const widths = ['', '名称', '资源 ID', '类型', '文件格式', '大小', '引用']
+  const widths = [LABEL.icon, LABEL.name, LABEL.id, LABEL.kind, LABEL.format, LABEL.size, LABEL.refs]
     .map(widthOf)
   const known = widths.filter((w): w is number => w !== null)
   eq(widths.filter((w) => w === null).length, 0, '（前提）7 列的宽度都取得到')
@@ -217,7 +235,7 @@ console.log('\n== 3) 原有 6 列宽度未被削减（回归钉） ==')
 console.log('\n== 4) url 型图标的完整 URL 悬浮提示 ==')
 {
   // 首列（label=""）的整段
-  const iconCol = blockOf('')
+  const iconCol = blockOf(LABEL.icon)
   yes(iconCol !== '', '（前提）能定位首列的整段源码')
 
   // 缺陷：长 URL 看不全 —— 用户复制到模板里才发现少了半截，

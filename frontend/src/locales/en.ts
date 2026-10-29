@@ -38,6 +38,8 @@ import jsonTree from './en/jsonTree.ts'
 import bodyKvRows from './en/bodyKvRows.ts'
 import tplProvider from './en/tplProvider.ts'
 import tplCompletion from './en/tplCompletion.ts'
+import assetPicker from './en/assetPicker.ts'
+import varInput from './en/varInput.ts'
 
 const en: MessageSchema = {
   common,
@@ -73,6 +75,8 @@ const en: MessageSchema = {
   bodyKvRows,
   tplProvider,
   tplCompletion,
+  assetPicker,
+  varInput,
 }
 
 export default en

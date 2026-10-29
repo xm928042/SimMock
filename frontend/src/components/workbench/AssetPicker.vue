@@ -22,16 +22,16 @@
   弹层级只能靠 watch 那个 visible。
 -->
 <template>
-  <el-dialog v-model="visible" title="选择资源" width="800px" class="ap-dialog" @open="onOpen">
+  <el-dialog v-model="visible" :title="t('assetPicker.title')" width="800px" class="ap-dialog" @open="onOpen">
     <!-- 三个筛选条件一行：名称 / 类型 / 资源ID。窄屏（<900px）下 flex-wrap 换行，
          不会把 ID 框挤出弹窗 —— 那样用户会以为筛选不存在。 -->
     <div class="ap-filters">
-      <el-input v-model="keyword" placeholder="搜索资源名" clearable class="ap-search"
+      <el-input v-model="keyword" :placeholder="t('assets.namePlaceholder')" clearable class="ap-search"
                 @keyup.enter="search()" @clear="search()" />
       <el-select v-model="kindFilter" class="ap-kind" @change="search()">
         <el-option v-for="o in ASSET_KIND_OPTIONS" :key="o.value" :label="t(o.labelKey)" :value="o.value" />
       </el-select>
-      <el-input v-model="assetIdRaw" placeholder="资源 ID" clearable class="ap-id"
+      <el-input v-model="assetIdRaw" :placeholder="t('assets.idPlaceholder')" clearable class="ap-id"
                 @keyup.enter="search()" @clear="search()" />
     </div>
     <p v-if="idError" class="ap-err" data-testid="ap-id-error">{{ idError }}</p>
@@ -62,21 +62,21 @@
           <el-icon v-else><Document /></el-icon>
         </template>
       </el-table-column>
-      <el-table-column prop="name" label="名称" min-width="160" />
+      <el-table-column prop="name" :label="t('assets.fieldName')" min-width="160" />
       <!-- 资源 ID：显示可复制的 `asset:<id>` 而不是裸数字 —— 用户要往正文里粘
            就是这一整串。与资源库页同一份实现（AssetRefCell），不各写一份。
            宽度 136 = 10 位 id 整串不截断的理由见 AssetLibraryView 同列注释。 -->
-      <el-table-column label="资源 ID" width="136">
+      <el-table-column :label="t('assets.idPlaceholder')" width="136">
         <template #default="{ row }"><AssetRefCell :id="row.id" /></template>
       </el-table-column>
-      <el-table-column label="类型" width="110">
+      <el-table-column :label="t('assets.colKind')" width="110">
         <template #default="{ row }">
           <el-tag size="small" :type="row.kind === 'upload' ? 'success' : 'warning'">
-            {{ row.kind === 'upload' ? '本地上传' : '外部链接' }}
+            {{ row.kind === 'upload' ? t('assets.kindUpload') : t('assets.kindUrl') }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="mime" label="文件格式" width="110" show-overflow-tooltip>
+      <el-table-column prop="mime" :label="t('assets.colFormat')" width="110" show-overflow-tooltip>
         <!-- ⚠️ 必须用 slot 而不是 `prop="mime"`：URL 型资源的 mime **恒为**
              `application/octet-stream` —— 后端 `create_url_asset` 硬编码，
              注释写明「URL 型不存字节，mime 没有嗅探依据，绝不按扩展名推断」。
@@ -87,22 +87,22 @@
           {{ row.kind === 'url' ? '—' : row.mime }}
         </template>
       </el-table-column>
-      <el-table-column label="大小" width="96">
+      <el-table-column :label="t('assets.colSize')" width="96">
         <template #default="{ row }">
           {{ row.kind === 'url' ? '—' : formatBytes(row.size_bytes) }}
         </template>
       </el-table-column>
       <!-- ref_count 的语义是「**有几份响应模板引用了它**」，不是引用次数 -->
-      <el-table-column label="引用" width="76">
+      <el-table-column :label="t('assets.colRefs')" width="76">
         <template #default="{ row }">{{ row.ref_count ?? 0 }}</template>
       </el-table-column>
     </el-table>
     <div class="ap-foot">
-      <span class="ap-total">共 {{ total }} 个</span>
+      <span class="ap-total">{{ t('assetPicker.total', { n: total }) }}</span>
       <el-pagination small layout="prev, pager, next" :total="total" :page-size="PAGE_SIZE"
                      :current-page="page" @current-change="goPage" />
     </div>
-    <p class="ap-hint">选中后插入 <code>asset:&lt;资源ID&gt;</code> 到响应模板；正文仍可直接编辑</p>
+    <p class="ap-hint">{{ t('assetPicker.hintPrefix') }} <code>asset:&lt;{{ t('assets.idPlaceholder') }}&gt;</code> {{ t('assetPicker.hintSuffix') }}</p>
   </el-dialog>
 </template>
 

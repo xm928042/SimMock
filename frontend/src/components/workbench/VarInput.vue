@@ -27,6 +27,7 @@ let hoverCopyCmdRegistered = false
 </script>
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import type * as MonacoType from 'monaco-editor/esm/vs/editor/editor.api'
 // editor.api 不含任何 contribution（hover/suggest 全缺），需显式引入 hover 注册，
 // 否则 registerHoverProvider 永不被调用（F9 实证：getSupportedActions() 为空）。
@@ -37,6 +38,8 @@ import { scanVarSpans, classifyInner } from '@/utils/varTokens'
 import { listFunctions, tryExpression } from '@/api/template'
 import type { FunctionMeta, RequestCtx } from '@/api/template'
 import { copyToClipboard } from '@/utils/clipboard'
+
+const { t } = useI18n()
 
 let monaco: typeof MonacoType
 const props = defineProps<{
@@ -235,17 +238,17 @@ function previewEntry(
         let copyText: string
         if (data.ok) {
           const v = typeof data.value === 'string' ? data.value : JSON.stringify(data.value)
-          text = `类型 ${data.type ?? 'unknown'}：${v}`
+          text = t('varInput.previewType', { type: data.type ?? 'unknown', value: v })
           copyText = v ?? ''
         } else {
           // 错误态保留单行（含 code），只浮层显示
-          text = `${data.error?.code ?? 'ERROR'}：${data.error?.message ?? '未知错误'}`
+          text = `${data.error?.code ?? 'ERROR'}：${data.error?.message ?? t('varInput.unknownError')}`
           copyText = text
         }
         hoverCacheSet(key, { t: Date.now(), ttl: data.ok ? HOVER_OK_TTL : HOVER_FAIL_TTL, text, copyText })
         resolve({ text, copyText })
       } catch (e: any) {
-        const text = `请求失败：${e?.message || e}`
+        const text = t('varInput.requestFailed', { msg: e?.message || e })
         hoverCacheSet(key, { t: Date.now(), ttl: HOVER_FAIL_TTL, text, copyText: text })
         resolve({ text, copyText: text })
       }
@@ -255,8 +258,14 @@ function previewEntry(
   return p
 }
 // hover 卡复制按钮：monaco hover 内容为 markdown，复制入口以 command 链接注入
-// （`command:varInput.copyHoverPreview?<key>`，isTrusted），点击由注册命令捕获并调
+// （`command:${COPY_HOVER_CMD}?<key>`，isTrusted），点击由注册命令捕获并调
 // copyToClipboard；复制内容为预览值字符串。key→文本走模块级 hoverCopyStore（上限复用 200）。
+/**
+ * monaco 命令 id。**刻意**带 `mockapi.` 前缀，且只此一处定义：不带前缀时
+ * `varInput.copyHoverPreview` 会被 i18n 键守卫（scripts/i18n-key-usage.test.mts）
+ * 当成翻译键而报"缺键"；注册处与 markdown 链接各写一份则可能悄悄漂移，
+ * 那时点复制毫无反应、也不报错。 */
+const COPY_HOVER_CMD = 'mockapi.varInput.copyHoverPreview'
 function stashHoverCopy(text: string): string {
   const key = 'vc' + (++hoverCopySeq) + '_' + Date.now().toString(36)
   if (hoverCopyStore.size >= HOVER_CACHE_MAX) {
@@ -272,7 +281,7 @@ async function ensureHoverCopyCommand() {
   try {
     // @ts-ignore — monaco ESM 仅 root 有 monaco.d.ts，子路径无声明文件
     const { CommandsRegistry } = await import('monaco-editor/esm/vs/platform/commands/common/commands.js')
-    CommandsRegistry.registerCommand('varInput.copyHoverPreview', (_accessor: unknown, key: unknown) => {
+    CommandsRegistry.registerCommand(COPY_HOVER_CMD, (_accessor: unknown, key: unknown) => {
       const text = hoverCopyStore.get(String(key))
       if (text !== undefined) copyToClipboard(text).catch(() => {})
     })
@@ -298,7 +307,7 @@ function registerVarHover() {
       const range = monaco.Range.fromPositions(model.getPositionAt(span.open), model.getPositionAt(span.end))
       // T2：未闭合不调接口，只给修复提示（marker 见 refreshDeco）
       if (!span.closed) {
-        return { range, contents: [{ value: '**变量未闭合** — 缺少 `}`，补全后方可渲染' }] }
+        return { range, contents: [{ value: t('varInput.unclosedHover') }] }
       }
       const inner = span.inner.trim()
       const iface = new Set(props.interfaceVars || [])
@@ -309,19 +318,19 @@ function registerVarHover() {
         const fnName = /^[a-zA-Z_][a-zA-Z0-9_]*/.exec(inner)?.[0] ?? ''
         const meta = fnMetas.value.find((f) => f.name === fnName)
         if (meta) {
-          head.push({ value: `**${meta.name}** — 函数` })
+          head.push({ value: t('varInput.fnHeader', { name: meta.name }) })
           head.push({ value: '```\n' + meta.signature + ' -> ' + meta.returns + '\n```' })
           head.push({ value: meta.description })
-          head.push({ value: '示例：`' + meta.example + '`' })
+          head.push({ value: t('varInput.examplePrefix') + meta.example + '`' })
         } else {
-          head.push({ value: `**${fnName}** — 函数` })
+          head.push({ value: t('varInput.fnHeader', { name: fnName }) })
         }
       } else if (k === 'global') {
         const varName = inner.slice('vars.global.'.length)
         const src = (props.globalVarSources || {})[varName]
         head.push({ value: src
-          ? `**\${${span.inner.trim()}}** — 全局变量（来源：${src}）`
-          : `**\${${span.inner.trim()}}** — 全局变量（手动定义或尚未捕获，取不到按 undefined 处理）` })
+          ? t('varInput.globalWithSource', { expr: span.inner.trim(), source: src })
+          : t('varInput.globalNoSource', { expr: span.inner.trim() }) })
       } else if (k === 'interface') {
         // 2026-10-14 补的分支：此前只特判 global，接口级变量掉进最后的 unknown 支 ——
         // 着色（refreshDeco）认它是已知变量、hover 却说「未知变量，不参与渲染」，
@@ -329,13 +338,13 @@ function registerVarHover() {
         const varName = inner.slice('vars.interface.'.length)
         const src = (props.interfaceVarSources || {})[varName]
         head.push({ value: src
-          ? `**\${${span.inner.trim()}}** — 接口级变量（来源：${src}）`
-          : `**\${${span.inner.trim()}}** — 接口级变量（本接口未捕获到该名，取不到按 undefined 处理）` })
+          ? t('varInput.ifaceWithSource', { expr: span.inner.trim(), source: src })
+          : t('varInput.ifaceNoSource', { expr: span.inner.trim() }) })
       } else if (k === 'request' || k === 'faker' || k === 'path') {
         const ns = inner.split('.')[0]
-        head.push({ value: `**${ns}** — 上下文变量（${k}）` })
+        head.push({ value: t('varInput.ctxVar', { name: ns, kind: k }) })
       } else {
-        head.push({ value: `**\${${span.inner.trim()}}** — 未知变量（unknown），不参与渲染，将按原文输出` })
+        head.push({ value: t('varInput.unknownVar', { expr: span.inner.trim() }) })
       }
       // T4：requestCtx 转正为 hover 的请求上下文来源（任务 2 留的死参，在此消费；未传则调接口时缺省）
       const pv = await previewEntry(span.inner, props.requestCtx, props.interfaceVars, props.projectId)
@@ -344,8 +353,8 @@ function registerVarHover() {
         range,
         contents: [
           ...head,
-          { value: '悬浮预览（300ms 防抖）：' + pv.text },
-          { value: `[复制预览值](command:varInput.copyHoverPreview?${encodeURIComponent(JSON.stringify(copyKey))})`, isTrusted: true },
+          { value: t('varInput.previewLine', { text: pv.text }) },
+          { value: `[${t('varInput.copyPreview')}](command:${COPY_HOVER_CMD}?${encodeURIComponent(JSON.stringify(copyKey))})`, isTrusted: true },
         ],
       }
     },
@@ -368,7 +377,7 @@ function refreshDeco() {
       const ep = model.getPositionAt(s.end)
       markers.push({
         severity: monaco.MarkerSeverity.Error,
-        message: '变量未闭合：缺少 `}`',
+        message: t('varInput.unclosedMarker'),
         startLineNumber: sp.lineNumber, startColumn: sp.column,
         endLineNumber: ep.lineNumber, endColumn: Math.max(ep.column, sp.column + 1),
       })
