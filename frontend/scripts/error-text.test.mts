@@ -5,7 +5,7 @@
  *   cd frontend && node --experimental-strip-types scripts/error-text.test.mts
  * 预期末行「N 条断言全部通过」，退出码 0。整组跑：cd frontend && npm test
  *
- * ============================= 断言清单（7 组 / 103 条）============================
+ * ============================= 断言清单（8 组 / 111 条）============================
  *   1) 区间类 type（12，★含 422 事故 less_than_equal 与 ge 越界）
  *   2) 缺失 / 类型 / 长度（24）
  *   3) 取值域与多余参数（9，★含多条拼接与超 3 条截断）
@@ -13,12 +13,14 @@
  *   5) 未知 type 走兜底（9，★★本文件的核心：不得出现任何英文引擎原文）
  *   6) 脏数据与容器形态（18）
  *   7) 传输层错误（14，★★超时事故：`timeout of 30000ms exceeded` 曾整句弹出）
+ *   8) message_key 链路（8，★★P3 收口：英文界面必须出英文，不是中文 message）
  *
  * 各组条数与下面的 `// ---- N) …（条数）----` 一律对得上，改断言时同步改这两处。
  * 编号在组内连续递增。
  * ===========================================================================
  */
-import { detailToUserText, fieldNameOf, transportErrorText } from '../src/utils/errorText.ts'
+import { detailToUserText, fieldNameOf, transportErrorText, userFacingErrorText } from '../src/utils/errorText.ts'
+import { i18n } from '../src/locales/index.ts'
 
 let fails = 0
 let pass = 0
@@ -308,6 +310,40 @@ const item = (type: string, loc: unknown, msg: string, ctx?: Record<string, unkn
   eq(transportErrorText(undefined), '', '7.12 undefined → 空')
   eq(transportErrorText('ECONNABORTED'), '', '7.13 字符串入参 → 空')
   eq(transportErrorText(42), '', '7.14 数字入参 → 空')
+}
+
+/* ---- 8) message_key 链路（8 条）----
+ *
+ * 后端 AppError 带 `message_key` + `params`（P3 加了 290 条键），前端**必须**消费它：
+ * 否则英文界面会把中文 `message` 原样显示 —— 那等于 P3 只做了一半。
+ *
+ * 这一组就是那条链路的门禁：把 `appErrorText()` 从 `userFacingErrorText` 里摘掉、
+ * 或者把次序写成"先 message 后 key"，这里立刻红。
+ */
+{
+  const prev = i18n.global.locale.value
+  const as = (locale: string, error: unknown) => {
+    i18n.global.locale.value = locale
+    return userFacingErrorText(error)
+  }
+  const KEYED = {
+    response: { status: 404, data: { error: 'not_found', message: 'API 12 不存在', message_key: 'errors.api.notFound', params: { p1: '12' } } },
+  }
+  const NOKEY = { response: { status: 400, data: { error: 'bad_request', message: '我们自己抛的中文 ValueError' } } }
+  const BOGUS = { response: { status: 500, data: { error: 'internal', message: '服务器内部错误，请稍后再试', message_key: 'errors.does.notExist' } } }
+
+  eq(as('zh-CN', KEYED), 'API 12 不存在', '8.1 中文界面：按键渲染结果与 message 一致')
+  eq(as('en', KEYED), 'API 12 does not exist', '8.2 ★英文界面：按键出英文，不是中文 message')
+  eq(as('en', NOKEY), '我们自己抛的中文 ValueError', '8.3 无键 → 回退中文 message（不显示键名）')
+  eq(as('en', BOGUS), '服务器内部错误，请稍后再试', '8.4 ★键在当前语言不存在 → 回退 message，不显示键名')
+  eq(as('en', { response: { status: 400, data: { message: '纯 message 无键' } } }), '纯 message 无键', '8.5 message_key 缺失字段 → message')
+  eq(as('en', { response: { status: 500, data: {} } }), i18n.global.t('errors.request.failed'), '8.6 响应体空 → 通用兜底')
+  eq(as('en', { code: 'ECONNABORTED' }), i18n.global.t('errors.network.timeout'), '8.7 无响应 → 传输层文案')
+  // 键命中但 params 给错形状：不得炸，也不得把 `{p1}` 原文放出来
+  const weird = { response: { status: 404, data: { message: '接口不存在', message_key: 'errors.api.notFound', params: 'not-an-object' } } }
+  const out = as('en', weird)
+  yes(typeof out === 'string' && out.length > 0 && !out.includes('{p'), '8.8 params 非对象 → 不炸、不放 {p} 原文')
+  i18n.global.locale.value = prev
 }
 
 console.log(fails ? `\n${pass} 条断言：${pass} 通过, ${fails} 失败` : `\n${pass} 条断言全部通过`)

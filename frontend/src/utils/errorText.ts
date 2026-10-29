@@ -247,12 +247,36 @@ export function detailToUserText(detail: unknown): string {
  * ------------------------------------------------------------------------ */
 
 /**
+ * `AppError` 的响应体 → 当前语言的一句提示（设计 §5.7 / §6.2）。
+ *
+ * 后端给三样东西：`message`（中文，逐字不变，API 消费者与日志依赖它）、
+ * `message_key`（叠加层）、`params`（键上的插值）。本函数的次序：
+ *
+ *   1. 有 `message_key` 且当前语言**真的**有这个键 → 按键渲染（英文界面出英文）；
+ *   2. 否则退回中文 `message` —— 那是后端已经写好的人话，比任何兜底都准；
+ *   3. 都没有 → ''，由调用方继续走 `detail` / 传输层 / 通用兜底。
+ *
+ * ⚠️ `te()` 必须走**当前语言**：键只在中文目录里存在时，英文界面会正确地拿不到键，
+ *   从而退回中文 `message`（而不是显示键名本身）。
+ * ⚠️ `params` 只在键命中时用得上；`message` 分支不回填（中文 message 已含值）。
+ * ⚠️ 绝不把 `key` 显示给用户 —— 那是调试信息，不是文案。
+ */
+function appErrorText(obj: Record<string, unknown> | null): string {
+  const key = typeof obj?.message_key === 'string' ? obj.message_key : ''
+  const params = obj?.params
+  if (key && i18n.global.te(key as never)) {
+    return i18n.global.t(key as never, (params && typeof params === 'object' ? params : {}) as never) as string
+  }
+  return typeof obj?.message === 'string' ? obj.message : ''
+}
+
+/**
  * 任意 axios 错误 → **给人看的一句中文**。响应拦截器用它弹 toast，页面内的
  * 错误态也用它 —— 同一条链路，弹窗与页面上显示的永远是同一句话。
  *
- * 顺序与拦截器一致（历史顺序，别调）：后端 `message` → 后端 `detail` → 传输层
- * （超时/连不上）→ 通用兜底。`error.message` **永不**参与：那是 axios 的英文
- * 引擎原文（"Request failed with status code 500"），AGENTS.md 明令 vendor-neutral。
+ * 顺序与拦截器一致（历史顺序，别调）：后端 `message_key` → 后端 `message` →
+ * 后端 `detail` → 传输层（超时/连不上）→ 通用兜底。`error.message` **永不**参与：
+ * 那是 axios 的英文引擎原文（"Request failed with status code 500"），AGENTS.md 明令 vendor-neutral。
  *
  * ⚠️ 任何页面要"把错误显示在界面上"都必须调这里，不要自己写
  *   `e?.response?.data?.message || e?.message` —— `e.message` 就是那句英文，
@@ -262,7 +286,7 @@ export function userFacingErrorText(error: unknown): string {
   const data = (error as { response?: { data?: unknown } } | null | undefined)?.response?.data
   const obj = data && typeof data === 'object' ? (data as Record<string, unknown>) : null
   const backendText =
-    (typeof obj?.message === 'string' ? obj.message : '') ||
+    appErrorText(obj) ||
     detailToUserText(obj?.detail) ||
     (typeof data === 'string' ? data : '')
   return backendText || transportErrorText(error) || i18n.global.t('errors.request.failed')
