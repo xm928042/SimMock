@@ -40,6 +40,10 @@ export default {
   unsavedCount: '{n} 项未保存',
   noChanges: '暂无改动',
   actions: '操作',
+  sep: {
+    list: '、',
+    semicolon: '；',
+  },
   field: {
     name: '名称',
     notes: '备注',

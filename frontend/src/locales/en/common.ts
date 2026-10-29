@@ -38,6 +38,10 @@ export default {
   unsavedCount: '{n} unsaved | {n} unsaved',
   noChanges: 'No changes',
   actions: 'Actions',
+  sep: {
+    list: ', ',
+    semicolon: '; ',
+  },
   field: {
     name: 'Name',
     notes: 'Notes',

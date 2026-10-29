@@ -10,7 +10,7 @@
     <section v-if="auth.user?.is_admin" class="sys-settings set-page">
       <header class="mp-page-head mp-sec ss-head">
         <div class="ss-title">
-          <h2>系统设置</h2>
+          <h1 class="mp-title">{{ t('settings.title') }}</h1>
         </div>
       </header>
 
@@ -29,14 +29,14 @@
                 <div class="ss-row-label mp-item-name">
                   {{ it.label }}
                   <el-tag size="small" :type="sourceTag(it)">{{ sourceText(it) }}</el-tag>
-                  <el-tag v-if="isDirty(it)" size="small" type="warning" effect="plain">未保存</el-tag>
+                  <el-tag v-if="isDirty(it)" size="small" type="warning" effect="plain">{{ t('settings.unsaved') }}</el-tag>
                   <el-tooltip
                     v-if="it.key === 'ai_allow_private_urls' && it.effective === true"
-                    content="已放行私网，含内网和元数据地址。公网环境请关闭。"
+                    :content="t('settings.privateNetTip')"
                     placement="top"
                     :show-after="150"
                   >
-                    <span class="ss-warn-dot" aria-label="已放行私网警告"><el-icon><WarningFilled /></el-icon></span>
+                    <span class="ss-warn-dot" :aria-label="t('settings.privateNetAria')"><el-icon><WarningFilled /></el-icon></span>
                   </el-tooltip>
                 </div>
                 <div class="ss-row-desc mp-item-desc">{{ it.description }}</div>
@@ -45,7 +45,7 @@
                 <el-tooltip
                   v-if="it.type === 'bool'"
                   :disabled="!(it.source === 'env' && it.effective === true)"
-                  content="环境变量已生效，开关暂不可用"
+                  :content="t('settings.envLocked')"
                   placement="top"
                 >
                   <el-switch
@@ -93,7 +93,7 @@
                     class="ss-rate-count"
                     @update:modelValue="(v: string) => setRateCount(it, v)"
                   >
-                    <template #suffix><span class="ss-rate-ci">次</span></template>
+                    <template #suffix><span class="ss-rate-ci">{{ t('settings.rateCountSuffix') }}</span></template>
                   </el-input>
                   <el-select
                     :model-value="rateUnit(it)"
@@ -102,9 +102,9 @@
                     class="ss-rate-unit"
                     @update:modelValue="(u: string) => setRateUnit(it, u)"
                   >
-                    <el-option label="秒" value="second" />
-                    <el-option label="分钟" value="minute" />
-                    <el-option label="小时" value="hour" />
+                    <el-option :label="t('settings.unitSecond')" value="second" />
+                    <el-option :label="t('settings.unitMinute')" value="minute" />
+                    <el-option :label="t('settings.unitHour')" value="hour" />
                   </el-select>
                 </div>
               </div>
@@ -112,11 +112,11 @@
             </template>
             <div v-if="g.name === '出站安全'" class="ss-row">
               <div class="ss-row-main">
-                <div class="ss-row-label mp-item-name">HTTP 回调白名单</div>
-                <div class="ss-row-desc mp-item-desc">已放行 {{ allowlistCount }} 条；总开关关闭时不可管理</div>
+                <div class="ss-row-label mp-item-name">{{ t('settings.allowlistName') }}</div>
+                <div class="ss-row-desc mp-item-desc">{{ t('settings.allowlistCount', { n: allowlistCount }) }}</div>
               </div>
               <div class="ss-ctrl">
-                <el-button size="small" :disabled="!httpPrivateAllowed" @click="allowVisible = true">管理</el-button>
+                <el-button size="small" :disabled="!httpPrivateAllowed" @click="allowVisible = true">{{ t('settings.manage') }}</el-button>
               </div>
             </div>
             <!-- 每 Tab 一条操作条（2026-10-10：由「改一下存一下」改为显式提交）。
@@ -124,20 +124,20 @@
                  刚才那下保存到底存了哪些。 -->
             <div class="ss-actions">
               <span class="ss-actions-tip">
-                {{ dirtyOf(g).length ? `${dirtyOf(g).length} 项未保存` : '暂无改动' }}
+                {{ dirtyOf(g).length ? t('settings.dirtyCount', { n: dirtyOf(g).length }) : t('settings.noChanges') }}
               </span>
-              <el-button size="small" :disabled="dirtyOf(g).length === 0" @click="resetTab(g)">重置</el-button>
+              <el-button size="small" :disabled="dirtyOf(g).length === 0" @click="resetTab(g)">{{ t('common.action.reset') }}</el-button>
               <el-button
                 size="small"
                 type="primary"
                 :loading="switching"
                 :disabled="dirtyOf(g).length === 0"
                 @click="onSaveTab(g)"
-              >保存</el-button>
+              >{{ t('common.action.save') }}</el-button>
             </div>
           </el-card>
         </el-tab-pane>
-        <el-tab-pane label="AI 配置" name="providers">
+        <el-tab-pane :label="t('settings.tabAi')" name="providers">
           <el-card class="ss-card" shadow="never">
             <!-- 2026-10-13 用户要求：**只删第一行标题**（"系统配置（Key 由系统托管）"，
                  那行字号较大），下面那行描述保留。
@@ -145,118 +145,118 @@
                     只剩 .ss-ctrl 一个子项时按钮会落到**左侧起点**而不是右侧。 -->
             <div class="ss-row">
               <div class="ss-row-main">
-                <div class="ss-row-desc">地址、模型、协议在此维护。Key 写后不回显，可轮换。授权后项目可用。</div>
+                <div class="ss-row-desc">{{ t('settings.providersIntro') }}</div>
               </div>
               <div class="ss-ctrl">
-                <el-button size="small" type="primary" @click="provDialogVisible = true; provForm = { api_format: 'openai_chat', is_enabled: true, default_timeout_s: 180, default_max_tokens: undefined }">新建系统配置</el-button>
+                <el-button size="small" type="primary" @click="provDialogVisible = true; provForm = { api_format: 'openai_chat', is_enabled: true, default_timeout_s: 180, default_max_tokens: undefined }">{{ t('settings.newProvider') }}</el-button>
               </div>
             </div>
         <el-table :data="providers" size="small" border style="margin-top: 12px">
-          <el-table-column prop="name" label="名称" min-width="120" />
-          <el-table-column prop="model" label="模型" min-width="120" show-overflow-tooltip />
-          <el-table-column label="协议" width="110">
+          <el-table-column prop="name" :label="t('settings.colName')" min-width="120" />
+          <el-table-column prop="model" :label="t('settings.colModel')" min-width="120" show-overflow-tooltip />
+          <el-table-column :label="t('settings.colProtocol')" width="110">
             <template #default="{ row }">{{ provProto(row.api_format) }}</template>
           </el-table-column>
-          <el-table-column label="地址" min-width="170" show-overflow-tooltip>
+          <el-table-column :label="t('settings.colAddress')" min-width="170" show-overflow-tooltip>
             <template #default="{ row }">{{ row.base_url }}</template>
           </el-table-column>
-          <el-table-column label="状态" width="80">
+          <el-table-column :label="t('settings.colStatus')" width="80">
             <template #default="{ row }">
-              <el-tag size="small" :type="row.is_enabled ? 'success' : 'info'">{{ row.is_enabled ? '启用' : '禁用' }}</el-tag>
+              <el-tag size="small" :type="row.is_enabled ? 'success' : 'info'">{{ row.is_enabled ? t('settings.enabled') : t('settings.disabled') }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="托管 Key" width="90">
+          <el-table-column :label="t('settings.colHostedKey')" width="90">
             <template #default="{ row }">
-              <el-tag size="small" :type="row.has_hosted_key ? 'success' : 'info'">{{ row.has_hosted_key ? '已配置' : '未配置' }}</el-tag>
+              <el-tag size="small" :type="row.has_hosted_key ? 'success' : 'info'">{{ row.has_hosted_key ? t('settings.configured') : t('settings.unconfigured') }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="220" align="center">
+          <el-table-column :label="t('settings.colOps')" width="220" align="center">
             <template #default="{ row }">
-              <el-button link type="primary" size="small" @click="openProvDialog(row)">编辑</el-button>
-              <el-button link type="success" size="small" @click="onTestProv(row)">测试</el-button>
-              <el-button link type="warning" size="small" @click="openGrantDialog('ai', row)">授权</el-button>
-              <el-button link type="danger" size="small" @click="onDeleteProv(row)">删除</el-button>
+              <el-button link type="primary" size="small" @click="openProvDialog(row)">{{ t('common.action.edit') }}</el-button>
+              <el-button link type="success" size="small" @click="onTestProv(row)">{{ t('settings.test') }}</el-button>
+              <el-button link type="warning" size="small" @click="openGrantDialog('ai', row)">{{ t('settings.grant') }}</el-button>
+              <el-button link type="danger" size="small" @click="onDeleteProv(row)">{{ t('common.action.delete') }}</el-button>
             </template>
           </el-table-column>
         </el-table>
           </el-card>
         </el-tab-pane>
-        <el-tab-pane label="数据源" name="dspresets">
+        <el-tab-pane :label="t('settings.tabDs')" name="dspresets">
           <el-card class="ss-card" shadow="never">
             <!-- 同上：只删标题行「系统级数据源模板（不存密码）」，描述保留；
                  .ss-row-main 留着把按钮顶回右侧。 -->
             <div class="ss-row">
               <div class="ss-row-main">
-                <div class="ss-row-desc">只填连接、不存密码，改后不影响已建源。</div>
+                <div class="ss-row-desc">{{ t('settings.dsPresetsIntro') }}</div>
               </div>
               <div class="ss-ctrl">
-                <el-button size="small" type="primary" @click="dsProvDialogVisible = true; dsProvForm = { db_type: 'mysql' }">新建预设</el-button>
+                <el-button size="small" type="primary" @click="dsProvDialogVisible = true; dsProvForm = { db_type: 'mysql' }">{{ t('settings.newPreset') }}</el-button>
               </div>
             </div>
         <el-table :data="dsPresets" size="small" border style="margin-top: 12px">
-          <el-table-column prop="name" label="名称" min-width="120" />
-          <el-table-column prop="db_type" label="类型" width="100" />
-          <el-table-column label="地址" min-width="150" show-overflow-tooltip>
+          <el-table-column prop="name" :label="t('settings.colName')" min-width="120" />
+          <el-table-column prop="db_type" :label="t('settings.colType')" width="100" />
+          <el-table-column :label="t('settings.colAddress')" min-width="150" show-overflow-tooltip>
             <template #default="{ row }">{{ row.host }}:{{ row.port ?? '-' }}</template>
           </el-table-column>
-          <el-table-column prop="database_name" label="数据库" min-width="110" />
-          <el-table-column label="状态" width="80">
+          <el-table-column prop="database_name" :label="t('settings.colDatabase')" min-width="110" />
+          <el-table-column :label="t('settings.colStatus')" width="80">
             <template #default="{ row }">
-              <el-tag size="small" :type="row.is_enabled ? 'success' : 'info'">{{ row.is_enabled ? '启用' : '禁用' }}</el-tag>
+              <el-tag size="small" :type="row.is_enabled ? 'success' : 'info'">{{ row.is_enabled ? t('settings.enabled') : t('settings.disabled') }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="180" align="center">
+          <el-table-column :label="t('settings.colOps')" width="180" align="center">
             <template #default="{ row }">
-              <el-button link type="primary" size="small" @click="openDsProvDialog(row)">编辑</el-button>
-              <el-button link type="warning" size="small" @click="openGrantDialog('ds', row)">授权</el-button>
-              <el-button link type="danger" size="small" @click="onDeleteDsProv(row)">删除</el-button>
+              <el-button link type="primary" size="small" @click="openDsProvDialog(row)">{{ t('common.action.edit') }}</el-button>
+              <el-button link type="warning" size="small" @click="openGrantDialog('ds', row)">{{ t('settings.grant') }}</el-button>
+              <el-button link type="danger" size="small" @click="onDeleteDsProv(row)">{{ t('common.action.delete') }}</el-button>
             </template>
           </el-table-column>
         </el-table>
           </el-card>
         </el-tab-pane>
       </el-tabs>
-      <el-dialog v-model="provDialogVisible" :title="provForm.id ? '编辑系统配置' : '新建系统配置'" width="520px" append-to-body class="ss-form-dialog">
+      <el-dialog v-model="provDialogVisible" :title="provForm.id ? t('settings.dialogEditProvider') : t('settings.dialogNewProvider')" width="520px" append-to-body class="ss-form-dialog">
         <el-form :model="provForm" label-width="90px" size="small">
-          <el-form-item label="名称" required>
+          <el-form-item :label="t('settings.fieldName')" required>
             <el-input v-model="provForm.name" maxlength="100" />
           </el-form-item>
-          <el-form-item label="协议类型" required>
+          <el-form-item :label="t('settings.fieldProtocol')" required>
             <el-select v-model="provForm.api_format" style="width: 100%">
-              <el-option label="OpenAI 对话（/chat/completions）" value="openai_chat" />
-              <el-option label="Anthropic 原生（/messages）" value="anthropic" />
-              <el-option label="OpenAI Responses（/responses）" value="openai_responses" />
+              <el-option :label="t('settings.protocolOpenaiOption')" value="openai_chat" />
+              <el-option :label="t('settings.protocolAnthropicOption')" value="anthropic" />
+              <el-option :label="t('settings.protocolResponsesOption')" value="openai_responses" />
             </el-select>
           </el-form-item>
-          <el-form-item label="API 地址" required>
+          <el-form-item :label="t('settings.fieldApiUrl')" required>
             <el-input v-model="provForm.base_url" placeholder="https://api.example.com/v1" />
-            <span class="ss-hint">请含版本段填写</span>
+            <span class="ss-hint">{{ t('settings.versionHint') }}</span>
           </el-form-item>
-          <el-form-item label="模型" required>
+          <el-form-item :label="t('settings.fieldModel')" required>
             <el-input v-model="provForm.model" />
           </el-form-item>
-          <el-form-item label="API Key（系统托管）">
+          <el-form-item :label="t('settings.fieldApiKey')">
             <el-input v-model="provForm.api_key" type="password" show-password autocomplete="new-password"
-              placeholder="留空不变更" />
-            <span class="ss-hint">留空不变更，填入即轮换。</span>
+              :placeholder="t('settings.keyPlaceholder')" />
+            <span class="ss-hint">{{ t('settings.keyHint') }}</span>
           </el-form-item>
-          <el-form-item label="默认超时">
+          <el-form-item :label="t('settings.fieldTimeout')">
             <el-input-number v-model="provForm.default_timeout_s" :min="5" :max="300" />
           </el-form-item>
           <!-- Token预算（2026-10-13）：与项目域 AI 配置同义同源（同一张 AIConfig 表）。
                留空 = **不限制**（用模型自己的输出上限）。填了就把生成压到那个数。 -->
-          <el-form-item label="Token预算">
+          <el-form-item :label="t('settings.fieldBudget')">
             <el-input-number v-model="provForm.default_max_tokens" :min="256" :max="200000"
-              :step="1000" controls-position="right" placeholder="留空=不限制" />
-            <span class="ss-hint ss-hint-inline">留空=不限制</span>
+              :step="1000" controls-position="right" :placeholder="t('settings.budgetEmpty')" />
+            <span class="ss-hint ss-hint-inline">{{ t('settings.budgetEmpty') }}</span>
           </el-form-item>
-          <el-form-item label="默认代理">
-            <el-input v-model="provForm.default_proxy_url" placeholder="http://127.0.0.1:7890（选填）" />
+          <el-form-item :label="t('settings.fieldProxy')">
+            <el-input v-model="provForm.default_proxy_url" :placeholder="t('settings.proxyPlaceholder')" />
           </el-form-item>
-          <el-form-item label="启用">
+          <el-form-item :label="t('settings.fieldEnabled')">
             <el-switch v-model="provForm.is_enabled" />
           </el-form-item>
-          <el-form-item label="备注">
+          <el-form-item :label="t('common.field.notes')">
             <el-input v-model="provForm.remark" type="textarea" :rows="2" maxlength="500" />
           </el-form-item>
         </el-form>
@@ -264,109 +264,109 @@
           <el-button
             v-if="provForm.id && provEditingHasKey"
             size="small" type="danger" plain :loading="provSaving" @click="onClearProvKey"
-          >清除托管 Key</el-button>
-          <el-button size="small" @click="provDialogVisible = false">取消</el-button>
-          <el-button size="small" type="primary" :loading="provSaving" @click="onSaveProv">保存</el-button>
+          >{{ t('settings.clearHostedKey') }}</el-button>
+          <el-button size="small" @click="provDialogVisible = false">{{ t('common.action.cancel') }}</el-button>
+          <el-button size="small" type="primary" :loading="provSaving" @click="onSaveProv">{{ t('common.action.save') }}</el-button>
         </template>
       </el-dialog>
-      <el-dialog v-model="provTestVisible" title="测试系统配置连通" width="440px" append-to-body>
+      <el-dialog v-model="provTestVisible" :title="t('settings.testDialogTitle')" width="440px" append-to-body>
         <el-form label-width="90px" size="small">
-          <el-form-item label="Key 来源">
+          <el-form-item :label="t('settings.keySource')">
             <el-radio-group v-model="provTestMode">
-              <el-radio value="stored" :disabled="!provTestHasKey">用已存 Key 测试</el-radio>
-              <el-radio value="input">本次输入 Key</el-radio>
+              <el-radio value="stored" :disabled="!provTestHasKey">{{ t('settings.useStoredKey') }}</el-radio>
+              <el-radio value="input">{{ t('settings.useInputKey') }}</el-radio>
             </el-radio-group>
           </el-form-item>
           <el-form-item v-if="provTestMode === 'input'" label="API Key" required>
-            <el-input v-model="provTestKey" type="password" show-password placeholder="仅本次测试用，不存库" />
+            <el-input v-model="provTestKey" type="password" show-password :placeholder="t('settings.testKeyPlaceholder')" />
           </el-form-item>
           <el-alert v-else-if="!provTestHasKey" type="warning" :closable="false" show-icon
-            title="未托管 Key，去编辑页填写或本次输入" />
+            :title="t('settings.noHostedKeyAlert')" />
         </el-form>
         <template #footer>
-          <el-button size="small" @click="provTestVisible = false">取消</el-button>
-          <el-button size="small" type="primary" :loading="provSaving" :disabled="provTestMode === 'stored' && !provTestHasKey" @click="onDoTestProv">测试</el-button>
+          <el-button size="small" @click="provTestVisible = false">{{ t('common.action.cancel') }}</el-button>
+          <el-button size="small" type="primary" :loading="provSaving" :disabled="provTestMode === 'stored' && !provTestHasKey" @click="onDoTestProv">{{ t('settings.test') }}</el-button>
         </template>
       </el-dialog>
-      <el-dialog v-model="dsProvDialogVisible" :title="dsProvForm.id ? '编辑预设' : '新建预设'" width="520px" append-to-body class="ss-form-dialog">
+      <el-dialog v-model="dsProvDialogVisible" :title="dsProvForm.id ? t('settings.dialogEditPreset') : t('settings.dialogNewPreset')" width="520px" append-to-body class="ss-form-dialog">
         <el-form :model="dsProvForm" label-width="90px" size="small">
-          <el-form-item label="名称" required>
+          <el-form-item :label="t('settings.fieldName')" required>
             <el-input v-model="dsProvForm.name" maxlength="100" />
           </el-form-item>
-          <el-form-item label="类型" required>
+          <el-form-item :label="t('settings.fieldType')" required>
             <el-select v-model="dsProvForm.db_type" style="width: 100%">
               <el-option label="MySQL" value="mysql" />
               <el-option label="PostgreSQL" value="postgres" />
-              <el-option label="SQLite（本地文件）" value="sqlite" />
-              <el-option label="Redis（只读命令）" value="redis" />
+              <el-option :label="t('settings.typeSqlite')" value="sqlite" />
+              <el-option :label="t('settings.typeRedis')" value="redis" />
             </el-select>
           </el-form-item>
-          <el-form-item label="主机" required>
+          <el-form-item :label="t('settings.fieldHost')" required>
             <el-input v-model="dsProvForm.host" placeholder="127.0.0.1" />
           </el-form-item>
-          <el-form-item v-if="dsProvForm.db_type !== 'sqlite'" label="端口">
+          <el-form-item v-if="dsProvForm.db_type !== 'sqlite'" :label="t('settings.fieldPort')">
             <el-input-number v-model="dsProvForm.port" :min="1" :max="65535" />
           </el-form-item>
-          <el-form-item :label="dsProvForm.db_type === 'redis' ? '库编号' : '数据库'">
+          <el-form-item :label="dsProvForm.db_type === 'redis' ? t('settings.fieldDbIndex') : t('settings.fieldDatabase')">
             <el-input v-model="dsProvForm.database_name" />
           </el-form-item>
-          <el-form-item v-if="dsProvForm.db_type !== 'sqlite'" label="用户">
+          <el-form-item v-if="dsProvForm.db_type !== 'sqlite'" :label="t('settings.fieldUser')">
             <el-input v-model="dsProvForm.username" />
           </el-form-item>
-          <el-form-item label="启用">
+          <el-form-item :label="t('settings.fieldEnabled')">
             <el-switch v-model="dsProvForm.is_enabled" />
           </el-form-item>
-          <el-form-item label="备注">
+          <el-form-item :label="t('common.field.notes')">
             <el-input v-model="dsProvForm.remark" type="textarea" :rows="2" maxlength="500" />
           </el-form-item>
         </el-form>
         <template #footer>
-          <el-button size="small" @click="dsProvDialogVisible = false">取消</el-button>
-          <el-button size="small" type="primary" :loading="dsProvSaving" @click="onSaveDsProv">保存</el-button>
+          <el-button size="small" @click="dsProvDialogVisible = false">{{ t('common.action.cancel') }}</el-button>
+          <el-button size="small" type="primary" :loading="dsProvSaving" @click="onSaveDsProv">{{ t('common.action.save') }}</el-button>
         </template>
       </el-dialog>
       <!-- 授权管理：已授权项目列表 + 按名称搜索批量授权 -->
-      <el-dialog v-model="grantVisible" :title="`授权「${grantTargetName}」`" width="560px" append-to-body>
+      <el-dialog v-model="grantVisible" :title="t('settings.grantTitle', { name: grantTargetName })" width="560px" append-to-body>
         <el-input
           v-model="grantSearch"
-          placeholder="搜索项目名称，回车查询"
+          :placeholder="t('settings.grantSearchPlaceholder')"
           clearable
           size="small"
           style="margin-bottom: 12px"
           @keyup.enter="onGrantSearch"
           @clear="onGrantSearch"
         />
-        <el-table :data="grantCandidates" size="small" max-height="260" empty-text="无匹配项目">
-          <el-table-column prop="name" label="项目" min-width="160" />
-          <el-table-column prop="code" label="编码" min-width="120" />
-          <el-table-column label="状态" width="100">
+        <el-table :data="grantCandidates" size="small" max-height="260" :empty-text="t('settings.noMatchProjects')">
+          <el-table-column prop="name" :label="t('settings.colProject')" min-width="160" />
+          <el-table-column prop="code" :label="t('settings.colCode')" min-width="120" />
+          <el-table-column :label="t('settings.colStatus')" width="100">
             <template #default="{ row }">
-              <el-tag v-if="grantedIds.has(row.id)" size="small" type="success">已授权</el-tag>
-              <span v-else class="grant-un">未授权</span>
+              <el-tag v-if="grantedIds.has(row.id)" size="small" type="success">{{ t('settings.granted') }}</el-tag>
+              <span v-else class="grant-un">{{ t('settings.ungranted') }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="90" align="right">
+          <el-table-column :label="t('settings.colOps')" width="90" align="right">
             <template #default="{ row }">
               <el-button
                 v-if="!grantedIds.has(row.id)"
                 link type="primary" size="small" :loading="grantSaving" @click="onGrantOne(row)"
-              >授权</el-button>
+              >{{ t('settings.grant') }}</el-button>
               <el-button
                 v-else
                 link type="danger" size="small" :loading="grantSaving" @click="onRevokeOne(row)"
-              >取消</el-button>
+              >{{ t('settings.revoke') }}</el-button>
             </template>
           </el-table-column>
         </el-table>
-        <div v-if="grantKind === 'ai'" class="grant-hint">取消后项目不可用，可重授恢复。</div>
-        <div v-else class="grant-hint">取消后引用行转快照，不断服务。</div>
+        <div v-if="grantKind === 'ai'" class="grant-hint">{{ t('settings.grantHintAi') }}</div>
+        <div v-else class="grant-hint">{{ t('settings.grantHintDs') }}</div>
         <!-- 用户级授权（仅 AI 托管 Key）：按项目逐成员授权，负责人/管理员短路默认可用 -->
         <template v-if="grantKind === 'ai'">
-          <el-divider content-position="left">可用系统 Key 的成员</el-divider>
-          <div class="grant-usersub">负责人默认可用。普通成员逐人授权。无托管 Key 的配置不受影响。</div>
+          <el-divider content-position="left">{{ t('settings.membersTitle') }}</el-divider>
+          <div class="grant-usersub">{{ t('settings.membersSub') }}</div>
           <el-select
             v-model="userGrantProjectId"
-            placeholder="选择已授权项目"
+            :placeholder="t('settings.selectGrantedProject')"
             size="small"
             style="width: 100%; margin-bottom: 8px"
             @change="refreshUserGrants"
@@ -375,67 +375,67 @@
               v-for="p in grantedProjects"
               :key="p.id"
               :value="p.id"
-              :label="`${p.name}（${p.code}）`"
+              :label="t('settings.projectOption', { name: p.name, code: p.code })"
             />
           </el-select>
-          <el-table :data="projectMembers" size="small" max-height="220" empty-text="先选择已授权项目">
-            <el-table-column label="成员" min-width="140">
+          <el-table :data="projectMembers" size="small" max-height="220" :empty-text="t('settings.noProjectSelected')">
+            <el-table-column :label="t('settings.colMember')" min-width="140">
               <template #default="{ row }">{{ row.username }}{{ row.display_name ? `（${row.display_name}）` : '' }}</template>
             </el-table-column>
-            <el-table-column label="角色" width="90">
+            <el-table-column :label="t('settings.colRole')" width="90">
               <template #default="{ row }">{{ memberRoleText(row.role) }}</template>
             </el-table-column>
-            <el-table-column label="系统 Key" width="150">
+            <el-table-column :label="t('settings.colSystemKey')" width="150">
               <template #default="{ row }">
-                <el-tag v-if="isPrivilegedMember(row)" size="small" type="success">默认可用</el-tag>
-                <el-tag v-else-if="grantedUserIds.has(row.user_id)" size="small" type="success">已授权</el-tag>
-                <span v-else class="grant-un">未授权</span>
+                <el-tag v-if="isPrivilegedMember(row)" size="small" type="success">{{ t('settings.defaultAvailable') }}</el-tag>
+                <el-tag v-else-if="grantedUserIds.has(row.user_id)" size="small" type="success">{{ t('settings.granted') }}</el-tag>
+                <span v-else class="grant-un">{{ t('settings.ungranted') }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="90" align="right">
+            <el-table-column :label="t('settings.colOps')" width="90" align="right">
               <template #default="{ row }">
                 <template v-if="!isPrivilegedMember(row)">
                   <el-button
                     v-if="!grantedUserIds.has(row.user_id)"
                     link type="primary" size="small" :loading="userGrantSaving" @click="onGrantUser(row)"
-                  >授权</el-button>
+                  >{{ t('settings.grant') }}</el-button>
                   <el-button
                     v-else
                     link type="danger" size="small" :loading="userGrantSaving" @click="onRevokeUser(row)"
-                  >取消</el-button>
+                  >{{ t('settings.revoke') }}</el-button>
                 </template>
               </template>
             </el-table-column>
           </el-table>
         </template>
         <template #footer>
-          <el-button size="small" @click="grantVisible = false">关闭</el-button>
+          <el-button size="small" @click="grantVisible = false">{{ t('settings.close') }}</el-button>
         </template>
       </el-dialog>
       <!-- HTTP 回调白名单：总开关关闭时不可管理；非法条目标红且阻止保存 -->
-      <el-dialog v-model="allowVisible" title="管理 HTTP 回调白名单" width="560px" append-to-body @open="openAllow">
-        <div class="allow-hint">IP / 域名 / 网段三形态，不含端口与 scheme。清空后保存即全部删除。</div>
-        <el-table :data="allowRows" size="small" max-height="260" empty-text="暂无条目">
-          <el-table-column label="值" min-width="220">
+      <el-dialog v-model="allowVisible" :title="t('settings.allowTitle')" width="560px" append-to-body @open="openAllow">
+        <div class="allow-hint">{{ t('settings.allowHint') }}</div>
+        <el-table :data="allowRows" size="small" max-height="260" :empty-text="t('settings.noEntries')">
+          <el-table-column :label="t('settings.colValue')" min-width="220">
             <template #default="{ row, $index }">
               <el-input
                 v-model="allowRows[$index]"
                 size="small"
-                placeholder="如 192.168.1.50 / 192.168.1.0/24 / webhook.internal"
+                :placeholder="t('settings.valuePlaceholder')"
                 :class="{ 'allow-bad': allowEntryError(row) }"
               />
             </template>
           </el-table-column>
-          <el-table-column label="类型" width="90">
+          <el-table-column :label="t('settings.colType')" width="90">
             <template #default="{ row }">
               <el-tooltip :content="allowEntryError(row)" placement="top" :disabled="!allowEntryError(row)">
                 <el-tag size="small" :type="allowTypeTag(row)">{{ allowEntryType(row) }}</el-tag>
               </el-tooltip>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="70" align="right">
+          <el-table-column :label="t('settings.colOps')" width="70" align="right">
             <template #default="{ $index }">
-              <el-button link type="danger" size="small" @click="removeAllow($index)">删除</el-button>
+              <el-button link type="danger" size="small" @click="removeAllow($index)">{{ t('common.action.delete') }}</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -443,16 +443,16 @@
           <el-input
             v-model="allowNew"
             size="small"
-            placeholder="新增：IP / 域名 / 网段，逗号分隔可批量，回车添加"
+            :placeholder="t('settings.addPlaceholder')"
             @keyup.enter="addAllow"
           />
-          <el-button size="small" :disabled="!allowNewParts.length || !!allowNewError" @click="addAllow">添加</el-button>
+          <el-button size="small" :disabled="!allowNewParts.length || !!allowNewError" @click="addAllow">{{ t('settings.add') }}</el-button>
         </div>
         <div v-if="allowNewError" class="allow-err">{{ allowNewError }}</div>
-        <div v-if="allowInvalidCount > 0" class="allow-err">表内有 {{ allowInvalidCount }} 条非法，修正后保存</div>
+        <div v-if="allowInvalidCount > 0" class="allow-err">{{ t('settings.invalidCount', { n: allowInvalidCount }) }}</div>
         <template #footer>
-          <el-button size="small" @click="allowVisible = false">取消</el-button>
-          <el-button size="small" type="primary" :loading="allowSaving" :disabled="allowInvalidCount > 0" @click="onSaveAllow">保存</el-button>
+          <el-button size="small" @click="allowVisible = false">{{ t('common.action.cancel') }}</el-button>
+          <el-button size="small" type="primary" :loading="allowSaving" :disabled="allowInvalidCount > 0" @click="onSaveAllow">{{ t('common.action.save') }}</el-button>
         </template>
       </el-dialog>
     </section>
@@ -464,6 +464,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import { WarningFilled } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { useI18n } from 'vue-i18n'
 import AppShell from '@/components/AppShell.vue'
 import { useAuthStore } from '@/stores/auth'
 import {
@@ -515,6 +516,7 @@ import {
 import { listProjects } from '@/api/projects'
 import { listMembers, type ProjectMember } from '@/api/members'
 
+const { t } = useI18n()
 const auth = useAuthStore()
 const loading = ref(false)
 const switching = ref(false)
@@ -539,7 +541,7 @@ function sourceTag(it: SystemSettingItem) {
   return it.source === 'db' ? 'success' : it.source === 'env' ? 'warning' : 'info'
 }
 function sourceText(it: SystemSettingItem) {
-  return it.source === 'db' ? '页面配置生效中' : it.source === 'env' ? '环境变量强制' : '默认值'
+  return it.source === 'db' ? t('settings.sourceDb') : it.source === 'env' ? t('settings.sourceEnv') : t('settings.sourceDefault')
 }
 
 /** 草稿：key → 用户本次输入的字符串。控件唯一真值来源，只在 setDraft 被写。 */
@@ -573,7 +575,7 @@ async function load() {
     // 不同步的话 onTabChange 的回滚会指向一个已经不存在的 Tab。
     prevTab.value = activeTab.value
   } catch (e: any) {
-    ElMessage.error(e?.response?.data?.message || '加载系统设置失败')
+    ElMessage.error(e?.response?.data?.message || t('settings.loadFailed'))
   } finally {
     loading.value = false
   }
@@ -606,7 +608,7 @@ const provEditingHasKey = ref(false)
 function provProto(fmt?: string) {
   if (fmt === 'anthropic') return 'Anthropic'
   if (fmt === 'openai_responses') return 'Responses'
-  return 'OpenAI 对话'
+  return t('settings.protocolOpenai')
 }
 
 function openProvDialog(row?: AIProvider) {
@@ -648,7 +650,7 @@ async function onSaveProv() {
     } else {
       await createAIProvider(payload as unknown as AIProviderPayload)
     }
-    ElMessage.success('系统配置已保存')
+    ElMessage.success(t('settings.saved'))
     provDialogVisible.value = false
     providers.value = (await listAIProviders()).data
   } finally {
@@ -661,30 +663,30 @@ async function onClearProvKey() {
   const f = provForm.value
   if (!f.id) return
   const ok = await confirmAction(
-    `确认清除该配置的托管 Key？` + '被授项目将无法使用，可重填恢复。',
-    '清除托管 Key',
+    t('settings.clearKeyConfirm'),
+    t('settings.clearKeyTitle'),
   )
   if (!ok) return
   provSaving.value = true
   try {
     await updateAIProvider(f.id, { api_key: '' })
-    ElMessage.success('托管 Key 已清除，该配置暂无可用 Key')
+    ElMessage.success(t('settings.clearedKey'))
     provEditingHasKey.value = false
     provForm.value.api_key = ''
     provDialogVisible.value = false
     providers.value = (await listAIProviders()).data
   } catch (e: unknown) {
     const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
-    ElMessage.error(msg || '清除失败')
+    ElMessage.error(msg || t('settings.clearFailed'))
   } finally {
     provSaving.value = false
   }
 }
 
 async function onDeleteProv(row: AIProvider) {
-  if (!(await confirmAction(`删除系统配置「${row.name}」？被授权项目将无法使用该配置，项目自建配置不受影响。`, '删除确认'))) return
+  if (!(await confirmAction(t('settings.deleteConfirm', { name: row.name }), t('settings.deleteTitle')))) return
   const { data } = await deleteAIProvider(row.id)
-  ElMessage.success(`已删除（撤销 ${data.revoked_projects} 个项目授权，清除 ${data.cleared_defaults} 个默认）`)
+  ElMessage.success(t('settings.deletedDetail', { revoked: data.revoked_projects, defaults: data.cleared_defaults }))
   providers.value = (await listAIProviders()).data
 }
 
@@ -700,14 +702,14 @@ function onTestProv(row: AIProvider) {
 async function onDoTestProv() {
   const key = provTestMode.value === 'stored' ? undefined : provTestKey.value.trim()
   if (provTestMode.value === 'input' && !key) {
-    ElMessage.warning('请填写 API Key（仅本次测试用）')
+    ElMessage.warning(t('settings.keyRequired'))
     return
   }
   provSaving.value = true
   try {
     const { data } = await testAIProvider(provTestId.value, key)
-    if (data.ok) ElMessage.success(`连通成功（${data.url}）`)
-    else ElMessageBox.alert(data.detail || '连通失败', '系统配置连通测试', { type: 'error' })
+    if (data.ok) ElMessage.success(t('settings.testOk', { url: data.url }))
+    else ElMessageBox.alert(data.detail || t('settings.testFailed'), t('settings.testAlertTitle'), { type: 'error' })
   } finally {
     provSaving.value = false
   }
@@ -715,8 +717,8 @@ async function onDoTestProv() {
 
 /** int 型配置的框内单位（秒/分钟）；无单位走数字步进器 */
 function unitOf(key: string): string {
-  if (key === 'ai_timeout_s') return '秒'
-  if (key === 'jwt_expires_min') return '分钟'
+  if (key === 'ai_timeout_s') return t('settings.unitSecond')
+  if (key === 'jwt_expires_min') return t('settings.unitMinute')
   return ''
 }
 
@@ -786,7 +788,7 @@ async function onSaveTab(g: { items: SystemSettingItem[] }) {
         delete drafts.value[step.item.key]
         ok++
       } catch (e: any) {
-        failed.push(`${step.item.label}（${e?.response?.data?.message || '保存失败'}）`)
+        failed.push(t('settings.stepFailed', { label: step.item.label, message: e?.response?.data?.message || t('settings.saveFailed') }))
       }
     }
   } finally {
@@ -795,9 +797,9 @@ async function onSaveTab(g: { items: SystemSettingItem[] }) {
   // 回读库里的真实值（成功项的值变了，env 生效值也可能被环境刷新）
   await load()
   if (!failed.length) {
-    ElMessage.success(`已保存 ${ok} 项`)
+    ElMessage.success(t('settings.savedCount', { n: ok }))
   } else {
-    ElMessage.error(`${ok} 项已保存，${failed.length} 项未保存：${failed.join('；')}`)
+    ElMessage.error(t('settings.partialSaved', { ok, failed: failed.length, list: failed.join(t('common.sep.semicolon')) }))
   }
 }
 
@@ -820,8 +822,8 @@ async function onTabChange(next: string) {
   }
   const names = settings.value.filter(isDirty).map((it) => it.label)
   const ok = await confirmAction(
-    `「${names.join('、')}」有未保存的修改，切走后会被丢弃。确定继续？`,
-    '有未保存的修改',
+    t('settings.unsavedSwitch', { names: names.join(t('common.sep.list')) }),
+    t('settings.unsavedTitle'),
   )
   if (ok) {
     // 用户确认放弃：清掉全部脏项，免得离开拦截反复弹
@@ -843,7 +845,7 @@ onMounted(() => {
 function installLeaveGuards() {
   onBeforeRouteLeave(async () => {
     if (!anyDirty()) return true
-    return await confirmAction('有未保存的修改，离开后会被丢弃。确定离开？', '有未保存的修改')
+    return await confirmAction(t('settings.leaveConfirm'), t('settings.unsavedTitle'))
   })
   const onBeforeUnload = (e: BeforeUnloadEvent) => {
     if (!anyDirty()) return
@@ -878,7 +880,7 @@ async function onSaveDsProv() {
     } else {
       await createDSPreset(f as DSPresetPayload)
     }
-    ElMessage.success('预设已保存')
+    ElMessage.success(t('settings.presetSaved'))
     dsProvDialogVisible.value = false
     dsPresets.value = (await listDSPresets()).data
   } finally {
@@ -887,9 +889,9 @@ async function onSaveDsProv() {
 }
 
 async function onDeleteDsProv(row: DSPreset) {
-  if (!(await confirmAction(`删除预设「${row.name}」？已建的数据源不受影响。`, '删除确认'))) return
+  if (!(await confirmAction(t('settings.presetDeleteConfirm', { name: row.name }), t('settings.deleteTitle')))) return
   await deleteDSPreset(row.id)
-  ElMessage.success('已删除')
+  ElMessage.success(t('settings.deleted'))
   dsPresets.value = (await listDSPresets()).data
 }
 
@@ -945,7 +947,7 @@ async function onGrantOne(row: { id: number; name: string }) {
   try {
     if (grantKind.value === 'ai') await grantAIProvider(grantTargetId.value, [row.id])
     else await grantDSPreset(grantTargetId.value, [row.id])
-    ElMessage.success(`已授权项目「${row.name}」`)
+    ElMessage.success(t('settings.grantedProject', { name: row.name }))
     await refreshGrants()
   } finally {
     grantSaving.value = false
@@ -956,11 +958,12 @@ async function onRevokeOne(row: { id: number; name: string }) {
   // 数据源取消授权=跟随行转快照（不断服务）。精确影响数执行后告知
   const aiKind = grantKind.value === 'ai'
   const ok = await confirmAction(
-    `确认取消项目「${row.name}」对系统配置「${grantTargetName.value}」的授权？` +
-    (aiKind
-      ? '取消后该项目无法使用此配置（用户授权一并清理），可重新授权恢复。'
-      : '跟随行转快照，不断服务；可重授恢复。'),
-    '取消授权确认',
+    t('settings.revokeConfirm', {
+      name: row.name,
+      target: grantTargetName.value,
+      detail: aiKind ? t('settings.revokeDetailAi') : t('settings.revokeDetailDs'),
+    }),
+    t('settings.revokeTitle'),
   )
   if (!ok) return
   grantSaving.value = true
@@ -970,12 +973,13 @@ async function onRevokeOne(row: { id: number; name: string }) {
       : await revokeDSGrant(grantTargetId.value, row.id)
     if (aiKind) {
       const d = res.data as unknown as { revoked_user_grants: number; cleared_defaults: number }
-      ElMessage.success(
-        `已取消授权（清理 ${d.revoked_user_grants} 条用户授权`
-        + `${d.cleared_defaults ? '，已清除项目默认' : ''}）`)
+      ElMessage.success(t(
+        d.cleared_defaults ? 'settings.revokedDetailDefaults' : 'settings.revokedDetail',
+        { n: d.revoked_user_grants },
+      ))
     } else {
       const n = (res.data as unknown as { affected_follow_rows: number }).affected_follow_rows
-      ElMessage.success(`已取消授权${n ? `（${n} 行转快照）` : ''}`)
+      ElMessage.success(n ? t('settings.revokedSnap', { n }) : t('settings.revokedPlain'))
     }
     await refreshGrants()
   } finally {
@@ -994,9 +998,9 @@ const grantedProjects = computed(() =>
 const grantedUserIds = computed(() => new Set(userGrants.value.map((g) => g.user_id)))
 
 function memberRoleText(role?: string) {
-  if (role === 'owner') return '负责人'
-  if (role === 'viewer') return '访客'
-  return '成员'
+  if (role === 'owner') return t('settings.roleOwner')
+  if (role === 'viewer') return t('settings.roleViewer')
+  return t('settings.roleMember')
 }
 /** 项目负责人默认可用（短路免查）；系统管理员同样免查（成员表不体现，见上方说明） */
 function isPrivilegedMember(row: ProjectMember) {
@@ -1019,7 +1023,7 @@ async function refreshUserGrants() {
     userGrants.value = gs.data ?? []
   } catch (e: unknown) {
     const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
-    ElMessage.error(msg || '加载成员授权失败')
+    ElMessage.error(msg || t('settings.membersLoadFailed'))
   }
 }
 async function onGrantUser(row: ProjectMember) {
@@ -1027,11 +1031,11 @@ async function onGrantUser(row: ProjectMember) {
   userGrantSaving.value = true
   try {
     await grantAIUsers(grantTargetId.value, userGrantProjectId.value, [row.user_id])
-    ElMessage.success(`已授权成员「${row.username}」使用系统 Key`)
+    ElMessage.success(t('settings.userGranted', { name: row.username }))
     await refreshUserGrants()
   } catch (e: unknown) {
     const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
-    ElMessage.error(msg || '授权失败')
+    ElMessage.error(msg || t('settings.grantFailed'))
   } finally {
     userGrantSaving.value = false
   }
@@ -1043,19 +1047,18 @@ async function onRevokeUser(row: ProjectMember) {
     return
   }
   const ok = await confirmAction(
-    `确认取消成员「${row.username}」使用系统配置「${grantTargetName.value}」托管 Key 的授权？` +
-    '取消后该成员无法使用系统托管 Key，可重新授权恢复。',
-    '取消成员授权',
+    t('settings.userRevokeConfirm', { name: row.username, target: grantTargetName.value }),
+    t('settings.userRevokeTitle'),
   )
   if (!ok) return
   userGrantSaving.value = true
   try {
     await revokeAIUserGrant(grantTargetId.value, g.id)
-    ElMessage.success('已取消该成员的系统 Key 授权')
+    ElMessage.success(t('settings.userRevoked'))
     await refreshUserGrants()
   } catch (e: unknown) {
     const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
-    ElMessage.error(msg || '取消失败')
+    ElMessage.error(msg || t('settings.revokeFailed'))
   } finally {
     userGrantSaving.value = false
   }
@@ -1112,27 +1115,37 @@ function isCidrEntry(v: string): boolean {
 /** 单条目校验：返回 '' 表示合法，否则为原因（与后端同口径） */
 function allowEntryError(raw: string): string {
   const v = (raw || '').trim().replace(/\.+$/, '')
-  if (!v) return '条目不能为空'
-  if (v.length > 253) return '条目过长（最多 253 字符）'
-  if (v.includes('://')) return '不应含 scheme，仅填主机或网段'
-  if (v.includes('/')) return isCidrEntry(v) ? '' : '非法的网段（如 192.168.1.0/24）'
+  if (!v) return t('settings.allowEmpty')
+  if (v.length > 253) return t('settings.allowTooLong')
+  if (v.includes('://')) return t('settings.allowHasScheme')
+  if (v.includes('/')) return isCidrEntry(v) ? '' : t('settings.allowBadCidr')
   if (isIPv4Addr(v) || isIPv6Addr(v)) return ''
-  if (/^[0-9.]+$/.test(v)) return '非法的 IP 地址'
+  if (/^[0-9.]+$/.test(v)) return t('settings.allowBadIp')
   if (ALLOW_DOMAIN_RE.test(v)) return ''
-  return '非法的条目（应为 IP/域名/CIDR，不含端口）'
+  return t('settings.allowBadEntry')
+}
+type AllowKind = 'invalid' | 'ip' | 'cidr' | 'domain'
+function allowEntryKind(raw: string): AllowKind {
+  const v = (raw || '').trim().replace(/\.+$/, '')
+  if (!v || allowEntryError(raw)) return 'invalid'
+  if (v.includes('/')) return 'cidr'
+  if (isIPv4Addr(v) || isIPv6Addr(v)) return 'ip'
+  return 'domain'
+}
+const ALLOW_KIND_KEY: Record<AllowKind, string> = {
+  invalid: 'settings.kindInvalid',
+  ip: 'settings.kindIp',
+  cidr: 'settings.kindCidr',
+  domain: 'settings.kindDomain',
 }
 function allowEntryType(raw: string): string {
-  const v = (raw || '').trim().replace(/\.+$/, '')
-  if (!v || allowEntryError(raw)) return '非法'
-  if (v.includes('/')) return '网段'
-  if (isIPv4Addr(v) || isIPv6Addr(v)) return 'IP'
-  return '域名'
+  return t(ALLOW_KIND_KEY[allowEntryKind(raw)])
 }
 function allowTypeTag(raw: string): 'success' | 'info' | 'warning' | 'danger' {
-  const t = allowEntryType(raw)
-  if (t === 'IP') return 'info'
-  if (t === '网段') return 'warning'
-  if (t === '域名') return 'success'
+  const kind = allowEntryKind(raw)
+  if (kind === 'ip') return 'info'
+  if (kind === 'cidr') return 'warning'
+  if (kind === 'domain') return 'success'
   return 'danger'
 }
 const allowInvalidCount = computed(() => allowRows.value.filter((r) => allowEntryError(r)).length)
@@ -1140,7 +1153,7 @@ const allowNewParts = computed(() => splitAllowlist(allowNew.value))
 /** 新增框校验：切分后逐段求 allowEntryError（空段跳过）；有任一非法才置灰，报错精确到段 */
 const allowNewError = computed(() => {
   const bad = allowNewParts.value.find((p) => allowEntryError(p))
-  return bad === undefined ? '' : `「${bad}」${allowEntryError(bad)}`
+  return bad === undefined ? '' : t('settings.allowNewError', { entry: bad, reason: allowEntryError(bad) })
 })
 
 function openAllow() {
@@ -1152,7 +1165,7 @@ function addAllow() {
   if (!parts.length) return
   const bad = parts.find((p) => allowEntryError(p))
   if (bad) {
-    ElMessage.warning(`非法条目：${allowEntryError(bad)}`)
+    ElMessage.warning(t('settings.allowBadEntryMsg', { reason: allowEntryError(bad) }))
     return
   }
   const seen = new Set(allowRows.value.map((r) => r.toLowerCase()))
@@ -1173,10 +1186,10 @@ async function onSaveAllow() {
     await updateSystemSetting('http_allowlist', allowRows.value.join(','))
     allowVisible.value = false
     await load()
-    ElMessage.success(`白名单已保存（${allowlistCount.value} 条）`)
+    ElMessage.success(t('settings.allowSaved', { n: allowlistCount.value }))
   } catch (e: unknown) {
     const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
-    ElMessage.error(msg || '保存失败')
+    ElMessage.error(msg || t('settings.saveFailed'))
   } finally {
     allowSaving.value = false
   }
