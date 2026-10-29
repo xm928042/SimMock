@@ -223,6 +223,27 @@ yes(pleaseHits.length === 0,
   `英文文案不用 Please（${pleaseHits.length} 处）`,
   pleaseHits.slice(0, 10).map((k) => `${k} = ${enFlat.get(k)}`).join('\n    '))
 
+/* ★ 所有格撇号用弯引号 ’，代码字面量保持直引号 '（2026-10-29 P2-6）。
+ *
+ * 实测修前：文案内部 125 个直撇号 / 26 个弯撇号，同一语义两种写法
+ * （`rule's` vs `API’s`）。用户看不出来，但英文文案里直撇号是打字机
+ * 残留，正式排版用 U+2019。
+ *
+ * ⚠️ 不能一刀切全改：**代码字面量必须保持直引号**，改弯会让用户复制
+ * 出错。实测分布：125 个里 60 个是代码字面量（前邻 `=` `(` `{` `[` `,` `:`），
+ * 20 个是可机械判定的所有格，剩下的是引号对（如 'Bearer <token>'）。
+ * 所以判据只认**所有格**这一形：
+ *   撇号前邻 字母 / `}` / `]`，且紧跟 `s` 再接非标识符
+ * 这个形状在文案里不可能是代码字面量 —— 代码里不会出现 `xxx's`。
+ *
+ * 只查英文侧：中文没有撇号问题。
+ */
+const POSSESSIVE_RE = /(?<=[A-Za-z}\]])'(?=s(?![A-Za-z0-9_]))/
+const straightApostrophe = enKeys.filter((k) => POSSESSIVE_RE.test(enFlat.get(k) || ''))
+yes(straightApostrophe.length === 0,
+  `所有格撇号用弯引号（${straightApostrophe.length} 处残留直撇号）`,
+  straightApostrophe.slice(0, 10).map((k) => `${k} = ${enFlat.get(k)}`).join('\n    '))
+
 /* 每条消息都要真的编译一次。vue-i18n 的编译是**惰性**的：加载目录不编译，
    直到某个用户在页面上真的看到那句话才编译并抛错（2026-10 实际踩过两次：
    `&quot;name&quot;` 被当成占位符、`{'@'}id` 引号未转义把整条字符串截断）。
