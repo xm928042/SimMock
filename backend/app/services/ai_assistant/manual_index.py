@@ -79,6 +79,12 @@ def parse_sections(markdown: str) -> list[ManualSection]:
 
 _cache: dict[tuple[str, float], list[ManualSection]] = {}
 
+# 一次请求最多参与打分的 token 数。
+# 不设上限时，一条 8000 字英文消息会切出 4000 个不同 token，每个都要对每节
+# 正文做一次扫描（ASCII 分支还现编正则）——实测 23s。用户粘一段长文提问就会
+# 踩到，而这期间事件循环被占死，所有人的接口一起卡。
+MAX_TOKENS = 64
+
 
 def _sections(locale: str) -> list[ManualSection]:
     path = manual_path(locale)
@@ -107,12 +113,36 @@ def _count(haystack: str, token: str) -> int:
     return haystack.count(token)
 
 
+def _tokens(text: str) -> list[str]:
+    """切词，去重保序，并截到 ``MAX_TOKENS``。
+
+    去重与上限是两种不同的放大，缺一不可：
+    - ``"前置步骤 " * 2000`` 切出 2000 个**相同** token，每个都扫一遍全部
+      正文（实测 2.2s）——去重解决；
+    - 8000 字英文切出 4000 个**不同** token（实测 23s）——上限解决。
+
+    取前 N 个而不是按长度挑：用户的问题在开头，粘进来的长文后半段是噪声。
+    """
+    seen: dict[str, None] = {}
+    for token in _TOKEN_SPLIT.split(text.lower()):
+        if not token or token in seen:
+            continue
+        seen[token] = None
+        if len(seen) >= MAX_TOKENS:
+            break
+    return list(seen)
+
+
 def search_manual(query: str, locale: str = "zh-CN", limit: int = 3) -> list[ManualSection]:
-    """按关键词打分取前 N 节；空查询返回空列表（不返回全量）。"""
+    """按关键词打分取前 N 节；空查询返回空列表（不返回全量）。
+
+    这是纯 CPU 的同步函数：调用方必须放进线程池（见 ``runner._manual_sections``），
+    直接 await 前的同步调用会占住事件循环。
+    """
     text = (query or "").strip()
     if not text:
         return []
-    tokens = [t for t in _TOKEN_SPLIT.split(text.lower()) if t]
+    tokens = _tokens(text)
     if not tokens:
         return []
     phrase = text.lower()

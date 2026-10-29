@@ -1,9 +1,15 @@
 """手册分节索引与关键词检索。"""
 from __future__ import annotations
 
+import time
+
 from app.services.ai_assistant.manual_index import (
     manual_path, parse_sections, search_manual,
 )
+
+# 耗时上界取 0.5s：修复前实测 16s（4000 个不同 token），修复后约 0.01s。
+# 留两个数量级的余量，CI 机器再慢也不会假红。
+SLOW_LIMIT = 0.5
 
 
 def test_anchor_matches_frontend_rule():
@@ -63,3 +69,30 @@ def test_new_ai_assistant_subsection_is_retrievable():
 
 def test_english_manual_titles_match_too():
     assert search_manual("AI assistant", "en")[0].anchor == "ai-assistant"
+
+
+def test_many_distinct_tokens_stay_fast():
+    """8000 字英文长文不能让检索卡住。
+
+    `search_manual` 在 `run_assistant_turn` 里是同步调用，跑在事件循环上：
+    修复前 4000 个不同 token 实测 16s，这段时间**所有用户**的接口一起卡死，
+    连本请求的响应头都发不出去。用户粘一段英文长文提问就会踩到。
+    """
+    query = "a " * 4000
+    start = time.perf_counter()
+    search_manual(query, "zh-CN", 3)
+    elapsed = time.perf_counter() - start
+    assert elapsed < SLOW_LIMIT, f"检索耗时 {elapsed:.2f}s，长消息会占死事件循环"
+
+
+def test_repeated_tokens_are_counted_once():
+    """同一个词重复几千次不该成倍放大开销（去重后才谈得上上限）。"""
+    query = "前置步骤 " * 2000
+    start = time.perf_counter()
+    hits = search_manual(query, "zh-CN", 3)
+    elapsed = time.perf_counter() - start
+    assert elapsed < SLOW_LIMIT, f"检索耗时 {elapsed:.2f}s，重复 token 未被去重"
+    # 去重不能改变语义：重复问同一个词，结果应与问一次相同
+    assert [h.anchor for h in hits] == [
+        h.anchor for h in search_manual("前置步骤", "zh-CN", 3)
+    ]

@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.models.ai_config import AIConfig
 from app.models.ai_conversation import AIConversation, AIMessage
@@ -23,7 +24,7 @@ from app.services.ai_assistant.capabilities import plan_capability
 from app.services.ai_assistant.conversations import (
     create_global_conversation, get_owned_conversation,
 )
-from app.services.ai_assistant.manual_index import search_manual
+from app.services.ai_assistant.manual_index import ManualSection, search_manual
 from app.services.ai_assistant.prompt import MESSAGE_LIMIT, build_messages
 from app.services.ai_assistant.query import query_apis, query_projects
 from app.services.ai_usage import record_usage
@@ -61,6 +62,16 @@ async def _persist(
     return message
 
 
+async def _manual_sections(query: str, locale: str) -> list[ManualSection]:
+    """检索手册：纯 CPU 的同步函数，必须离开事件循环。
+
+    直接在协程里调用它，一条长消息就能把整个进程的接口一起卡住（修复前
+    8000 字英文实测 23s）。线程池的默认容量足够，检索本身已做 token 去重
+    与上限，单次耗时在毫秒级。
+    """
+    return await run_in_threadpool(search_manual, query, locale)
+
+
 async def run_assistant_turn(
     session: AsyncSession,
     user: User,
@@ -95,7 +106,7 @@ async def run_assistant_turn(
     target_project_id: int | None = None
 
     if plan.capability == "manual_answer":
-        sections = search_manual(plan.args.get("query", text), locale)
+        sections = await _manual_sections(plan.args.get("query", text), locale)
     elif plan.capability == "query_projects":
         query_result = await query_projects(
             session, user, plan.args.get("keyword", text),
