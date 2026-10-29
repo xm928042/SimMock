@@ -32,6 +32,8 @@ import captureTargets from './zh-CN/captureTargets.ts'
 import pickRule from './zh-CN/pickRule.ts'
 import opCaptureRules from './zh-CN/opCaptureRules.ts'
 import bankWriteGuard from './zh-CN/bankWriteGuard.ts'
+import snippetMenu from './zh-CN/snippetMenu.ts'
+import jsonTree from './zh-CN/jsonTree.ts'
 
 const zhCN = {
   common,
@@ -62,6 +64,8 @@ const zhCN = {
   pickRule,
   opCaptureRules,
   bankWriteGuard,
+  snippetMenu,
+  jsonTree,
 }
 
 export type MessageSchema = typeof zhCN

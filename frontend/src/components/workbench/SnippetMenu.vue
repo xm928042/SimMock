@@ -5,8 +5,8 @@
   - 一组手工挑选的"高频"模板段（分页、循环、分支、随机对象等），
     点中后通过 @insert 抛回父组件（ExampleEditor 调 editorRef.insert）
     把片段写到光标位置。
-  - 全部用中文标签 + 短描述；snippet 本身保持 ASCII 标点，避免 JSON
-    里出现中文引号导致解析失败。
+  - 标签/描述走语言目录（snippetMenu）；片段正文是**代码示例**，按设计 §173
+    不翻译（snippet 本身保持 ASCII 标点，避免 JSON 里出现中文引号导致解析失败）。
   - 这里**不**走后端：片段是 UI 资产，纯前端常量；用户不需要登录
     也能浏览。
 -->
@@ -15,15 +15,15 @@
        el-dropdown 会把点击/键盘事件绑到**它的默认插槽子节点**上；把 el-tooltip 放在
        里面时，dropdown 绑的是 tooltip 组件而不是按钮，点击被吃掉 ——
        实测点「片段」毫无反应（下拉不弹、无报错）。 -->
-  <el-tooltip content="片段：把常用模板片段插到光标处" placement="top">
+  <el-tooltip :content="t('snippetMenu.tooltip')" placement="top">
     <el-dropdown trigger="click" popper-class="snip-menu-dark" @command="onPick">
-      <el-button size="small" link class="ee-code-action" aria-label="插入片段">
+      <el-button size="small" link class="ee-code-action" :aria-label="t('snippetMenu.insertSnippet')">
         <el-icon><document-add /></el-icon>
       </el-button>
       <template #dropdown>
         <el-dropdown-menu>
           <el-dropdown-item
-            v-for="s in SNIPPETS"
+            v-for="s in items"
             :key="s.key"
             :command="s.key"
           >
@@ -39,12 +39,14 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { DocumentAdd } from '@element-plus/icons-vue'
 
 interface Snippet {
   key: string
-  label: string
-  description: string
+  labelKey: string
+  descriptionKey: string
   snippet: string
 }
 
@@ -55,11 +57,11 @@ interface Snippet {
 const SNIPPETS: Snippet[] = [
   {
     key: 'list',
-    label: '列表对象',
+    labelKey: 'snippetMenu.list.label',
     // ⚠️ 描述里**不能出现 `$repeat`**（2026-10-17 第 6 轮审计 ⑦）：它**不是引擎指令**
     // （数组循环写作 `["${repeat(...)}", ...]`），引擎与静态侧都会把它当笔误报错。
     // 同轮的 tplCompletionProvider / TemplateEditor 都已改口，只有这里漏了。
-    description: 'repeat(...) 循环 N 条带 id/name 的对象',
+    descriptionKey: 'snippetMenu.list.description',
     snippet:
       `{\n` +
       `  "code": 0,\n` +
@@ -76,8 +78,8 @@ const SNIPPETS: Snippet[] = [
   },
   {
     key: 'pagination',
-    label: '分页结构',
-    description: '统一 code/data/page/total 包装',
+    labelKey: 'snippetMenu.pagination.label',
+    descriptionKey: 'snippetMenu.pagination.description',
     // ⚠️ 值必须**带引号**（2026-10-17 审计）：原来写成值位置没引号的 `${...}`，
     // 那会让整段 JSON 解析失败、回退文本模式 —— 而同一片段里的 `"${repeat(...)}"`
     // **只在 JSON 模式有效**，两种模式都跑不通（实测报 `undefined_variable: repeat`）。
@@ -98,8 +100,8 @@ const SNIPPETS: Snippet[] = [
   },
   {
     key: 'branch',
-    label: '条件分支',
-    description: '按 header.X-User-Role 分支返回',
+    labelKey: 'snippetMenu.branch.label',
+    descriptionKey: 'snippetMenu.branch.description',
     snippet:
       `{\n` +
       `  "$if": "request.headers['X-User-Role'] == 'admin'",\n` +
@@ -109,8 +111,8 @@ const SNIPPETS: Snippet[] = [
   },
   {
     key: 'switch',
-    label: '多分支',
-    description: '按 query.type 选择分支',
+    labelKey: 'snippetMenu.switch.label',
+    descriptionKey: 'snippetMenu.switch.description',
     // ⚠️ 2026-10-17 审计：这里原来插的是 `{"$switch": "<expr>", "branches": {...},
     // "$default": {...}}` —— 而引擎要求 `$switch` 的值是**数组**（分支形如
     // `{"$if": ..., "$then": ...}`，末尾可加 `{"$else": ...}`），实测一键插入后
@@ -127,8 +129,8 @@ const SNIPPETS: Snippet[] = [
   },
   {
     key: 'set',
-    label: '局部变量',
-    description: '$set 声明，后续字段引用',
+    labelKey: 'snippetMenu.set.label',
+    descriptionKey: 'snippetMenu.set.description',
     snippet:
       `{\n` +
       `  "$set": { "uid": "\${uuid_v4()}", "ts": "\${now_ms()}" },\n` +
@@ -138,8 +140,8 @@ const SNIPPETS: Snippet[] = [
   },
   {
     key: 'echo',
-    label: '原样回显',
-    description: '把请求 body 反射回响应',
+    labelKey: 'snippetMenu.echo.label',
+    descriptionKey: 'snippetMenu.echo.description',
     snippet:
       `{\n` +
       `  "code": 0,\n` +
@@ -149,8 +151,8 @@ const SNIPPETS: Snippet[] = [
   },
   {
     key: 'xml_resp',
-    label: 'XML 响应',
-    description: '标准 XML 体，带动态字段',
+    labelKey: 'snippetMenu.xmlResp.label',
+    descriptionKey: 'snippetMenu.xmlResp.description',
     snippet:
       `<response>\n` +
       `  <code>0</code>\n` +
@@ -164,8 +166,8 @@ const SNIPPETS: Snippet[] = [
   },
   {
     key: 'html_page',
-    label: 'HTML 页面',
-    description: '最小可用 HTML 页，带动态标题',
+    labelKey: 'snippetMenu.htmlPage.label',
+    descriptionKey: 'snippetMenu.htmlPage.description',
     snippet:
       `<!DOCTYPE html>\n` +
       `<html lang="zh-CN">\n` +
@@ -183,8 +185,8 @@ const SNIPPETS: Snippet[] = [
   },
   {
     key: 'error',
-    label: '错误响应',
-    description: '标准错误体',
+    labelKey: 'snippetMenu.error.label',
+    descriptionKey: 'snippetMenu.error.description',
     snippet:
       `{\n` +
       `  "code": 400,\n` +
@@ -194,6 +196,13 @@ const SNIPPETS: Snippet[] = [
       `}`,
   },
 ]
+
+const { t } = useI18n()
+
+/** 标签/描述在**渲染时**才取目录：常量里调 t() 会在 import 时把语言冻住 */
+const items = computed(() =>
+  SNIPPETS.map((s) => ({ ...s, label: t(s.labelKey), description: t(s.descriptionKey) })),
+)
 
 const emit = defineEmits<{ (e: 'insert', snippet: string): void }>()
 

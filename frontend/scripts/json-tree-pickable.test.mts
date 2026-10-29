@@ -22,6 +22,8 @@ import { createServer } from 'vite'
 import { renderToString } from 'vue/server-renderer'
 import { createSSRApp, h } from 'vue'
 
+import { i18n } from '../src/locales/index.ts'
+
 let fails = 0
 let checks = 0
 function ok(label: string) { checks++; console.log(`✓ ${label}`) }
@@ -33,6 +35,18 @@ function eq(actual: unknown, expected: unknown, label: string) {
 }
 
 const norm = (s: string) => s.replace(/ data-v-[0-9a-f]+/g, '')
+
+/**
+ * ⚠️ 2026-10-29（i18n 迁移）：JsonTreeView 现在走 `useI18n()`，渲染它的 app
+ * **必须装 i18n 插件**，否则 useI18n 直接抛错。语言钉死 zh-CN —— 下面的基线
+ * sha 是中文渲染结果，跟着跑测机器的语言漂就不是基线的错。
+ */
+i18n.global.locale.value = 'zh-CN'
+function ssrApp(root: { render: () => unknown }) {
+  const app = createSSRApp(root as never)
+  app.use(i18n)
+  return app
+}
 const sha = (s: string) => createHash('sha256').update(s).digest('hex')
 
 /** 语料：四类节点各至少一个 + 数字的 6 类分歧 + 空容器 + 深一层。 */
@@ -68,7 +82,7 @@ const CASES: Record<string, Record<string, unknown>> = {
 async function renderAll(props: Record<string, unknown>): Promise<Record<string, string>> {
   const out: Record<string, string> = {}
   for (const [name, extra] of Object.entries(CASES)) {
-    const app = createSSRApp({ render: () => h(Comp, { ...extra, ...props }) })
+    const app = ssrApp({ render: () => h(Comp, { ...extra, ...props }) })
     out[name] = norm(await renderToString(app))
   }
   return out
@@ -117,7 +131,7 @@ try {
       bad('对照组：pickable=true 竟然一个 data-jpath 都没有')
     }
     // 显式 false 与不传必须一致（withDefaults 的默认值就是 false）
-    const appFalse = createSSRApp({ render: () => h(Comp, { text: CASES.json.text, pickable: false }) })
+    const appFalse = ssrApp({ render: () => h(Comp, { text: CASES.json.text, pickable: false }) })
     eq(sha(norm(await renderToString(appFalse))), BASELINE.json.sha256, '显式 pickable=false 与不传逐字节一致')
   }
 
@@ -156,7 +170,7 @@ try {
   //    （collapseThreshold=0 + initialDepth=0 ⇒ 只有根展开，深度 ≥1 全收起）
   // ==========================================================================
   {
-    const app = createSSRApp({
+    const app = ssrApp({
       render: () => h(Comp, { text: CASES.json.text, pickable: true, collapseThreshold: 0, initialDepth: 0 }),
     })
     const html = norm(await renderToString(app))

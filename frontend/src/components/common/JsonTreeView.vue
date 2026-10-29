@@ -12,8 +12,8 @@
 <template>
   <div class="jtree">
     <div v-if="toolbar && treeKind !== 'text'" class="jtree-bar">
-      <button type="button" class="jtree-btn" @click="setAll(true)">全部展开</button>
-      <button type="button" class="jtree-btn" @click="setAll(false)">全部收起</button>
+      <button type="button" class="jtree-btn" @click="setAll(true)">{{ t('jsonTree.expandAll') }}</button>
+      <button type="button" class="jtree-btn" @click="setAll(false)">{{ t('jsonTree.collapseAll') }}</button>
     </div>
     <div v-if="note" class="jtree-note">{{ note }}</div>
     <div v-if="treeKind !== 'text' && lines" class="jtree-body">
@@ -25,8 +25,8 @@
             type="button"
             class="jt-caret"
             :class="{ 'is-open': line.open }"
-            :title="line.open ? '收起' : '展开'"
-            :aria-label="line.open ? '收起' : '展开'"
+            :title="line.open ? t('jsonTree.collapse') : t('jsonTree.expand')"
+            :aria-label="line.open ? t('jsonTree.collapse') : t('jsonTree.expand')"
             :aria-expanded="line.open ? 'true' : 'false'"
             @click="toggle(line.caret, line.depth)"
           />
@@ -57,9 +57,12 @@
 
 <script setup lang="ts">
 import { computed, h, ref, watch, type VNode } from 'vue'
+import { useI18n } from 'vue-i18n'
 
 import { highlightBody, sliceForPreview, textLinesForPreview } from '@/utils/highlight'
 import { toJsonPath, type JsonPathSeg, type PickDetail, type PickRangeDetail } from '@/utils/pickRule'
+
+const { t } = useI18n()
 
 const props = withDefaults(
   defineProps<{
@@ -420,7 +423,7 @@ function walkJson(
       content: () => h('span', {}, [
         ...labelVNodes(label),
         h('span', { class: 'jt-punc' }, openBr),
-        h('span', { class: 'jt-summary' }, `...${closeBr} // 深层已截断`),
+        h('span', { class: 'jt-summary' }, `...${closeBr} // ${t('jsonTree.truncatedDepth')}`),
         commaNode(comma),
       ]),
     })
@@ -447,7 +450,7 @@ function walkJson(
       key, depth, caret: path, open: false, segs,
       content: () => h('span', {}, [
         ...labelVNodes(label, jpathFor(segs)),
-        h('span', { class: 'jt-summary', title: `点击展开（${entries.length} 项）`, onClick: () => toggle(path, depth) }, summary),
+        h('span', { class: 'jt-summary', title: t('jsonTree.expandTipItems', { n: entries.length }), onClick: () => toggle(path, depth) }, summary),
         commaNode(comma),
       ]),
     })
@@ -536,7 +539,7 @@ function walkXmlNode(node: XmlNode, path: string, depth: number, out: FlatLine[]
       key, depth, caret: null, open: false, segs: [],
       content: () => h('span', {}, [
         ...openTagVNodes({ ...node, selfClosing: false, children: [] }),
-        h('span', { class: 'jt-summary' }, `...${'</'}${node.name}> // 深层已截断`),
+        h('span', { class: 'jt-summary' }, `...${'</'}${node.name}> // ${t('jsonTree.truncatedDepth')}`),
       ]),
     })
     return
@@ -561,7 +564,7 @@ function walkXmlNode(node: XmlNode, path: string, depth: number, out: FlatLine[]
       key, depth, caret: path, open: false, segs: [],
       content: () => h('span', {}, [
         ...openTagVNodes({ ...node, selfClosing: false, children: [] }),
-        h('span', { class: 'jt-summary', title: `点击展开（${kids.length} 个子节点）`, onClick: () => toggle(path, depth) }, '...'),
+        h('span', { class: 'jt-summary', title: t('jsonTree.expandTipChildren', { n: kids.length }), onClick: () => toggle(path, depth) }, '...'),
         ...closeTagVNodes(node.name ?? ''),
       ]),
     })
@@ -599,15 +602,17 @@ const lines = computed<FlatLine[] | null>(() => {
 /** 顶部提示条：超限/退化时显式说明 */
 const note = computed<string | null>(() => {
   if (tooLarge.value) return fallbackSlice.value.truncated
-    ? '内容过大（超过 1MB），仅显示前 200KB 原文'
-    : '内容过大（超过 1MB），仅原文展示'
-  if (treeKind.value !== 'text' && lines.value === null) return '结构过深或解析异常，仅原文展示'
+    ? t('jsonTree.noteTooLargeSlice')
+    : t('jsonTree.noteTooLargeRaw')
+  if (treeKind.value !== 'text' && lines.value === null) return t('jsonTree.noteDegraded')
   if (textLines.value.kind === 'too-many') {
-    return `行数过多（${textLines.value.count} 行），仅原文展示`
+    return t('jsonTree.noteTooManyLines', { n: textLines.value.count })
   }
   if (overCap.value) {
     const n = nodeCount.value
-    return Number.isFinite(n) ? `节点过多（${n}），已自动收起，可逐层展开` : '节点过多，已自动收起，可逐层展开'
+    return Number.isFinite(n)
+      ? t('jsonTree.noteTooManyNodes', { n })
+      : t('jsonTree.noteTooManyNodesBare')
   }
   return null
 })

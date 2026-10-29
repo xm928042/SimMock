@@ -33,6 +33,8 @@ import captureTargets from './en/captureTargets.ts'
 import pickRule from './en/pickRule.ts'
 import opCaptureRules from './en/opCaptureRules.ts'
 import bankWriteGuard from './en/bankWriteGuard.ts'
+import snippetMenu from './en/snippetMenu.ts'
+import jsonTree from './en/jsonTree.ts'
 
 const en: MessageSchema = {
   common,
@@ -63,6 +65,8 @@ const en: MessageSchema = {
   pickRule,
   opCaptureRules,
   bankWriteGuard,
+  snippetMenu,
+  jsonTree,
 }
 
 export default en
