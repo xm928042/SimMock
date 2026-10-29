@@ -31,6 +31,7 @@ from app.reserved_paths import ALL_RESERVED_SEGMENTS, first_segment
 from app.routers import (
     comments,
     ai_assist,
+    ai_assistant,
     ai_providers,
     assets,
     datasource_presets,
@@ -507,6 +508,7 @@ def create_app() -> FastAPI:
     app.include_router(system_settings.router, prefix="/api/v1")
     app.include_router(bank.router, prefix="/api/v1")
     app.include_router(ai_assist.router, prefix="/api/v1")
+    app.include_router(ai_assistant.router, prefix="/api/v1")
     app.include_router(ai_providers.router, prefix="/api/v1")
     app.include_router(comments.router, prefix="/api/v1")
     app.include_router(datasource_presets.router, prefix="/api/v1")
