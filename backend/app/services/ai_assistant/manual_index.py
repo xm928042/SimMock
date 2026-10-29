@@ -95,6 +95,18 @@ def _sections(locale: str) -> list[ManualSection]:
     return cached
 
 
+def _count(haystack: str, token: str) -> int:
+    """数出现次数。
+
+    ASCII token 按**词边界**数：直接 ``count`` 会让 "ai" 命中 detail / email /
+    maintain 里的子串，于是问「AI 助手」时语法总览靠英文单词噪声排到第一。
+    中文没有词边界，仍按子串数。
+    """
+    if token.isascii():
+        return len(re.findall(rf"(?<![a-z0-9]){re.escape(token)}(?![a-z0-9])", haystack))
+    return haystack.count(token)
+
+
 def search_manual(query: str, locale: str = "zh-CN", limit: int = 3) -> list[ManualSection]:
     """按关键词打分取前 N 节；空查询返回空列表（不返回全量）。"""
     text = (query or "").strip()
@@ -115,10 +127,15 @@ def search_manual(query: str, locale: str = "zh-CN", limit: int = 3) -> list[Man
             # 直接 count 永远命中不了。含中文的长 token 改用二元组累计。
             if len(token) > 2 and _CJK_RE.search(token):
                 grams = {token[i:i + 2] for i in range(len(token) - 1)}
-                score += sum(title.count(g) * 2 + body.count(g) for g in grams)
+                score += sum(_count(title, g) * 2 + _count(body, g) for g in grams)
             else:
-                score += title.count(token) * 3 + body.count(token)
-        if phrase in title or phrase in body:
+                score += _count(title, token) * 3 + _count(body, token)
+        if phrase in title:
+            # 标题命中整句 = 「这一节讲的就是你问的」，必须压过正文里的顺带提及：
+            # 否则问「AI 助手」会被语法总览靠 body.count("ai") 的英文单词噪声
+            # （detail / email / maintain…）顶到前面，真正的助手章节排到第 5。
+            score += 100
+        elif phrase in body:
             score += 10
         if score > 0:
             scored.append((score, idx, section))

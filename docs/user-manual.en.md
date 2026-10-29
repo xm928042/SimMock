@@ -3295,3 +3295,36 @@ ignoring `info.version` (so a release does not always report a change). Changes 
 
 When you want "non-breaking changes only", whitelist-filter the diff result in your script (e.g. allow only `+`)
 and then decide whether to let it pass.
+
+---
+
+## 23. AI assistant (ai-assistant)
+
+The floating button at the bottom right opens the global AI assistant. It is available on every page after signing in (not on the sign-in page), and the conversation follows you across pages.
+
+### 23.1 What it can do (ai-assistant-capability)
+
+- **Manual Q&A**: ask something like "how do I configure pre-steps" and the answer carries manual anchors — click one to open that section.
+- **Find projects / APIs**: "which projects do I have", "which APIs are in this project" — only what you are allowed to see.
+- **Navigation**: say "open the audit log" or "go to settings" and the assistant takes you there instead of handing you a link.
+- **Current page context**: every question carries the page you are on (project / API), so "how should this API be configured" needs no ID.
+
+### 23.2 Authorization boundary (ai-assistant-scope)
+
+In P1 the assistant is **read-only**: it does not create, modify or delete projects / APIs / variables, and it does not run datasource operations.
+
+Write operations (create / update / delete) arrive in a later version and follow the same safety rules: deletion requires a second confirmation listing exactly what will be deleted and the impact scope, the confirmed list and the executed list match item by item, and everything goes through the API with an audit trail.
+
+### 23.3 Personal AI configuration (ai-assistant-config)
+
+- Avatar menu (bottom left) → "AI assistant settings": pick one of the system configurations your administrator opened for personal use;
+- "Follow the system default" uses the first available configuration by priority;
+- If nothing is selectable, your administrator has not turned on "Personal use" under "System settings → AI configuration" yet;
+- AI actions inside a project (template generation, SQL repair, …) are unaffected and still use the project's own configuration.
+
+### 23.4 FAQ (ai-assistant-faq)
+
+- **"Not configured"**: open "AI assistant settings" and check that a configuration is selectable, or ask an administrator to turn on "Personal use".
+- **History**: the clock icon in the panel header switches back to earlier conversations; "＋" starts a new one, created by its first question.
+- **Stop**: pressing "Stop" only stops the current display; the full answer the backend already computed is still recorded in history.
+- **Manual citations**: the citation chips under an answer are manual sections — clicking one opens the manual on the right and scrolls to it.
