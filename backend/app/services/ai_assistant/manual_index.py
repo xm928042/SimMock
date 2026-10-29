@@ -1,0 +1,117 @@
+"""用户手册的分节索引与关键词检索（设计 M7：第一版不上向量）。
+
+锚点规则必须与前端 ``ManualDrawer.slugify()`` 逐字一致，否则助手给出的
+链接点不到小节：
+- 标题里第一处「括号包住的 ASCII 串」优先（如 ``## 5. 匹配条件（match-conditions）``
+  → ``match-conditions``）；
+- 没有则按前端规则 slug 化（小写、空白转 ``-``、去非单词/中文、合并 ``-``）。
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+_MANUAL_FILES = {"en": "user-manual.en.md", "zh-CN": "user-manual.md"}
+
+_HEADING_RE = re.compile(r"^(#{2,4})\s+(.+?)\s*#*\s*$")
+_SLUG_RE = re.compile(r"[\(（]([a-zA-Z0-9_-]+)[\)）]")
+_TOKEN_SPLIT = re.compile(r"[\s,，。;；:：、!！?？/\\()（）\[\]【】`\"'“”‘’]+")
+_NON_SLUG_RE = re.compile(r"[^\w一-龥-]", re.UNICODE)
+
+
+@dataclass(frozen=True)
+class ManualSection:
+    anchor: str
+    title: str
+    body: str
+    level: int
+
+
+def manual_path(locale: str) -> Path:
+    """按界面语言取手册文件；英文文件缺失时回落中文手册。"""
+    name = _MANUAL_FILES["en"] if (locale or "").lower().startswith("en") else _MANUAL_FILES["zh-CN"]
+    path = _REPO_ROOT / "docs" / name
+    if not path.exists():
+        path = _REPO_ROOT / "docs" / _MANUAL_FILES["zh-CN"]
+    return path
+
+
+def _slugify(text: str) -> str:
+    lowered = text.strip().lower()
+    lowered = re.sub(r"\s+", "-", lowered)
+    lowered = _NON_SLUG_RE.sub("", lowered)
+    return re.sub(r"-{2,}", "-", lowered).strip("-")
+
+
+def _anchor(title: str) -> str:
+    match = _SLUG_RE.search(title)
+    if match:
+        return match.group(1).lower()
+    return _slugify(title)
+
+
+def parse_sections(markdown: str) -> list[ManualSection]:
+    lines = markdown.splitlines()
+    heads: list[tuple[int, int, str]] = []
+    for idx, line in enumerate(lines):
+        match = _HEADING_RE.match(line)
+        if match:
+            heads.append((idx, len(match.group(1)), match.group(2).strip()))
+
+    sections: list[ManualSection] = []
+    for pos, (start, level, title) in enumerate(heads):
+        end = len(lines)
+        for next_start, next_level, _ in heads[pos + 1:]:
+            if next_level <= level:
+                end = next_start
+                break
+        sections.append(ManualSection(
+            anchor=_anchor(title),
+            title=title,
+            body="\n".join(lines[start + 1:end]).strip(),
+            level=level,
+        ))
+    return sections
+
+
+_cache: dict[tuple[str, float], list[ManualSection]] = {}
+
+
+def _sections(locale: str) -> list[ManualSection]:
+    path = manual_path(locale)
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        return []
+    key = (str(path), mtime)
+    cached = _cache.get(key)
+    if cached is None:
+        cached = parse_sections(path.read_text(encoding="utf-8"))
+        _cache.clear()  # 只留当前版本，手册改动后旧索引自然淘汰
+        _cache[key] = cached
+    return cached
+
+
+def search_manual(query: str, locale: str = "zh-CN", limit: int = 3) -> list[ManualSection]:
+    """按关键词打分取前 N 节；空查询返回空列表（不返回全量）。"""
+    text = (query or "").strip()
+    if not text:
+        return []
+    tokens = [t for t in _TOKEN_SPLIT.split(text.lower()) if t]
+    if not tokens:
+        return []
+    phrase = text.lower()
+
+    scored: list[tuple[int, int, ManualSection]] = []
+    for idx, section in enumerate(_sections(locale)):
+        title = section.title.lower()
+        body = section.body.lower()
+        score = sum(title.count(t) * 3 + body.count(t) for t in tokens)
+        if phrase in title or phrase in body:
+            score += 10
+        if score > 0:
+            scored.append((score, idx, section))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [section for _, _, section in scored[:limit]]
