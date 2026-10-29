@@ -83,6 +83,8 @@ CREATE TABLE mockplat_users (
   --    脚本、不跑 alembic**，所以缺列不会被补上。改本脚本时请与 `app/models/*.py`
   --    逐列对齐（AGENTS.md 的硬要求）。
   session_version INT NOT NULL DEFAULT 0,
+  -- 0069：个人 AI 助手默认配置（纯指针，刻意不建 FK：users→ai_configs→projects→users 会成环）
+  default_ai_config_id INT NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
@@ -533,6 +535,8 @@ CREATE TABLE mockplat_ai_configs (
   input_price_per_1m DECIMAL(12,6) NULL,
   output_price_per_1m DECIMAL(12,6) NULL,
   remark VARCHAR(500) NULL,
+  -- 0069：管理员标记「允许个人动作使用」（仅对 scope=system 有意义）
+  allow_personal_use TINYINT(1) NOT NULL DEFAULT 0,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
@@ -563,7 +567,8 @@ CREATE TABLE mockplat_comments (
 -- ============================================================
 CREATE TABLE mockplat_ai_usage (
   id BIGINT NOT NULL AUTO_INCREMENT,
-  project_id INT NOT NULL,
+  -- 0069：全局动作（问手册、建项目）没有项目归属 → 可空
+  project_id INT NULL,
   user_id INT NULL,
   ai_config_id INT NULL,
   model VARCHAR(100) NOT NULL DEFAULT '',
@@ -654,7 +659,12 @@ CREATE TABLE mockplat_system_settings (
 
 CREATE TABLE mockplat_ai_conversations (
   id INT NOT NULL AUTO_INCREMENT,
-  project_id INT NOT NULL,
+  -- 0069：全局助手会话不挂项目 → 可空
+  project_id INT NULL,
+  -- 0069：会话归属人。全局会话必填；存量项目会话为 NULL（历史无归属人）
+  user_id INT NULL,
+  -- 0069：project=项目工作台会话（存量）；global=全局助手会话（每人一条）
+  scope VARCHAR(20) NOT NULL DEFAULT 'project',
   kind VARCHAR(20) NOT NULL DEFAULT 'template',
   title VARCHAR(200) NOT NULL,
   `op_id` int DEFAULT NULL COMMENT '关联操作资产；可空（新建操作保存前无 id）',
@@ -665,6 +675,7 @@ CREATE TABLE mockplat_ai_conversations (
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY ix_mockplat_ai_conversations_project_id (project_id),
+  KEY ix_mockplat_ai_conversations_user_id (user_id),
   KEY `ix_mockplat_ai_conversations_op_id` (`op_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -674,6 +685,10 @@ CREATE TABLE mockplat_ai_messages (
   role VARCHAR(20) NOT NULL,
   content MEDIUMTEXT NOT NULL,
   meta JSON NULL,
+  -- 0069：发这条消息时的页面上下文快照（route / project_id / api_id）
+  context JSON NULL,
+  -- 0069：本条消息实际使用的 AI 配置行 id（环境变量兜底时为 NULL）
+  ai_config_id INT NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY ix_mockplat_ai_messages_conversation_id (conversation_id)

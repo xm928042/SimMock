@@ -48,6 +48,14 @@ class User(Base):
     # 下次登录强制改密（改密成功后清 False）。REQ-035。
     must_change_password = Column(Boolean, nullable=False, default=False, server_default="0")
 
+    # 个人 AI 助手默认配置（设计 D20/M16）。只能指向 scope=system 且
+    # allow_personal_use=True 的行；NULL=未选，按 priority 取第一份个人可用配置。
+    #
+    # 刻意不建 FK：users → ai_configs → projects → users 会成环，测试库
+    # drop_all/create_all 的依赖排序直接失败；生产库本来零外键。
+    # 悬空指针由服务层校验（同 projects.default_ai_binding_id 的做法）。
+    default_ai_config_id = Column(Integer, nullable=True)
+
     # 单点登录会话版本。JWT 带 sv 声明携带签发时的版本号，每次"单点登录"
     # 开关生效下的新登录 +1；鉴权时 token 的 sv 与当前值不等即失效（挤下线）。
     # 开关关闭时登录不自增，多处登录互不影响；存量 token 无 sv 声明按 0 处理，

@@ -18,10 +18,11 @@ class AIUsage(Base):
     __tablename__ = "mockplat_ai_usage"
 
     id = Column(BigInteger(), primary_key=True, autoincrement=True)
+    # 全局动作（问手册、建项目）没有项目归属 → 可空（设计 D21/M18）
     project_id = Column(
         Integer,
         ForeignKey("mockplat_projects.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
         index=True,
     )
     user_id = Column(

@@ -10,6 +10,7 @@ from app.db import get_session
 from app.deps import get_current_user, require_admin
 from app.errors import AppError, ErrorCode
 from app.models.ai_config_user_grant import AIConfigUserGrant
+from app.models.ai_conversation import AIConversation, AIMessage
 from app.models.ai_usage import AIUsage
 from app.models.audit_log import AuditLog
 from app.models.comment import Comment
@@ -264,6 +265,8 @@ async def _purge_user_references(
     - 项目**保留**并转给 ``transfer_owner_to``（删人不删项目）
     - ``project_members`` / ``ai_config_user_grants``（user_id 与 granted_by 两条）/
       ``datasource_user_grants``：CASCADE → 删行
+    - ``ai_conversations``（user_id）：CASCADE → 连同消息删行（全局助手会话
+      是私人对话，没有别人会读，留着就是无主数据）
     - ``audit_logs`` / ``comments`` / ``ai_usage`` / ``example_versions.created_by``：
       SET NULL → 置空（审计与版本历史必须比用户活得久）
     """
@@ -290,6 +293,14 @@ async def _purge_user_references(
     )
     await session.execute(
         delete(DataSourceUserGrant).where(DataSourceUserGrant.user_id == user_id)
+    )
+    # 全局助手会话：生产库零外键，先删消息再删会话（与 ON DELETE CASCADE 同义）
+    conv_ids = select(AIConversation.id).where(AIConversation.user_id == user_id)
+    await session.execute(
+        delete(AIMessage).where(AIMessage.conversation_id.in_(conv_ids))
+    )
+    await session.execute(
+        delete(AIConversation).where(AIConversation.user_id == user_id)
     )
     await session.execute(
         update(AuditLog).where(AuditLog.user_id == user_id).values(user_id=None)

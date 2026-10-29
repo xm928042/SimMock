@@ -82,6 +82,11 @@ class AIConfig(Base):
     # 行开关；False=禁用（解析跳过，不参与故障转移）
     is_enabled = Column(Boolean, nullable=False, default=True, server_default=text("1"))
     remark = Column(String(500), nullable=True)
+    # 管理员标记：这份系统配置允许个人动作使用（设计 D20/M17）。
+    # 仅对 scope=system 有意义；项目动作不看这一列。
+    allow_personal_use = Column(
+        Boolean, nullable=False, default=False, server_default=text("0"),
+    )
     # 思考模式探测结果（0016，2026-08-31）：
     # {"supported": bool, "format": "zhipu"|"qwen"|..., "preferred": "off"|"on"|null}
     # 由首次使用时的自动探测写入；探测失败不影响生成

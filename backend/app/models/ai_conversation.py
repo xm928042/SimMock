@@ -33,13 +33,31 @@ class AIConversation(Base):
     __tablename__ = "mockplat_ai_conversations"
 
     id = Column(Integer, primary_key=True)
+    # 2026-10-29 全局助手：project_id 改可空 —— 全局会话不挂项目
+    # （设计 D19/M8）。存量项目会话仍带 project_id，语义不变。
     project_id = Column(
         Integer,
         ForeignKey("mockplat_projects.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
         index=True,
     )
-    # template | sql
+    # 会话归属人。全局会话必填；存量项目会话为 NULL（历史数据没有归属人，
+    # 回填只能猜项目 owner，而 owner ≠ 发起人）。按 id 读会话的路径必须
+    # 同时过滤 user_id，NULL 行永不属于任何人。
+    user_id = Column(
+        Integer,
+        ForeignKey("mockplat_users.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    # project=项目工作台会话（存量）；global=全局助手会话（每人一条）
+    scope = Column(
+        String(20),
+        nullable=False,
+        default="project",
+        server_default=text("'project'"),
+    )
+    # template | sql | assistant
     # DB 侧有默认值，模型也声明：create_all 建的测试库才带同一套默认
     kind = Column(
         String(20),
@@ -90,6 +108,15 @@ class AIMessage(Base):
     content = Column(Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=False)
     # assistant 消息附带的校验结果：render_ok / error / sample_output / attempts
     meta = Column(JSON, nullable=True)
+    # 发这条消息时的页面上下文快照（route / project_id / api_id），
+    # 全局会话靠它还原「当时在哪个页面问的」
+    context = Column(JSON, nullable=True)
+    # 本次实际使用的 AI 配置行 id（解析结果为环境变量时为 NULL）
+    ai_config_id = Column(
+        Integer,
+        ForeignKey("mockplat_ai_configs.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     created_at = Column(
         UTCDateTime, nullable=False, default=_utcnow,
         server_default=text("CURRENT_TIMESTAMP"),
