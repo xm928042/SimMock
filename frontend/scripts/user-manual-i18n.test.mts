@@ -102,7 +102,15 @@ function walk(dir: string, out: string[] = []): string[] {
 const usedAnchors = new Set<string>()
 for (const file of walk(srcDir)) {
   // 前面必须是空白：`text-anchor="middle"`（SVG）也是 `anchor=`，但它不是手册锚点
-  for (const m of readFileSync(file, 'utf8').matchAll(/\sanchor="([a-z0-9-]+)"/g)) {
+  //
+  // ★ 字符类从 `[a-z0-9-]+` 放宽成 `[^"]+`（2026-10-29 对抗审计）。
+  //   旧正则只认 ASCII slug，于是**中文 anchor 被静默漏掉** ——
+  //   ANCHOR_ALIASES 里 34 个键有 1/3 是中文（如 '441-全部满足-任一满足到底怎么算'），
+  //   说明历史上真有中文 anchor 的写法。谁再写一个中文 anchor，
+  //   旧正则扫不到它，"N 个静态 anchor 都可达"照样全绿，而那个链接是死的。
+  //   放宽后任何字符都进集合，由后面的 reachable 判定去决定红不红。
+  //   实测当前捕获数不变（4 → 4）：说明放宽没有引入假红，只是补上了漏判能力。
+  for (const m of readFileSync(file, 'utf8').matchAll(/\sanchor="([^"]+)"/g)) {
     usedAnchors.add(m[1])
   }
 }
