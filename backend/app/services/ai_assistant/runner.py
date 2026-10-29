@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
@@ -36,6 +37,12 @@ logger = logging.getLogger(__name__)
 TITLE_LIMIT = 50
 ERROR_NOT_CONFIGURED = "ai_not_configured"
 ERROR_LLM_FAILED = "llm_failed"
+
+# 多轮上下文：最多取最近 10 条（5 轮），总量不超过 6000 字。
+# 从最近往回取，超预算就停 —— 一轮长问答吃光预算的话，当前问题会被挤到
+# 提示词最末尾之外，模型等于没看到用户在问什么。
+HISTORY_LIMIT = 10
+HISTORY_CHAR_BUDGET = 6000
 
 
 @dataclass
@@ -74,6 +81,38 @@ async def _manual_sections(query: str, locale: str) -> list[ManualSection]:
     return await run_in_threadpool(search_manual, query, locale)
 
 
+async def _recent_history(
+    session: AsyncSession, conversation_id: int, before_id: int,
+) -> list[dict[str, str]]:
+    """本会话在 ``before_id`` 之前的往来，按时间正序。
+
+    按 id 排除当前这条而不是「取最后一条再切片」：并发下顺序不保证，
+    而当前消息刚刚才 commit，id 是确定的锚点。
+    """
+    rows = (await session.execute(
+        select(AIMessage)
+        .where(
+            AIMessage.conversation_id == conversation_id,
+            AIMessage.id < before_id,
+        )
+        .order_by(AIMessage.id.desc())
+        .limit(HISTORY_LIMIT)
+    )).scalars().all()
+
+    picked: list[dict[str, str]] = []
+    budget = HISTORY_CHAR_BUDGET
+    for row in rows:
+        body = (row.content or "").strip()
+        if not body or row.role not in ("user", "assistant"):
+            continue
+        if len(body) > budget:
+            break
+        budget -= len(body)
+        picked.append({"role": row.role, "content": body})
+    picked.reverse()
+    return picked
+
+
 async def run_assistant_turn(
     session: AsyncSession,
     user: User,
@@ -95,11 +134,13 @@ async def run_assistant_turn(
             session, conversation_id=conversation_id, user_id=user.id,
         )
 
-    session.add(AIMessage(
+    current = AIMessage(
         conversation_id=conv.id, role="user",
         content=text[:MESSAGE_LIMIT], context=ctx or None,
-    ))
+    )
+    session.add(current)
     await session.commit()
+    await session.refresh(current)
 
     plan = plan_capability(text, ctx)
     sections = []
@@ -149,6 +190,7 @@ async def run_assistant_turn(
     messages = build_messages(
         message=text, locale=locale, context=ctx,
         sections=sections, query_result=query_result,
+        history=await _recent_history(session, conv.id, before_id=current.id),
     )
     try:
         answer = await _call_llm(settings, messages)

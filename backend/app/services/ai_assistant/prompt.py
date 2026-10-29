@@ -14,6 +14,9 @@ MESSAGE_LIMIT = 4000
 SECTION_BODY_LIMIT = 1200
 CONTEXT_LIMIT = 8000
 USER_CONTENT_LIMIT = 12000
+# 单条历史消息的正文上限。总量由 runner 的字符预算控制，这里再截一次是
+# 防「一轮超长回答独占全部预算」，把后面的往来挤掉。
+HISTORY_ITEM_LIMIT = 1500
 
 _SYSTEM_ZH = (
     "你是 MockPlatfrom 的站内助手。回答规则：\n"
@@ -46,8 +49,24 @@ def build_messages(
     context: dict[str, Any] | None,
     sections: list[ManualSection] | None,
     query_result: list[dict[str, Any]] | None,
+    history: list[dict[str, str]] | None = None,
 ) -> list[dict[str, str]]:
+    """组装一次模型调用的消息序列。
+
+    ``history`` 是**本会话之前的往来**（不含当前这条），按时间正序。没有它
+    多轮对话就是断的：「第二个是什么」这种指代问题，模型看不到上一轮问了
+    什么、答了什么，只能瞎猜（spec §8.3：历史 + 上下文 + 检索节）。
+    """
     system = _SYSTEM_EN if (locale or "").lower().startswith("en") else _SYSTEM_ZH
+
+    messages: list[dict[str, str]] = [{"role": "system", "content": system}]
+    for item in history or []:
+        role = item.get("role")
+        if role not in ("user", "assistant"):
+            continue
+        body = _truncate(item.get("content") or "", HISTORY_ITEM_LIMIT).strip()
+        if body:
+            messages.append({"role": role, "content": body})
 
     blocks: list[str] = []
     if context:
@@ -64,7 +83,5 @@ def build_messages(
     blocks.append(_truncate(message or "", MESSAGE_LIMIT))
 
     content = _truncate("\n\n".join(blocks), USER_CONTENT_LIMIT)
-    return [
-        {"role": "system", "content": system},
-        {"role": "user", "content": content},
-    ]
+    messages.append({"role": "user", "content": content})
+    return messages

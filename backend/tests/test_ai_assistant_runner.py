@@ -153,3 +153,36 @@ async def test_project_owner_still_uses_project_config(session, _mock_llm):
     )
     assert turn.error is None
     assert turn.model == "proj-model"
+
+
+async def test_follow_up_turn_carries_conversation_history(session, _mock_llm):
+    """多轮对话必须带上历史（spec §8.3：历史 + 上下文 + 检索节）。
+
+    不带历史时，「第二个是什么」这类指代问题模型完全无从下手 —— 它看不到
+    上一轮问了什么、答了什么，只能瞎猜或反问。
+    """
+    u = await _seed(session)
+    first = await run_assistant_turn(
+        session, u, conversation_id=None, message="前置步骤怎么配",
+        locale="zh-CN", context={},
+    )
+    await run_assistant_turn(
+        session, u, conversation_id=first.conversation_id,
+        message="第二个是什么", locale="zh-CN", context={},
+    )
+    sent = "\n".join(m["content"] for m in _mock_llm.messages)
+    assert "前置步骤怎么配" in sent, "第二轮看不到第一轮的问题"
+    assert "这是答案" in sent, "第二轮看不到第一轮的回答"
+
+
+async def test_history_excludes_the_current_message(session, _mock_llm):
+    """当前这条消息只能出现一次，否则模型会以为用户连问了两遍。"""
+    u = await _seed(session)
+    await run_assistant_turn(
+        session, u, conversation_id=None, message="前置步骤怎么配",
+        locale="zh-CN", context={},
+    )
+    occurrences = sum(
+        m["content"].count("前置步骤怎么配") for m in _mock_llm.messages
+    )
+    assert occurrences == 1
