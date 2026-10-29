@@ -243,6 +243,9 @@
               <el-dropdown-item command="password">
                 <el-icon><Lock /></el-icon><span>{{ t('shell.user.changePassword') }}</span>
               </el-dropdown-item>
+              <el-dropdown-item command="ai">
+                <el-icon><MagicStick /></el-icon><span>{{ t('aiAssistant.settingsMenu') }}</span>
+              </el-dropdown-item>
               <el-dropdown-item v-if="authStore.user?.is_admin" command="users">
                 <el-icon><User /></el-icon><span>{{ t('shell.nav.users') }}</span>
               </el-dropdown-item>
@@ -263,6 +266,9 @@
     <main class="app-main">
       <slot />
     </main>
+
+    <!-- 个人 AI 配置（全局助手用哪份模型） -->
+    <PersonalAiSettings v-model:visible="aiSettingsVisible" />
 
     <!-- 修改密码（REQ-035：被强制改密时不可关闭，必须改完） -->
     <el-dialog
@@ -305,12 +311,13 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import { ArrowDown, Coin, CopyDocument, Cpu, Document, Expand, Fold, Grid, Lock, Operation, Picture, Reading, Setting, SwitchButton, TrendCharts, User } from '@element-plus/icons-vue'
+import { ArrowDown, Coin, CopyDocument, Cpu, Document, Expand, Fold, Grid, Lock, MagicStick, Operation, Picture, Reading, Setting, SwitchButton, TrendCharts, User } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { useManualStore } from '@/stores/manual'
 import { changePassword } from '@/api/auth'
 import { getProject, type Project } from '@/api/projects'
 import PasswordStrength from '@/components/PasswordStrength.vue'
+import PersonalAiSettings from '@/components/assistant/PersonalAiSettings.vue'
 import GlobalSearch from '@/components/GlobalSearch.vue'
 import LangSwitcher from '@/components/common/LangSwitcher.vue'
 import { validatePassword } from '@/utils/passwordRules'
@@ -602,9 +609,13 @@ async function handleMenuCmd(cmd: string) {
     authStore.logout()
   }
   else if (cmd === 'password') openPwdDialog()
+  else if (cmd === 'ai') aiSettingsVisible.value = true
   else if (cmd === 'users') router.push('/users')
   else if (cmd === 'settings') router.push('/settings')
 }
+
+/* ---------- 个人 AI 配置 dialog ---------- */
+const aiSettingsVisible = ref(false)
 
 /* ---------- 修改密码 dialog ---------- */
 const pwdVisible = ref(false)

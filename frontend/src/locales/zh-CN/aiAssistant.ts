@@ -21,4 +21,10 @@ export default {
   close: '关闭',
   settings: '去设置',
   thinking: '思考中…',
+  settingsMenu: 'AI 助手配置',
+  settingsTitle: 'AI 助手配置',
+  settingsHint: '个人动作（如全局助手）默认使用的模型；项目内动作仍按项目自己的配置走。',
+  settingsDefault: '跟随系统默认（按优先级）',
+  settingsEmpty: '管理员还没有开放任何可个人使用的 AI 配置，请联系管理员。',
+  settingsSaved: '已保存',
 }

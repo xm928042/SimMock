@@ -229,3 +229,23 @@ export interface AIUsageSummary {
 export function getAIUsage(projectId: number, days = 30) {
   return api.get<AIUsageSummary>(`/api/v1/projects/${projectId}/ai/usage`, { params: { days } })
 }
+
+/* ---------- 个人可用配置（全局助手等「无项目」动作使用） ---------- */
+
+export interface PersonalAIConfig {
+  id: number
+  name: string
+  model: string
+  /** 当前用户选中的个人默认；都没选时全为 false */
+  is_default: boolean
+}
+
+/** 管理员标记了「允许个人使用」且启用的系统配置。 */
+export function listMyAIConfigs() {
+  return api.get<PersonalAIConfig[]>('/api/v1/users/me/ai-configs')
+}
+
+/** 传 null 表示交回「按优先级取第一份」。 */
+export function setMyAIConfig(configId: number | null) {
+  return api.put<void>('/api/v1/users/me/ai-config', { config_id: configId })
+}

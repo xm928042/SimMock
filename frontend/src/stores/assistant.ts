@@ -75,6 +75,11 @@ export const useAssistantStore = defineStore('assistant', () => {
     if (config.value === null) config.value = await getAssistantConfig()
   }
 
+  /** 个人配置改过之后强制重取（面板头部的模型名不能停在旧值）。 */
+  async function refreshConfig(): Promise<void> {
+    config.value = await getAssistantConfig()
+  }
+
   async function loadConversation(id: number): Promise<void> {
     conversationId.value = id
     messages.value = (await fetchAssistantMessages(id)).map(toChatItem)
@@ -204,6 +209,7 @@ export const useAssistantStore = defineStore('assistant', () => {
     newChat,
     selectConversation,
     refreshConversations,
+    refreshConfig,
     stop,
     send,
   }

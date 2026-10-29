@@ -22,4 +22,10 @@ export default {
   close: 'Close',
   settings: 'Open settings',
   thinking: 'Thinking…',
+  settingsMenu: 'AI assistant settings',
+  settingsTitle: 'AI assistant settings',
+  settingsHint: 'Model used for personal actions such as the global assistant. Project actions still follow each project’s own configuration.',
+  settingsDefault: 'Follow the system default (by priority)',
+  settingsEmpty: 'No AI configuration has been opened for personal use yet — please contact your administrator.',
+  settingsSaved: 'Saved',
 }
