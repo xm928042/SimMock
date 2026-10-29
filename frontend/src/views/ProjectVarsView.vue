@@ -28,7 +28,7 @@
           所以本页只有标题，没有副标题。 -->
   <div class="mp-page" ref="pageRef">
     <div class="mp-sec mp-head">
-      <h1 class="mp-title">全局变量</h1>
+      <h1 class="mp-title">{{ t('projectVars.pageTitle') }}</h1>
       <div class="mp-head-r" />
     </div>
 
@@ -42,11 +42,12 @@
         · 点「查询」  → 查（回第 1 页）
         · 点「重置」  → 清空关键词 + 回第 1 页 + 查
 
-      ⚠️「新建变量」放查询栏右侧而不是页头（2026-10-10 用户原话「新增变量
-        丢在查询后面」）：它是**列表数据**的入口，和筛选/query/reset 是同一组
-        动作；放页头右侧会被读成「页面级操作」。用 plain 而不是默认实心，
-        与同排次要的「重置」区分开（primary 是「查询」的）。
-        canEdit 门禁照旧保留 —— 只读用户这个按钮不渲染，不是禁用。
+      ⚠️「新建变量」原本放查询栏右侧（2026-10-10 用户原话「新增变量
+        丢在查询后面」）。2026-10-29 搬进**列表操作栏左侧** .mp-bar-l，
+        与计数 / 批量删除同组同背景（用户：「新增功能应该放在左侧，和批量
+        重置等功能一样放在同一个背景里」）—— 曾短暂放右侧 .mp-bar-r，窄屏
+        会压到批量按钮上。查询栏只承载「查询/重置」这类对当前条件的动作。
+        canEdit 门禁照旧保留（template 上）—— 只读用户这个按钮不渲染。
 
       ⚠️ 按钮**刻意不用 size="small"**：24px 与 30px 的输入框不等高、基线
          错位（对抗审计 D 项实测）。高度由 theme.css 的容器查询分档给
@@ -54,12 +55,12 @@
     -->
     <div class="mp-sec mp-query">
       <form class="mp-query-body" @submit.prevent="onQuery()">
-        <div class="mp-grid mp-grid-fixed">
+        <div class="mp-grid mp-grid-fixed mp-grid--4">
           <div class="mp-fld">
-            <span class="mp-fld-l">变量名</span>
+            <span class="mp-fld-l">{{ t('projectVars.fieldVarName') }}</span>
             <el-input
               v-model="keyword"
-              placeholder="搜索变量名"
+              :placeholder="t('projectVars.searchVarPH')"
               clearable
               class="page-filter-input"
             />
@@ -68,8 +69,8 @@
                ⚠️ 放在变量名之后、按钮之前：栅格里按钮钉末尾列，筛选项按顺序填充，
                所以新增项必须加在按钮之前，否则会把按钮挤到下一行。 -->
           <div class="mp-fld">
-            <span class="mp-fld-l">来源</span>
-            <el-select v-model="sourceFilter" placeholder="全部" clearable class="page-filter-input">
+            <span class="mp-fld-l">{{ t('projectVars.fieldSource') }}</span>
+            <el-select v-model="sourceFilter" :placeholder="t('projectVars.sourceAll')" clearable class="page-filter-input">
               <el-option
                 v-for="o in sourceOptions"
                 :key="o"
@@ -78,16 +79,16 @@
               />
             </el-select>
           </div>
-          <!-- 按钮是栅格最后一项（3 个按钮占 2 列，故 mp-acts--wide） -->
-          <div class="mp-acts mp-acts--wide">
+          <!-- 按钮是栅格最后一项。2026-10-29：查询栏只留「查询/重置」两个按钮
+               （用户要求「查询栏只展示 2 个按钮」），「新建变量」搬到下方列表
+               操作栏左侧 .mp-bar-l。按钮从 3 个减到 2 个，--wide（span2）也不再
+               需要，用普通 .mp-acts（span1）即可。 -->
+          <div class="mp-acts">
             <el-button type="primary" :loading="loading" @click="onQuery()">
-              <el-icon><search /></el-icon><span>查询</span>
+              <el-icon><search /></el-icon><span>{{ t('common.action.search') }}</span>
             </el-button>
             <el-button @click="onResetFilters">
-              <el-icon><refresh-left /></el-icon><span>重置</span>
-            </el-button>
-            <el-button v-if="canEdit" type="primary" plain @click="openDialog()">
-              <el-icon><plus /></el-icon><span>新建变量</span>
+              <el-icon><refresh-left /></el-icon><span>{{ t('projectVars.reset') }}</span>
             </el-button>
           </div>
         </div>
@@ -102,22 +103,26 @@
       ⚠️ 删除后必须同时清选中态与明文缓存：选中不清就会显示「已选 3 个」而
          那三条已经没了；明文缓存按 id 存，不清等于把已删变量的明文留在内存里。
     -->
-    <div class="mp-sec mp-bar">
+    <div ref="barRef" class="mp-sec mp-bar">
       <div class="mp-bar-l">
-        <span class="mp-sel">共 <b>{{ total }}</b> 条</span>
+        <i18n-t keypath="projectVars.countTotal" tag="span" class="mp-sel">
+          <template #n><b>{{ total }}</b></template>
+        </i18n-t>
         <template v-if="canEdit">
           <!-- 计数可点：弹出来看选了哪些、能单条移除。与调用日志/资源库同一处置。 -->
-          <span class="mp-sel">已选
-            <el-button
-              link
-              type="primary"
-              class="vars-sel-count"
-              :disabled="selectedIds.length === 0"
-              @click="selectedVisible = true"
-            >{{ selectedIds.length }}</el-button>
-            条</span>
+          <span class="mp-sel"><i18n-t keypath="projectVars.selectedCount" tag="span">
+            <template #n>
+              <el-button
+                link
+                type="primary"
+                class="vars-sel-count"
+                :disabled="selectedIds.length === 0"
+                @click="selectedVisible = true"
+              >{{ selectedIds.length }}</el-button>
+            </template>
+          </i18n-t></span>
           <el-button link type="primary" :disabled="selectedIds.length === 0" @click="clearSelection">
-            <el-icon><close /></el-icon><span>清空</span>
+            <el-icon><close /></el-icon><span>{{ t('projectVars.clear') }}</span>
           </el-button>
           <el-button
             type="danger"
@@ -126,11 +131,19 @@
             :loading="batchDeleting"
             @click="onBatchDelete"
           >
-            <el-icon><delete /></el-icon><span>删除选中</span>
+            <el-icon><delete /></el-icon><span>{{ t('projectVars.deleteSelected') }}</span>
+          </el-button>
+          <!-- 2026-10-29（用户：「之前让你改的几个页面新增功能都有问题，应该放在左侧，
+             和批量重置等功能一样放在同一个背景里」）：新增类按钮归操作行**左侧**，
+             与计数 / 批量操作同组；右侧（.mp-bar-r）不再单挂一个主按钮 ——
+             那会让它在窄屏压到批量按钮上（用户截图：新建用户盖住批量禁用）。
+             ⚠️ 顺序放在批量操作之后：批量按钮作用于「已选中的行」，新增作用于
+             整张表，视觉上从"对选中做什么"收尾到"造一条新的"。 -->
+          <el-button type="primary" plain @click="openDialog()">
+            <el-icon><plus /></el-icon><span>{{ t('projectVars.newVar') }}</span>
           </el-button>
         </template>
       </div>
-      <div class="mp-bar-r" />
     </div>
 
     <!-- 表格外包 .mp-tbl-scroll：列宽保持自然宽度，窄屏在容器内横向滚。
@@ -150,13 +163,13 @@
         <!-- 行号列：跨页连续（服务端分页，否则每页都从 1 重来）。
              列宽 96px 与调用日志/用户管理一致。 -->
         <el-table-column type="index" label="#" width="96" :index="rowIndex" :resizable="false" />
-      <el-table-column prop="name" label="变量名" min-width="140" resizable />
-      <el-table-column label="值" min-width="220" show-overflow-tooltip resizable>
+      <el-table-column prop="name" :label="t('projectVars.colVarName')" min-width="140" resizable />
+      <el-table-column :label="t('projectVars.colValue')" min-width="220" show-overflow-tooltip resizable>
         <template #default="{ row }">
           <!-- 2026-10-13：点击值本身打开放大窗口（原来放大入口只在操作列的图标里，
                要瞄着一行末尾点；数据银行抽屉那边同步改成点值）。 -->
           <span v-if="row.value" class="vars-value vars-value-clickable"
-            title="点击放大查看" @click="openExpand(row)">{{ row.value }}</span>
+            :title="t('projectVars.cellClickExpand')" @click="openExpand(row)">{{ row.value }}</span>
           <span v-else class="vars-empty">—</span>
           <!--
             查看/隐藏改图标式（2026-10-10）：原来是文字按钮「查看」/「隐藏」，
@@ -174,12 +187,12 @@
       <!-- 来源列：值由后端归一成受控枚举（手动 / 自动写入），见 sourceOptions 注释。
            `|| '手动'` 是 2026-10-12 之前的兜底习惯，归一后已不可达（后端永不返回
            空串），保留只为防空值渲染出空白单元格。 -->
-      <el-table-column label="来源" width="110" resizable>
+      <el-table-column :label="t('projectVars.colSource')" width="110" resizable>
         <template #default="{ row }">
-          <span>{{ row.source || '手动' }}</span>
+          <span>{{ row.source || t('common.state.manual') }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="更新时间" width="170" resizable>
+      <el-table-column :label="t('projectVars.colUpdatedAt')" width="170" resizable>
         <template #default="{ row }">
           <span v-if="row.updated_at" :title="utcTitle(row.updated_at)">{{ formatTime(row.updated_at) }}</span>
           <span v-else class="vars-empty">—</span>
@@ -187,7 +200,7 @@
       </el-table-column>
       <!-- 190：查看(30) + 放大(30) + gap + 编辑(30) + gap + 删除(30)，加格内边距。
            操作列是 **sticky** 的一位（固定在右），所以横向滚动时不会被挤出可视区。 -->
-      <el-table-column label="操作" width="190" align="center" resizable>
+      <el-table-column :label="t('projectVars.colActions')" width="190" align="center" resizable>
         <template #default="{ row }">
           <div class="vars-ops">
             <!-- 从值列搬来的两枚。操作列可见性优先于值列：
@@ -202,31 +215,31 @@
                    那边的弹窗能改能存，这边是**只读**查看器（textarea readonly、
                    页脚只有关闭）。写「编辑」会让人以为进去能改，改完还能保存，
                        而实际上改动静默丢失 —— 文案比图标更早被当成承诺。 -->
-              <el-tooltip content="放大查看" placement="top">
+              <el-tooltip :content="t('projectVars.expand')" placement="top">
                 <span class="vars-op-wrap">
                   <el-button
                     link
                     class="vars-op-btn"
                     :icon="FullScreen"
                     :loading="false"
-                    aria-label="放大查看"
+                    :aria-label="t('projectVars.expand')"
                     @click="openExpand(row)"
                   />
                 </span>
               </el-tooltip>
             </span>
 
-            <el-tooltip v-if="canEdit" content="编辑" placement="top">
+            <el-tooltip v-if="canEdit" :content="t('common.action.edit')" placement="top">
               <button type="button" class="vars-op" @click="openDialog(row)">
                 <el-icon :size="18"><edit /></el-icon>
               </button>
             </el-tooltip>
-            <el-tooltip v-if="canEdit" content="删除" placement="top">
+            <el-tooltip v-if="canEdit" :content="t('common.action.delete')" placement="top">
               <button type="button" class="vars-op is-danger" @click="onDelete(row)">
                 <el-icon :size="18"><delete /></el-icon>
               </button>
             </el-tooltip>
-            <span v-if="!canEdit" class="vars-empty">只读</span>
+            <span v-if="!canEdit" class="vars-empty">{{ t('projectVars.readonly') }}</span>
           </div>
         </template>
       </el-table-column>
@@ -260,53 +273,53 @@
          EP 的 min-width 会**叠加单元格 padding**（small 档约 12px×2），所以
          名义 72+140+180+90+70=552，实际约 552+5×24=672 < 680，刚好放得下。
          原来写的是 72+150+200+110+80=612 名义，实际 752 > 680 → 必出滚动条。 -->
-    <el-dialog v-model="selectedVisible" title="已选变量" width="820px">
-      <el-table :data="selectedRows" empty-text="暂无已选" max-height="360">
+    <el-dialog v-model="selectedVisible" :title="t('projectVars.selectedTitle')" width="820px">
+      <el-table :data="selectedRows" :empty-text="t('projectVars.emptySelected')" max-height="360">
         <el-table-column type="index" label="#" width="56" />
-        <el-table-column prop="name" label="变量名" min-width="140" show-overflow-tooltip />
-        <el-table-column label="值" min-width="180" show-overflow-tooltip>
+        <el-table-column prop="name" :label="t('projectVars.colVarName')" min-width="140" show-overflow-tooltip />
+        <el-table-column :label="t('projectVars.colValue')" min-width="180" show-overflow-tooltip>
           <template #default="{ row }">
             <span class="vars-value">{{ row.value }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="来源" width="90">
-          <template #default="{ row }">{{ row.source || '手动' }}</template>
+        <el-table-column :label="t('projectVars.colSource')" width="90">
+          <template #default="{ row }">{{ row.source || t('common.state.manual') }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="70" align="right">
+        <el-table-column :label="t('projectVars.colActions')" width="70" align="right">
           <template #default="{ row }">
-            <el-button link type="danger" size="small" @click="unselectVariable(row.id)">移除</el-button>
+            <el-button link type="danger" size="small" @click="unselectVariable(row.id)">{{ t('projectVars.remove') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
       <template #footer>
-        <el-button @click="clearSelection">清空</el-button>
-        <el-button type="primary" @click="selectedVisible = false">关闭</el-button>
+        <el-button @click="clearSelection">{{ t('projectVars.clear') }}</el-button>
+        <el-button type="primary" @click="selectedVisible = false">{{ t('projectVars.close') }}</el-button>
       </template>
     </el-dialog>
 
     <el-dialog
       v-model="dialogVisible"
-      :title="form.id ? '编辑变量' : '新建变量'"
+      :title="form.id ? t('projectVars.dlgEdit') : t('projectVars.dlgNew')"
       width="480px"
       :close-on-click-modal="false"
     >
       <el-form ref="formRef" :model="form" :rules="rules" label-width="80px" size="small">
-        <el-form-item label="变量名" prop="name">
-          <el-input v-model="form.name" placeholder="字母开头，含字母/数字/下划线" maxlength="100" :disabled="!!form.id" />
+        <el-form-item :label="t('projectVars.colVarName')" prop="name">
+          <el-input v-model="form.name" :placeholder="t('projectVars.namePH')" maxlength="100" :disabled="!!form.id" />
         </el-form-item>
-        <el-form-item label="值" prop="value">
+        <el-form-item :label="t('projectVars.colValue')" prop="value">
           <el-input v-model="form.value" type="textarea" :rows="3" />
         </el-form-item>
-        <el-form-item label="备注" prop="description">
+        <el-form-item :label="t('projectVars.colNotes')" prop="description">
           <el-input v-model="form.description" type="textarea" :rows="2" maxlength="500" />
         </el-form-item>
-        <el-form-item v-if="form.id" label="来源">
-          <span class="vars-ro">{{ editingSource || '手动' }}（只读）</span>
+        <el-form-item v-if="form.id" :label="t('projectVars.colSource')">
+          <span class="vars-ro">{{ editingSource || t('common.state.manual') }}{{ t('projectVars.readonlySuffix') }}</span>
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button size="small" @click="dialogVisible = false">取消</el-button>
-        <el-button size="small" type="primary" :loading="saving" @click="onSave">保存</el-button>
+        <el-button size="small" @click="dialogVisible = false">{{ t('common.action.cancel') }}</el-button>
+        <el-button size="small" type="primary" :loading="saving" @click="onSave">{{ t('common.action.save') }}</el-button>
       </template>
     </el-dialog>
 
@@ -342,7 +355,9 @@
 // 否则本页根节点是 fragment，Vue 会报 extraneous non-emits listener 告警。
 defineEmits<{ (e: 'api-basic-saved'): void }>()
 import { inject, onMounted, ref, useTemplateRef, watch, type Ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useTableColumnResize } from '@/utils/useContainerNarrow'
+import { useScrollHint } from '@/composables/useScrollHint'
 import { useRoute } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import {
@@ -372,6 +387,8 @@ import { formatTime, utcTitle } from '@/utils/datetime'
 import { makeRowIndex } from '@/utils/rowIndex'
 import CodeExpandDialog from '@/components/common/CodeExpandDialog.vue'
 
+const { t } = useI18n()
+
 const route = useRoute()
 const projectId = ref(Number(route.params.id))
 /** 写权限沿用工作台注入：viewer 与公开访客只读，后端写接口另有 403 兜底 */
@@ -384,6 +401,11 @@ const saving = ref(false)
 const page = ref(1)
 /** `.mp-page` 卡片自身的 ref —— 容器宽度变化的观察目标（见 useContainerNarrow.ts） */
 const pageRef = ref<HTMLElement>()
+/* 列表操作栏的横向溢出提示（2026-10-29）：操作栏右半新增了「新建变量」按钮，
+   窄容器下 计数/已选/清空/删除选中 + 新建 会超出一行 —— 溢出时加
+   .mp-bar--scrollable 让用户看得出右边还有内容。与其余五页同一处置。 */
+const barRef = ref<HTMLElement | null>(null)
+const syncBarHint = useScrollHint(barRef)
 /** 主表 ref：容器宽度变化时让 EP 重算列宽（它的 observer 挂在表格自己身上，
     而表格被 min-width:max-content 钉住，容器单独变宽时不触发） */
 const tableRef = useTemplateRef<{
@@ -525,7 +547,7 @@ const expandText = ref('')
  * masked=false，row.value 即明文，直接开弹窗。
  */
 function openExpand(row: BankVariable) {
-  expandTitle.value = `变量值：${row.name}`
+  expandTitle.value = t('projectVars.expandTitle', { name: row.name })
   expandText.value = row.value ?? ''
   expandVisible.value = true
 }
@@ -540,7 +562,7 @@ const form = ref<{ id?: number; name: string; value: string; description: string
 })
 const editingSource = ref('')
 const rules: FormRules = {
-  name: [{ required: true, message: '请输入变量名', trigger: 'blur' }],
+  name: [{ required: true, message: t('projectVars.nameRequired'), trigger: 'blur' }],
 }
 
 async function openDialog(row?: BankVariable) {
@@ -570,7 +592,7 @@ async function onSave() {
     const payload = { name: f.name, value: f.value, description: f.description || undefined }
     if (f.id) await updateVariable(projectId.value, f.id, payload)
     else await createVariable(projectId.value, payload)
-    ElMessage.success('变量已保存')
+    ElMessage.success(t('projectVars.saved'))
     // 模板补全的变量名册缓存必须同步失效：否则回工作台打 ${vars.global. 时
     // 列出的还是旧名单（缓存只在切项目/整页刷新时才换），且是「新建了却看不见」
     // 这种没有报错的静默失效。省略参数 = 全清。
@@ -591,9 +613,9 @@ async function onSave() {
 
 async function onDelete(row: BankVariable) {
   if (!canEdit.value) return
-  if (!(await confirmAction(`删除变量「${row.name}」？模板里引用它的位置将取不到值。`, '删除确认'))) return
+  if (!(await confirmAction(t('projectVars.deleteConfirm', { name: row.name }), t('projectVars.deleteConfirmTitle')))) return
   await deleteVariable(projectId.value, row.id)
-  ElMessage.success('已删除')
+  ElMessage.success(t('projectVars.deleted'))
   invalidateBankVars()
   await reload(page.value)
 }
@@ -640,20 +662,23 @@ function clearSelection() {
 async function onBatchDelete() {
   if (!canEdit.value || selectedIds.value.length === 0) return
   const n = selectedIds.value.length
-  if (!(await confirmAction(`删除选中的 ${n} 个变量？模板里引用它们的位置将取不到值。`, '批量删除确认'))) return
+  if (!(await confirmAction(t('projectVars.batchConfirm', { n }), t('projectVars.batchConfirmTitle')))) return
   batchDeleting.value = true
   try {
     // ⚠️ api.post 返回的是 AxiosResponse，正文在 .data（本仓的信封约定，
     //   见 scripts/project-vars.test.mts 里「读 .data.items 而不是整个 .data」那条）
     const res = (await batchDeleteVariables(projectId.value, selectedIds.value)).data
     if (res.failed.length === 0) {
-      ElMessage.success(`已删除 ${res.deleted.length} 个变量`)
+      ElMessage.success(t('projectVars.batchDeleted', { n: res.deleted.length }))
     } else if (res.deleted.length === 0) {
-      ElMessage.error(`一个都没删掉：${res.failed.map((f) => `#${f.id} ${f.reason}`).join('；')}`)
+      ElMessage.error(t('projectVars.batchNoneDeleted', { list: res.failed.map((f) => `#${f.id} ${f.reason}`).join(t('common.sep.semicolon')) }))
     } else {
       ElMessage.warning(
-        `已删除 ${res.deleted.length} 个，${res.failed.length} 个失败：` +
-          res.failed.map((f) => `#${f.id} ${f.reason}`).join('；'),
+        t('projectVars.batchPartial', {
+          del: res.deleted.length,
+          fail: res.failed.length,
+          list: res.failed.map((f) => `#${f.id} ${f.reason}`).join(t('common.sep.semicolon')),
+        }),
       )
     }
     clearSelection()

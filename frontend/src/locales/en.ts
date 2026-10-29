@@ -22,6 +22,7 @@ import exampleEditor from './en/exampleEditor.ts'
 import aiAssist from './en/aiAssist.ts'
 import dataBank from './en/dataBank.ts'
 import pickBox from './en/pickBox.ts'
+import projectVars from './en/projectVars.ts'
 import apiDetail from './en/apiDetail.ts'
 
 const en: MessageSchema = {
@@ -42,6 +43,7 @@ const en: MessageSchema = {
   aiAssist,
   dataBank,
   pickBox,
+  projectVars,
   apiDetail,
 }
 

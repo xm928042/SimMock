@@ -39,6 +39,7 @@ export default {
     default: 'Default',
     failed: 'Failed',
     empty: '(empty)',
+    manual: 'Manual',
   },
   all: 'All',
   filter: {

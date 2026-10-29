@@ -41,6 +41,7 @@ export default {
     default: '默认',
     failed: '失败',
     empty: '（空）',
+    manual: '手动',
   },
   all: '全部',
   filter: {

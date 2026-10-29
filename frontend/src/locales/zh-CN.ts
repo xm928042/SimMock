@@ -21,6 +21,7 @@ import exampleEditor from './zh-CN/exampleEditor.ts'
 import aiAssist from './zh-CN/aiAssist.ts'
 import dataBank from './zh-CN/dataBank.ts'
 import pickBox from './zh-CN/pickBox.ts'
+import projectVars from './zh-CN/projectVars.ts'
 import apiDetail from './zh-CN/apiDetail.ts'
 
 const zhCN = {
@@ -41,6 +42,7 @@ const zhCN = {
   aiAssist,
   dataBank,
   pickBox,
+  projectVars,
   apiDetail,
 }
 

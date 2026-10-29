@@ -48,7 +48,6 @@
   "src/views/LoginView.vue": 1,
   "src/views/NotFoundView.vue": 3,
   "src/views/ProjectSettingsView.vue": 12,
-  "src/views/ProjectVarsView.vue": 63,
   "src/views/SystemSettingsView.vue": 1,
   "src/views/WorkbenchHome.vue": 8
 }
