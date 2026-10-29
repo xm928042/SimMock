@@ -172,6 +172,17 @@
               <el-tag size="small" :type="row.has_hosted_key ? 'success' : 'info'">{{ row.has_hosted_key ? t('settings.configured') : t('settings.unconfigured') }}</el-tag>
             </template>
           </el-table-column>
+          <el-table-column :label="t('settings.colPersonalUse')" width="100" align="center">
+            <template #default="{ row }">
+              <el-tooltip :content="t('settings.personalUseHint')" placement="top" :show-after="150">
+                <el-switch
+                  :model-value="!!row.allow_personal_use"
+                  :loading="personalUseSaving.has(row.id)"
+                  @update:modelValue="(v: boolean) => onTogglePersonalUse(row, v)"
+                />
+              </el-tooltip>
+            </template>
+          </el-table-column>
           <el-table-column :label="t('settings.colOps')" width="220" align="center">
             <template #default="{ row }">
               <el-button link type="primary" size="small" @click="openProvDialog(row)">{{ t('common.action.edit') }}</el-button>
@@ -462,7 +473,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import { WarningFilled } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -625,6 +636,24 @@ function openProvDialog(row?: AIProvider) {
     provEditingHasKey.value = false
   }
   provDialogVisible.value = true
+}
+
+/** 个人可用开关：只发这一个字段（后端 partial update），失败回滚避免界面说谎 */
+const personalUseSaving = reactive(new Set<number>())
+
+async function onTogglePersonalUse(row: AIProvider, value: boolean) {
+  const prev = !!row.allow_personal_use
+  row.allow_personal_use = value
+  personalUseSaving.add(row.id)
+  try {
+    await updateAIProvider(row.id, { allow_personal_use: value })
+    ElMessage.success(t('settings.personalUseSaved'))
+  } catch (e: unknown) {
+    row.allow_personal_use = prev
+    ElMessage.error(userFacingErrorText(e) || t('settings.personalUseFailed'))
+  } finally {
+    personalUseSaving.delete(row.id)
+  }
 }
 
 async function onSaveProv() {

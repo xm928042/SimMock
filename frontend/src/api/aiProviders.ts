@@ -19,6 +19,8 @@ export interface AIProvider {
   remark?: string | null
   /** 服务端托管 Key 是否已配置（GET 永不返回 Key 本体） */
   has_hosted_key?: boolean
+  /** 管理员标记：允许用户把它选为个人默认（全局助手等无项目动作） */
+  allow_personal_use?: boolean
 }
 
 export interface AIProviderPayload {
@@ -33,6 +35,7 @@ export interface AIProviderPayload {
   default_max_tokens?: number | null
   default_proxy_url?: string | null
   is_enabled?: boolean
+  allow_personal_use?: boolean
   sort_order?: number
   remark?: string | null
 }
