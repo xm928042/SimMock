@@ -50,41 +50,101 @@
 当前未动的具体内容：系统提示词、`_BUILTIN_ENTRIES`、`knowledge_for_error` 的注入文本都是中文；
 英文手册 §7 不进 AI 知识库。这是**已知限制**，需在发布说明与手册英文版写清。
 
-## 3. 已知限制（诚实记录，未修）
+## 3. 翻译与对账的独立复核（机械口径，非抽样）
 
-1. **32 个动态 AppError 点无键**（25 个 `str(e)` + 7 个其它表达式）。逐个追溯到
-   raise 点，message 全是我们写的中文，英文界面显示中文 —— 与设计 §6.2 一致，非缺陷。
-2. **AI 上游错误会漏英文原文**：`services/ai_assist.py:1495 / 3372` 把
+| 检查 | 口径 | 结果 |
+|---|---|---|
+| 键集合 | 展平两侧目录逐键比 | zh 2509 / en 2509，差集 0 |
+| 占位符 | 同一键 `{pN}` 集合比 | 0 处不一致 |
+| 空文案 | 去空白后为空 | zh 0 / en 0 |
+| 英文含中文 | 全键扫 CJK | 2 处，均**刻意**（见下） |
+| 305 键运行时渲染 | 用目录自身提取的占位名渲染 | 缺失 0 / 空 0 / 残留占位 0 / 含中文 0 |
+| 305 键占位**顺序** | zh 与 en 的 `{pN}` 序列比 | 0 处不一致（修 `badStepTimeout` 后） |
+| 英文手册围栏外中文 | 逐行扫（排除围栏） | 4 行，均**被说明的对象** |
+
+两处 en 含中文是刻意的，不是泄漏：`shell.lang.zh`（语言选择器里"中文"选项的
+自称，英文界面也该显示这两个字）、`projects.settings.localeHint`（教用户输入
+中文语种名，举例"德语"必须保留中文）。
+英文手册那 4 行同理：`zh_CN`/`zh_TW`/`ja_JP` 行的本地语名称列，以及
+§解释 CJK 报错差异的正文 —— 中文是**被说明的对象**。逐列与中文版对位一致。
+
+## 4. 审计闭环（2026-10-29 晚，提交 `80c3852` + `6d005b4`）
+
+全量执行完成后按纪律做了 subagent 对抗审计 + 独立复验。抓到的真缺陷：
+
+**`errors.import.badStepTimeout` 占位符互换**（P0，已修）
+后端 `vars = [method, path, field, idx]`，英文写成 `step {p4} of {p3}`，
+把步骤名和序号对调 → 用户看到「API GET /x: step 2 of 请求体」。
+发现方式：不比对 `errors_map.json` 的中间表示，而是**从目录文案自身提取
+`{pN}` 序列**做全量渲染核对（`errors_map.json` 的 `template` 用不带名的 `{}`，
+`params` 字段为空，任何基于它的比对都会漏）。
+
+既有守卫为何全绿：`error-key-coverage` 只断言"每个哨兵都出现"（集合层面），
+p3/p4 互换后 V3/V4 都还在。原注释还写着「不查顺序：英文可为语序重排参数，
+顺序一致是过度约束（首版就误红）」，**举的例子正是这个 bug 本身** ——
+拿缺陷当论据，判据就永远查不出它。
+改前全量实测：305 条里"集合相同但顺序不同"的仅此 1 条，没有一条是正当重排，
+所以顺序一致在现实语料上 0 误红，已立为硬断言。3 个变异（还原 bug /
+换另一条 4 参数键 / 换一条 2 参数键）均精确变红。
+
+**提交内容与提交信息不符**（流程缺陷，已补提交）
+`80c3852` 只带了前端 `en/errors.ts`，漏了 `errors_map.json` —— `git add`
+用了相对路径而 cwd 在 `backend/`。发现方式：提交后复核
+`git show HEAD:<map>` 发现仍是旧值。门禁全绿、命令都跑过，但**提交进去的
+不是我以为的内容**，这类错只能靠"提交后复核真源内容"发现，已补 `6d005b4`。
+另：中途手写 `json.dump(indent=2)` 改生成物，把 1529 行全部重写，
+已改用 `build_map.py` 重新生成（diff 回到 1 增 1 删）。
+
+## 5. 已知限制（诚实记录，未修）
+
+1. **32 个动态 AppError 点无键**（25 个 `str(e)` + 7 个其它表达式）。
+   **本轮已逐个实测核实**（不是推断）：20 个 `str(e)` 全部包在
+   `except ValueError` / `except OutboundBlocked` 里，逐个调用源头函数
+   （`validate_regex_path` / `check_batch_size` / `sanitize_asset_name` /
+   `parse_proxy_url` …）触发异常，message 全是我们写的中文；
+   剩下 3 个（`step_runner.py:1082` 的 `reason`、`:2645` 的 `body`、
+   `mock.py:213` 的 `message`）也都是本文件内的中文字面量/f-string。
+   结论：英文界面在这 32 个点上显示中文，与设计 §6.2 一致，非缺陷。
+2. **AI 上游错误会漏供应商英文原文**：`services/ai_assist.py:1495 / 3372` 把
    `_upstream_detail()` 的返回值拼进 message，而上游 OpenAI 兼容错误体的
    `error.message` 是**供应商英文原文**。英文界面会看到
    「中文前缀 + 上游英文」混合文案（例：`上游 AI 服务返回 401：Incorrect API key
    provided——API Key 无效或未授权…`）。修法：给这条链路上键、上游原文降级为服务端日志。
    涉及 AI 错误契约，单独一轮做，不混进本次收口。
+   **本轮补充的两个事实**：(a) `errors_map.json` 里**整个 `upstream` 域都不存在**，
+   因为 `AIUpstreamError` 是 `AppError` 的**子类**，`iter_sites()` 只扫
+   `AppError(...)` 直接调用，整个子类在提取器视野外 —— 与 `path_guard.py`
+   手写 JSONResponse 是同一类盲区（"AST 生成物之外还有发出方"），只是面不同。
+   (b) 这条链路的 message 是表达式，所以按设计 §6.2 归入动态点，无键可加。
 3. **ManualDrawer 未接 `manualSlug.ts` 真源、切换语言不重拉手册**（设计 §5.6 要求重拉并保留锚点）。
    原因：`ManualDrawer.vue` 正被并行会话修改，按纪律不动脏文件。补丁已写好待落地
    （import 真源 + `watch(locale)` 重拉 + 保留当前锚点）。当前行为：抽屉打开后切语言，
    内容仍是旧语言（关闭重开即正确）。
+   本轮复核：组件内的 `slugify` 与真源**逐字相同**、手册别名表无漂移（机械比对），
+   所以这个 defer 暂时无风险；但那 4 条组件本地别名（`grants → auth` 等）是
+   抽屉 tab 锚点，与手册旧锚点无关，别混为一谈。
 4. **前端 `client.ts` 的 `message_key` 消费**：`userFacingErrorText()` 已支持，`client.ts`
    已改为调用它（该改动属并行会话，已核对与我的实现兼容）。
 
-## 4. 门禁清单（每条都跑过，附退出码）
+## 6. 门禁清单（每条都跑过，附退出码）
 
 | 守卫 | 覆盖 | 状态 |
 |---|---|---|
 | `frontend/scripts/locales-parity.test.mts` | 键集合/类型/参数/空值/命名/英文无中文/可编译 | EXIT=0 |
-| `frontend/scripts/error-key-coverage.test.mts` | 303 条后端键两侧可渲染、zh 等于 template、en 含全部占位 | EXIT=0 |
+| `frontend/scripts/error-key-coverage.test.mts` | 305 条后端键两侧可渲染、zh 等于 template、en 占位集合+**顺序**与 zh 一致 | EXIT=0 |
 | `frontend/scripts/diagnostics-key-coverage.test.mts` | 诊断码该有键的有、不该有的没有 | EXIT=0 |
-| `frontend/scripts/error-text.test.mts` | 422 映射 + 传输层 + message_key 链（111 条） | EXIT=0 |
+| `frontend/scripts/error-text.test.mts` | 422 映射 + 传输层 + message_key 链（121 条） | EXIT=0 |
 | `frontend/scripts/user-manual-i18n.test.mts` | 手册结构/slug/代码块/anchor/别名（11 条） | EXIT=0 |
 | `frontend/scripts/no-hardcoded-cjk.test.mts` | CJK 棘轮 + allowlist 失效检测 | EXIT=0 |
 | `frontend/scripts/i18n-key-usage.test.mts` | 目录键无死键 | EXIT=0 |
 | `frontend/scripts/guards-registered.test.mts` | 每个 `*.test.mts` 都在 package.json 里 | EXIT=0 |
-| `backend/tests/test_error_keys.py` | 静态点全建键、key 正则、params 与 f-string 槽位一致、builder 新鲜度 | 6 passed |
+| `frontend/scripts/error-text-usage.test.mts` | 没人绕过 `userFacingErrorText` 真源直读 `data.message`（allowlist + 失效检测） | EXIT=0 |
+| `backend/tests/test_error_keys.py` | 静态点全建键、key 正则、params 与 f-string 槽位一致、builder 新鲜度、**后端发出的键两侧可解析** | 7 passed |
 | `backend/tests/test_manual_i18n.py` | 语言解析/回退/Vary/缓存/镜像部署（18 条） | 18 passed |
 | `backend/tests/test_manual_section_audit.py` | `audit_manual.py` 门禁全绿 | 4 passed |
 | `npm run build` | vue-tsc + vite | BUILD_EXIT=0 |
 
-## 5. 不属于本次改动的红（并行会话）
+## 7. 不属于本次改动的红（并行会话）
 
 `asset-library-edit` / `page-style` / `project-vars` / `heading-hierarchy` / `mp-ops`
 五个守卫当前为红，其测试文件与目标 `.vue` 都在并行会话的未提交 diff 里（已用
