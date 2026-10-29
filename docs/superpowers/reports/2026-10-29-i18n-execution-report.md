@@ -166,24 +166,30 @@ p3/p4 互换后 V3/V4 都还在。原注释还写着「不查顺序：英文可�
 | `backend/tests/test_manual_section_audit.py` | `audit_manual.py` 门禁全绿 | 4 passed |
 | `npm run build` | vue-tsc + vite | BUILD_EXIT=0 |
 
-## 7. 并行会话冲突（已通知对方，未代为修改）
+## 7. 一次误报：把并行写入的中间态当成缺陷（教训）
 
-`frontend/src/locales/en/errors.ts` 被另一条会话在未提交 diff 里改动，与本线冲突：
+**结论：本节是错误记录的更正。我向另一条会话报了两个不存在的缺陷，对方用实测反驳，
+复验后确认对方正确。**
 
-1. **删掉了 `api.notFound`**（`api` 域只剩 `notInProject`）。该键后端仍在用且活跃：
-   `routers/apis.py:80`、`routers/examples.py:110`，chunk `b01_routers.py:28`、
-   `errors_map.json`、`zh-CN/errors.ts:49` 四处都在，只有 en 目录没有 →
-   `te(key)=false` 回退中文，英文界面显示「API V1 不存在」
-   （守卫实测：`英文渲染无中文 1 条`，EXIT=1）。
-   已发消息给对方会话，建议加回该行；若确实要让后端不再发此键，
-   须**四处同删**（调用点 + chunk + map + zh 目录），只删 en 目录一定掉中文。
-2. **`badApi` 占位顺序被改**：`API {p1} {p2}: {p3}` → `API {p1} {p3}: {p2}`。
-   后端 `vars = [method, path, detail]`，改后英文渲染成「API GET <detail>: /path」。
-   已请对方确认是否有意。
+经过：我读到 `en/errors.ts` 的未提交 diff 显示「删掉 `api.notFound`」、
+「`badApi` 改成 `{p1} {p3}: {p2}`」，守卫当时也确实 EXIT=1
+（`英文渲染无中文 1 条`）。于是我判定对方误删键，发消息 + 写进报告。
 
-**归属判定**：以上两条均在对方未提交 diff 里。本线提交 `HEAD` 版本的
-`en/errors.ts:45` 仍含 `notFound: "API {p1} does not exist"`，所以守卫红**不是**
-本线的回归。按纪律不修改并行会话的脏文件，只通知 + 登记。
+对方在同一工作区重跑后反驳：`git status` 对该文件**无输出**（干净）、
+`en/errors.ts:45` 的 `notFound` 在、`badApi` 是 `{p1} {p2}: {p3}`、
+守卫 EXIT=0。我复验，**全部与对方一致**，我报的两条都不存在。
+
+原因：我读到的是对方正在写这个文件时的**瞬时中间态**。三个信号（脏 diff、
+守卫红、文件内容）在那一刻是自洽的，所以骗过了我；但那一刻的状态不是稳定状态。
+我的错在于：**看到脏 diff 后没有在发通知前重新验证一次**，就把瞬时态当成缺陷外发了。
+
+教训（可操作）：脏文件的 diff 可能是并行写入的中间态。报缺陷前必须在**同一时刻**
+复验三者的自洽 —— `git status` + 实际文件内容 + 守卫退出码。三者缺一，
+就可能是读到了别人写到一半的文件。另外：向别人报缺陷的成本比不报高
+（对方要停下来排查），所以门槛应该更高，不是更低。
+
+影响：无代码损害（未改对方文件，只是多发了一条消息和一段错误登记）。
+本线 `HEAD` 的 `en/errors.ts:45` 始终含 `notFound: "API {p1} does not exist"`。
 
 ## 8. 不属于本次改动的红（并行会话）
 
