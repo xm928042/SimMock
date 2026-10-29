@@ -22,12 +22,26 @@ from app.models.user import User
 from app.services.ai_assist import resolve_ai_settings
 from app.deps import assert_member_strict, load_project_or_404
 from app.services.ai_assistant import conversations as conv_service
-from app.services.ai_assistant.authorize import check_grant
+from app.services.ai_assistant.authorize import authorize_grant, check_grant
 from app.services.ai_assistant.write_actions import (
+    build_delete_payload,
+    build_project_payload,
     build_template_payload,
     c4_payload_digest,
     confirm_and_apply_template,
     undo_template_apply,
+)
+from app.services.ai_assistant.write_actions import (
+    deletion_impact_preview as _deletion_impact_preview,
+)
+from app.services.ai_assistant.write_actions import (
+    confirm_and_create_project as _confirm_and_create_project,
+)
+from app.services.ai_assistant.write_actions import (
+    confirm_and_delete_targets as _confirm_and_delete_targets,
+)
+from app.services.ai_assistant.write_actions import (
+    undo_project_create as _undo_project_create,
 )
 from app.services.ai_assistant.runner import run_assistant_turn
 from app.errors import AppError, ErrorCode
@@ -196,6 +210,33 @@ async def delete_conversation(
 # ---------------------------------------------------------------------------
 
 
+class GrantRequest(BaseModel):
+    conversation_id: int
+    project_id: int | None = None
+    capability: str
+    action: str
+
+
+class ProjectFormRequest(BaseModel):
+    conversation_id: int
+    code: str
+    name: str
+    description: str | None = None
+    confirm_token: str | None = None
+
+
+class DeletePreviewRequest(BaseModel):
+    conversation_id: int
+    project_id: int
+    target_type: str
+    target_ids: list[int]
+
+
+class DeleteApplyRequest(DeletePreviewRequest):
+    names: list[str] | None = None
+    confirm_token: str | None = None
+
+
 class TemplateApplyRequest(BaseModel):
     conversation_id: int
     response_body: str = Field(min_length=1, max_length=2_000_000)
@@ -220,6 +261,191 @@ async def _conversation_of(
             key="errors.aiAssistant.conversationNotFound",
         )
     return conv
+
+
+# ---------------------------------------------------------------------------
+# 授权签发 + C6/C7 动作端点（Task 7：前端确认卡的数据源）
+#
+# 契约与 C4 相同：载荷由服务端构造——授权键（project_id / conversation_id）
+# 与目标键同源，客户端没有任何缝隙把「授权的项目」和「写入的目标」错位。
+# ---------------------------------------------------------------------------
+
+
+@router.post("/actions/grant")
+async def grant_capability(
+    payload: GrantRequest,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> dict:
+    """用户在授权卡上点「同意」→ 签发本会话的代办授权（幂等）。
+
+    RBAC 先于授权：项目级 capability 要求当前用户是该项目的可写成员；
+    账户级（project_id=None）仅要求登录。delete 拒收（D8：删除不落
+    长期授权，每次现问），白名单外 capability/action 422。
+    """
+    conv = await _conversation_of(session, payload.conversation_id, current_user)
+    if payload.project_id is not None:
+        project = await load_project_or_404(session, payload.project_id)
+        await assert_member_strict(session, project, current_user)
+    try:
+        await authorize_grant(
+            session, user_id=current_user.id, conversation_id=conv.id,
+            project_id=payload.project_id,
+            capability=payload.capability, action=payload.action,
+        )
+    except ValueError as exc:
+        # 400（项目错误码体系无 422）：capability/action 不被接受
+        #（delete 不落授权 D8、白名单外 capability）。
+        raise AppError(
+            ErrorCode.BAD_REQUEST, str(exc),
+            key="errors.aiAssistant.grantRejected",
+        ) from exc
+    await session.commit()
+    return {"granted": True}
+
+
+@router.post("/actions/projects/preview")
+async def preview_project_create(
+    payload: ProjectFormRequest,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> dict:
+    """C6 预览：未授权 → requires_grant（不给摘要）；已授权 → 摘要+表单回显。"""
+    conv = await _conversation_of(session, payload.conversation_id, current_user)
+    granted = await check_grant(
+        session, user_id=current_user.id, conversation_id=conv.id,
+        project_id=None, capability="project", action="create",
+    )
+    if not granted:
+        return {"requires_grant": True}
+    try:
+        built = build_project_payload(
+            code=payload.code, name=payload.name,
+            description=payload.description,
+        )
+    except ValueError as exc:
+        raise AppError(
+            ErrorCode.BAD_REQUEST, str(exc),
+            key="errors.aiAssistant.invalidForm",
+        ) from exc
+    return {
+        "requires_grant": False,
+        "payload_digest": c4_payload_digest(built),
+        "form": {"code": payload.code, "name": payload.name,
+                 "description": payload.description},
+    }
+
+
+@router.post("/actions/projects/apply")
+async def apply_project_create(
+    payload: ProjectFormRequest,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> dict:
+    """C6 执行：服务端构造载荷 → 两道门（create 授权 + 票据）→ 建行 → 审计。"""
+    conv = await _conversation_of(session, payload.conversation_id, current_user)
+    try:
+        built = build_project_payload(
+            code=payload.code, name=payload.name,
+            description=payload.description,
+        )
+    except ValueError as exc:
+        raise AppError(
+            ErrorCode.BAD_REQUEST, str(exc),
+            key="errors.aiAssistant.invalidForm",
+        ) from exc
+    ok, err, action_id = await _confirm_and_create_project(
+        session, user=current_user, conversation_id=conv.id,
+        payload=built, token=payload.confirm_token,
+    )
+    if not ok:
+        raise AppError(
+            ErrorCode.BAD_REQUEST, err or "执行被拒绝",
+            key="errors.aiAssistant.applyRejected",
+        )
+    # 与 POST /projects 同一张审计表；username 前缀区分来源（M2）
+    from app.services.audit_writer import write_audit
+
+    from app.models.ai_action import AIAction as _AA
+
+    action = await session.get(_AA, action_id)
+    project_id = action.target_id if action is not None else None
+    await write_audit(
+        session,
+        project_id=project_id or 0,
+        user=f"ai:{current_user.username}"[:50],
+        action="create",
+        resource_type="project",
+        resource_id=project_id,
+        resource_name=payload.name,
+        snapshot_before=None,
+        snapshot_after={"code": payload.code, "name": payload.name,
+                        "via": "ai_assistant"},
+    )
+    await session.commit()
+    return {"applied": True, "action_id": action_id,
+            "project_id": project_id}
+
+
+@router.post("/actions/delete/preview")
+async def preview_delete(
+    payload: DeletePreviewRequest,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> dict:
+    """C7 影响范围预览（D10）：目标 + 关联计数 + 可恢复性。"""
+    conv = await _conversation_of(session, payload.conversation_id, current_user)
+    try:
+        impact = await _deletion_impact_preview(
+            session, user=current_user, project_id=payload.project_id,
+            target_type=payload.target_type, target_ids=payload.target_ids,
+        )
+    except LookupError as exc:
+        raise AppError(
+            ErrorCode.NOT_FOUND, str(exc),
+            key="errors.aiAssistant.deleteTargetNotFound",
+        ) from exc
+    except ValueError as exc:
+        raise AppError(
+            ErrorCode.BAD_REQUEST, str(exc),
+            key="errors.aiAssistant.deleteTypeRejected",
+        ) from exc
+    return impact
+
+
+@router.post("/actions/delete/apply")
+async def apply_delete(
+    payload: DeleteApplyRequest,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> dict:
+    """C7 执行：每次都要票据（D8）；载荷由服务端构造（ID+名称快照）。"""
+    conv = await _conversation_of(session, payload.conversation_id, current_user)
+    try:
+        built = build_delete_payload(
+            target_type=payload.target_type,
+            target_ids=payload.target_ids,
+            project_id=payload.project_id,
+            names=payload.names,
+        )
+    except ValueError as exc:
+        raise AppError(
+            ErrorCode.BAD_REQUEST, str(exc),
+            key="errors.aiAssistant.deleteTypeRejected",
+        ) from exc
+    ok, err, action_id = await _confirm_and_delete_targets(
+        session, user=current_user, conversation_id=conv.id,
+        project_id=payload.project_id, payload=built,
+        token=payload.confirm_token,
+    )
+    if not ok:
+        raise AppError(
+            ErrorCode.BAD_REQUEST, err or "执行被拒绝",
+            key="errors.aiAssistant.applyRejected",
+        )
+    await session.commit()
+    return {"applied": True, "action_id": action_id,
+            "target_type": payload.target_type}
 
 
 @router.post("/actions/examples/{example_id}/preview")
@@ -375,10 +601,18 @@ async def undo_action(
             "撤销目标不存在或不属于当前会话",
             key="errors.aiAssistant.undoNotFound",
         )
-    ok, err = await undo_template_apply(
-        session, user=current_user, conversation_id=conv.id,
-        project_id=action.project_id, action_id=action_id,
-    )
+    # 按 capability 分派撤销实现：project 创建 → 删项目；
+    # response_template / pre_steps → 恢复 before。
+    if action.capability == "project":
+        ok, err = await _undo_project_create(
+            session, user=current_user, conversation_id=conv.id,
+            action_id=action_id,
+        )
+    else:
+        ok, err = await undo_template_apply(
+            session, user=current_user, conversation_id=conv.id,
+            project_id=action.project_id, action_id=action_id,
+        )
     if not ok:
         raise AppError(
             ErrorCode.CONFLICT,

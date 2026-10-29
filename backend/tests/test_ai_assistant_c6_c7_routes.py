@@ -1,0 +1,433 @@
+"""Task 7 路由层：授权签发 + C6/C7 预览与执行端点。
+
+Task 3 已钉 C4 的 preview/apply/undo；这里钉前端确认卡需要的其余端点：
+
+1. POST /actions/grant —— 用户在授权卡上点「同意」后签发授权。
+   RBAC 先于授权（非成员不能给非成员项目签授权）；五元组幂等；
+   capability/action 白名单外 400（项目错误码体系无 422）；delete 拒收（D8 每次现问）。
+2. POST /actions/projects/preview + /apply + 撤销 —— C6 创建项目。
+3. POST /actions/delete/preview + /apply —— C7 删除（影响范围 + 确认）。
+   undo 走已有的 /actions/{action_id}/undo（undo_project_create 已在
+   服务层支持 project 类型，路由层按 action.capability 分派）。
+
+契约与 C4 相同：载荷由服务端构造（客户端传表单值/目标 ID，不传
+project_id 等授权键），授权键与目标键同源，无错位缝隙。
+"""
+from __future__ import annotations
+
+from httpx import ASGITransport, AsyncClient
+
+from app.main import app
+from app.models.api import Api
+from app.models.bank_variable import BankVariable
+from app.models.example import ApiExample
+from app.models.project import Project
+from app.models.user import User
+from app.security import create_access_token, hash_password
+
+
+def _bearer(username: str) -> dict:
+    return {"Authorization": f"Bearer {create_access_token(username)}"}
+
+
+async def _seed_owner(session, username: str):
+    u = User(username=username, password_hash=hash_password("p"))
+    session.add(u)
+    await session.commit()
+    await session.refresh(u)
+    proj = Project(code=f"t7{username}", name=username, owner_id=u.id)
+    session.add(proj)
+    await session.commit()
+    await session.refresh(proj)
+    return u, proj
+
+
+async def _conv(session, user, project_id=None):
+    from app.models.ai_conversation import AIConversation
+
+    conv = AIConversation(
+        project_id=project_id, user_id=user.id, scope="global",
+        kind="assistant", title="t",
+    )
+    session.add(conv)
+    await session.commit()
+    await session.refresh(conv)
+    return conv
+
+
+def _client() -> AsyncClient:
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://t")
+
+
+# ---------------------------------------------------------------------------
+# 授权签发端点
+# ---------------------------------------------------------------------------
+
+
+async def test_grant_route_issues_and_is_idempotent(session):
+    """授权签发：成员可签、五元组幂等、返回 granted=True。"""
+    owner, proj = await _seed_owner(session, "t7grant")
+    conv = await _conv(session, owner, proj.id)
+    async with _client() as c:
+        for _ in range(2):  # 两次签发 → 库里仍只有一行（幂等）
+            r = await c.post(
+                "/api/v1/ai/assistant/actions/grant",
+                json={"conversation_id": conv.id, "project_id": proj.id,
+                      "capability": "response_template", "action": "update"},
+                headers=_bearer("t7grant"),
+            )
+            assert r.status_code == 200, r.text[:200]
+            assert r.json()["granted"] is True
+    from app.models.ai_capability_grant import AICapabilityGrant
+
+    rows = (await session.execute(
+        AICapabilityGrant.__table__.select().where(
+            AICapabilityGrant.conversation_id == conv.id)
+    )).fetchall()
+    assert len(rows) == 1
+    assert rows[0].capability == "response_template"
+
+
+async def test_grant_route_rejects_delete_and_unknown(session):
+    """delete 不落库（D8）；白名单外 capability 400（错误码体系无 422）。"""
+    owner, proj = await _seed_owner(session, "t7grant2")
+    conv = await _conv(session, owner, proj.id)
+    async with _client() as c:
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/grant",
+            json={"conversation_id": conv.id, "project_id": proj.id,
+                  "capability": "delete", "action": "update"},
+            headers=_bearer("t7grant2"),
+        )
+        assert r.status_code == 400, f"delete 授权必须被拒，实际 {r.status_code}"
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/grant",
+            json={"conversation_id": conv.id, "project_id": proj.id,
+                  "capability": "drop_database", "action": "update"},
+            headers=_bearer("t7grant2"),
+        )
+        assert r.status_code == 400
+
+
+async def test_grant_route_requires_membership(session):
+    """非成员给别人的项目签授权 → 403（RBAC 先于代办授权）。"""
+    owner, proj = await _seed_owner(session, "t7grantown")
+    intruder = User(username="t7grantevil", password_hash=hash_password("p"))
+    session.add(intruder)
+    await session.commit()
+    await session.refresh(intruder)
+    conv = await _conv(session, intruder, None)
+    async with _client() as c:
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/grant",
+            json={"conversation_id": conv.id, "project_id": proj.id,
+                  "capability": "response_template", "action": "update"},
+            headers=_bearer("t7grantevil"),
+        )
+    assert r.status_code == 403, f"非成员必须 403，实际 {r.status_code}"
+    from app.models.ai_capability_grant import AICapabilityGrant
+
+    rows = (await session.execute(
+        AICapabilityGrant.__table__.select().where(
+            AICapabilityGrant.conversation_id == conv.id)
+    )).fetchall()
+    assert not rows, "403 后零写入"
+
+
+async def test_grant_route_account_level_ok(session):
+    """账户级授权（project_id=None，如创建项目）也走这个端点。"""
+    owner, _ = await _seed_owner(session, "t7grantacc")
+    conv = await _conv(session, owner, None)
+    async with _client() as c:
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/grant",
+            json={"conversation_id": conv.id, "project_id": None,
+                  "capability": "project", "action": "create"},
+            headers=_bearer("t7grantacc"),
+        )
+    assert r.status_code == 200, r.text[:200]
+    assert r.json()["granted"] is True
+
+
+# ---------------------------------------------------------------------------
+# C6 创建项目：preview + apply
+# ---------------------------------------------------------------------------
+
+
+async def test_c6_preview_returns_digest(session):
+    """C6 preview：已授权 → 给摘要与回显；未授权 → requires_grant。"""
+    owner, _ = await _seed_owner(session, "t7c6prev")
+    conv = await _conv(session, owner, None)
+    async with _client() as c:
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/projects/preview",
+            json={"conversation_id": conv.id, "code": "t7c6demo",
+                  "name": "演示项目"},
+            headers=_bearer("t7c6prev"),
+        )
+        assert r.status_code == 200, r.text[:200]
+        body = r.json()
+        assert body["requires_grant"] is True
+        assert "payload_digest" not in body, "未授权不给摘要（授权卡在前）"
+
+        # 授权后再预览 → 摘要 + 表单回显
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/grant",
+            json={"conversation_id": conv.id, "project_id": None,
+                  "capability": "project", "action": "create"},
+            headers=_bearer("t7c6prev"),
+        )
+        assert r.status_code == 200
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/projects/preview",
+            json={"conversation_id": conv.id, "code": "t7c6demo",
+                  "name": "演示项目"},
+            headers=_bearer("t7c6prev"),
+        )
+        assert r.status_code == 200
+        body = r.json()
+        assert body["requires_grant"] is False
+        assert body["payload_digest"]
+        assert body["form"]["code"] == "t7c6demo"
+        assert body["form"]["name"] == "演示项目"
+
+
+async def test_c6_apply_creates_and_routes(session):
+    """C6 全流程：preview 拿摘要 → 票据 → apply → 返回项目 id 与路由。"""
+    owner, _ = await _seed_owner(session, "t7c6apply")
+    conv = await _conv(session, owner, None)
+    from app.services.confirm_token import issue as issue_token
+
+    form = {"code": "t7c6real", "name": "真实项目"}
+    async with _client() as c:
+        await c.post(
+            "/api/v1/ai/assistant/actions/grant",
+            json={"conversation_id": conv.id, "project_id": None,
+                  "capability": "project", "action": "create"},
+            headers=_bearer("t7c6apply"),
+        )
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/projects/preview",
+            json={"conversation_id": conv.id, **form},
+            headers=_bearer("t7c6apply"),
+        )
+        digest = r.json()["payload_digest"]
+        token = issue_token(digest, None, {"account": owner.id}, True)
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/projects/apply",
+            json={"conversation_id": conv.id, **form, "confirm_token": token},
+            headers=_bearer("t7c6apply"),
+        )
+        assert r.status_code == 200, r.text[:300]
+        body = r.json()
+        assert body["applied"] is True and body["action_id"]
+        # 项目真的建出来了
+        row = (await session.execute(
+            Project.__table__.select().where(Project.code == "t7c6real")
+        )).mappings().first()
+        assert row is not None and row["owner_id"] == owner.id
+        assert body["project_id"] == row["id"]
+
+
+async def test_c6_apply_writes_audit(session):
+    """C6 apply 必须写审计（与 POST /projects 同表，ai: 前缀区分来源）。"""
+    owner, _ = await _seed_owner(session, "t7c6audit")
+    conv = await _conv(session, owner, None)
+    from app.services.confirm_token import issue as issue_token
+
+    form = {"code": "t7c6aud", "name": "审计项目"}
+    async with _client() as c:
+        await c.post(
+            "/api/v1/ai/assistant/actions/grant",
+            json={"conversation_id": conv.id, "project_id": None,
+                  "capability": "project", "action": "create"},
+            headers=_bearer("t7c6audit"),
+        )
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/projects/preview",
+            json={"conversation_id": conv.id, **form},
+            headers=_bearer("t7c6audit"),
+        )
+        digest = r.json()["payload_digest"]
+        token = issue_token(digest, None, {"account": owner.id}, True)
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/projects/apply",
+            json={"conversation_id": conv.id, **form, "confirm_token": token},
+            headers=_bearer("t7c6audit"),
+        )
+        assert r.status_code == 200, r.text[:300]
+    from sqlalchemy import text as _text
+
+    row = (await session.execute(
+        _text("SELECT username, action, resource_type FROM mockplat_audit_logs "
+              "WHERE resource_type='project' ORDER BY id DESC LIMIT 1")
+    )).mappings().first()
+    assert row is not None, "审计行必须存在"
+    assert row["action"] == "create"
+    assert (row["username"] or "").startswith("ai:"), \
+        f"AI 代办审计必须带 ai: 前缀，实际 {row['username']}"
+
+
+async def test_c6_apply_rejects_bad_code(session):
+    """C6 apply 带非法 code → 400 语义（不建行）。"""
+    owner, _ = await _seed_owner(session, "t7c6bad")
+    conv = await _conv(session, owner, None)
+    async with _client() as c:
+        await c.post(
+            "/api/v1/ai/assistant/actions/grant",
+            json={"conversation_id": conv.id, "project_id": None,
+                  "capability": "project", "action": "create"},
+            headers=_bearer("t7c6bad"),
+        )
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/projects/apply",
+            json={"conversation_id": conv.id, "code": "ab",
+                  "name": "短编码", "confirm_token": "x"},
+            headers=_bearer("t7c6bad"),
+        )
+        assert r.status_code == 400, f"非法 code 应 400，实际 {r.status_code}"
+        rows = (await session.execute(
+            Project.__table__.select().where(Project.code == "ab")
+        )).fetchall()
+        assert not rows
+
+
+# ---------------------------------------------------------------------------
+# C7 删除：preview（影响范围）+ apply
+# ---------------------------------------------------------------------------
+
+
+async def _seed_delete_target(session, username: str):
+    owner, proj = await _seed_owner(session, username)
+    api = Api(project_id=proj.id, directory_id=0, method="GET", path="/del")
+    session.add(api)
+    await session.flush()
+    await session.commit()
+    await session.refresh(api)
+    ex = ApiExample(api_id=api.id, name="ex", response_body="{}")
+    session.add(ex)
+    v = BankVariable(project_id=proj.id, api_id=None, name="g1",
+                     value="1", scope="global", source="手动")
+    session.add_all([ex, v])
+    await session.commit()
+    await session.refresh(api)
+    return owner, proj, api, v
+
+
+async def test_c7_preview_returns_impact(session):
+    """C7 preview：返回影响范围计数（删除确认卡的数据源）。"""
+    owner, proj, api, v = await _seed_delete_target(session, "t7c7prev")
+    conv = await _conv(session, owner, proj.id)
+    async with _client() as c:
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/delete/preview",
+            json={"conversation_id": conv.id, "project_id": proj.id,
+                  "target_type": "api", "target_ids": [api.id]},
+            headers=_bearer("t7c7prev"),
+        )
+        assert r.status_code == 200, r.text[:300]
+        body = r.json()
+        assert body["targets"][0]["id"] == api.id
+        assert body["targets"][0]["example_count"] >= 1
+        assert body["recoverable"] is False
+
+
+async def test_c7_apply_deletes_with_token(session):
+    """C7 apply：票据 → 删除 → 返回 action_id。"""
+    owner, proj, api, v = await _seed_delete_target(session, "t7c7apply")
+    conv = await _conv(session, owner, proj.id)
+    from app.services.ai_assistant.write_actions import (
+        build_delete_payload,
+        c4_payload_digest,
+    )
+    from app.services.confirm_token import issue as issue_token
+
+    payload = build_delete_payload(
+        target_type="bank_variable", target_ids=[v.id], project_id=proj.id,
+        names=[v.name],
+    )
+    token = issue_token(
+        c4_payload_digest(payload), None,
+        {"project_id": proj.id, "impact": payload["impact_digest"]}, True,
+    )
+    async with _client() as c:
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/delete/apply",
+            json={"conversation_id": conv.id, "project_id": proj.id,
+                  "target_type": "bank_variable", "target_ids": [v.id],
+                  "names": [v.name], "confirm_token": token},
+            headers=_bearer("t7c7apply"),
+        )
+        assert r.status_code == 200, r.text[:300]
+        body = r.json()
+        assert body["applied"] is True and body["action_id"]
+        # 删除发生在 app 自己的事务里；用原生 SQL 读绕开 identity map
+        # （expire 后的 ORM 刷新会撞跨 loop greenlet，且缓存行会骗人）
+        from sqlalchemy import text as _text
+
+        gone = (await session.execute(
+            _text("SELECT id FROM mockplat_bank_variables WHERE id = :i"),
+            {"i": v.id},
+        )).first()
+        assert gone is None, "变量应已被删除"
+
+
+async def test_c7_apply_without_token_rejected(session):
+    """C7 apply 缺票据 → 400（每次删除都要问，D8）。"""
+    owner, proj, api, v = await _seed_delete_target(session, "t7c7notok")
+    conv = await _conv(session, owner, proj.id)
+    async with _client() as c:
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/delete/apply",
+            json={"conversation_id": conv.id, "project_id": proj.id,
+                  "target_type": "bank_variable", "target_ids": [v.id],
+                  "names": [v.name]},
+            headers=_bearer("t7c7notok"),
+        )
+        assert r.status_code == 400
+        assert await session.get(BankVariable, v.id) is not None
+
+
+# ---------------------------------------------------------------------------
+# undo 分派：C6 的撤销走已有端点
+# ---------------------------------------------------------------------------
+
+
+async def test_undo_dispatches_project_create(session):
+    """undo 端点按 action.capability 分派：project → undo_project_create。"""
+    owner, _ = await _seed_owner(session, "t7undo")
+    conv = await _conv(session, owner, None)
+    from app.services.ai_assistant.write_actions import (
+        build_project_payload,
+        c4_payload_digest,
+        confirm_and_create_project,
+    )
+    from app.services.ai_assistant.authorize import authorize_grant
+    from app.services.confirm_token import issue as issue_token
+
+    await authorize_grant(
+        session, user_id=owner.id, conversation_id=conv.id,
+        project_id=None, capability="project", action="create",
+    )
+    payload = build_project_payload(code="t7undoproj", name="撤销项目")
+    token = issue_token(
+        c4_payload_digest(payload), None, {"account": owner.id}, True)
+    ok, err, action_id = await confirm_and_create_project(
+        session, user=owner, conversation_id=conv.id,
+        payload=payload, token=token,
+    )
+    assert ok is True, err
+    await session.commit()
+
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/ai/assistant/actions/{action_id}/undo",
+            json={"conversation_id": conv.id},
+            headers=_bearer("t7undo"),
+        )
+        assert r.status_code == 200, r.text[:300]
+        assert r.json()["undone"] is True
+    row = (await session.execute(
+        Project.__table__.select().where(Project.code == "t7undoproj")
+    )).first()
+    assert row is None, "撤销后项目应被删除"

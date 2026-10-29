@@ -87,6 +87,10 @@ async def authorize_grant(
         raise ValueError(f"unknown capability: {capability}")
     if action not in ("create", "update"):
         raise ValueError(f"only create/update grants are recorded, got: {action}")
+    # delete 不落库（D8）：删除走确认票据每次现问，落一条"永久 delete 授权"
+    # 会把「每次都要问」变成「问一次管到底」——正好是最危险的授权降级。
+    if capability == "delete":
+        raise ValueError("delete 不落授权：每次删除都要单独确认")
     stmt = select(AICapabilityGrant).where(
         AICapabilityGrant.user_id == user_id,
         AICapabilityGrant.conversation_id == conversation_id,
