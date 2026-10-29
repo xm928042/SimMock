@@ -807,3 +807,44 @@ async def test_c7_apply_rejected_for_removed_member_with_valid_token(session):
         BankVariable.__table__.select().where(BankVariable.id == v.id)
     )).first()
     assert row is not None, "非成员不得删除任何数据"
+
+
+async def test_c6_apply_audit_project_id_is_null(session):
+    """C-3：C6 apply 的审计行 project_id 必须 IS NULL（新项目还没有 id 时
+    传 0 会静默落脏数据——0 不是任何项目的 id，按项目过滤的审计视图永远
+    挂不上这行）。"""
+    owner, _ = await _seed_owner(session, "t7c3aud")
+    conv = await _conv(session, owner, None)
+    from app.services.confirm_token import issue as issue_token
+
+    form = {"code": "t7c3real", "name": "外键口径"}
+    async with _client() as c:
+        await c.post(
+            "/api/v1/ai/assistant/actions/grant",
+            json={"conversation_id": conv.id, "project_id": None,
+                  "capability": "project", "action": "create"},
+            headers=_bearer("t7c3aud"),
+        )
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/projects/preview",
+            json={"conversation_id": conv.id, **form},
+            headers=_bearer("t7c3aud"),
+        )
+        digest = r.json()["payload_digest"]
+        token = issue_token(digest, None, {"account": owner.id}, True)
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/projects/apply",
+            json={"conversation_id": conv.id, **form, "confirm_token": token},
+            headers=_bearer("t7c3aud"),
+        )
+        assert r.status_code == 200, r.text[:300]
+    from sqlalchemy import text as _text
+
+    row = (await session.execute(
+        _text("SELECT project_id FROM mockplat_audit_logs "
+              "WHERE resource_type='project' AND action='create' "
+              "ORDER BY id DESC LIMIT 1")
+    )).mappings().first()
+    assert row is not None
+    assert row["project_id"] is None, (
+        f"C6 审计行 project_id 必须 NULL，实际 {row['project_id']}")

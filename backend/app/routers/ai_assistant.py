@@ -419,7 +419,9 @@ async def apply_project_create(
     project_id = action.target_id if action is not None else None
     await write_audit(
         session,
-        project_id=project_id or 0,
+        # None 透传（审计 C-3）：列本身 nullable + FK SET NULL——创建动作
+        # 发生时项目刚建出来，用 0 会静默落脏数据（0 不是任何项目的 id）。
+        project_id=project_id,
         user=f"ai:{current_user.username}"[:50],
         action="create",
         resource_type="project",
