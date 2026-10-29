@@ -16,18 +16,32 @@
  * - 解析失败不抛异常：返回 warnings + 尽量多的已解析字段，未知格式 format='unknown'。
  */
 
+import { i18n } from '../locales/index.ts'
+
+/** 目录取值：调用时取，切语言后立即生效。函数内多处已有 `const t = input.trim()`，故叫 tr。 */
+const tr = (key: string, named?: Record<string, unknown>): string =>
+  i18n.global.t(key, named ?? {}) as string
+
 export type ImportFormat =
   | 'curl' | 'wget' | 'powershell' | 'fetch' | 'http' | 'url' | 'json' | 'unknown'
 
-export const IMPORT_FORMAT_LABEL: Record<ImportFormat, string> = {
-  curl: 'cURL',
-  wget: 'wget',
-  powershell: 'PowerShell',
-  fetch: 'fetch',
-  http: 'HTTP 报文',
-  url: 'URL',
-  json: 'JSON（仅 body）',
-  unknown: '未识别',
+const FORMAT_KEY: Record<ImportFormat, string> = {
+  curl: 'importRequest.format.curl',
+  wget: 'importRequest.format.wget',
+  powershell: 'importRequest.format.powershell',
+  fetch: 'importRequest.format.fetch',
+  http: 'importRequest.format.http',
+  url: 'importRequest.format.url',
+  json: 'importRequest.format.json',
+  unknown: 'importRequest.format.unknown',
+}
+
+/**
+ * 格式标签。**必须是函数**：原来是模块级常量 Record，在 import 时求值一次，
+ * 切语言后标签永远停在切换前那一种语言。
+ */
+export function importFormatLabel(format: ImportFormat): string {
+  return tr(FORMAT_KEY[format])
 }
 
 export interface ParsedRequest {
@@ -128,7 +142,7 @@ function splitUrl(
     return { path, query }
   }
   if (url.host !== 'placeholder.local') {
-    warnings.push('已去掉目标 host，仅保留 path（试一试固定打 Mock 端点）')
+    warnings.push(tr('importRequest.warnHostDropped'))
   }
   url.searchParams.forEach((v, k) => { query[k] = v })
   return { path: url.pathname || '/', query }
@@ -147,7 +161,7 @@ function putQueryFromPairs(
       query[decodeURIComponent(k.replace(/\+/g, ' '))] = decodeURIComponent(v.replace(/\+/g, ' '))
     } catch {
       query[k] = v
-      warnings.push(`query 参数 ${k} 解码失败，已按原文填入`)
+      warnings.push(tr('importRequest.warnQueryDecode', { k }))
     }
   }
 }
@@ -213,14 +227,14 @@ function parseCurl(input: string): ImportResult {
       const v = argOrTake() || ''
       const c = v.indexOf(':')
       if (c > 0) headers[v.slice(0, c).trim()] = v.slice(c + 1).trim()
-      else warnings.push(`请求头无法解析已跳过：${v}`)
+      else warnings.push(tr('importRequest.warnHeaderSkipped', { v }))
     } else if (
       a === '-d' || a === '--data' || a === '--data-raw' || a === '--data-ascii' ||
       a === '--data-binary' || a === '--data-urlencode'
     ) {
       const v = argOrTake() ?? ''
       if (v.startsWith('@')) {
-        warnings.push('data 引用了本地文件（@...），已忽略，请手动填 body')
+        warnings.push(tr('importRequest.warnDataFile'))
       } else {
         dataParts.push({ urlencode: a === '--data-urlencode', value: v })
       }
@@ -232,7 +246,7 @@ function parseCurl(input: string): ImportResult {
       if (CURL_SKIP_WITH_ARG.has(a.split('=')[0])) {
         if (!a.includes('=')) takeArg()
       } else if (!CURL_SKIP_FLAG.has(a.split('=')[0])) {
-        warnings.push(`未知选项已忽略：${a}`)
+        warnings.push(tr('importRequest.warnUnknownOption', { v: a }))
       }
     } else if (a.startsWith('-') && a.length > 1) {
       // 合并短选项（如 -sSk）：逐个字母过
@@ -252,7 +266,7 @@ function parseCurl(input: string): ImportResult {
         } else if (a === '-b' || a === '--cookie') {
           headers['Cookie'] = takeArg() || ''
         } else {
-          warnings.push(`未知选项已忽略：${a}`)
+          warnings.push(tr('importRequest.warnUnknownOption', { v: a }))
         }
       }
     } else if (a === '-u' || a === '--user') {
@@ -261,11 +275,11 @@ function parseCurl(input: string): ImportResult {
     } else if (!url) {
       url = a
     } else {
-      warnings.push(`多余参数已忽略：${a}`)
+      warnings.push(tr('importRequest.warnExtraArg', { v: a }))
     }
     i++
   }
-  if (!url) return { format: 'curl', parsed: {}, warnings: ['没找到 URL，请检查命令是否完整'] }
+  if (!url) return { format: 'curl', parsed: {}, warnings: [tr('importRequest.errNoUrl')] }
   const bodies: string[] = []
   for (const part of dataParts) {
     if (isGet) {
@@ -324,14 +338,14 @@ function parseWget(input: string): ImportResult {
       if (val === undefined) i++
       const c = h.indexOf(':')
       if (c > 0) headers[h.slice(0, c).trim()] = h.slice(c + 1).trim()
-      else warnings.push(`请求头无法解析已跳过：${h}`)
+      else warnings.push(tr('importRequest.warnHeaderSkipped', { v: h }))
     } else if (key === '--post-data' || key === '--body-data') {
       body = val ?? takeArg(i)[0]
       if (val === undefined) i++
     } else if (key === '--post-file') {
-      warnings.push('--post-file 引用了本地文件，已忽略，请手动填 body')
+      warnings.push(tr('importRequest.warnPostFile'))
     } else if (key === '--body-file') {
-      warnings.push('--body-file 引用了本地文件，已忽略，请手动填 body')
+      warnings.push(tr('importRequest.warnBodyFile'))
     } else if (key === '--user') {
       user = val ?? takeArg(i)[0]
       if (val === undefined) i++
@@ -341,7 +355,7 @@ function parseWget(input: string): ImportResult {
     } else if (['-O', '-o', '-P', '-t', '-T', '-w', '--wait', '-e'].includes(key)) {
       if (val === undefined) i++ // 带参输出类选项直接跳过
     } else if (a.startsWith('-')) {
-      warnings.push(`未知选项已忽略：${a}`)
+      warnings.push(tr('importRequest.warnUnknownOption', { v: a }))
     } else if (!url) {
       url = a
     }
@@ -351,7 +365,7 @@ function parseWget(input: string): ImportResult {
     const basic = toBasicAuth(`${user}:${password}`)
     if (basic) headers['Authorization'] = basic
   }
-  if (!url) return { format: 'wget', parsed: {}, warnings: ['没找到 URL，请检查命令是否完整'] }
+  if (!url) return { format: 'wget', parsed: {}, warnings: [tr('importRequest.errNoUrl')] }
   const { path, query: urlQuery } = splitUrl(url, warnings)
   Object.assign(query, urlQuery)
   return {
@@ -448,14 +462,14 @@ function parsePowershell(input: string): ImportResult {
     if (m) positional = m[1]
   }
   const uri = rawUri ? unquotePs(rawUri) : positional ? unquotePs(positional) : undefined
-  if (!uri) return { format: 'powershell', parsed: {}, warnings: ['没找到 -Uri，请检查命令是否完整'] }
+  if (!uri) return { format: 'powershell', parsed: {}, warnings: [tr('importRequest.errNoUri')] }
   const rawMethod = psParam(t, ['Method'])
   const method = rawMethod ? unquotePs(rawMethod).toUpperCase() : 'GET'
   const rawHeaders = psParam(t, ['Headers'])
   if (rawHeaders && rawHeaders.trim().startsWith('@{')) {
     Object.assign(headers, parsePsHashtable(rawHeaders.trim().slice(2, -1)))
   } else if (rawHeaders) {
-    warnings.push('-Headers 不是哈希表写法，已忽略')
+    warnings.push(tr('importRequest.warnHeadersNotHash'))
   }
   const rawCt = psParam(t, ['ContentType'])
   if (rawCt) headers['Content-Type'] = unquotePs(rawCt)
@@ -513,7 +527,7 @@ function parseFetch(input: string): ImportResult {
   const warnings: string[] = []
   const t = input.trim()
   const urlM = /fetch\s*\(\s*(`|'|")([\s\S]*?)\1/.exec(t)
-  if (!urlM) return { format: 'fetch', parsed: {}, warnings: ['没找到 fetch 的 URL，请检查片段是否完整'] }
+  if (!urlM) return { format: 'fetch', parsed: {}, warnings: [tr('importRequest.errNoFetchUrl')] }
   const uri = urlM[2]
   const afterUrl = t.slice(urlM.index + urlM[0].length)
   const optStart = afterUrl.indexOf('{')
@@ -535,7 +549,7 @@ function parseFetch(input: string): ImportResult {
       let pm: RegExpExecArray | null
       let found = false
       while ((pm = pairRe.exec(inner + ','))) { headers[pm[1]] = pm[2]; found = true }
-      if (!found) warnings.push('headers 对象解析为空，已忽略')
+      if (!found) warnings.push(tr('importRequest.warnHeadersEmpty'))
     } else {
       const hArrM = /headers\s*:\s*\[\s*\[([\s\S]*?)\]\s*\]/.exec(opts)
       if (hArrM) {
@@ -555,11 +569,11 @@ function parseFetch(input: string): ImportResult {
         const relEnd = matchBrace(opts, openIdx)
         body = relEnd >= 0 ? opts.slice(openIdx, relEnd + 1) : opts.slice(openIdx)
       } else {
-        warnings.push('body 的 JSON.stringify 参数无法解析，已忽略')
+        warnings.push(tr('importRequest.warnStringifyArg'))
       }
     }
     if (body !== undefined && /^(GET|HEAD)$/i.test(method)) {
-      warnings.push(`${method} 一般不带 body，已保留，如不需要可手动清空`)
+      warnings.push(tr('importRequest.warnBodyKept', { method }))
     }
   }
   const { path, query } = splitUrl(uri, warnings)
@@ -582,7 +596,7 @@ function parseHttp(input: string): ImportResult {
   const warnings: string[] = []
   const lines = input.split(/\r?\n/)
   const m = /^(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s+(\S+)(?:\s+HTTP\/\d(?:\.\d)?)?\s*$/i.exec(lines[0].trim())
-  if (!m) return { format: 'http', parsed: {}, warnings: ['首行不是合法的请求行，请检查格式'] }
+  if (!m) return { format: 'http', parsed: {}, warnings: [tr('importRequest.errBadRequestLine')] }
   const method = m[1].toUpperCase()
   const headers: Record<string, string> = {}
   let j = 1
@@ -591,7 +605,7 @@ function parseHttp(input: string): ImportResult {
     if (!line.trim()) { j++; break }
     const c = line.indexOf(':')
     if (c > 0) headers[line.slice(0, c).trim()] = line.slice(c + 1).trim()
-    else warnings.push(`请求头无法解析已跳过：${line}`)
+    else warnings.push(tr('importRequest.warnHeaderSkipped', { v: line }))
   }
   const body = lines.slice(j).join('\n').trim() || undefined
   const target = m[2]
@@ -634,7 +648,7 @@ function parseUrl(input: string): ImportResult {
       path,
       query: Object.keys(query).length ? query : undefined,
     },
-    warnings: [...warnings, '纯 URL 只带入 path 与 query，method / headers / body 保持不变'],
+    warnings: [...warnings, tr('importRequest.hintUrlOnly')],
   }
 }
 
@@ -645,10 +659,10 @@ function parseJson(input: string): ImportResult {
     return {
       format: 'json',
       parsed: { body: t },
-      warnings: ['纯 JSON 只填入 body，其余字段保持不变'],
+      warnings: [tr('importRequest.hintJsonOnly')],
     }
   } catch {
-    return { format: 'unknown', parsed: {}, warnings: ['内容无法识别，请粘贴 curl / wget / PowerShell / fetch / HTTP 报文 / URL / JSON'] }
+    return { format: 'unknown', parsed: {}, warnings: [tr('importRequest.errUnrecognized')] }
   }
 }
 
@@ -656,7 +670,7 @@ function parseJson(input: string): ImportResult {
 
 export function parseImport(input: string): ImportResult {
   const t = (input || '').trim()
-  if (!t) return { format: 'unknown', parsed: {}, warnings: ['请先粘贴内容'] }
+  if (!t) return { format: 'unknown', parsed: {}, warnings: [tr('importRequest.needContent')] }
   switch (detectFormat(t)) {
     case 'curl': return parseCurl(t)
     case 'wget': return parseWget(t)
@@ -666,6 +680,6 @@ export function parseImport(input: string): ImportResult {
     case 'url': return parseUrl(t)
     case 'json': return parseJson(t)
     default:
-      return { format: 'unknown', parsed: {}, warnings: ['内容无法识别，请粘贴 curl / wget / PowerShell / fetch / HTTP 报文 / URL / JSON'] }
+      return { format: 'unknown', parsed: {}, warnings: [tr('importRequest.errUnrecognized')] }
   }
 }

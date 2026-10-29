@@ -24,6 +24,7 @@ import dataBank from './en/dataBank.ts'
 import pickBox from './en/pickBox.ts'
 import projectVars from './en/projectVars.ts'
 import apiDetail from './en/apiDetail.ts'
+import importRequest from './en/importRequest.ts'
 
 const en: MessageSchema = {
   common,
@@ -45,6 +46,7 @@ const en: MessageSchema = {
   pickBox,
   projectVars,
   apiDetail,
+  importRequest,
 }
 
 export default en

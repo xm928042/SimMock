@@ -270,7 +270,7 @@
       <div class="imp-bar">
         <el-button size="small" plain @click="pasteFromClipboard">{{ t('try.pasteFromClipboard') }}</el-button>
         <el-tag v-if="importText.trim()" size="small" :type="importResult.format === 'unknown' ? 'danger' : 'success'">
-          {{ IMPORT_FORMAT_LABEL[importResult.format] }}
+          {{ importFormatLabel(importResult.format) }}
         </el-tag>
       </div>
       <div v-if="importText.trim() && importResult.format !== 'unknown'" class="imp-preview">
@@ -318,7 +318,7 @@ import { useDrawerSize } from '@/composables/useDrawerSize'
 import TryRequestCard from './TryRequestCard.vue'
 import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
 import { copyToClipboard } from '@/utils/clipboard'
-import { IMPORT_FORMAT_LABEL, parseImport } from '@/utils/importRequest'
+import { importFormatLabel, parseImport } from '@/utils/importRequest'
 import { pathForParamExtraction } from '@/utils/tryRequestCard'
 import { ctxEquals } from '@/utils/requestCtxSync'
 import {
