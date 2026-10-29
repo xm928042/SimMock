@@ -217,7 +217,7 @@ export default {
     badMatchType: "API {p1} {p2} has an invalid match_type: {p3}",
     badSchemaVersion: "Unsupported schema_version={p1}; supported: {p2}",
     badStepList: "API {p1} {p2}: {p3} is invalid (must be a list of items containing op_id, at most 10)",
-    badStepTimeout: "API {p1} {p2}: step {p4} of {p3} has an invalid timeout_ms (an integer between 100 and 30000 milliseconds)",
+    badStepTimeout: "API {p1} {p2}: step {p3} #{p4} has an invalid timeout_ms (an integer between 100 and 30000 milliseconds)",
     badStub: "API {p1} {p2}, stub “{p3}”: {p4}",
     dirNotString: "Each directories element must be a string",
     dirsNotArray: "The directories field must be an array",

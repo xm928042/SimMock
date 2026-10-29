@@ -69,13 +69,30 @@ for (const e of entries) {
     zhDrift.push(`${e.key}\n      期望 ${expected}\n      实际 ${gotZh}`)
   }
 
+  // ⚠️ 2026-10-29 顺序一致性从"过度约束"改为**硬断言**。原注释写「英文可为语序
+  //    重排参数，顺序一致是过度约束（首版就误红）」，举的例子是
+  //    「API {p1} {p2}: step {p4} of {p3}」。实测那**正是缺陷本身**：
+  //    p3=步骤名、p4=序号，英文写成 step {p4} of {p3} → 用户看到
+  //    「step 2 of 请求体」。把缺陷当论据，判据就永远查不出它。
+  //    改前全量实测：305 条里"集合相同但顺序不同"的**仅此 1 条**，即这个 bug，
+  //    没有一条是正当重排 —— 所以顺序一致在现实语料上 0 误红。
+  //    真要为语序重排参数时，改这里之前先想清楚：重排后读者还能不能看出
+  //    哪个值是哪个槽？看不出就是互换，不是重排。
+  // 读**原文** e.en 的 {pN} 序列，不从渲染结果反推：两个参数值偶然相同时
+  // （如都是 "2"），哨兵就分不出谁是谁，反推会漏。
+  const enOrder = [...e.en.matchAll(/\{(p\d+)\}/g)].map((m) => m[1])
+  const zhOrder = Array.from({ length: holes }, (_, i) => `p${i + 1}`)
+  if (JSON.stringify(enOrder) !== JSON.stringify(zhOrder)) {
+    enHoles.push(
+      `${e.key} 占位顺序与中文不一致（zh ${zhOrder.join(',')} / en ${enOrder.join(',')}）\n      en: ${e.en}`,
+    )
+    continue
+  }
+
   const gotEn = render('en', e.key, named)
   // 只查 "有没有残留 {p" 是不够的：vue-i18n 对**缺失的具名参数**渲染成空串，
   // 英文把 {p1} 写成 {p9} 时一个 `{p` 都不剩（M2 变异实测漏过）。
   // 所以按顺序找哨兵：参数名写错 → 对应 Vn 消失，立刻红。
-  // 只查"集合"，不查顺序：英文可以为了语序重排参数（如
-  // 「API {p1} {p2}: step {p4} of {p3}」），顺序一致是**过度约束**（首版就误红）。
-  // 但每个哨兵都必须出现——少一个就说明英文用了不存在的参数名。
   const markersOk = Array.from({ length: holes }, (_, i) => `V${i + 1}`)
     .every((m) => gotEn.includes(m))
   const leftover = gotEn.includes('{p') || gotEn.includes('{}')

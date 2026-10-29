@@ -115,8 +115,8 @@ ENTRIES = [
      "API {p1} {p2} has an invalid match_type: {p3}"),
     ("接口 {} {} 的 {} 第 {} 步 timeout_ms 非法（需为 100~30000 之间的整数毫秒）",
      "errors.import.badStepTimeout",
-     "API {p1} {p2}: step {p4} of {p3} has an invalid timeout_ms (an integer between 100 and 30000 "
-     "milliseconds)"),
+     "API {p1} {p2}: step {p3} #{p4} has an invalid timeout_ms (an integer between 100 and "
+     "30000 milliseconds)"),
     ("接口 {} {} 的 {} 非法（须为元素含 op_id 的列表，上限 10）", "errors.import.badStepList",
      "API {p1} {p2}: {p3} is invalid (must be a list of items containing op_id, at most 10)"),
     ("接口 {} {} 的模板「{}」：{}", "errors.import.badStub",
