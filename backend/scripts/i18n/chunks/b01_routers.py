@@ -99,4 +99,8 @@ ENTRIES = [
     # errors_map.json，结构上看不见手写键，必须有守卫盯着（test_error_keys.py）。
     ("服务器内部错误，请稍后再试", "errors.internal.unexpected",
      "Internal server error — please try again later"),
+
+    # ---- path guard（app/middleware/path_guard.py，同样是手写 JSONResponse）----
+    ("请求路径包含非法控制字符", "errors.path.controlChars",
+     "The request path contains illegal control characters"),
 ]

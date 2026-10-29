@@ -30,8 +30,15 @@ class PathGuardMiddleware:
             return await self.app(scope, receive, send)
 
         await self._audit(scope, path)
+        # message_key 是叠加层：中文 message 逐字不动（API 消费者与日志依赖它），
+        # 英文界面靠它出英文。这里不走 AppError 是因为要赶在路由之前、且不想让
+        # 异常处理链决定这个 400 的形状（见模块 docstring：守卫优先）。
         response = JSONResponse(
-            {"error": "invalid_path", "message": "请求路径包含非法控制字符"},
+            {
+                "error": "invalid_path",
+                "message": "请求路径包含非法控制字符",
+                "message_key": "errors.path.controlChars",
+            },
             status_code=400,
             headers={"X-Mock-Reject": "invalid_path"},
         )

@@ -1096,6 +1096,11 @@
    "en": "The OpenAPI payload must be a JSON object"
   },
   {
+   "template": "请求路径包含非法控制字符",
+   "key": "errors.path.controlChars",
+   "en": "The request path contains illegal control characters"
+  },
+  {
    "template": "项目编码 {} 已存在",
    "key": "errors.project.codeExists",
    "en": "Project code {p1} already exists"

@@ -268,6 +268,9 @@ export default {
     noPaths: "OpenAPI 缺少 paths 或为空",
     notObject: "OpenAPI 内容必须是 JSON 对象",
   },
+  path: {
+    controlChars: "请求路径包含非法控制字符",
+  },
   project: {
     codeExists: "项目编码 {p1} 已存在",
     defaultAiSourceDisabled: "默认 AI 源「{p1}」已禁用，请先启用",

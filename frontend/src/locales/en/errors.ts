@@ -264,6 +264,9 @@ export default {
     noPaths: "The OpenAPI document has no paths",
     notObject: "The OpenAPI payload must be a JSON object",
   },
+  path: {
+    controlChars: "The request path contains illegal control characters",
+  },
   project: {
     codeExists: "Project code {p1} already exists",
     defaultAiSourceDisabled: "The default AI source “{p1}” is disabled — enable it first",

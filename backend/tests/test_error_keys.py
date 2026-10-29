@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import json
 import pathlib
 import re
 import subprocess
@@ -108,3 +109,73 @@ def test_diagnostics_inventory_is_up_to_date():
         cwd=ROOT, capture_output=True, text=True,
     )
     assert proc.returncode == 0, proc.stderr + proc.stdout
+
+
+# ---------------------------------------------------------------------------
+# 后端**实际发出**的键，前端必须都能翻译
+#
+# 上面的守卫全部以 `errors_map.json` 为输入，而那是 `iter_sites()` 的生成物。
+# 手写的 JSONResponse（`app/errors.py` 的 500 兜底、`app/middleware/path_guard.py`）
+# 不在 AST 扫描范围内，所以「键写进了响应体但前端目录里没有」这种错，
+# 前面 6 条断言**结构上看不见** —— 2026-10-29 的对抗审计实测踩到：
+# `errors.internal.unexpected` 英文界面掉中文，而 error-key-coverage 全绿。
+#
+# 本条的判据是**穷举源码里出现的所有 message_key 字面量**，与 errors_map.json
+# 取并集，再逐个断言它在前端两侧目录里可解析。新增任何一种"绕过 AppError 的
+# 错误响应"，只要带了 message_key 就会被这里看到。
+# ---------------------------------------------------------------------------
+
+_HANDWRITTEN_KEY_RE = re.compile(r"""["']message_key["']\s*:\s*["']([^"']+)["']""")
+
+
+def _emitted_keys() -> set[str]:
+    """源码里出现的全部 message_key：AST 生成的 + 手写 JSONResponse 的。"""
+    keys = {e["key"] for e in json.loads(ERRORS_MAP.read_text())["entries"]}
+    for path in sorted((ROOT / "app").rglob("*.py")):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        keys.update(_HANDWRITTEN_KEY_RE.findall(text))
+    return keys
+
+
+def _domain_block(blob: str, domain: str) -> str:
+    """截取 `  <domain>: { ... },` 这一段（按花括号配平，不靠正则猜结尾）。
+
+    为什么不能只按 leaf 名搜整文件：305 个键里有 11 组同名 leaf 跨域复用
+    （15 个 `notFound`、3 个 `nameTaken`……）。按 leaf 搜的话，`errors.user.notFound`
+    漏译会被 `errors.api.notFound` 的存在掩盖 —— 守卫看着全绿，英文界面照旧掉中文。
+    """
+    m = re.search(rf"^  {re.escape(domain)}: \{{", blob, re.M)
+    if not m:
+        return ""
+    depth = 0
+    for i in range(m.start(), len(blob)):
+        if blob[i] == "{":
+            depth += 1
+        elif blob[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return blob[m.start():i + 1]
+    return blob[m.start():]
+
+
+def test_every_emitted_key_resolves_in_both_locales():
+    frontend = ROOT.parent / "frontend" / "src" / "locales"
+    missing: list[str] = []
+    for key in sorted(_emitted_keys()):
+        _, domain, leaf = key.split(".", 2)
+        found_in = set()
+        for lang in ("zh-CN", "en"):
+            block = _domain_block((frontend / lang / "errors.ts").read_text(encoding="utf-8"), domain)
+            if re.search(rf"^\s*{re.escape(leaf)}\s*:", block, re.M):
+                found_in.add(lang)
+        if found_in != {"zh-CN", "en"}:
+            missing.append(f"{key}（缺 {'/'.join(sorted({'zh-CN', 'en'} - found_in))}）")
+    assert not missing, (
+        "后端会发出这些键，但前端目录里查不到 —— 英文界面会掉中文 message：\n  "
+        + "\n  ".join(missing)
+        + "\n修法：在 backend/scripts/i18n/chunks/*.py 里补一条，重跑 "
+        "build_map.py 与 i18n_errors.py gen。"
+    )
