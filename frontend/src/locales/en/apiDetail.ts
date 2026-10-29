@@ -29,6 +29,7 @@ export default {
   deleteSelected: 'Delete selected ({n})',
   defaultTag: 'Default',
   recordedTag: 'Recorded',
+  stubRef: ' · stub #{id}',
   stubIdTitle: 'Response template ID',
   newStub: 'New template',
   clone: 'Clone',

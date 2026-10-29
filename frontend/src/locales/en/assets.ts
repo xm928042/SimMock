@@ -37,6 +37,7 @@ export default {
   nameRulePlaceholder: 'Letters/digits/underscore/hyphen/CJK',
   nameRuleMsg: 'Only letters, digits, underscore, hyphen and CJK; 1–100 characters',
   nameRequired: 'Enter a name',
+  urlSchemeError: 'The URL must start with http:// or https://',
   urlRequired: 'Enter a URL',
   urlWarnTitle: 'External links are not fetched by the platform',
   urlWarnDesc: 'Responses redirect (302) to this address. If the external site goes down, this asset breaks too; the browser may also be unable to preview it because of the other site’s CORS policy.',

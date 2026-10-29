@@ -975,7 +975,7 @@ const nameMsg = () => t('assets.nameRuleMsg')
  * `HTTPS://x.com` 后端收，这里漏了 i 就会假拒用户一个后端认可的地址。
  */
 const URL_PATTERN = /^https?:\/\/\S+$/i
-const URL_MSG = '网址需以 http:// 或 https:// 开头'
+const URL_MSG = () => t('assets.urlSchemeError')
 
 /* ---------- 外部链接 ---------- */
 const urlDialog = ref(false)
@@ -989,7 +989,7 @@ const urlRules: FormRules = {
   ],
   url: [
     { required: true, message: t('assets.urlRequired'), trigger: 'blur' },
-    { pattern: URL_PATTERN, message: URL_MSG, trigger: 'blur' },
+    { pattern: URL_PATTERN, message: URL_MSG(), trigger: 'blur' },
   ],
 }
 
@@ -1048,7 +1048,7 @@ const editRules = computed<FormRules>(() => {
   if (editRow.value?.kind === 'url') {
     rules.url = [
       { required: true, message: t('assets.urlRequired'), trigger: 'blur' },
-      { pattern: URL_PATTERN, message: URL_MSG, trigger: 'blur' },
+      { pattern: URL_PATTERN, message: URL_MSG(), trigger: 'blur' },
     ]
   }
   return rules

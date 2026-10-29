@@ -110,6 +110,8 @@
               </div>
             </div>
             </template>
+            <!-- g.name 来自后端 setting.group（数据而非界面文案）；
+                 分组名的多语言随 P3 后端元数据一起做，这里比对的是原始值 -->
             <div v-if="g.name === '出站安全'" class="ss-row">
               <div class="ss-row-main">
                 <div class="ss-row-label mp-item-name">{{ t('settings.allowlistName') }}</div>

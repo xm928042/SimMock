@@ -896,29 +896,29 @@ function snapBasic(): BasicSnap {
 }
 /** 基本信息 7 字段的服务端原始态；loadProject / onSave 成功后刷新为基准 */
 const savedBasic = ref<BasicSnap>(snapBasic())
-/** 基本信息 Tab 改动过的身份字段 label，length 即「N 项未保存」 */
+/** 基本信息 Tab 改动过的身份字段 key，length 即「N 项未保存」（仅计数；将来展示时按 key 翻译） */
 const basicDirtyBasic = computed<string[]>(() => {
   const s = savedBasic.value
   const out: string[] = []
-  if ((form.name || '') !== s.name) out.push('名称')
-  if ((form.description || '') !== s.description) out.push('描述')
-  if ((form.base_path || '/') !== s.base_path) out.push('Base Path')
-  if (!!form.is_public !== s.is_public) out.push('可见性')
+  if ((form.name || '') !== s.name) out.push('name')
+  if ((form.description || '') !== s.description) out.push('description')
+  if ((form.base_path || '/') !== s.base_path) out.push('base_path')
+  if (!!form.is_public !== s.is_public) out.push('visibility')
   return out
 })
-/** 高级设置 Tab 改动过的配置字段 label */
+/** 高级设置 Tab 改动过的配置字段 key（同上，仅计数） */
 const basicDirtyAdvanced = computed<string[]>(() => {
   const s = savedBasic.value
   const out: string[] = []
-  if ((form.faker_locale || '') !== s.faker_locale) out.push('假数据语言')
-  if ((form.log_retention_days ?? null) !== s.log_retention_days) out.push('日志保留')
-  if (!headersEqual(form.global_headers, s.global_headers)) out.push('全局响应头')
-  if ((form.cors_origins || []).join('\n') !== s.cors_origins.join('\n')) out.push('跨域来源')
-  if (!!form.fallback_upstream?.enabled !== s.fallback_enabled) out.push('未命中透传')
-  if ((form.fallback_upstream?.base_url || '') !== s.fallback_base_url) out.push('透传地址')
-  if ((form.fallback_upstream?.timeout_s || 10) !== s.fallback_timeout_s) out.push('透传超时')
-  if (!!form.fallback_upstream?.allow_private !== s.fallback_allow_private) out.push('透传私网')
-  if (!!form.record_misses !== s.record_misses) out.push('录制未命中')
+  if ((form.faker_locale || '') !== s.faker_locale) out.push('faker_locale')
+  if ((form.log_retention_days ?? null) !== s.log_retention_days) out.push('log_retention_days')
+  if (!headersEqual(form.global_headers, s.global_headers)) out.push('global_headers')
+  if ((form.cors_origins || []).join('\n') !== s.cors_origins.join('\n')) out.push('cors_origins')
+  if (!!form.fallback_upstream?.enabled !== s.fallback_enabled) out.push('fallback_enabled')
+  if ((form.fallback_upstream?.base_url || '') !== s.fallback_base_url) out.push('fallback_base_url')
+  if ((form.fallback_upstream?.timeout_s || 10) !== s.fallback_timeout_s) out.push('fallback_timeout_s')
+  if (!!form.fallback_upstream?.allow_private !== s.fallback_allow_private) out.push('fallback_allow_private')
+  if (!!form.record_misses !== s.record_misses) out.push('record_misses')
   return out
 })
 /** 基本信息 Tab：丢弃改动，还原 4 个身份字段为服务端原始态 */

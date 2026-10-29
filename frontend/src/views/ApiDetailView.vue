@@ -217,7 +217,7 @@
                 <span class="sl-item-body-preview">{{ ex.response_body?.slice(0, 40) || '' }}</span>
               </div>
               <div class="sl-item-footer">
-                <span class="sl-item-id" :title="t('apiDetail.stubIdTitle')">#{{ idx + 1 }} · 模板 #{{ ex.id }}</span>
+                <span class="sl-item-id" :title="t('apiDetail.stubIdTitle')">#{{ idx + 1 }}{{ t('apiDetail.stubRef', { id: ex.id }) }}</span>
               </div>
             </div>
           </div>
@@ -1064,7 +1064,9 @@ async function onSaveAll() {
   }
 }
 
-/** REQ-006：新建三选一（空 JSON / 列表分页 / 错误体） */
+/** REQ-006：新建三选一（空 JSON / 列表分页 / 错误体）。
+ *  这里的 message 是**仿后端响应体**的示例数据（不是界面文案），
+ *  后端错误码文案由 P3 的 message_key 契约统一，故不走 locale 目录。 */
 const STUB_TEMPLATES: Record<string, { status_code: number; body: string }> = {
   blank: { status_code: 200, body: '{\n  "ok": true\n}' },
   page: {

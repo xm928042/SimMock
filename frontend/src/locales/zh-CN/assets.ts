@@ -37,6 +37,7 @@ export default {
   nameRulePlaceholder: '字母/数字/下划线/连字符/中文',
   nameRuleMsg: '只能含字母/数字/下划线/连字符/中文，1~100 字符',
   nameRequired: '请输入名称',
+  urlSchemeError: '网址需以 http:// 或 https:// 开头',
   urlRequired: '请输入网址',
   urlWarnTitle: '外部链接不会被平台抓取',
   urlWarnDesc: '响应时直接 302 跳转到该地址。外部站点挂了，这个资源也会失效；浏览器可能因对方 CORS 而无法直接预览。',

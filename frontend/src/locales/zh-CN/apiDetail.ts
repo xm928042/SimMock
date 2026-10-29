@@ -29,6 +29,7 @@ export default {
   defaultTag: '默认',
   recordedTag: '录制',
   stubIdTitle: '响应模板 ID',
+  stubRef: ' · 模板 #{id}',
   newStub: '新建模板',
   clone: '克隆',
   selectStubHint: '请选择左侧响应模板进行编辑',

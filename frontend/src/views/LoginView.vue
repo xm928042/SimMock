@@ -28,6 +28,7 @@
           <div class="brand-line">
             <img class="brand-logo" src="/logo.svg" :alt="t('auth.login.brandAlt')" />
             <div class="brand-title">
+            <!-- 品牌名只在中文界面出现；英文界面用纯 SimMock 字样 -->
             <template v-if="isZh">易摹<br />SimMock</template>
             <template v-else>SimMock</template>
           </div>
