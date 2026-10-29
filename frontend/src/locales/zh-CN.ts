@@ -24,6 +24,7 @@ import pickBox from './zh-CN/pickBox.ts'
 import projectVars from './zh-CN/projectVars.ts'
 import apiDetail from './zh-CN/apiDetail.ts'
 import importRequest from './zh-CN/importRequest.ts'
+import apiSteps from './zh-CN/apiSteps.ts'
 
 const zhCN = {
   common,
@@ -46,6 +47,7 @@ const zhCN = {
   projectVars,
   apiDetail,
   importRequest,
+  apiSteps,
 }
 
 export type MessageSchema = typeof zhCN

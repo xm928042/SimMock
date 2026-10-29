@@ -8,7 +8,6 @@
   "src/components/common/ImagePreviewCard.vue": 8,
   "src/components/common/JsonTreeView.vue": 20,
   "src/components/workbench/AiSourceSelect.vue": 3,
-  "src/components/workbench/ApiStepsPane.vue": 34,
   "src/components/workbench/AssetPicker.vue": 16,
   "src/components/workbench/AssetRefCell.vue": 4,
   "src/components/workbench/BodyKvRows.vue": 18,

@@ -18,7 +18,7 @@
         class="ad-steps-bank-btn"
         @click="emit('manage-bank')"
       >
-        <el-icon><Collection /></el-icon>管理数据银行
+        <el-icon><Collection /></el-icon>{{ t('apiSteps.manageBank') }}
       </el-button>
     </div>
     <p class="ad-steps-desc">{{ desc }}</p>
@@ -41,23 +41,23 @@
             :model-value="step.op_id"
             size="small"
             filterable
-            placeholder="选择数据银行操作"
+            :placeholder="t('apiSteps.pickOp')"
             class="ad-steps-op"
             :disabled="!canEdit"
             @change="(id: number) => { step.op_id = id }"
           >
             <el-option v-for="op in bankOps" :key="op.id" :value="op.id"
-              :label="`#${op.id} ${op.name} · ${op.op_type === 'db_query' ? '数据库查询' : '接口请求'}`" />
+              :label="opLabel(op)" />
           </el-select>
-          <el-tooltip v-if="!opById(step.op_id)" :content="`操作 #${step.op_id} 已被删除，请重新选择`" placement="top">
+          <el-tooltip v-if="!opById(step.op_id)" :content="t('apiSteps.opMissingTip', { id: step.op_id })" placement="top">
             <span class="ad-steps-opname ad-steps-opname--plain ad-steps-opname--missing">
-              #{{ step.op_id }} 已删除
+              #{{ step.op_id }} {{ t('apiSteps.opDeleted') }}
             </span>
           </el-tooltip>
           <div class="ad-steps-tail">
             <div class="ad-steps-timeout">
-              <el-tooltip content="单步超时：这一步自己最多跑多久，默认 10 秒" placement="top">
-                <span class="ad-steps-timeout-label">超时</span>
+              <el-tooltip :content="t('apiSteps.timeoutTip')" placement="top">
+                <span class="ad-steps-timeout-label">{{ t('apiSteps.timeoutLabel') }}</span>
               </el-tooltip>
               <el-input-number
                 :model-value="timeoutSeconds(step)"
@@ -70,9 +70,9 @@
                 :disabled="!canEdit"
                 @change="(v: number | undefined) => setTimeoutSeconds(step, v)"
               />
-              <span class="ad-steps-timeout-unit">秒</span>
+              <span class="ad-steps-timeout-unit">{{ t('apiSteps.seconds') }}</span>
             </div>
-            <el-tooltip content="试运行这一步，结果显示在下方预览" placement="top">
+            <el-tooltip :content="t('apiSteps.testStepTip')" placement="top">
               <span>
                 <button
                   type="button"
@@ -87,7 +87,7 @@
                  关着的状态才需要解释这个开关是干什么的。 -->
             <el-tooltip
               v-if="step.required !== false"
-              :content="canEdit ? '失败继续：这一步失败时跳过（用兜底变量）而不是整单 500' : readonlyTip"
+              :content="canEdit ? t('apiSteps.continueFailTip') : readonlyTip"
               placement="top"
             >
               <span>
@@ -106,10 +106,10 @@
               class="ad-steps-iconbtn ad-steps-iconbtn--on"
               :disabled="!canEdit"
               :aria-pressed="true"
-              title="已开启失败继续，点一下关闭"
+              :title="t('apiSteps.continueFailOn')"
               @click="toggleOptional(step)"
             ><el-icon><CircleCheckFilled /></el-icon></button>
-            <el-tooltip v-if="canEdit && opById(step.op_id)" content="编辑这个数据银行操作（只开编辑页，不开数据银行抽屉）" placement="top">
+            <el-tooltip v-if="canEdit && opById(step.op_id)" :content="t('apiSteps.editOpTip')" placement="top">
               <span>
                 <button
                   type="button"
@@ -119,7 +119,7 @@
                 ><el-icon><Edit /></el-icon></button>
               </span>
             </el-tooltip>
-            <el-tooltip :content="canEdit ? '移除这一步' : readonlyTip" placement="top">
+            <el-tooltip :content="canEdit ? t('apiSteps.removeStep') : readonlyTip" placement="top">
               <span>
                 <button
                   type="button"
@@ -143,7 +143,7 @@
       </div>
       <div v-if="canEdit" class="ad-steps-actions">
         <el-button size="small" :disabled="!bankOps.length || (steps || []).length >= 10" @click="addStep">
-          <el-icon><plus /></el-icon>添加步骤
+          <el-icon><plus /></el-icon>{{ t('apiSteps.addStep') }}
         </el-button>
       </div>
       <div v-if="!(steps || []).length" class="ad-steps-empty">{{ emptyText }}</div>
@@ -154,10 +154,10 @@
          顶部只是标题 + 条数，不是开关。 -->
     <section class="ad-steps-preview">
       <div class="ad-steps-preview-title">
-        <span>步骤预览</span>
+        <span>{{ t('apiSteps.previewTitle') }}</span>
         <span v-if="results.length" class="ad-steps-preview-count">{{ results.length }}</span>
       </div>
-      <p v-if="!results.length" class="ad-steps-preview-hint">点步骤上的 ▷ 试运行，结果按步骤显示在这里。</p>
+      <p v-if="!results.length" class="ad-steps-preview-hint">{{ t('apiSteps.previewHint') }}</p>
       <div v-for="r in results" :key="r.stepIdx" class="ad-steps-preview-item">
         <button
           type="button"
@@ -166,9 +166,9 @@
           @click="toggleFold(r.stepIdx)"
         >
           <el-icon class="ad-steps-caret" :class="{ 'is-folded': isFolded(r.stepIdx) }"><ArrowRight /></el-icon>
-          <span class="ad-steps-preview-step">第 {{ r.stepIdx + 1 }} 步</span>
+          <span class="ad-steps-preview-step">{{ t('apiSteps.stepNo', { n: r.stepIdx + 1 }) }}</span>
           <span class="ad-steps-preview-op">{{ r.opName }}</span>
-          <span class="ad-steps-preview-status" :class="r.ok ? 'is-ok' : 'is-fail'">{{ r.ok ? '成功' : '失败' }}</span>
+          <span class="ad-steps-preview-status" :class="r.ok ? 'is-ok' : 'is-fail'">{{ r.ok ? t('apiSteps.ok') : t('apiSteps.fail') }}</span>
           <!-- 失败时 status 已被徽标表达，这里不再重复一遍（曾出现两个「失败」） -->
           <span v-if="r.ok" class="ad-steps-preview-kind">{{ r.status }}</span>
           <span class="ad-steps-preview-ms">{{ r.ms }}ms</span>
@@ -177,7 +177,7 @@
           <!-- format 直接用 r.kind：stepTestFormat.detectBodyKind 已按内容嗅探 +
                Content-Type 兜底分出 json/xml/html/text -->
           <body-preview-box :text="r.body" :format="r.kind" />
-          <p v-if="r.truncated" class="ad-steps-preview-truncated">响应体过长，预览只显示前 200KB</p>
+          <p v-if="r.truncated" class="ad-steps-preview-truncated">{{ t('apiSteps.truncated') }}</p>
           <!-- 静默落库的反馈（2026-10-14 二期 Task 10 并入项）：这一步带 api 上下文时
                会把接口级变量**立即写库**，而这块面板原先只说「试运行」+ 结果 ——
                用户以为只是看了一眼，实际库已经改了。有落库就当场说清落了哪些。 -->
@@ -190,11 +190,14 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { ArrowRight, CircleCheck, CircleCheckFilled, Collection, Delete, Edit, Plus, VideoPlay } from '@element-plus/icons-vue'
 import type { ApiStep } from '@/api/apis'
 import type { BankOperation } from '@/api/bank'
 import HelpIcon from '@/components/common/HelpIcon.vue'
 import FallbackKvList from './FallbackKvList.vue'
+
+const { t } = useI18n()
 
 const MAX_API_STEPS = 10
 /** 单步超时：缺省 10s；区间与后端一致（100ms ~ 30s），此处按 0.1s 精度展示 */
@@ -243,24 +246,31 @@ function toggleFold(stepIdx: number) {
 }
 
 const isPre = computed(() => props.kind === 'pre')
-const title = computed(() => (isPre.value ? '前置步骤' : '后置步骤'))
+const title = computed(() => t(isPre.value ? 'apiSteps.titlePre' : 'apiSteps.titlePost'))
 // 口径（2026-10-14 三期 Task 12 订正）：捕获**不是**只写回项目级。写进哪一层由每行
 // 的「全局」复选框决定（scope），不勾就是**当前接口的接口级变量**（默认）。
 // 旧文案「只写回全局变量」/「捕获的变量在模板里用 ${vars.global.变量名} 引用」
 // 教的是错命名空间：用户照它写 ${vars.global.token}，而捕获默认落接口级 ——
 // 真跑直接报「变量未定义：vars.global 里没有名为「token」的变量」。
-const hint = computed(() => (isPre.value ? '按序执行，空则回落模板级' : '响应后执行，按作用域写回变量表'))
-const desc = computed(() => (isPre.value
-  ? '按顺序执行选中的数据银行操作。捕获的变量按「全局」复选框分层：不勾进接口级 ${vars.interface.变量名}，勾了进项目级 ${vars.global.变量名}。'
-  : '响应渲染成功后按序执行，执行失败返回后置失败错误，详情见调用日志。'))
-const helpTip = computed(() => (isPre.value ? '查看手册：前置步骤与数据银行' : '查看手册：后置步骤与数据银行'))
-const emptyText = computed(() => (isPre.value ? '暂无前置步骤' : '暂无后置步骤'))
+const hint = computed(() => t(isPre.value ? 'apiSteps.hintPre' : 'apiSteps.hintPost'))
+const desc = computed(() => t(isPre.value ? 'apiSteps.descPre' : 'apiSteps.descPost'))
+const helpTip = computed(() => t(isPre.value ? 'apiSteps.helpTipPre' : 'apiSteps.helpTipPost'))
+const emptyText = computed(() => t(isPre.value ? 'apiSteps.emptyPre' : 'apiSteps.emptyPost'))
 
 const opById = (id: number | undefined) =>
   (props.bankOps || []).find((o) => o.id === id)
 
-/** 只读态下禁用按钮的说明（与 WorkbenchView 工具栏同一措辞） */
-const readonlyTip = '公开项目仅成员可编辑，可到项目设置页申请加入'
+/** 只读态下禁用按钮的说明（与 WorkbenchView 工具栏同一措辞，共用同一条目录文案） */
+const readonlyTip = computed(() => t('workbench.readonlyProjectTip'))
+
+/** 下拉里的一项：`#12 名字 · 接口请求` */
+function opLabel(op: BankOperation): string {
+  return t('apiSteps.opOption', {
+    id: op.id,
+    name: op.name,
+    type: t(op.op_type === 'db_query' ? 'apiSteps.typeDbQuery' : 'apiSteps.typeHttp'),
+  })
+}
 
 function toggleOptional(step: ApiStep) {
   if (!props.canEdit) return
@@ -361,18 +371,18 @@ function addStep() {
   gap: 8px;
   font-size: 13px;
   font-weight: 600;
-  color: #303133;
+  color: var(--mp-color-text-primary);
 }
 .ad-steps-hint {
   font-weight: normal;
   font-size: 12px;
-  color: #909399;
+  color: var(--mp-color-text-secondary);
 }
 /* 「管理数据银行」靠右：标题行左半是只读说明，右半留给动作 */
 .ad-steps-bank-btn { margin-left: auto; }
 .ad-steps-desc {
   font-size: 12px;
-  color: #909399;
+  color: var(--mp-color-text-secondary);
   line-height: 1.6;
   margin: 0 0 8px;
 }
@@ -433,12 +443,12 @@ function addStep() {
    等于同一个名字出现两次（用户反馈「看不懂为什么要这些」）。
    这里只保留「操作已删除」的异常态提示。 */
 .ad-steps-opname--plain {
-  color: #909399;
+  color: var(--mp-color-text-secondary);
   font-size: 12px;
   flex: 0 1 auto;
   min-width: 0;
 }
-.ad-steps-opname--missing { color: #e6a23c; }
+.ad-steps-opname--missing { color: var(--mp-chip-template); }
 /* 图标按钮：替代原先的「失败继续」勾选框与「移除」文字按钮 */
 .ad-steps-iconbtn {
   border: 1px solid var(--mp-color-border-light, #eef0f3);
@@ -449,7 +459,7 @@ function addStep() {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: #909399;
+  color: var(--mp-color-text-secondary);
   cursor: pointer;
   flex: 0 0 auto;
 }
@@ -469,7 +479,7 @@ function addStep() {
 }
 /* 试运行中：转圈提示（与抽屉里 runningId 的 loading 态一致） */
 .ad-steps-iconbtn--busy { color: var(--mp-color-primary, #409eff); }
-.ad-steps-iconbtn--danger:not(:disabled):hover { color: #f56c6c; border-color: #f56c6c; }
+.ad-steps-iconbtn--danger:not(:disabled):hover { color: var(--mp-chip-delete); border-color: var(--mp-chip-delete); }
 /* 单步超时：标签 + 数字输入 + 单位，横向紧凑排布 */
 .ad-steps-timeout {
   display: inline-flex;
@@ -480,7 +490,7 @@ function addStep() {
 .ad-steps-timeout-label,
 .ad-steps-timeout-unit {
   font-size: 12px;
-  color: #909399;
+  color: var(--mp-color-text-secondary);
   white-space: nowrap;
 }
 .ad-steps-timeout :deep(.el-input-number) { width: 84px; }
