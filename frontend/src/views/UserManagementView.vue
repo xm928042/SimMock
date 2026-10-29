@@ -19,7 +19,7 @@
             原来那行「当前已有 N 个账号」由查询栏上方的计数条承担。 -->
     <div class="mp-page" ref="pageRef">
       <div class="mp-sec mp-head">
-        <h1 class="mp-title">用户管理</h1>
+        <h1 class="mp-title">{{ t('users.title') }}</h1>
         <div class="mp-head-r" />
       </div>
 
@@ -32,12 +32,12 @@
       -->
       <div class="mp-sec mp-query">
         <form class="mp-query-body" @submit.prevent="onQuery">
-          <div class="mp-grid mp-grid-fixed">
+          <div class="mp-grid mp-grid-fixed mp-grid--4">
             <div class="mp-fld">
-              <span class="mp-fld-l">用户名</span>
+              <span class="mp-fld-l">{{ t('users.fieldUsername') }}</span>
               <el-input
                 v-model="kw"
-                placeholder="用户名 / 姓名"
+                :placeholder="t('users.fieldUsername') + ' / ' + t('users.fieldDisplayName')"
                 clearable
                 class="page-filter-input"
               >
@@ -47,29 +47,29 @@
               </el-input>
             </div>
             <div class="mp-fld">
-              <span class="mp-fld-l">角色</span>
-              <el-select v-model="roleFilter" placeholder="全部" clearable class="page-filter-input">
-                <el-option label="管理员" value="admin" />
-                <el-option label="普通用户" value="normal" />
+              <span class="mp-fld-l">{{ t('users.fieldRole') }}</span>
+              <el-select v-model="roleFilter" :placeholder="t('users.all')" clearable class="page-filter-input">
+                <el-option :label="t('users.adminTag')" value="admin" />
+                <el-option :label="t('users.normalTag')" value="normal" />
               </el-select>
             </div>
             <div class="mp-fld">
-              <span class="mp-fld-l">状态</span>
-              <el-select v-model="statusFilter" placeholder="全部" clearable class="page-filter-input">
-                <el-option label="正常" value="normal" />
-                <el-option label="已禁用" value="disabled" />
+              <span class="mp-fld-l">{{ t('users.fieldStatus') }}</span>
+              <el-select v-model="statusFilter" :placeholder="t('users.all')" clearable class="page-filter-input">
+                <el-option :label="t('users.normalStatusTag')" value="normal" />
+                <el-option :label="t('users.disabledTag')" value="disabled" />
               </el-select>
             </div>
-          <!-- ⚠️ 按钮是栅格最后一项（3 个按钮占 2 列，故 mp-acts--wide） -->
-          <div class="mp-acts mp-acts--wide">
+          <!-- ⚠️ 按钮是栅格最后一项。只剩「查询/重置」两个，但仍保留 --wide
+               （占 2 列）：5 列档 3 筛选项 + 2 列 = 5 满行；4 列档 --wide 的 span
+               已降到 1 列（见 theme.css 1199 档），3 + 1 = 4 也满行。
+               「新建用户」2026-10-29 移到列表操作栏（用户要求：查询栏只留查询/重置）。 -->
+          <div class="mp-acts">
             <el-button type="primary" :loading="loading" @click="onQuery">
-              <el-icon><search /></el-icon><span>查询</span>
+              <el-icon><search /></el-icon><span>{{ t('common.action.search') }}</span>
             </el-button>
             <el-button @click="onResetFilters">
-              <el-icon><refresh-left /></el-icon><span>重置</span>
-            </el-button>
-            <el-button type="primary" plain @click="openCreateDialog">
-              <el-icon><plus /></el-icon><span>新建用户</span>
+              <el-icon><refresh-left /></el-icon><span>{{ t('common.action.reset') }}</span>
             </el-button>
           </div>
         </div>
@@ -82,23 +82,27 @@
         ⚠️ 批量四枚按钮原来用 size="small"（24px），与查询栏按钮不等高；
            现在统一由 theme.css 的容器查询分档给高度（L 32 / M 30 / XS 28）。
       -->
-      <div class="mp-sec mp-bar">
+      <div ref="barRef" class="mp-sec mp-bar">
         <div class="mp-bar-l">
-          <span class="mp-sel">共 <b>{{ total }}</b> 个账号</span>
-          <span class="mp-sel">已选
-            <el-button
-              link
-              type="primary"
-              :disabled="selectedCount === 0"
-              class="um-batchcount-num"
-              @click="selectedVisible = true"
-            >{{ selectedCount }}</el-button>
-            个</span>
+          <i18n-t keypath="users.totalAccounts" tag="span" class="mp-sel">
+            <template #n><b>{{ total }}</b></template>
+          </i18n-t>
+          <i18n-t keypath="users.selectedCount" tag="span" class="mp-sel">
+            <template #n>
+              <el-button
+                link
+                type="primary"
+                :disabled="selectedCount === 0"
+                class="um-batchcount-num"
+                @click="selectedVisible = true"
+              >{{ selectedCount }}</el-button>
+            </template>
+          </i18n-t>
           <el-button link type="primary" :disabled="selectedCount === 0" @click="clearSelection">
-            <el-icon><close /></el-icon><span>清空</span>
+            <el-icon><close /></el-icon><span>{{ t('users.clear') }}</span>
           </el-button>
           <el-button :disabled="selectedCount === 0" @click="openBatchResetDialog">
-            <el-icon><key /></el-icon><span>批量重置密码</span>
+            <el-icon><key /></el-icon><span>{{ t('users.batchReset') }}</span>
           </el-button>
           <el-button
             type="warning"
@@ -106,16 +110,24 @@
             :disabled="batchDisableForbidden !== ''"
             :title="batchDisableForbidden"
             @click="onBatchDisableAsk"
-          ><el-icon><lock /></el-icon><span>批量禁用</span></el-button>
+          ><el-icon><lock /></el-icon><span>{{ t('users.batchDisable') }}</span></el-button>
           <el-button
             type="danger"
             plain
             :disabled="batchDeleteForbidden !== ''"
             :title="batchDeleteForbidden"
             @click="onBatchDeleteAsk"
-          ><el-icon><delete /></el-icon><span>批量删除</span></el-button>
+          ><el-icon><delete /></el-icon><span>{{ t('users.batchDelete') }}</span></el-button>
+          <!-- 2026-10-29（用户：「之前让你改的几个页面新增功能都有问题，应该放在左侧，
+             和批量重置等功能一样放在同一个背景里」）：新增类按钮归操作行**左侧**，
+             与计数 / 批量操作同组；右侧（.mp-bar-r）不再单挂一个主按钮 ——
+             那会让它在窄屏压到批量按钮上（用户截图：新建用户盖住批量禁用）。
+             ⚠️ 顺序放在批量操作之后：批量按钮作用于「已选中的行」，新增作用于
+             整张表，视觉上从"对选中做什么"收尾到"造一条新的"。 -->
+          <el-button type="primary" plain @click="openCreateDialog">
+            <el-icon><plus /></el-icon><span>{{ t('users.newUser') }}</span>
+          </el-button>
         </div>
-        <div class="mp-bar-r" />
       </div>
 
       <!-- 表格外包 .mp-tbl-scroll：列宽保持自然宽度，窄屏横向滚而不被裁 -->
@@ -125,7 +137,7 @@
         ref="tableRef"
         :data="rows"
         stripe
-        empty-text="暂无用户"
+        :empty-text="t('users.empty')"
         size="small"
         class="um-table"
         row-key="id"
@@ -141,7 +153,7 @@
              page_size(≤200) 变成「总条数」，本表 2004 条 → 4 位数；给到 96px
              （内容区 72px）覆盖到 7 位数，即百万用户量级，与 ID 列同标准。
         -->
-        <el-table-column type="index" label="#" width="96" :index="rowIndex" :resizable="false" />
+        <el-table-column type="index" label="#" min-width="64" :index="rowIndex" :resizable="false" />
         <!--
           ID 列宽度是量出来的，不是拍的：
           Element Plus 的 .cell 左右各 12px padding，占掉 24px。原来 width="50"
@@ -163,13 +175,13 @@
           姓名实测 5 字中文名需 96px，原 min-width=70 的内容区只剩 46px，连 4 字名
           （48px）都放不下，故提到 96。两列都是 min-width，窗口宽时自动吸收余量。
         -->
-        <el-table-column prop="username" label="用户名" min-width="118" show-overflow-tooltip resizable>
+        <el-table-column prop="username" :label="t('users.fieldUsername')" min-width="110" show-overflow-tooltip resizable>
           <template #default="{ row }">
             <span class="um-name">{{ row.username }}</span>
-            <el-tag v-if="row.id === authStore.user?.id" size="small" type="info" class="um-me-tag">我</el-tag>
+            <el-tag v-if="row.id === authStore.user?.id" size="small" type="info" class="um-me-tag">{{ t('users.meTag') }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="display_name" label="姓名" min-width="96" show-overflow-tooltip resizable>
+        <el-table-column prop="display_name" :label="t('users.fieldDisplayName')" min-width="80" show-overflow-tooltip resizable>
           <template #default="{ row }">
             <span v-if="row.display_name">{{ row.display_name }}</span>
             <span v-else class="um-empty">—</span>
@@ -187,16 +199,16 @@
           状态 3 字「已禁用」tag ≈ 52px + 24 = 76 → 76（贴着下限，别再压）；
           创建时间见下方注释（174）。
         -->
-        <el-table-column label="角色" min-width="90" resizable>
+        <el-table-column :label="t('users.fieldRole')" min-width="84" resizable>
           <template #default="{ row }">
-            <el-tag v-if="row.is_admin" type="warning" size="small">管理员</el-tag>
-            <el-tag v-else type="info" size="small" effect="plain">普通用户</el-tag>
+            <el-tag v-if="row.is_admin" type="warning" size="small">{{ t('users.adminTag') }}</el-tag>
+            <el-tag v-else type="info" size="small" effect="plain">{{ t('users.normalTag') }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="状态" min-width="76" resizable>
+        <el-table-column :label="t('users.fieldStatus')" min-width="70" resizable>
           <template #default="{ row }">
-            <el-tag v-if="row.is_disabled" type="danger" size="small">已禁用</el-tag>
-            <el-tag v-else type="success" size="small" effect="plain">正常</el-tag>
+            <el-tag v-if="row.is_disabled" type="danger" size="small">{{ t('users.disabledTag') }}</el-tag>
+            <el-tag v-else type="success" size="small" effect="plain">{{ t('users.normalStatusTag') }}</el-tag>
           </template>
         </el-table-column>
         <!--
@@ -209,7 +221,7 @@
           2026-10-13：width=174 改 min-width=174（弹性列，随窗口伸缩，见上方
           角色/状态注释）；174 仍是地板，窄屏不会被压窄到截断日期。
         -->
-        <el-table-column prop="created_at" label="创建时间" min-width="174" show-overflow-tooltip resizable>
+        <el-table-column prop="created_at" :label="t('users.fieldCreatedAt')" min-width="174" show-overflow-tooltip resizable>
           <template #default="{ row }">
             <span class="um-nowrap">{{ formatTime(row.created_at) }}</span>
           </template>
@@ -223,34 +235,65 @@
           历史：曾改 min-width="200" 让 EP 当弹性列收缩、配合 theme.css ≤1200px
           放开 white-space 折行——那正是用户否掉的方案，已删除。
         -->
-        <el-table-column label="操作" width="390" align="right" class-name="um-ops-cell" resizable>
+        <!-- 操作列：图标按钮（2026-10-29 与其余四页统一，规格见 theme.css
+             的 .mp-ops/.mp-op）。列宽 390 → 160：四个文字按钮（编辑/重置密码/
+             启用/禁用/删除）当年要 390px 才不折行，是整表溢出最重的一列。
+             四枚 30×30 图标 = 4×30 + 3×4 gap = 132，加 .cell 的 24px 内距 = 156。
+             ⚠️ 「禁用」和「删除」有业务门禁（disableForbidden/deleteForbidden），
+                不可点时**不加 disabled 属性** —— disabled 不派发 mouseenter，
+                解释原因的那个 tooltip 就永远弹不出来。改用 .is-disabled 类，
+                点击在模板里短路。 -->
+        <el-table-column :label="t('users.colOps')" width="160" align="center" class-name="um-ops-cell" resizable>
           <template #default="{ row }">
-            <el-button size="small" :icon="Edit" @click="openEditDialog(row)">编辑</el-button>
-            <el-button size="small" :icon="Key" @click="openResetDialog(row)">重置密码</el-button>
-            <el-button
-              size="small"
-              :type="row.is_disabled ? 'success' : 'warning'"
-              plain
-              :icon="row.is_disabled ? Unlock : Lock"
-              :disabled="disableForbidden(row) !== ''"
-              :title="disableForbidden(row)"
-              @click="onToggleDisableAsk(row)"
-            >{{ row.is_disabled ? '启用' : '禁用' }}</el-button>
-            <el-tooltip
-              v-if="deleteForbidden(row) !== ''"
-              :content="deleteForbidden(row)"
-              placement="top"
-            >
-              <el-button size="small" type="danger" plain disabled :icon="Delete">删除</el-button>
-            </el-tooltip>
-            <el-button
-              v-else
-              size="small"
-              type="danger"
-              plain
-              :icon="Delete"
-              @click="onDeleteAsk(row)"
-            >删除</el-button>
+            <div class="mp-ops">
+              <el-tooltip :content="t('users.editUser')" placement="top">
+                <button type="button" class="mp-op" :aria-label="t('users.editUser')" @click="openEditDialog(row)">
+                  <el-icon :size="18"><Edit /></el-icon>
+                </button>
+              </el-tooltip>
+              <el-tooltip :content="t('users.resetPassword')" placement="top">
+                <button type="button" class="mp-op" :aria-label="t('users.resetPassword')" @click="openResetDialog(row)">
+                  <el-icon :size="18"><Key /></el-icon>
+                </button>
+              </el-tooltip>
+              <el-tooltip
+                :content="disableForbidden(row) || (row.is_disabled ? t('users.enableUser') : t('users.disableUser'))"
+                placement="top"
+              >
+                <span class="mp-op-wrap">
+                  <button
+                    type="button"
+                    class="mp-op"
+                    :class="{ 'is-disabled': disableForbidden(row) !== '' }"
+                    :aria-label="row.is_disabled ? t('users.enableUser') : t('users.disableUser')"
+                    :aria-disabled="disableForbidden(row) !== ''"
+                    @click="disableForbidden(row) === '' && onToggleDisableAsk(row)"
+                  >
+                    <el-icon :size="18">
+                      <Unlock v-if="row.is_disabled" />
+                      <Lock v-else />
+                    </el-icon>
+                  </button>
+                </span>
+              </el-tooltip>
+              <el-tooltip
+                :content="deleteForbidden(row) || t('users.deleteUser')"
+                placement="top"
+              >
+                <span class="mp-op-wrap">
+                  <button
+                    type="button"
+                    class="mp-op is-danger"
+                    :class="{ 'is-disabled': deleteForbidden(row) !== '' }"
+                    :aria-label="t('users.deleteUser')"
+                    :aria-disabled="deleteForbidden(row) !== ''"
+                    @click="deleteForbidden(row) === '' && onDeleteAsk(row)"
+                  >
+                    <el-icon :size="18"><Delete /></el-icon>
+                  </button>
+                </span>
+              </el-tooltip>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -271,7 +314,7 @@
     </div>
 
     <!-- 新建用户 -->
-    <el-dialog v-model="createVisible" title="新建用户" width="460px">
+    <el-dialog v-model="createVisible" :title="t('users.createTitle')" width="460px">
       <el-form
         ref="createFormRef"
         :model="createForm"
@@ -279,40 +322,40 @@
         label-position="top"
         @keyup.enter="onCreate"
       >
-        <el-form-item label="用户名" prop="username">
-          <el-input v-model="createForm.username" placeholder="字母/数字/-_, 1-50 字符" />
+        <el-form-item :label="t('users.fieldUsername')" prop="username">
+          <el-input v-model="createForm.username" :placeholder="t('users.usernamePlaceholder')" />
         </el-form-item>
-        <el-form-item label="姓名" prop="display_name">
+        <el-form-item :label="t('users.fieldDisplayName')" prop="display_name">
           <el-input
             v-model="createForm.display_name"
-            placeholder="可选；便于区分同名账号"
+            :placeholder="t('users.displayNameOptionalPlaceholder')"
             maxlength="100"
             show-word-limit
           />
         </el-form-item>
-        <el-form-item label="初始密码" prop="password">
+        <el-form-item :label="t('users.fieldInitialPassword')" prop="password">
           <el-input
             v-no-space v-model="createForm.password"
             type="password"
             show-password
-            placeholder="长度 8-128，含大小写 + 数字，不含空格"
+            :placeholder="t('users.passwordRulePlaceholder')"
             maxlength="128"
           />
           <password-strength :value="createForm.password" />
         </el-form-item>
         <el-form-item prop="is_admin">
           <el-switch v-model="createForm.is_admin" />
-          <span class="um-switch-tip">设为管理员（拥有用户管理权限）</span>
+          <span class="um-switch-tip">{{ t('users.makeAdminTip') }}</span>
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="createVisible = false">取消</el-button>
-        <el-button type="primary" :loading="createLoading" @click="onCreate">创建</el-button>
+        <el-button @click="createVisible = false">{{ t('common.action.cancel') }}</el-button>
+        <el-button type="primary" :loading="createLoading" @click="onCreate">{{ t('users.create') }}</el-button>
       </template>
     </el-dialog>
 
     <!-- 重置密码 -->
-    <el-dialog v-model="resetVisible" :title="`重置「${resetTarget?.username}」的密码`" width="460px">
+    <el-dialog v-model="resetVisible" :title="t('users.resetTitle', { name: resetTarget?.username })" width="460px">
       <el-form
         ref="resetFormRef"
         :model="resetForm"
@@ -320,42 +363,42 @@
         label-position="top"
         @keyup.enter="onReset"
       >
-        <el-form-item label="新密码" prop="new_password">
+        <el-form-item :label="t('users.fieldNewPassword')" prop="new_password">
           <el-input
             v-no-space v-model="resetForm.new_password"
             type="password"
             show-password
-            placeholder="长度 8-128，含大小写 + 数字，不含空格"
+            :placeholder="t('users.passwordRulePlaceholder')"
             maxlength="128"
           />
           <password-strength :value="resetForm.new_password" />
         </el-form-item>
-        <el-form-item label="确认新密码" prop="confirm_password">
+        <el-form-item :label="t('users.fieldConfirmPassword')" prop="confirm_password">
           <el-input v-no-space v-model="resetForm.confirm_password" type="password" show-password maxlength="128" />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="resetVisible = false">取消</el-button>
-        <el-button type="primary" :loading="resetLoading" @click="onReset">提交</el-button>
+        <el-button @click="resetVisible = false">{{ t('common.action.cancel') }}</el-button>
+        <el-button type="primary" :loading="resetLoading" @click="onReset">{{ t('common.action.submit') }}</el-button>
       </template>
     </el-dialog>
 
     <!-- 批量结果明细：成功数 + 逐条失败原因 -->
-    <el-dialog v-model="batchResultVisible" title="批量操作结果" width="520px">
-      <p>成功 {{ batchResult.success }} 个，失败 {{ batchResult.failed.length }} 个</p>
-      <el-table :data="batchResult.failed" empty-text="无" max-height="300">
-        <el-table-column label="用户" min-width="140">
+    <el-dialog v-model="batchResultVisible" :title="t('users.batchResultTitle')" width="520px">
+      <p>{{ t('users.batchResultSummary', { ok: batchResult.success, failed: batchResult.failed.length }) }}</p>
+      <el-table :data="batchResult.failed" :empty-text="t('users.none')" max-height="300">
+        <el-table-column :label="t('users.colUser')" min-width="140">
           <template #default="{ row }">{{ row.username || row.user_id }}</template>
         </el-table-column>
-        <el-table-column prop="message" label="失败原因" min-width="200" />
+        <el-table-column prop="message" :label="t('users.colReason')" min-width="200" />
       </el-table>
       <template #footer>
-        <el-button type="primary" @click="batchResultVisible = false">知道了</el-button>
+        <el-button type="primary" @click="batchResultVisible = false">{{ t('users.gotIt') }}</el-button>
       </template>
     </el-dialog>
     <!-- 批量重置密码 -->
-    <el-dialog v-model="batchResetVisible" title="批量重置密码" width="460px">      <p class="um-batchreset-tip">
-        将把选中 {{ selectedCount }} 个用户（{{ batchResetNames }}）的密码重置为下方新密码。
+    <el-dialog v-model="batchResetVisible" :title="t('users.batchResetTitle')" width="460px">      <p class="um-batchreset-tip">
+        {{ t('users.batchResetTip', { n: selectedCount, names: batchResetNames }) }}
       </p>
       <el-form
         ref="batchResetFormRef"
@@ -364,61 +407,61 @@
         label-position="top"
         @keyup.enter="onBatchReset"
       >
-        <el-form-item label="新密码" prop="new_password">
+        <el-form-item :label="t('users.fieldNewPassword')" prop="new_password">
           <el-input
             v-no-space v-model="batchResetForm.new_password"
             type="password"
             show-password
-            placeholder="长度 8-128，含大小写 + 数字，不含空格"
+            :placeholder="t('users.passwordRulePlaceholder')"
             maxlength="128"
           />
           <password-strength :value="batchResetForm.new_password" />
         </el-form-item>
-        <el-form-item label="确认新密码" prop="confirm_password">
+        <el-form-item :label="t('users.fieldConfirmPassword')" prop="confirm_password">
           <el-input v-no-space v-model="batchResetForm.confirm_password" type="password" show-password maxlength="128" />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="batchResetVisible = false">取消</el-button>
-        <el-button type="primary" :loading="batchResetLoading" @click="onBatchReset">提交</el-button>
+        <el-button @click="batchResetVisible = false">{{ t('common.action.cancel') }}</el-button>
+        <el-button type="primary" :loading="batchResetLoading" @click="onBatchReset">{{ t('common.action.submit') }}</el-button>
       </template>
     </el-dialog>
 
     <!-- 已选清单：点“已选 N 个”查看，可逐个取消勾选 -->
-    <el-dialog v-model="selectedVisible" title="已选用户" width="640px">
-      <el-table :data="selectedList" empty-text="暂无已选" max-height="360">
+    <el-dialog v-model="selectedVisible" :title="t('users.selectedTitle')" width="640px">
+      <el-table :data="selectedList" :empty-text="t('users.noSelected')" max-height="360">
         <!-- 行号列：本表不分页，el-table 的页内下标就是全局行号，无需 :index。
              列宽 96px 理由见主表 # 列注释（.cell padding 吃掉 24px，数字放不下会逐字换行）。 -->
         <el-table-column type="index" label="#" width="96" />
-        <el-table-column prop="username" label="用户名" min-width="120" />
-        <el-table-column prop="display_name" label="姓名" min-width="100">
+        <el-table-column prop="username" :label="t('users.fieldUsername')" min-width="120" />
+        <el-table-column prop="display_name" :label="t('users.fieldDisplayName')" min-width="100">
           <template #default="{ row }">
             <span v-if="row.display_name">{{ row.display_name }}</span>
             <span v-else class="um-empty">—</span>
           </template>
         </el-table-column>
-        <el-table-column label="角色" width="90">
+        <el-table-column :label="t('users.fieldRole')" width="90">
           <template #default="{ row }">
-            <el-tag v-if="row.is_admin" type="warning" size="small">管理员</el-tag>
-            <el-tag v-else type="info" size="small" effect="plain">普通用户</el-tag>
+            <el-tag v-if="row.is_admin" type="warning" size="small">{{ t('users.adminTag') }}</el-tag>
+            <el-tag v-else type="info" size="small" effect="plain">{{ t('users.normalTag') }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="80" align="right">
+        <el-table-column :label="t('users.colOps')" width="80" align="right">
           <template #default="{ row }">
-            <el-button link type="danger" size="small" @click="unselectUser(row.id)">移除</el-button>
+            <el-button link type="danger" size="small" @click="unselectUser(row.id)">{{ t('users.remove') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
       <template #footer>
-        <el-button @click="clearSelection">清空</el-button>
-        <el-button type="primary" @click="selectedVisible = false">关闭</el-button>
+        <el-button @click="clearSelection">{{ t('users.clear') }}</el-button>
+        <el-button type="primary" @click="selectedVisible = false">{{ t('users.close') }}</el-button>
       </template>
     </el-dialog>
 
     <!-- 编辑用户：仅 admin 可调；改姓名 / 角色，username 不开放修改 -->
     <el-dialog
       v-model="editVisible"
-      :title="`编辑用户「${editTarget?.username}」`"
+      :title="t('users.editTitle', { name: editTarget?.username })"
       width="460px"
     >
       <el-form
@@ -427,30 +470,30 @@
         :rules="editRules"
         label-position="top"
       >
-        <el-form-item label="用户名">
+        <el-form-item :label="t('users.fieldUsername')">
           <!-- 仅展示，不允许修改：用户名是登录账号 -->
           <el-input :model-value="editTarget?.username" disabled />
         </el-form-item>
-        <el-form-item label="姓名" prop="display_name">
+        <el-form-item :label="t('users.fieldDisplayName')" prop="display_name">
           <el-input
             v-model="editForm.display_name"
-            placeholder="留空则清空姓名；便于区分同名账号"
+            :placeholder="t('users.displayNameEditPlaceholder')"
             maxlength="100"
             show-word-limit
             clearable
           />
         </el-form-item>
-        <el-form-item label="角色" prop="is_admin">
+        <el-form-item :label="t('users.fieldRole')" prop="is_admin">
           <el-switch v-model="editForm.is_admin" :disabled="isEditingSelf" />
           <span class="um-switch-tip">
-            {{ editForm.is_admin ? '管理员（拥有用户管理权限）' : '普通用户' }}
-            <template v-if="isEditingSelf">· 不能取消自己的管理员权限</template>
+            {{ editForm.is_admin ? t('users.adminRoleTip') : t('users.normalRoleTip') }}
+            <template v-if="isEditingSelf">{{ t('users.selfAdminLockTip') }}</template>
           </span>
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="editVisible = false">取消</el-button>
-        <el-button type="primary" :loading="editLoading" @click="onEdit">保存</el-button>
+        <el-button @click="editVisible = false">{{ t('common.action.cancel') }}</el-button>
+        <el-button type="primary" :loading="editLoading" @click="onEdit">{{ t('common.action.save') }}</el-button>
       </template>
     </el-dialog>
   </app-shell>
@@ -458,8 +501,10 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { useScrollHint } from '@/composables/useScrollHint'
 import { useTableColumnResize } from '@/utils/useContainerNarrow'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
+import { useI18n } from 'vue-i18n'
 import {
   Close,
   Delete,
@@ -490,12 +535,17 @@ import {
 } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
 
+const { t } = useI18n()
 const authStore = useAuthStore()
 
 /* ---------- 列表（服务端筛选：关键词用户名/姓名 + 角色 + 分页） ---------- */
 const loading = ref(false)
 const rows = ref<UserBrief[]>([])
 const kw = ref('')
+/* 窄屏下工具条横向溢出时，useScrollHint 会加 .mp-bar--scrollable，
+   theme.css 用 mask 做右端渐隐。不加这个，按钮能滚但用户不知道要滚。 */
+const barRef = ref<HTMLElement | null>(null)
+const syncBarHint = useScrollHint(barRef)
 const roleFilter = ref<'' | 'admin' | 'normal'>('')
 const statusFilter = ref<'' | 'normal' | 'disabled'>('')
 const page = ref(1)
@@ -576,30 +626,30 @@ function onResetFilters() {
 /** 禁用按钮的禁用原因（空串=可点）：自己 / 管理员（须先降级）/ 已禁用态走启用不受限 */
 function disableForbidden(row: UserBrief): string {
   if (row.is_disabled) return ''
-  if (row.id === authStore.user?.id) return '不能禁用当前登录用户'
-  if (row.is_admin) return '管理员需先设为普通用户才能禁用'
+  if (row.id === authStore.user?.id) return t('users.cannotDisableSelf')
+  if (row.is_admin) return t('users.mustDemoteToDisable')
   return ''
 }
 /** 删除按钮的禁用原因（空串=可点） */
 function deleteForbidden(row: UserBrief): string {
-  if (row.id === authStore.user?.id) return '不能删除当前登录用户'
-  if (row.is_admin) return '管理员需先设为普通用户才能删除'
+  if (row.id === authStore.user?.id) return t('users.cannotDeleteSelf')
+  if (row.is_admin) return t('users.mustDemoteToDelete')
   return ''
 }
 async function onToggleDisableAsk(row: UserBrief) {
   if (disableForbidden(row) !== '') return
   const ok = await confirmAction(
     row.is_disabled
-      ? `确认启用用户「${row.username}」？`
-      : `确认禁用用户「${row.username}」？禁用后无法登录`,
-    '确认',
+      ? t('users.enableConfirm', { name: row.username })
+      : t('users.disableConfirm', { name: row.username }),
+    t('users.confirmTitle'),
   )
   if (ok) await onToggleDisable(row)
 }
 async function onToggleDisable(row: UserBrief) {
   try {
     await adminUpdateUser(row.id, { is_disabled: !row.is_disabled })
-    ElMessage.success(row.is_disabled ? `已启用用户 ${row.username}` : `已禁用用户 ${row.username}`)
+    ElMessage.success(row.is_disabled ? t('users.enabledUser', { name: row.username }) : t('users.disabledUser', { name: row.username }))
     await load()
   } catch {
     /* 拦截器已提示（如不能禁用自己） */
@@ -614,13 +664,13 @@ const selectedList = computed(() => [...selectedMap.value.values()])
 /** 勾选中含管理员时整组禁用批量删/禁（须先降级；重置密码不受影响） */
 const hasSelectedAdmin = computed(() => selectedList.value.some(r => r.is_admin))
 const batchDeleteForbidden = computed(() => {
-  if (selectedCount.value === 0) return '请先勾选用户'
-  if (hasSelectedAdmin.value) return '勾选中含管理员，请先取消勾选或将其设为普通用户'
+  if (selectedCount.value === 0) return t('users.selectFirst')
+  if (hasSelectedAdmin.value) return t('users.selectedHasAdmin')
   return ''
 })
 const batchDisableForbidden = computed(() => {
-  if (selectedCount.value === 0) return '请先勾选用户'
-  if (hasSelectedAdmin.value) return '勾选中含管理员，请先取消勾选或将其设为普通用户'
+  if (selectedCount.value === 0) return t('users.selectFirst')
+  if (hasSelectedAdmin.value) return t('users.selectedHasAdmin')
   return ''
 })
 
@@ -668,9 +718,14 @@ const selectedVisible = ref(false)
 
 /* ---------- 批量操作（统一单接口，一次请求处理全部选中） ---------- */
 /** 批量结果 toast：成功计数 + 逐条失败原因（用户名：原因） */
-function toastBatchResult(verb: string, res: UserBatchResult) {
+const BATCH_DONE_KEY: Record<'delete' | 'disable' | 'reset', string> = {
+  delete: 'users.batchDoneDelete',
+  disable: 'users.batchDoneDisable',
+  reset: 'users.batchDoneReset',
+}
+function toastBatchResult(verb: keyof typeof BATCH_DONE_KEY, res: UserBatchResult) {
   if (res.failed.length === 0) {
-    ElMessage.success(`已${verb}${res.success}个用户`)
+    ElMessage.success(t(BATCH_DONE_KEY[verb], { n: res.success }))
   } else {
     batchResult.value = { verb, success: res.success, failed: res.failed }
     batchResultVisible.value = true
@@ -686,17 +741,17 @@ const batchResult = ref<{ verb: string; success: number; failed: { user_id?: num
 async function onBatchDeleteAsk() {
   if (batchDeleteForbidden.value !== '') return
   const targets = [...selectedList.value]
-  const names = targets.map(r => r.username).join('、')
+  const names = targets.map(r => r.username).join(t('common.sep.list'))
   const ok = await confirmAction(
-    `确认删除选中的 ${targets.length} 个用户（${names}）？其名下项目将保留并转给你`,
-    '批量删除确认',
+    t('users.batchDeleteConfirm', { n: targets.length, names }),
+    t('users.batchDeleteTitle'),
   )
   if (!ok) return
   try {
     const { data } = await batchUsers('delete', targets.map(r => r.id))
     clearSelection()
     await load()
-    toastBatchResult('删除', data)
+    toastBatchResult('delete', data)
   } catch {
     /* 拦截器已提示 */
   }
@@ -706,15 +761,15 @@ async function onBatchDisableAsk() {
   if (batchDisableForbidden.value !== '') return
   const targets = [...selectedList.value]
   const ok = await confirmAction(
-    `确认禁用选中的 ${targets.length} 个用户？禁用后无法登录`,
-    '批量禁用确认',
+    t('users.batchDisableConfirm', { n: targets.length }),
+    t('users.batchDisableTitle'),
   )
   if (!ok) return
   try {
     const { data } = await batchUsers('disable', targets.map(r => r.id))
     clearSelection()
     await load()
-    toastBatchResult('禁用', data)
+    toastBatchResult('disable', data)
   } catch {
     /* 拦截器已提示 */
   }
@@ -727,7 +782,7 @@ const batchResetFormRef = ref<FormInstance>()
 const batchResetForm = reactive({ new_password: '', confirm_password: '' })
 const batchResetRules: FormRules = {
   new_password: [
-    { required: true, message: '请输入新密码', trigger: 'blur' },
+    { required: true, message: t('users.enterNewPassword'), trigger: 'blur' },
     {
       validator: (_r, v: string, cb) => {
         const err = validatePassword(v)
@@ -738,10 +793,10 @@ const batchResetRules: FormRules = {
     },
   ],
   confirm_password: [
-    { required: true, message: '请再次输入新密码', trigger: 'blur' },
+    { required: true, message: t('users.enterNewPasswordAgain'), trigger: 'blur' },
     {
       validator: (_r, v: string, cb) => {
-        if (v !== batchResetForm.new_password) cb(new Error('两次输入不一致'))
+        if (v !== batchResetForm.new_password) cb(new Error(t('users.passwordMismatch')))
         else cb()
       },
       trigger: 'blur',
@@ -750,7 +805,8 @@ const batchResetRules: FormRules = {
 }
 const batchResetNames = computed(() => {
   const names = selectedList.value.map(r => r.username)
-  return names.length <= 5 ? names.join('、') : `${names.slice(0, 5).join('、')}等`
+  const sep = t('common.sep.list')
+  return names.length <= 5 ? names.join(sep) : names.slice(0, 5).join(sep) + t('users.moreNames')
 })
 function openBatchResetDialog() {
   if (selectedMap.value.size === 0) return
@@ -772,7 +828,7 @@ async function onBatchReset() {
     )
     batchResetVisible.value = false
     clearSelection()
-    toastBatchResult('重置密码', data)
+    toastBatchResult('reset', data)
   } catch {
     /* 拦截器已提示 */
   } finally {
@@ -792,14 +848,14 @@ const createForm = reactive({
 })
 const createRules: FormRules = {
   username: [
-    { required: true, message: '请输入用户名', trigger: 'blur' },
-    { min: 1, max: 50, message: '长度 1-50 位', trigger: 'blur' },
+    { required: true, message: t('users.enterUsername'), trigger: 'blur' },
+    { min: 1, max: 50, message: t('users.usernameLength'), trigger: 'blur' },
   ],
   display_name: [
-    { max: 100, message: '长度不超过 100 字符', trigger: 'blur' },
+    { max: 100, message: t('users.max100'), trigger: 'blur' },
   ],
   password: [
-    { required: true, message: '请输入初始密码', trigger: 'blur' },
+    { required: true, message: t('users.enterInitialPassword'), trigger: 'blur' },
     {
       // 集中策略：长度 8-128 + 大写 + 小写 + 数字
       validator: (_r, v: string, cb) => {
@@ -830,7 +886,7 @@ async function onCreate() {
       createForm.display_name || null,
       createForm.is_admin,
     )
-    ElMessage.success(`已创建用户 ${createForm.username}`)
+    ElMessage.success(t('users.created', { name: createForm.username }))
     createVisible.value = false
     await load()
   } finally {
@@ -846,7 +902,7 @@ const resetTarget = ref<UserBrief | null>(null)
 const resetForm = reactive({ new_password: '', confirm_password: '' })
 const resetRules: FormRules = {
   new_password: [
-    { required: true, message: '请输入新密码', trigger: 'blur' },
+    { required: true, message: t('users.enterNewPassword'), trigger: 'blur' },
     {
       validator: (_r, v: string, cb) => {
         const err = validatePassword(v)
@@ -857,10 +913,10 @@ const resetRules: FormRules = {
     },
   ],
   confirm_password: [
-    { required: true, message: '请再次输入新密码', trigger: 'blur' },
+    { required: true, message: t('users.enterNewPasswordAgain'), trigger: 'blur' },
     {
       validator: (_r, v: string, cb) => {
-        if (v !== resetForm.new_password) cb(new Error('两次输入不一致'))
+        if (v !== resetForm.new_password) cb(new Error(t('users.passwordMismatch')))
         else cb()
       },
       trigger: 'blur',
@@ -880,7 +936,7 @@ async function onReset() {
   resetLoading.value = true
   try {
     await adminResetPassword(resetTarget.value.id, resetForm.new_password)
-    ElMessage.success(`已重置 ${resetTarget.value.username} 的密码`)
+    ElMessage.success(t('users.resetDone', { name: resetTarget.value.username }))
     resetVisible.value = false
   } finally {
     resetLoading.value = false
@@ -890,12 +946,12 @@ async function onReset() {
 /* ---------- 删除（物理删除，连带其项目；先中央弹窗确认） ---------- */
 async function onDeleteAsk(row: UserBrief) {
   if (deleteForbidden(row) !== '') return
-  const ok = await confirmAction(`确认删除用户「${row.username}」？其名下项目将保留并转给你`, '删除确认')
+  const ok = await confirmAction(t('users.deleteConfirm', { name: row.username }), t('users.deleteTitle'))
   if (ok) await onDelete(row)
 }
 async function onDelete(row: UserBrief) {
   await deleteUser(row.id)
-  ElMessage.success(`已删除用户 ${row.username}`)
+  ElMessage.success(t('users.deleted', { name: row.username }))
   selectedMap.value.delete(row.id)
   await load()
 }
@@ -911,7 +967,7 @@ const editForm = reactive({
 })
 const editRules: FormRules = {
   display_name: [
-    { max: 100, message: '长度不超过 100 字符', trigger: 'blur' },
+    { max: 100, message: t('users.max100'), trigger: 'blur' },
   ],
 }
 // 当前编辑的是不是登录者自己（用于禁用"取消管理员"开关）
@@ -942,7 +998,7 @@ async function onEdit() {
       payload.is_admin = editForm.is_admin
     }
     await adminUpdateUser(editTarget.value.id, payload)
-    ElMessage.success(`已更新用户 ${editTarget.value.username}`)
+    ElMessage.success(t('users.updated', { name: editTarget.value.username }))
     editVisible.value = false
     await load()
   } finally {

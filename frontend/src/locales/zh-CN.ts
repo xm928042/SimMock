@@ -10,6 +10,7 @@ import shell from './zh-CN/shell.ts'
 import projects from './zh-CN/projects.ts'
 import errors from './zh-CN/errors.ts'
 import settings from './zh-CN/settings.ts'
+import users from './zh-CN/users.ts'
 
 const zhCN = {
   common,
@@ -18,6 +19,7 @@ const zhCN = {
   projects,
   errors,
   settings,
+  users,
 }
 
 export type MessageSchema = typeof zhCN

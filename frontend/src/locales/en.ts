@@ -11,6 +11,7 @@ import shell from './en/shell.ts'
 import projects from './en/projects.ts'
 import errors from './en/errors.ts'
 import settings from './en/settings.ts'
+import users from './en/users.ts'
 
 const en: MessageSchema = {
   common,
@@ -19,6 +20,7 @@ const en: MessageSchema = {
   projects,
   errors,
   settings,
+  users,
 }
 
 export default en
