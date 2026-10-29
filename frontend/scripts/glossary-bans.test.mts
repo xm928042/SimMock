@@ -154,29 +154,56 @@ yes(bans.length >= 4,
   `从 glossary 读到 ${bans.length} 条禁用译名`,
   '少于 4 条说明表格被改坏了，或本文件的解析与 glossary 漂了')
 
-/* ★ 正交兜底：fix 列必须是英文（2026-10-29 第五轮审计 P2-3）。
+/* ★ fix 列的形状与内容双锁（2026-10-30 第六轮审计 P0-2，第五轮 P2-3 的兜底不够）。
  *
- * 上面那条列数断言是"第 3 列是什么"的防线之一，但它和这条**兜的不是同一个面**。
- * 我先写了句「即使列数断言被删，这里也能兜住」，然后逐面实测把它推翻了：
+ * 第五轮我加了「fix 必须是英文」，当时以为它是数据行列序漂移的兜底。
+ * 第六轮审计构造了第六种形态，把它一并打穿：
  *
- *   ① 基线两个断言都在                      rc=0
- *   ② 只删列数断言 + **加列**（4 列）        rc=1，但红的不是本条，
- *       是「从 glossary 读到 3 条」/「禁令表内容未变」——
- *       因为 4 列时 `inner.length !== 3` 成立、该行被 continue 跳过，
- *       bans 少一条，由**数量锁**兜住。本条看不见被跳过的行。
- *   ③ 只删本条 + **数据行换列序**（仍 3 列） rc=0 **全绿** ← 只有本条兜得住
- *       表头没动所以表头锁不响，列数仍是 3 所以列数断言不响，
- *       fix 静静吃到「原因」列，禁令报错时给人的"该改成什么"是一句中文。
- *   ④ 两个断言都删 + 加列                   rc=1（数量锁兜住，与②同理）
- *   ⑤ 只删本条 + **表头**换列序             rc=1（表头字面量锁兜住）
+ *   ⑥ 数据行「原因/正确译名」两列**对调**，且把原因列**写成英文**
+ *      → rc=0，17/17 全绿。
+ *      列数仍 3 → 列数断言不响；表头没动 → 表头锁不响；
+ *      而「fix 是英文」这条判据的前提（"正确译名不可能是中文"）在这个形态下
+ *      恰好被满足 —— 因为吃进来的是一句**英文**的原因说明。
+ *      伤害实测（让 Folder 真出现在 locale）：
+ *        ✗ en 文案无禁用译名（1 处）
+ *            "Open the Folder" → 应用 Product uses Directory, never Folder
+ *      修文案的人被指示"把界面文案改成一句英文句子"。
  *
- * 所以两条判据维度正交、覆盖面不重叠：加列→数量锁，表头换序→表头锁，
- * **数据行换列序→只有本条**。谁删了本条，③ 就是它的变异验证：必须转绿。
+ * 所以「中文能当探针」只在原因列是中文时成立 —— 那不是正交兜底，
+ * 是**同一个假设的两次下注**。真正的兜底是把 fix 钉成**具体值**：
+ * 正确译名是有限集合，不需要猜。
  *
- * 判据本身：正确译名**不可能是中文**（它们是给英文界面用的）。 */
+ * 逐面覆盖（每条都是实测 rc）：
+ *   加列 → 数量锁（4 列时该行被 continue 跳过，bans 少一条）
+ *   表头换列序 → 表头字面值锁
+ *   数据行换列序 + 原因列中文 → badFix（中文探针）
+ *   **数据行换列序 + 原因列英文 → 只有具体值锁** */
+const EXPECTED_FIX: Record<string, string> = {
+  Folder: 'Directory',
+  'Match Rule': 'Match conditions',
+  'Public Viewer': 'Passer-by',
+  datasource: 'Data Source',
+}
+const fixDrift = bans.filter((b) => EXPECTED_FIX[b.term] !== undefined && b.fix !== EXPECTED_FIX[b.term])
+yes(fixDrift.length === 0,
+  `每条禁令的"正确译名"是预期值（${fixDrift.length} 条异常）`,
+  fixDrift.map((b) => `${b.term}：预期 ${EXPECTED_FIX[b.term]}，实测 ${JSON.stringify(b.fix.slice(0, 60))}`).join('\n    ')
+  + '\n    这不是小事：fix 是禁令报错时给人的"该改成什么"。它变成一句英文说明，'
+  + '修文案的人就会照着把界面文案改成那句话。')
+
+/* 新增禁令必须同步上面这张表 —— 否则它只受「是英文」那层保护，
+   而第六轮已证明后者可被打穿。 */
+const unlisted = bans.filter((b) => EXPECTED_FIX[b.term] === undefined)
+yes(unlisted.length === 0,
+  `没有未经 EXPECTED_FIX 登记的新禁令（${unlisted.length} 条）`,
+  `新禁令：${unlisted.map((b) => b.term).join(' / ')} —— 请在 EXPECTED_FIX 里补上它的正确译名。`
+  + '只靠「fix 不含中文」那一层兜不住（换列序 + 原因列写英文即可绕过）')
+
+/* 「是英文」这条保留，但降级为**第二道**：它兜的是 EXPECTED_FIX 未登记的词，
+   且与具体值锁维度不同（一个查语义值，一个查字符集）。 */
 const badFix = bans.filter((b) => !b.fix || /[一-鿿]/.test(b.fix))
 yes(badFix.length === 0,
-  `每条禁令的"正确译名"都是英文（${badFix.length} 条异常）`,
+  `每条禁令的"正确译名"都不含中文（${badFix.length} 条异常）`,
   badFix.map((b) => `${b.term} → ${JSON.stringify(b.fix.slice(0, 60))}`).join('\n    ')
   + '\n    fix 吃到中文说明列，多半是表格加列/改列序导致第 3 组不再是"正确译名"')
 
@@ -291,6 +318,67 @@ for (const file of walk(enDir)) {
 yes(hits.length === 0,
   `en 文案无禁用译名（${hits.length} 处）`,
   hits.slice(0, 10).join('\n    '))
+
+/* ---- 扫 en 用户手册的**正文**（2026-10-30 第六轮审计 P1-1）----
+ *
+ * ★ glossary.md 第 3 行自称「locale key 与用户手册共用同一套译名」，
+ *   而这一句此前**零守卫背书** —— 本守卫只扫 locales。
+ *   实测（第六轮，只读 docs/user-manual.en.md，大小写不敏感 + 词边界）：
+ *     datasource 36 处（locales 侧 0 处）；**扣除围栏代码块与反引号 URL 后，
+ *     正文里实到 27 处** —— 这 27 才是本轮锁住的起算点，36 是未过滤的数。
+ *     match rule   1 处（locales 侧 0 处）
+ *     folder / public viewer 0 处
+ *   也就是说 glossary-bans 报「en 文案无禁用译名（0 处）」的同时，
+ *   手册里有 37 处用户可见的同一类问题，且 glossary 对"手册与 locale
+ *   共用译名"这件事没有任何机制保证。那句承诺是空的。
+ *
+ * ★ 为什么手册要单独一组、不并进上面那组：手册不是 TS，
+ *   `stringLiterals()` 对它无意义（没有字符串字面量）。手册要按**行**扫，
+ *   且它有三类必须豁免的形态：
+ *     1. 围栏代码块内 —— 示例命令/JSON 里可能有真实字段名；
+ *     2. 反引号包裹的**标识符/路径** —— 实测 `/datasource-presets/{id}/test`
+ *        是真实 URL 路径，不是译名，改了接口就坏；
+ *     3. zh 手册 —— 禁用词都是英文，中文手册命中只能是误报。
+ *   这三条豁免让"扫手册"从"能扫"变成"扫得准"，缺一条就会误报一堆，
+ *   然后被人整组关掉。
+ *
+ * ★ 27 处 datasource 未在本轮修（defer，原因见执行报告）：
+ *   它们是分散在 33 章里的正文措辞，逐句改要人工判断语气，
+ *   与 typeset 那批一起做更省事。本轮只把**扫描面**建起来，
+ *   并修掉那 1 处 `match rule`（自创译名，glossary 明确裁决过）。 */
+const enManual = readFileSync(join(root, 'docs/user-manual.en.md'), 'utf8')
+function manualProseLines(md: string): { line: number; text: string }[] {
+  const out: { line: number; text: string }[] = []
+  let inFence = false
+  md.split('\n').forEach((text, i) => {
+    if (/^\s*```/.test(text)) { inFence = !inFence; return }
+    if (inFence) return
+    // 反引号包裹的内容整段去掉：那里放的是标识符、路径、命令
+    out.push({ line: i + 1, text: text.replace(/`[^`]*`/g, '') })
+  })
+  return out
+}
+const manualHits: string[] = []
+for (const { line, text } of manualProseLines(enManual)) {
+  for (const b of bans) {
+    const re = new RegExp(`\\b${b.term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}s?\\b`, 'i')
+    if (re.test(text)) {
+      manualHits.push(`user-manual.en.md:${line}  ${text.trim().slice(0, 80)} → 应用 ${b.fix}`)
+    }
+  }
+}
+/* 这一条**故意报红**：36 处 datasource 是已知未修项（见上）。
+   写成断言 0 处会立刻红，而红的意义是"这批债还在"——
+   所以用 count 锁住它的**增长**：修一处减一处可以，变多就说明有人新写了。
+   这是"已知债务"与"守卫恒真"之间的折中：不假装已清零，也不放任增长。 */
+const manualCount = manualHits.length
+yes(manualCount <= 27,
+  `手册正文禁用译名未增长（当前 ${manualCount} 处，上限 27 = 2026-10-30 起算点）`,
+  `手册里已有 ${manualCount} 处，超过起算的 27 处：\n    ${manualHits.slice(-10).join('\n    ')}`
+  + '\n    → 新增的这几处是本该拦住的新用法。'
+  + '\n    → 起算点 27 全部是 datasource 一词拼写，逐句改的债记在执行报告里，与 typeset 同批做。')
+console.log(`\n== 手册正文禁用译名（已知债务，锁增长）==\n${manualHits.slice(0, 8).join('\n')}`
+  + (manualHits.length > 8 ? `\n……共 ${manualHits.length} 处` : ''))
 
 /* 自证：这一组不是恒真的。glossary 被掏空 / 表格解析坏掉时上面已经红，
    这里再钉一条"禁令表真的读到了 4 条具体词"—— 防止将来有人删空表格

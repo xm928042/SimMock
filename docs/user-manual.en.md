@@ -267,7 +267,7 @@ API config: `GET`, path `/ord-(?P<cat>\d+)`, match type `Regex`
 
 ### 5.2 Stub-level match conditions (stub-conditions)
 
-Routing across several stubs within one API: the routing mode at the top of the stub decides the match rule.
+Routing across several stubs within one API: the routing mode at the top of the stub decides which conditions must be met.
 There are four condition groups, and each group can hold several entries:
 
 - **Header conditions**: match request headers (e.g. `X-Auth`, `Content-Type`; the key is case-insensitive)
