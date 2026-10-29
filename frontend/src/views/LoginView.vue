@@ -2,6 +2,7 @@
   <div class="login-page" @click="onBgClick">
     <!-- 底层：3D 场景（WebGL2，纯装饰；不支持时自动隐藏，回落到 CSS 渐变） -->
     <LoginBg3D />
+    <lang-switcher tone="dark" class="login-lang" />
     <canvas ref="netCanvas" class="net-bg" aria-hidden="true" />
     <div
       v-if="starTip"
@@ -20,20 +21,23 @@
       <pre class="star-tip-body" v-html="starTip.html" />
       <div class="star-tip-foot">{{ starTip.ms }}ms · mock hit</div>
     </div>
-    <main class="login-card" role="form" aria-label="易摹 SimMock 登录">
+    <main class="login-card" role="form" :aria-label="t('auth.login.formAria')">
       <!-- 左：品牌区 -->
       <aside class="login-left">
         <div class="brand-block">
           <div class="brand-line">
-            <img class="brand-logo" src="/logo.svg" alt="易摹 SimMock" />
-            <div class="brand-title">易摹<br />SimMock</div>
+            <img class="brand-logo" src="/logo.svg" :alt="t('auth.login.brandAlt')" />
+            <div class="brand-title">
+            <template v-if="isZh">易摹<br />SimMock</template>
+            <template v-else>SimMock</template>
+          </div>
           </div>
           <div class="terminal">
             <div class="terminal-header">
               <span class="td red"></span>
               <span class="td yellow"></span>
               <span class="td green"></span>
-              <span class="terminal-title">易摹 SimMock - zsh</span>
+              <span class="terminal-title">{{ t('auth.login.terminalTitle') }}</span>
             </div>
             <div class="terminal-body">
               <span ref="typeTarget" class="type-target"><span class="cursor"></span></span>
@@ -46,8 +50,8 @@
       <!-- 右：表单 -->
       <section class="login-right">
         <div class="form-header">
-          <div class="form-title">欢迎回来</div>
-          <div class="form-subtitle">登录你的易摹 SimMock 账户</div>
+          <div class="form-title">{{ t('auth.login.welcome') }}</div>
+          <div class="form-subtitle">{{ t('auth.login.subtitle') }}</div>
         </div>
 
         <el-form
@@ -62,40 +66,40 @@
           @keyup.enter="onSubmit"
         >
           <el-form-item prop="username" class="input-group">
-            <label class="input-label">账号</label>
+            <label class="input-label">{{ t('auth.login.account') }}</label>
             <el-input
               ref="usernameInput"
               v-model="form.username"
-              placeholder="用户名"
+              :placeholder="t('auth.login.username')"
               autocomplete="username"
               :prefix-icon="User"
             />
           </el-form-item>
 
           <el-form-item prop="password" class="input-group">
-            <label class="input-label">密码</label>
+            <label class="input-label">{{ t('auth.login.password') }}</label>
             <el-input
               v-model="form.password"
               type="password"
               show-password
-              placeholder="密码"
+              :placeholder="t('auth.login.password')"
               autocomplete="current-password"
               :prefix-icon="Lock"
             />
           </el-form-item>
 
           <div class="remember-row">
-            <el-checkbox v-model="rememberMe">记住我</el-checkbox>
-            <span class="forgot-link" @click="forgotPassword">忘记密码？</span>
+            <el-checkbox v-model="rememberMe">{{ t('auth.login.remember') }}</el-checkbox>
+            <span class="forgot-link" @click="forgotPassword">{{ t('auth.login.forgot') }}</span>
           </div>
 
           <button type="button" class="login-btn" :class="{ success: loginOk }" :disabled="loading" @click="onSubmit">
-            <span v-if="loading && !loginOk" class="btn-spinner" />{{ loginOk ? '登录成功 ✓' : loading ? '登录中…' : '登录' }}
+            <span v-if="loading && !loginOk" class="btn-spinner" />{{ loginOk ? t('auth.login.success') : loading ? t('auth.login.submitting') : t('auth.login.submit') }}
           </button>
         </el-form>
 
         <div class="form-footer">
-          还没有账户？<span class="apply-link" @click="applyAccount">申请账号</span>
+          {{ t('auth.login.footer') }}<span class="apply-link" @click="applyAccount">{{ t('auth.login.apply') }}</span>
         </div>
       </section>
     </main>
@@ -103,18 +107,23 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { type FormInstance, type FormRules } from 'element-plus'
 import { User, Lock } from '@element-plus/icons-vue'
 
 import LoginBg3D from '@/components/LoginBg3D.vue'
+import LangSwitcher from '@/components/common/LangSwitcher.vue'
 import { login } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
+import { currentLocale } from '@/locales/index.ts'
 
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
+const { t } = useI18n()
+const isZh = computed(() => currentLocale.value === 'zh-CN')
 
 const formRef = ref<FormInstance>()
 const usernameInput = ref<{ focus: () => void } | null>(null)
@@ -130,10 +139,11 @@ const netCanvas = ref<HTMLCanvasElement | null>(null)
 const loginOk = ref(false)
 
 const form = reactive({ username: '', password: '' })
-const rules: FormRules = {
-  username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
-  password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
-}
+/* 校验文案随语言切换：computed 让 el-form 拿到新的 rules 对象 */
+const rules = computed<FormRules>(() => ({
+  username: [{ required: true, message: t('auth.login.usernameRequired'), trigger: 'blur' }],
+  password: [{ required: true, message: t('auth.login.passwordRequired'), trigger: 'blur' }],
+}))
 
 let netReducedMq: MediaQueryList | null = null
 function onNetReducedChange() {
@@ -161,7 +171,7 @@ onMounted(() => {
   // 自动聚焦用户名，减少一次点击
   usernameInput.value?.focus()
   // 启动终端 JSON 流式输出
-  setTimeout(typeNext, 400)
+  scheduleType(400)
   // 启动背景星尘粒子
   startNetBg()
   // 系统「减弱动态效果」运行中切换时，2D 星尘与底层 3D 场景一起停/启
@@ -171,11 +181,12 @@ onMounted(() => {
   // 终端回填一条中性提示。延一拍出手，免得和开场动画抢首屏；
   // 文案不透露"别处登录"——后端同样只给中性 401。
   if (route.query.reason === 'expired') {
-    setTimeout(() => appendIntercept(401, '登录已失效，请重新登录', null), 600)
+    setTimeout(() => appendIntercept(401, t('auth.login.sessionExpired'), null), 600)
   }
 })
 
 onUnmounted(() => {
+  window.clearTimeout(typeTimer)
   netReducedMq?.removeEventListener('change', onNetReducedChange)
   netReducedMq = null
   stopNetBg()
@@ -194,7 +205,7 @@ async function onSubmit() {
         .flat()
         .map((f) => f?.message)
         .filter((m): m is string => !!m)
-      appendIntercept('VALID', [...new Set(msgs)].join('；') || '表单校验未通过', null, {
+      appendIntercept('VALID', [...new Set(msgs)].join('；') || t('auth.login.formInvalid'), null, {
         kind: 'info',
         method: 'CHECK',
         path: '/login/form',
@@ -222,7 +233,7 @@ async function onSubmit() {
     await authStore.fetchUser()
     // 成功：按钮变绿 + 终端回填这次登录（唯一反馈通道），随即跳转
     loginOk.value = true
-    appendIntercept(200, '登录成功，正在进入工作台…', Date.now() - t0, { kind: 'ok' })
+    appendIntercept(200, t('auth.login.loginSuccess'), Date.now() - t0, { kind: 'ok' })
     const redirect = (route.query.redirect as string) || '/projects'
     router.replace(redirect)
   } catch (err: any) {
@@ -237,8 +248,8 @@ async function onSubmit() {
     }
     msg = msg.replace(/^Value error, /, '')
     // 公钥轮换的兜底（正常走 withFreshPubkey 自动重试，用户基本看不到）
-    if (msg.includes('key_id')) msg = '登录超时，请重试'
-    if (!msg) msg = err?.message || '登录失败，请稍后再试'
+    if (msg.includes('key_id')) msg = t('auth.login.timeout')
+    if (!msg) msg = err?.message || t('auth.login.failed')
     // 失败：输入区轻微抖动，
     // 左侧终端回填这次拦截的真实信息（唯一的文字反馈通道，不回显任何凭证）
     triggerShake()
@@ -259,33 +270,44 @@ function triggerShake() {
 }
 
 // ===== 左侧终端 JSON 流式输出（打字机）=====
-const CODE_SEGMENTS: Array<{ text: string; cls?: string }> = [
-  { text: '{' },
-  { text: '\n  "code": ', cls: 'key' },
-  { text: '200', cls: 'number' },
-  { text: ',' },
-  { text: '\n  "name": ', cls: 'key' },
-  { text: '"易摹 SimMock"', cls: 'string' },
-  { text: ',' },
-  { text: '\n  "title": ', cls: 'key' },
-  { text: '"化繁为易，以摹代真"', cls: 'string' },
-  { text: ',' },
-  { text: '\n  "status": ', cls: 'key' },
-  { text: '"ready"', cls: 'string' },
-  { text: ',' },
-  { text: '\n  "mock": ', cls: 'key' },
-  { text: 'true', cls: 'boolean' },
-  { text: '\n}' },
-]
+// 文案随语言切换重建（品牌名与 slogan 是目录里的两条）；切换时清空重播。
+function buildCodeSegments(): Array<{ text: string; cls?: string }> {
+  return [
+    { text: '{' },
+    { text: '\n  "code": ', cls: 'key' },
+    { text: '200', cls: 'number' },
+    { text: ',' },
+    { text: '\n  "name": ', cls: 'key' },
+    { text: `"${t('auth.login.terminalBrand')}"`, cls: 'string' },
+    { text: ',' },
+    { text: '\n  "title": ', cls: 'key' },
+    { text: `"${t('auth.login.terminalSlogan')}"`, cls: 'string' },
+    { text: ',' },
+    { text: '\n  "status": ', cls: 'key' },
+    { text: '"ready"', cls: 'string' },
+    { text: ',' },
+    { text: '\n  "mock": ', cls: 'key' },
+    { text: 'true', cls: 'boolean' },
+    { text: '\n}' },
+  ]
+}
+let CODE_SEGMENTS = buildCodeSegments()
 let segIndex = 0
 let charPos = 0
+/* 单链式 setTimeout：切换语言要重启打字机，旧链必须被取消，否则两链并发出重复字符 */
+let typeTimer = 0
+function scheduleType(delay: number) {
+  window.clearTimeout(typeTimer)
+  typeTimer = window.setTimeout(typeNext, delay)
+}
 function typeNext() {
   const target = typeTarget.value
   if (!target) return
   // 全部输出完 → 短暂停留后清空重播；一旦回填过拦截信息就停在现场
   if (segIndex >= CODE_SEGMENTS.length) {
     if (interceptMode) return
-    setTimeout(() => {
+    window.clearTimeout(typeTimer)
+    typeTimer = window.setTimeout(() => {
       if (typeTarget.value) typeTarget.value.innerHTML = '<span class="cursor"></span>'
       segIndex = 0
       charPos = 0
@@ -307,11 +329,11 @@ function typeNext() {
       target.insertBefore(span, cursor)
     }
     charPos++
-    setTimeout(typeNext, 32 + Math.random() * 50)
+    scheduleType(32 + Math.random() * 50)
   } else {
     segIndex++
     charPos = 0
-    setTimeout(typeNext, 90)
+    scheduleType(90)
   }
 }
 
@@ -366,12 +388,12 @@ function fakeMockFor(star: Star): Omit<StarHit, 'x' | 'y'> {
     if (left > 0) {
       return {
         fmt: 'CHASE', method: 'GET', path: '/api/v1/chase', status: 202, ok: true, ms,
-        html: `${C('# 它溜走了…')}\n${K('caught')}: ${N(`${star.taps}/3`)},\n${K('hint')}: ${V(left === 1 ? '就差一下！' : '再点中 ' + left + ' 次抓住它')}`,
+        html: `${C(t('auth.login.starEscaped'))}\n${K('caught')}: ${N(`${star.taps}/3`)},\n${K('hint')}: ${V(left === 1 ? t('auth.login.starAlmost') : t('auth.login.starRemaining', { n: left }))}`,
       }
     }
     return {
       fmt: 'CHASE', gold: true, achieve: true, method: 'GET', path: '/api/v1/chase', status: 200, ok: true, ms,
-      html: `${C('# 你抓到我了！')}\n{\n  ${K('title')}: ${V('你很闲？')},\n  ${K('caught_at')}: ${V('2026-09-06')},\n  ${K('req_id')}: ${V(reqId)}\n}`,
+      html: `${C(t('auth.login.starCaught'))}\n{\n  ${K('title')}: ${V(t('auth.login.starTitle'))},\n  ${K('caught_at')}: ${V('2026-09-06')},\n  ${K('req_id')}: ${V(reqId)}\n}`,
     }
   }
   // 模板按星星 id 均匀分布：10 种接口形态各不相同
@@ -748,7 +770,12 @@ function appendIntercept(
       : kind === 'info'
         ? `<span class="il-info">ℹ ${escHtml(String(status))}</span>`
         : `<span class="il-fail">✕ ${escHtml(String(status))}</span>`
-  const subLabel = kind === 'ok' ? '结果' : kind === 'info' ? '提示' : '原因'
+  const subLabel =
+    kind === 'ok'
+      ? t('auth.login.interceptResult')
+      : kind === 'info'
+        ? t('auth.login.interceptHint')
+        : t('auth.login.interceptReason')
   const line = document.createElement('div')
   line.className = 'il-line'
   line.innerHTML =
@@ -764,32 +791,86 @@ function appendIntercept(
 }
 
 function forgotPassword() {
-  appendIntercept(200, '忘记密码请联系平台管理员重置', null, {
+  appendIntercept(200, t('auth.login.forgotHint'), null, {
     kind: 'info', method: 'GET', path: '/api/users/reset-policy',
   })
 }
 
 function applyAccount() {
-  appendIntercept(403, '注册功能暂未开放，请联系管理员申请账号', null, {
+  appendIntercept(403, t('auth.login.registerClosed'), null, {
     kind: 'info', method: 'GET', path: '/api/auth/register',
   })
 }
+
+/* 语言切换：终端是逐字打出来的，不重启就会在英文界面里留着中文；
+   星星的 fake 返回按生成时的语言缓存，也一并失效重算。 */
+watch(currentLocale, () => {
+  CODE_SEGMENTS = buildCodeSegments()
+  interceptMode = false
+  if (interceptLog.value) interceptLog.value.innerHTML = ''
+  if (typeTarget.value) typeTarget.value.innerHTML = '<span class="cursor"></span>'
+  segIndex = 0
+  charPos = 0
+  starTip.value = null
+  netStars.forEach((star) => { star.mock = undefined })
+  scheduleType(120)
+})
 </script>
 
 <style scoped>
+/* ⚠️ 这里必须是 height:100dvh + overflow-y:auto，不能是 height:100vh + overflow:hidden：
+   2026-10-28 审计实测，旧写法在窄视口把 990px 高的卡片垂直居中后上下切死 ——
+   768x900 卡片顶 -45px、390x844 登录按钮超出视口 5px、375x667 超出 94px、
+   320x568 超出 143px，且 docScrollH==vh 无任何可滚动祖先（页面滚不动），
+   375/320 下 elementFromPoint(按钮中心) 返回 null = 触屏点击落空。
+   这违反 WCAG SC 1.4.10 Reflow 与 SC 2.1.1 Keyboard（手机用户打不开登录页）。
+
+   ⚠️ 也不能用 min-height:100dvh：App.vue 把 html/body/#app 全钉成 height:100%，
+   外层没有滚动能力，滚动必须由 .login-page 自己承担；而 min-height 的 flex 容器
+   会被内容撑到内容高（768x900 实测 clientH=1022 > vh=900），overflow:auto
+   在"容器和内容一样高"时无从可滚 —— 等于没修。必须用固定 height 锁住容器边界。
+
+   ⚠️ align-items 用 flex-start 而非 center：flex 滚动容器里 center 有经典 bug ——
+   内容超过容器时，居中会把头部推到负坐标（768x900 实测卡片 [-106,884]，
+   顶部 106px 被切、要滚才看得见，而视觉上完全看不出"上面还有东西"）。
+   flex-start 让内容从顶部堆起，超高时靠滚动兜底，两端都不会丢。
+
+   ⚠️ 但 flex-start 一刀切会让**能放下的正常桌面**也失去垂直居中（用户反馈
+   「为什么都不居中了」）。居中与不裁切是可以同时拿到的：flex-start 定住对齐
+   容器，再给卡片 `margin: auto 0` —— 交叉轴 auto margin 在**有剩余空间时**居中，
+   在**空间为负时按规范解析为 0**，于是超高自动退回顶端、靠滚动兜底。
+   两条一起写才是完整语义：flex-start 是"溢出时的对齐"，auto margin 是"放得下时的居中"。
+   （不用 `align-items: safe center`：它对 flex 交叉轴的支持面比 auto margin 窄，
+   而这里是登录页，浏览器/内嵌 WebView 版本不可控。） */
 .login-page {
   position: relative;
   box-sizing: border-box;
   height: 100vh;
-  overflow: hidden;
+  height: 100dvh; /* 移动端浏览器工具栏会伸缩，dvh 才是真实可视高 */
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
   padding: 32px 20px;
   background:
     radial-gradient(circle at 20% 30%, rgba(99, 102, 241, 0.15) 0%, transparent 50%),
     radial-gradient(circle at 80% 70%, rgba(139, 92, 246, 0.12) 0%, transparent 50%),
     linear-gradient(135deg, #0f172a 0%, #1e1b4b 60%, #312e81 100%);
+}
+/* 语言切换：钉在视口右上角，不随登录卡滚动；深色胶囊由组件 tone="dark" 提供 */
+.login-lang {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 20;
+}
+@media (max-width: 620px) {
+  .login-lang {
+    top: 10px;
+    right: 10px;
+  }
 }
 /* 星尘背景画布：铺满登录页，卡片之下 */
 .net-bg {
@@ -892,6 +973,9 @@ function applyAccount() {
 .login-card {
   position: relative;
   z-index: 1;
+  /* 交叉轴 auto margin：放得下时垂直居中，放不下（空间为负）时解析为 0、
+     回到 flex-start，不会被推成负坐标 —— 见 .login-page 注释。 */
+  margin: auto 0;
   display: grid;
   grid-template-columns: 1fr 1fr;
   width: 900px;
@@ -1210,15 +1294,50 @@ function applyAccount() {
 .reset-tip {
   margin-top: 14px;
   font-size: 12px;
-  color: #c0c4cc;
+  color: var(--mp-color-text-secondary);
   text-align: center;
 }
 
-/* 窄屏：单栏 */
+/* 窄屏：单栏。
+   ⚠️ 这里除了换栏，还要管**高度**：旧版只有 grid-template-columns 那一行，
+   卡片仍是 990px（.login-left 的 terminal + 品牌区撑开的固定内容高），
+   在 ≤820px 的矮屏上照样被上下切死。
+   关键实现细节（768x900 实测踩过一轮）：滚动必须由 **.login-page 自己**承担，
+   不能在 .login-card 上设 max-height + overflow-y:auto —— .login-page 是
+   min-height 的 flex 容器，子项会被 flex 拉伸到容器高，卡片自己的 max-height
+   于是失效（实测 cardMaxH=868 但 card 仍 868 高且 pageH 被钉在 900，
+   docScrollH==vh 页面滚不动，按钮落在卡片内部滚动区、页面级 elementFromPoint
+   取不到 → 触屏点击落空）。所以这里只让页面可滚 + 卡片贴顶，高度全部交给内容。 */
 @media (max-width: 820px) {
   .login-card { grid-template-columns: 1fr; width: 100%; min-height: auto; }
   .login-left { padding: 30px 26px; min-height: 190px; }
   .login-right { padding: 30px 26px; }
-  .login-page { padding: 16px; background: #fff; }
+  .login-page { padding: 16px; background: #fff; align-items: flex-start; }
+}
+
+/* 更矮的屏（横屏手机 / 小窗口）：连品牌区也压掉，只留表单本体。
+   断点按内容定：终端块 + 品牌标题在 620px 以下必然挤掉登录按钮。
+   注意这条**不设 max-height**：卡片跟着页面一起滚，靠隐藏 .login-left
+   把高度压到一屏内（实测隐藏后卡片 446px，390/375/320 三个视口全部一屏放得下）。 */
+@media (max-height: 620px), (max-width: 480px) {
+  .login-left { display: none; }
+  /* ⚠️ 隐藏左栏必须同时把栅格收成 1 列，否则 `.login-card` 仍是
+     `1fr 1fr` 的两列：表单落进第 1 列、第 2 列留一块纯白，卡片还是一个
+     900px 的半空壳（2026-10-29 实测 900x400 / 844x390 就是这个形态 ——
+     横屏手机与"窗口拖矮"都命中 max-height:620 而 max-width>820）。
+     收成单列后按表单本身的舒适宽限一下（420px），大屏不再被 900px 撑开。 */
+  .login-card { grid-template-columns: 1fr; width: min(420px, 100%); }
+  .form-header { margin-bottom: 12px; }
+}
+
+/* 中间地带：820px 断点内的单栏卡片 + 视口高 620~960。
+   实测 768x900 是唯一还需要滚动的组合（卡片 990px vs 可用 868px）——
+   桌面窗口拖到这个尺寸时登录按钮要滚一下才看得见。这里把终端窗口收掉
+   （它是品牌区里最高的一块，实测 ~220px），卡片降到一屏内。
+   注意不能简单隐藏 .login-left：820~480px 之间左栏是唯一的品牌表达。 */
+@media (min-width: 481px) and (max-width: 820px) and (max-height: 960px) {
+  .login-left .terminal { display: none; }
+  .login-left { min-height: auto; padding: 22px 26px; }
+  .login-card { min-height: auto; }
 }
 </style>

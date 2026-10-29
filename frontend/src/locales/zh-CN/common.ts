@@ -1,0 +1,53 @@
+/**
+ * 通用文案：所有页面都可能复用的动作、状态与计数。
+ *
+ * 口径（2026-10-28 i18n 设计 §5.3）：
+ * - 一个 key 一句完整文案，禁止把句子拆开拼接；
+ * - 参数用 `{n}` / `{name}`，中英同名；
+ * - 英文复数用 `|` 语法（中文只有一档）。
+ */
+export default {
+  action: {
+    save: '保存',
+    cancel: '取消',
+    submit: '提交',
+    delete: '删除',
+    edit: '编辑',
+    create: '创建',
+    close: '关闭',
+    confirm: '确定',
+    copy: '复制',
+    refresh: '刷新',
+    search: '查询',
+    reset: '重置',
+    retry: '重试',
+  },
+  state: {
+    loading: '加载中…',
+    normal: '正常',
+    disabled: '已禁用',
+    public: '公开',
+    private: '私有',
+  },
+  count: {
+    items: '{n} 条',
+    total: '共 {n} 个',
+  },
+  copy: {
+    success: 'Mock 端点已复制',
+    failed: '复制失败，请手动复制',
+  },
+  password: {
+    ruleLength: '长度 8 - 128 位',
+    ruleUpper: '含大写字母',
+    ruleLower: '含小写字母',
+    ruleDigit: '含数字',
+    ruleNoSpace: '不含空格',
+    needLength: '密码长度需为 8 - 128 位',
+    needUpper: '密码需含大写字母',
+    needLower: '密码需含小写字母',
+    needDigit: '密码需含数字',
+    needNoSpace: '密码不能含空格',
+    mustBeString: '密码必须是字符串',
+  },
+}

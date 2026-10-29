@@ -13,7 +13,6 @@ import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import ElementPlus, { ElMessageBox } from 'element-plus'
 import 'element-plus/dist/index.css'
-import zhCn from 'element-plus/dist/locale/zh-cn.mjs'
 // 中文字体走系统（Apple 系 PingFang / 苹方），不再自托管 Inter
 // 全局视觉 token（必须在 element-plus 默认样式之后导入，以便覆盖）
 import './styles/theme.css'
@@ -21,12 +20,17 @@ import './styles/theme.css'
 import App from './App.vue'
 import router from './router'
 import { useAuthStore } from './stores/auth'
+import { applyHtmlLang, elementConfig, i18n } from './locales/index.ts'
 
 const app = createApp(App)
 
 app.use(createPinia())
+/* i18n 必须早于 router：路由守卫与页面标题可能在导航时调用 t() */
+app.use(i18n)
 app.use(router)
-app.use(ElementPlus, { locale: zhCn })
+/* locale 由 reactive 配置对象持有，切换语言时声明式组件与命令式弹窗一起更新 */
+app.use(ElementPlus, elementConfig)
+applyHtmlLang()
 
 /**
  * 安全默认：所有 ElMessageBox.confirm 确认弹窗，打开后不自动聚焦确认按钮。

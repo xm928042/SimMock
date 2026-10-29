@@ -28,7 +28,7 @@
               <text x="12" y="22" font-family="Arial, sans-serif" font-size="4" font-weight="bold" fill="#ffffff" text-anchor="middle">SimMock</text>
             </svg>
           </span>
-          <span class="logo-text">易摹 SimMock</span>
+          <span class="logo-text">{{ t('shell.brand') }}</span>
         </router-link>
       </div>
 
@@ -37,120 +37,128 @@
 
       <!-- 当前项目卡：项目上下文来自路由（/projects/:id/*），点卡片回工作台；
            收起态下悬停用 tooltip 显示项目名 -->
-      <el-tooltip
-        v-if="currentProjectId"
-        :content="`${project?.name || '加载中…'}，点击进入工作台`"
-        placement="right"
-        :show-after="150"
-        :disabled="!railNarrow"
-      >
-        <button
-          class="proj-card"
-          @click="goWorkbench"
+      <!-- 2026-10-29（用户：「将他们 2 个统一在一个框内」）：项目卡与 Mock 端点
+           原来是两个各自带边框的按钮，中间还有 4px 空隙 —— 读起来像两块不相干
+           的东西。现在共用一个 .proj-box 外框，内部用一条细分隔线分两行：
+           上行是「哪个项目」，下行是「它的 Mock 地址」，层级一眼可辨。
+           ⚠️ 不能把 .proj-endpoint 塞进 .proj-card 里合成一个按钮：两者都是
+           <button>，嵌套 button 是非法 HTML 且点击会双触发。外框只能是 div。
+           ⚠️ el-tooltip 仍然只包 .proj-card 一个子元素（ElOnlyChild 约束）。 -->
+      <div v-if="currentProjectId" class="proj-box">
+        <el-tooltip
+          :content="t('shell.project.cardTip', { name: project?.name || t('shell.project.loading') })"
+          placement="right"
+          :show-after="150"
+          :disabled="!railNarrow"
         >
-        <span class="proj-dot"></span>
-        <span class="proj-meta">
-          <span class="proj-name">{{ project?.name || '加载中…' }}</span>
-          <span class="proj-sub">{{ project ? `${project.code} · ${project.base_path}` : '…' }}</span>
-        </span>
-        <span
-          v-if="project"
-          class="proj-vis"
-          :class="{ 'is-private': !project.is_public }"
-        >
-          {{ project.is_public ? '公开' : '私有' }}
-        </span>
-        </button>
-      </el-tooltip>
+          <button
+            class="proj-card"
+            @click="goWorkbench"
+          >
+          <span class="proj-dot"></span>
+          <span class="proj-meta">
+            <span class="proj-name">{{ project?.name || t('shell.project.loading') }}</span>
+            <span class="proj-sub">{{ project ? `${project.code} · ${project.base_path}` : '…' }}</span>
+          </span>
+          <span
+            v-if="project"
+            class="proj-vis"
+            :class="{ 'is-private': !project.is_public }"
+          >
+            {{ project.is_public ? t('shell.project.public') : t('shell.project.private') }}
+          </span>
+          </button>
+        </el-tooltip>
 
-      <!-- Mock 端点：这个平台的产物就是这个地址，但原先只有进项目设置才看得到。
-           常驻侧栏 + 一键复制（前端跑在 5173、/mock 已代理到 8000，同源可直接请求）。
-           ⚠️ 必须放在 el-tooltip **外面**：tooltip 只接受一个子元素，
-           塞进去就是第二个 child —— 控制台那条 ElOnlyChild 告警就是这么来的。 -->
-      <button
-        v-if="project && mockEndpoint"
-        class="proj-endpoint"
-        :title="`点击复制 Mock 端点：${mockEndpoint}`"
-        @click="copyEndpoint"
-      >
-        <span class="pe-url">{{ mockEndpoint }}</span>
-        <el-icon class="pe-icon"><CopyDocument /></el-icon>
-      </button>
+        <!-- Mock 端点：这个平台的产物就是这个地址，但原先只有进项目设置才看得到。
+             常驻侧栏 + 一键复制（前端跑在 5173、/mock 已代理到 8000，同源可直接请求）。
+             ⚠️ 必须放在 el-tooltip **外面**：tooltip 只接受一个子元素，
+             塞进去就是第二个 child —— 控制台那条 ElOnlyChild 告警就是这么来的。 -->
+        <button
+          v-if="project && mockEndpoint"
+          class="proj-endpoint"
+          :title="t('shell.endpoint.copyTip', { url: mockEndpoint })"
+          @click="copyEndpoint"
+        >
+          <span class="pe-url">{{ mockEndpoint }}</span>
+          <el-icon class="pe-icon"><CopyDocument /></el-icon>
+        </button>
+      </div>
 
       <!-- 分组导航：收起态下悬停用 tooltip 显示菜单名（el-tooltip 挂载到 body，不会被 rail 的 overflow 裁剪） -->
       <nav class="rail-nav">
-        <div class="nav-group">入口</div>
-        <el-tooltip content="项目列表" placement="right" :show-after="150" :disabled="!railNarrow">
+        <div class="nav-group">{{ t('shell.nav.groupEntry') }}</div>
+        <el-tooltip :content="t('shell.nav.projects')" placement="right" :show-after="150" :disabled="!railNarrow">
           <router-link to="/projects" class="nav-item" :class="{ active: isProjectsRoot && !manualVisible }">
-            <el-icon><Grid /></el-icon><span>项目列表</span>
+            <el-icon><Grid /></el-icon><span>{{ t('shell.nav.projects') }}</span>
           </router-link>
         </el-tooltip>
         <template v-if="currentProjectId">
-          <div class="nav-group">当前项目</div>
-          <el-tooltip content="工作台" placement="right" :show-after="150" :disabled="!railNarrow">
+          <div class="nav-group">{{ t('shell.nav.groupCurrent') }}</div>
+          <el-tooltip :content="t('shell.nav.workbench')" placement="right" :show-after="150" :disabled="!railNarrow">
             <router-link
               :to="workbenchTarget"
               class="nav-item"
               :class="{ active: inWorkbench && !manualVisible }"
             >
-              <el-icon><Cpu /></el-icon><span>工作台</span>
+              <el-icon><Cpu /></el-icon><span>{{ t('shell.nav.workbench') }}</span>
             </router-link>
           </el-tooltip>
-          <el-tooltip content="全局变量" placement="right" :show-after="150" :disabled="!railNarrow">
+          <el-tooltip :content="t('shell.nav.vars')" placement="right" :show-after="150" :disabled="!railNarrow">
             <router-link
               :to="{ name: 'workbench-vars', params: { id: currentProjectId } }"
               class="nav-item"
               :class="{ active: route.name === 'workbench-vars' && !manualVisible }"
             >
-              <el-icon><Coin /></el-icon><span>全局变量</span>
+              <el-icon><Coin /></el-icon><span>{{ t('shell.nav.vars') }}</span>
             </router-link>
           </el-tooltip>
-          <el-tooltip content="资源库" placement="right" :show-after="150" :disabled="!railNarrow">
+          <el-tooltip :content="t('shell.nav.assets')" placement="right" :show-after="150" :disabled="!railNarrow">
             <router-link
               :to="{ name: 'workbench-assets', params: { id: currentProjectId } }"
               class="nav-item"
               :class="{ active: route.name === 'workbench-assets' && !manualVisible }"
             >
-              <el-icon><Picture /></el-icon><span>资源库</span>
+              <el-icon><Picture /></el-icon><span>{{ t('shell.nav.assets') }}</span>
             </router-link>
           </el-tooltip>
-          <el-tooltip content="调用日志" placement="right" :show-after="150" :disabled="!railNarrow">
+          <el-tooltip :content="t('shell.nav.logs')" placement="right" :show-after="150" :disabled="!railNarrow">
             <router-link
               :to="{ name: 'workbench-logs', params: { id: currentProjectId } }"
               class="nav-item"
               :class="{ active: route.name === 'workbench-logs' && !manualVisible }"
             >
-              <el-icon><Document /></el-icon><span>调用日志</span>
+              <el-icon><Document /></el-icon><span>{{ t('shell.nav.logs') }}</span>
             </router-link>
           </el-tooltip>
-          <el-tooltip content="调用统计" placement="right" :show-after="150" :disabled="!railNarrow">
+          <el-tooltip :content="t('shell.nav.stats')" placement="right" :show-after="150" :disabled="!railNarrow">
             <router-link
               :to="{ name: 'workbench-stats', params: { id: currentProjectId } }"
               class="nav-item"
               :class="{ active: route.name === 'workbench-stats' && !manualVisible }"
             >
-              <el-icon><TrendCharts /></el-icon><span>调用统计</span>
+              <el-icon><TrendCharts /></el-icon><span>{{ t('shell.nav.stats') }}</span>
             </router-link>
           </el-tooltip>
-          <el-tooltip content="项目设置" placement="right" :show-after="150" :disabled="!railNarrow">
+          <el-tooltip :content="t('shell.nav.settings')" placement="right" :show-after="150" :disabled="!railNarrow">
             <router-link
               :to="{ name: 'project-settings', params: { id: currentProjectId } }"
               class="nav-item"
               :class="{ active: route.name === 'project-settings' && !manualVisible }"
             >
-              <el-icon><Setting /></el-icon><span>项目设置</span>
+              <el-icon><Setting /></el-icon><span>{{ t('shell.nav.settings') }}</span>
             </router-link>
           </el-tooltip>
         </template>
-        <div class="nav-group">全局</div>
-        <el-tooltip content="审计日志" placement="right" :show-after="150" :disabled="!railNarrow">
+        <div class="nav-group">{{ t('shell.nav.groupGlobal') }}</div>
+        <el-tooltip :content="t('shell.nav.audit')" placement="right" :show-after="150" :disabled="!railNarrow">
           <router-link to="/audit" class="nav-item" :class="{ active: activeMenu.startsWith('/audit') && !manualVisible }">
-            <el-icon><Lock /></el-icon><span>审计日志</span>
+            <el-icon><Lock /></el-icon><span>{{ t('shell.nav.audit') }}</span>
           </router-link>
         </el-tooltip>
         <el-tooltip
           v-if="authStore.user?.is_admin"
-          content="用户管理"
+          :content="t('shell.nav.users')"
           placement="right"
           :show-after="150"
           :disabled="!railNarrow"
@@ -160,12 +168,12 @@
             class="nav-item"
             :class="{ active: activeMenu.startsWith('/users') && !manualVisible }"
           >
-            <el-icon><User /></el-icon><span>用户管理</span>
+            <el-icon><User /></el-icon><span>{{ t('shell.nav.users') }}</span>
           </router-link>
         </el-tooltip>
         <el-tooltip
           v-if="authStore.user?.is_admin"
-          content="系统设置"
+          :content="t('shell.nav.system')"
           placement="right"
           :show-after="150"
           :disabled="!railNarrow"
@@ -175,19 +183,19 @@
             class="nav-item"
             :class="{ active: activeMenu.startsWith('/settings') && !manualVisible }"
           >
-            <el-icon><Operation /></el-icon><span>系统设置</span>
+            <el-icon><Operation /></el-icon><span>{{ t('shell.nav.system') }}</span>
           </router-link>
         </el-tooltip>
-        <el-tooltip content="用户手册" placement="right" :show-after="150" :disabled="!railNarrow">
+        <el-tooltip :content="t('shell.nav.manual')" placement="right" :show-after="150" :disabled="!railNarrow">
           <button class="nav-item nav-btn" :class="{ active: manualVisible }" @click="openManual('')">
-            <el-icon><Reading /></el-icon><span>用户手册</span>
+            <el-icon><Reading /></el-icon><span>{{ t('shell.nav.manual') }}</span>
           </button>
         </el-tooltip>
       </nav>
 
       <div class="rail-collapse">
         <!-- 底部只有悬停开关一个语义：展开态是整行形态，收起窄栏态是小图标形态 -->
-        <el-tooltip :content="railHoverPeek ? '悬停展开：开（点击关闭）' : '悬停展开：关（点击开启）'" placement="right" :show-after="150">
+        <el-tooltip :content="railHoverPeek ? t('shell.rail.hoverOn') : t('shell.rail.hoverOff')" placement="right" :show-after="150">
         <!-- ⚠️ 判据用 railNarrow 而不是 collapsed：窄栏**外观**由 railNarrow 驱动
              （.app-shell 的 is-collapsed 类绑的是它，含 isRailForcedNarrow —— 视口
              <960 时强制窄），而按钮形态原先看 collapsed。用户手动设过「悬停：关」
@@ -197,18 +205,18 @@
         <button
           v-if="!railNarrow"
           class="collapse-btn"
-          aria-label="切换悬停"
+          :aria-label="t('shell.rail.hoverToggleAria')"
           :aria-expanded="true"
           @click="toggleRailHoverPeek"
         >
           <el-icon><Fold /></el-icon>
-          <span>悬停：{{ railHoverPeek ? '开' : '关' }}</span>
+          <span>{{ t('shell.rail.hoverRow', { state: railHoverPeek ? t('shell.rail.hoverStateOn') : t('shell.rail.hoverStateOff') }) }}</span>
         </button>
         <button
           v-else
           class="mp-pane-toggle"
           :class="{ 'is-on': railHoverPeek }"
-          aria-label="切换悬停"
+          :aria-label="t('shell.rail.hoverToggleAria')"
           @click="toggleRailHoverPeek"
         >
           <el-icon><Expand /></el-icon>
@@ -217,29 +225,32 @@
       </div>
 
       <div class="rail-user">
-        <el-tooltip :content="authStore.user?.username || '用户'" placement="right" :show-after="150" :disabled="!railNarrow">
+        <div class="lang-row">
+          <lang-switcher :compact="railNarrow" />
+        </div>
+        <el-tooltip :content="authStore.user?.username || t('shell.user.fallback')" placement="right" :show-after="150" :disabled="!railNarrow">
           <el-dropdown @command="handleMenuCmd" @visible-change="userDropdownVisible = $event" trigger="click" placement="top-start" popper-class="user-dropdown">
             <span class="user-trigger" :class="{ 'is-open': userDropdownVisible }">
             <span class="user-avatar">{{ initial }}</span>
             <span class="user-meta">
-              <span class="user-name">{{ authStore.user?.username || '用户' }}</span>
-              <span class="user-role">{{ authStore.user?.is_admin ? '管理员' : '成员' }}</span>
+              <span class="user-name">{{ authStore.user?.username || t('shell.user.fallback') }}</span>
+              <span class="user-role">{{ authStore.user?.is_admin ? t('shell.user.admin') : t('shell.user.member') }}</span>
             </span>
             <el-icon class="arrow-icon"><arrow-down /></el-icon>
           </span>
           <template #dropdown>
             <el-dropdown-menu>
               <el-dropdown-item command="password">
-                <el-icon><Lock /></el-icon><span>修改密码</span>
+                <el-icon><Lock /></el-icon><span>{{ t('shell.user.changePassword') }}</span>
               </el-dropdown-item>
               <el-dropdown-item v-if="authStore.user?.is_admin" command="users">
-                <el-icon><User /></el-icon><span>用户管理</span>
+                <el-icon><User /></el-icon><span>{{ t('shell.nav.users') }}</span>
               </el-dropdown-item>
               <el-dropdown-item v-if="authStore.user?.is_admin" command="settings">
-                <el-icon><Operation /></el-icon><span>系统设置</span>
+                <el-icon><Operation /></el-icon><span>{{ t('shell.nav.system') }}</span>
               </el-dropdown-item>
               <el-dropdown-item command="logout" divided class="is-danger">
-                <el-icon><SwitchButton /></el-icon><span>退出登录</span>
+                <el-icon><SwitchButton /></el-icon><span>{{ t('shell.user.logout') }}</span>
               </el-dropdown-item>
             </el-dropdown-menu>
           </template>
@@ -259,7 +270,7 @@
     <!-- 修改密码（REQ-035：被强制改密时不可关闭，必须改完） -->
     <el-dialog
       v-model="pwdVisible"
-      :title="pwdForced ? '首次登录请修改密码' : '修改密码'"
+      :title="pwdForced ? t('shell.password.forcedTitle') : t('shell.password.title')"
       width="420px"
       :close-on-click-modal="!pwdForced"
       :close-on-press-escape="!pwdForced"
@@ -272,20 +283,20 @@
         label-position="top"
         @keyup.enter="onChangePassword"
       >
-        <el-form-item label="旧密码" prop="old_password">
+        <el-form-item :label="t('shell.password.old')" prop="old_password">
           <el-input v-no-space v-model="pwdForm.old_password" type="password" show-password autocomplete="current-password" maxlength="128" />
         </el-form-item>
-        <el-form-item label="新密码" prop="new_password">
+        <el-form-item :label="t('shell.password.new')" prop="new_password">
           <el-input v-no-space v-model="pwdForm.new_password" type="password" show-password autocomplete="new-password" maxlength="128" />
           <password-strength :value="pwdForm.new_password" />
         </el-form-item>
-        <el-form-item label="确认新密码" prop="confirm_password">
+        <el-form-item :label="t('shell.password.confirm')" prop="confirm_password">
           <el-input v-no-space v-model="pwdForm.confirm_password" type="password" show-password autocomplete="new-password" maxlength="128" />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button v-if="!pwdForced" @click="pwdVisible = false">取消</el-button>
-        <el-button type="primary" :loading="pwdLoading" @click="onChangePassword">提交</el-button>
+        <el-button v-if="!pwdForced" @click="pwdVisible = false">{{ t('common.action.cancel') }}</el-button>
+        <el-button type="primary" :loading="pwdLoading" @click="onChangePassword">{{ t('common.action.submit') }}</el-button>
       </template>
     </el-dialog>
 
@@ -295,6 +306,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, provide, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { ArrowDown, Coin, CopyDocument, Cpu, Document, Expand, Fold, Grid, Lock, Operation, Picture, Reading, Setting, SwitchButton, TrendCharts, User } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
@@ -302,6 +314,7 @@ import { changePassword } from '@/api/auth'
 import { getProject, type Project } from '@/api/projects'
 import PasswordStrength from '@/components/PasswordStrength.vue'
 import GlobalSearch from '@/components/GlobalSearch.vue'
+import LangSwitcher from '@/components/common/LangSwitcher.vue'
 import ManualDrawer from '@/components/workbench/ManualDrawer.vue'
 import { validatePassword } from '@/utils/passwordRules'
 import { copyToClipboard } from '@/utils/clipboard'
@@ -310,6 +323,7 @@ import { readSelection } from '@/utils/workbenchMemory'
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
+const { t } = useI18n()
 const userDropdownVisible = ref(false)
 
 /* ---------- 侧栏展开 / 收起（偏好持久化到 localStorage） ---------- */
@@ -586,10 +600,10 @@ async function copyEndpoint() {
   if (!mockEndpoint.value) return
   try {
     await copyToClipboard(mockEndpoint.value)
-    ElMessage.success('Mock 端点已复制')
+    ElMessage.success(t('common.copy.success'))
   } catch {
     // copyToClipboard 只在两种剪贴板通道都不可用时才抛；这时让用户自己选文本
-    ElMessage.error('复制失败，请手动复制')
+    ElMessage.error(t('common.copy.failed'))
   }
 }
 
@@ -618,10 +632,10 @@ const pwdForced = ref(false)
 const pwdLoading = ref(false)
 const pwdFormRef = ref<FormInstance>()
 const pwdForm = reactive({ old_password: '', new_password: '', confirm_password: '' })
-const pwdRules: FormRules = {
-  old_password: [{ required: true, message: '请输入旧密码', trigger: 'blur' }],
+const pwdRules = computed<FormRules>(() => ({
+  old_password: [{ required: true, message: t('shell.password.oldRequired'), trigger: 'blur' }],
   new_password: [
-    { required: true, message: '请输入新密码', trigger: 'blur' },
+    { required: true, message: t('shell.password.newRequired'), trigger: 'blur' },
     {
       // 复用集中策略：长度 8-128 + 大写 + 小写 + 数字
       validator: (_r, v: string, cb) => {
@@ -633,16 +647,16 @@ const pwdRules: FormRules = {
     },
   ],
   confirm_password: [
-    { required: true, message: '请再次输入新密码', trigger: 'blur' },
+    { required: true, message: t('shell.password.confirmRequired'), trigger: 'blur' },
     {
       validator: (_r, v: string, cb) => {
-        if (v !== pwdForm.new_password) cb(new Error('两次输入不一致'))
+        if (v !== pwdForm.new_password) cb(new Error(t('shell.password.mismatch')))
         else cb()
       },
       trigger: 'blur',
     },
   ],
-}
+}))
 function openPwdDialog(forced = false) {
   pwdForm.old_password = ''
   pwdForm.new_password = ''
@@ -663,7 +677,7 @@ async function onChangePassword() {
   pwdLoading.value = true
   try {
     await changePassword(pwdForm.old_password, pwdForm.new_password)
-    ElMessage.success('密码已更新，下次登录请使用新密码')
+    ElMessage.success(t('shell.password.updated'))
     pwdVisible.value = false
     pwdForced.value = false
     await authStore.fetchUser()
@@ -748,24 +762,38 @@ async function onChangePassword() {
 }
 
 /* 当前项目卡：点回工作台（对齐截图：12px 大圆角 + 绿点 + 项目名/编码两行 + 浅绿胶囊） */
-.proj-card {
+/* 项目卡 + Mock 端点共用的外框（2026-10-29 合并）。
+   边框 / 圆角 / 底色只在这一处定义，里面两行都是"无边"的整宽按钮——
+   一个外框两个热区，视觉是一块、交互仍是两个独立动作。 */
+.proj-box {
   margin: 12px 12px 4px;
+  width: calc(100% - 24px);
+  border: 1px solid var(--mp-color-border);
+  border-radius: var(--mp-radius-md);
+  background: var(--mp-color-bg-page);
+  overflow: hidden;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+.proj-box:hover {
+  border-color: #cbd5e1;
+  box-shadow: var(--mp-shadow-sm);
+}
+.proj-card {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 9px 10px;
-  border: 1px solid var(--mp-color-border);
-  border-radius: var(--mp-radius-md);
-  background: var(--mp-color-bg-page);
-  width: calc(100% - 24px);
+  width: 100%;
+  border: none;
+  border-radius: 0;
+  background: transparent;
   text-align: left;
   cursor: pointer;
   font: inherit;
-  transition: border-color 150ms ease, box-shadow 150ms ease;
+  transition: background 150ms ease;
 }
 .proj-card:hover {
-  border-color: #cbd5e1;
-  box-shadow: var(--mp-shadow-sm);
+  background: var(--mp-color-bg-soft);
 }
 .proj-dot {
   width: 8px;
@@ -814,24 +842,30 @@ async function onChangePassword() {
 
 /* Mock 端点：等宽 + 次级色，是"可读的正文"不是占位符（--mp-color-text-placeholder
    在白底上只有 2.56:1，那是给 input placeholder 用的）。 */
+/* 端点行：外框内的第二行，靠一条细线和大卡分开 —— 不再有自己的边框/圆角，
+   否则就是一个框里套一个框（用户说的"两块"正是这个观感）。 */
 .proj-endpoint {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin: 0 12px 4px;
-  padding: 5px 8px;
-  width: calc(100% - 24px);
-  border: 1px solid var(--mp-color-border-light);
-  border-radius: var(--mp-radius-sm);
-  background: var(--mp-color-bg-soft);
+  padding: 5px 10px;
+  width: 100%;
+  border: none;
+  border-top: 1px solid var(--mp-color-border-light);
+  border-radius: 0;
+  /* 2026-10-29（用户：「颜色不统一」）：原来是 bg-soft 浅灰底，和上半行
+     （bg-page 白）在同一个框里形成两块色差 —— 框是要"合"的，色块却又"分"了。
+     统一成透明（= 外框底色），两行只靠那条分隔线和字号/颜色区分。
+     hover 才给浅灰：那是交互反馈，不是版面色块。 */
+  background: transparent;
   cursor: pointer;
   font: inherit;
   text-align: left;
   min-width: 0;
-  transition: border-color 150ms ease, color 150ms ease;
+  transition: background 150ms ease, color 150ms ease;
 }
 .proj-endpoint:hover {
-  border-color: var(--mp-color-primary);
+  background: var(--mp-color-bg-soft);
 }
 .pe-url {
   flex: 1;
@@ -915,6 +949,16 @@ button.nav-item {
   padding: 8px;
   border-top: 1px solid var(--mp-color-border-light);
 }
+/* 语言切换：展开态左对齐文字，窄态居中一枚图标（不隐藏） */
+.lang-row {
+  display: flex;
+  align-items: center;
+  padding: 0 4px 6px;
+}
+.app-shell.is-collapsed .lang-row {
+  justify-content: center;
+  padding: 0 0 6px;
+}
 .rail-user .el-dropdown {
   width: 100%;
 }
@@ -991,9 +1035,11 @@ button.nav-item {
 .app-shell.is-collapsed .logo-text {
   display: none;
 }
-.app-shell.is-collapsed .proj-card {
+.app-shell.is-collapsed .proj-box {
   margin: 12px 10px 4px;
   width: calc(100% - 20px);
+}
+.app-shell.is-collapsed .proj-card {
   justify-content: center;
   /* 9px 与展开态 .proj-card 的上下 padding 一致 —— 垂直节奏不随收起跳变 */
   padding: 9px 0;

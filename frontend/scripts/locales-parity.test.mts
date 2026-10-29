@@ -1,0 +1,101 @@
+/**
+ * Locale parity guard — 中英目录必须 100% 对齐。
+ *
+ * 检查什么（设计 §10）：
+ *   1. 扁平化后的 key 集合完全相等（缺键 / 多键都红）；
+ *   2. 同一个 key 的叶子类型一致（对象 vs 字符串错位）；
+ *   3. `{param}` 参数集合一致（英文漏参数会在运行时显示 `{n}` 原文）；
+ *   4. 空文案；
+ *   5. key 命名规范（domain.section.element，小驼峰）与 key 里不得含中文；
+ *   6. 英文值里不得残留中文（语言自称 `中文` 是唯一例外）。
+ *
+ * 跑法：cd frontend && node --experimental-strip-types scripts/locales-parity.test.mts
+ */
+import zhCN from '../src/locales/zh-CN.ts'
+import en from '../src/locales/en.ts'
+
+let pass = 0
+let fails = 0
+function yes(cond: boolean, label: string, detail = ''): void {
+  if (cond) {
+    pass += 1
+    console.log(`✓ ${label}`)
+  } else {
+    fails += 1
+    console.error(`✗ ${label}${detail ? `\n    ${detail}` : ''}`)
+  }
+}
+
+type Leaf = string
+const KEY_RE = /^[a-z][a-zA-Z0-9]*(\.[a-z][a-zA-Z0-9]*)+$/
+const PARAM_RE = /\{([a-zA-Z_][a-zA-Z0-9_]*)\}/g
+const CJK_RE = /[㐀-䶿一-鿿豈-﫿]/
+
+function flatten(obj: Record<string, unknown>, prefix = '', out = new Map<string, Leaf>()) {
+  for (const [k, v] of Object.entries(obj)) {
+    const key = prefix ? `${prefix}.${k}` : k
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      flatten(v as Record<string, unknown>, key, out)
+    } else {
+      out.set(key, String(v))
+    }
+  }
+  return out
+}
+
+const zh = flatten(zhCN as unknown as Record<string, unknown>)
+const enFlat = flatten(en as unknown as Record<string, unknown>)
+
+console.log(`\n== 目录规模 ==\nzh-CN ${zh.size} 条 / en ${enFlat.size} 条`)
+
+const zhKeys = [...zh.keys()].sort()
+const enKeys = [...enFlat.keys()].sort()
+
+const missingEn = zhKeys.filter((k) => !enFlat.has(k))
+const extraEn = enKeys.filter((k) => !zh.has(k))
+yes(missingEn.length === 0, `英文不缺键（${missingEn.length} 缺失）`, missingEn.slice(0, 10).join(', '))
+yes(extraEn.length === 0, `英文不多键（${extraEn.length} 多余）`, extraEn.slice(0, 10).join(', '))
+
+const badKeyNames = zhKeys.filter((k) => !KEY_RE.test(k))
+yes(badKeyNames.length === 0, `key 命名规范（${badKeyNames.length} 违规）`, badKeyNames.slice(0, 10).join(', '))
+
+const cjkInKey = zhKeys.filter((k) => CJK_RE.test(k))
+yes(cjkInKey.length === 0, `key 里不含中文（${cjkInKey.length} 条）`, cjkInKey.slice(0, 10).join(', '))
+
+const emptyZh = zhKeys.filter((k) => zh.get(k) === '')
+const emptyEn = enKeys.filter((k) => enFlat.get(k) === '')
+yes(emptyZh.length === 0, `中文无空文案（${emptyZh.length} 条）`, emptyZh.join(', '))
+yes(emptyEn.length === 0, `英文无空文案（${emptyEn.length} 条）`, emptyEn.join(', '))
+
+const paramMismatch: string[] = []
+for (const key of zhKeys) {
+  if (!enFlat.has(key)) continue
+  const zp = new Set([...zh.get(key)!.matchAll(PARAM_RE)].map((m) => m[1]))
+  const ep = new Set([...enFlat.get(key)!.matchAll(PARAM_RE)].map((m) => m[1]))
+  const same = zp.size === ep.size && [...zp].every((p) => ep.has(p))
+  if (!same) {
+    paramMismatch.push(`${key}: zh{${[...zp]}} en{${[...ep]}}`)
+  }
+}
+yes(paramMismatch.length === 0, `参数名两侧一致（${paramMismatch.length} 条不一致）`, paramMismatch.slice(0, 10).join('\n    '))
+
+/* 英文值里残留中文：语言自称允许（切换器上必须写“中文”，否则英文用户找不到它） */
+const EN_CJK_ALLOW = new Set(['中文'])
+const enCjk = enKeys.filter((k) => {
+  const v = enFlat.get(k) || ''
+  return CJK_RE.test(v) && !EN_CJK_ALLOW.has(v)
+})
+yes(enCjk.length === 0, `英文目录无残留中文（${enCjk.length} 条）`,
+  enCjk.slice(0, 10).map((k) => `${k} = ${enFlat.get(k)}`).join('\n    '))
+
+/* 复数语法：英文含 `|` 的 key，中文也应只有一档（不需要 `|`）；
+   英文有 `|` 时至少两档，避免 `{n} item |` 这种尾巴空的写法。 */
+const badPlural = enKeys.filter((k) => {
+  const v = enFlat.get(k) || ''
+  return v.includes('|') && v.split('|').some((s) => s.trim() === '')
+})
+yes(badPlural.length === 0, `英文复数无空档（${badPlural.length} 条）`, badPlural.join(', '))
+
+console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)
+if (fails > 0) process.exit(1)
+console.log('全部通过')

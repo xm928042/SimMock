@@ -27,6 +27,8 @@
  * 映射表抄在 `scripts/error-text.test.mts` 的头部断言清单里，改表要同步改那份清单。
  */
 
+import { i18n } from '../locales/index.ts'
+
 /** 一条 422 明细。字段全标 unknown —— 脏数据不得把纯函数炸掉。 */
 interface DetailItem {
   type?: unknown
@@ -251,11 +253,11 @@ export function transportErrorText(error: unknown): string {
   if (typeof code !== 'string') return ''
   if (TIMEOUT_CODES.has(code)) {
     // 说清「超时」+「可以怎么办」：光说超时，用户只会反复点重试。
-    return '请求超时，服务长时间没有响应，请稍后重试'
+    return i18n.global.t('errors.network.timeout')
   }
   if (NETWORK_CODES.has(code)) {
     // 这条最常见于后端没起来 —— 直接告诉用户去查后端，而不是让用户对着前端排查。
-    return '无法连接服务器，请检查后端服务是否已启动'
+    return i18n.global.t('errors.network.unreachable')
   }
   return ''
 }

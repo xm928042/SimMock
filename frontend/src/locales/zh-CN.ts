@@ -1,0 +1,22 @@
+/**
+ * 中文目录（源语言 / 类型真源）。
+ *
+ * ⚠️ 不要写 `as const`：中文文案会变成字面量类型，英文无法赋不同字符串
+ *（设计 §5.3）。`MessageSchema` 由这里推导，`en.ts` 用它做缺键编译检查。
+ */
+import common from './zh-CN/common.ts'
+import auth from './zh-CN/auth.ts'
+import shell from './zh-CN/shell.ts'
+import projects from './zh-CN/projects.ts'
+import errors from './zh-CN/errors.ts'
+
+const zhCN = {
+  common,
+  auth,
+  shell,
+  projects,
+  errors,
+}
+
+export type MessageSchema = typeof zhCN
+export default zhCN

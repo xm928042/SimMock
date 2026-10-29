@@ -13,6 +13,7 @@
 import axios, { type AxiosRequestConfig } from 'axios'
 import { ElMessage } from 'element-plus'
 import { detailToUserText, transportErrorText } from '@/utils/errorText'
+import { i18n } from '../locales/index.ts'
 
 declare module 'axios' {
   // 给 axios 的 config 扩一个布尔字段，让 TS 端能识别
@@ -78,6 +79,9 @@ api.interceptors.request.use((config) => {
     config.headers = config.headers || {}
     config.headers['Authorization'] = `Bearer ${token}`
   }
+  // 语言随每次请求发出（而不是切换时推送一次），避免旧请求带着旧语言
+  config.headers = config.headers || {}
+  config.headers['Accept-Language'] = i18n.global.locale.value
   return config
 })
 
@@ -111,7 +115,9 @@ api.interceptors.response.use(
     //   能走到本函数的都是经由 api 实例发出的请求，error 必是 AxiosError，
     //   所以不存在"这里会拿到我们自己写的中文 Error"的情况。
     const message =
-      backendText || transportErrorText(error) || '请求失败，请稍后再试'
+      backendText ||
+      transportErrorText(error) ||
+      i18n.global.t('errors.request.failed')
 
     const onLoginPage = window.location.pathname.startsWith('/login')
     const skipAuthRedirect = !!error?.config?.skipAuthRedirect

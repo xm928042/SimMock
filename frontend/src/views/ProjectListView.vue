@@ -10,7 +10,7 @@
          ⚠️ 页面描述已移除（五页统一口径：用户「没什么用」）。 -->
     <div class="mp-page" ref="pageRef">
       <div class="mp-sec mp-head">
-        <h1 class="mp-title">项目</h1>
+        <h1 class="mp-title">{{ t('projects.title') }}</h1>
         <div class="mp-head-r" />
       </div>
 
@@ -27,64 +27,113 @@
       -->
       <div class="mp-sec mp-scope">
         <el-radio-group v-model="scope" size="default" class="scope-seg" @change="onQuery">
-          <el-radio-button value="all">全部</el-radio-button>
-          <el-radio-button value="mine">我创建的</el-radio-button>
-          <el-radio-button value="joined">我加入的</el-radio-button>
-          <el-radio-button value="public">公开</el-radio-button>
+          <el-radio-button value="all">{{ t('projects.scope.all') }}</el-radio-button>
+          <el-radio-button value="mine">{{ t('projects.scope.mine') }}</el-radio-button>
+          <el-radio-button value="joined">{{ t('projects.scope.joined') }}</el-radio-button>
+          <el-radio-button value="public">{{ t('projects.scope.public') }}</el-radio-button>
         </el-radio-group>
       </div>
 
-      <!-- 查询栏：关键字 + 查询/重置/新建（与其余五页同构）。
-           ⚠️ 按钮是栅格最后一项，3 个按钮占 2 列。 -->
+      <!-- 查询栏：关键字 + 查询/重置（与其余五页同构）。
+           ⚠️ 按钮组是栅格的最后一项，由主题用负索引钉在末列（`.mp-acts` 默认
+             `-2 / -1`，不挂 `--wide`）；「新建项目」在下方列表操作栏左侧。 -->
       <div class="mp-sec mp-query">
         <form class="mp-query-body" @submit.prevent="onQuery">
-          <div class="mp-grid mp-grid-fixed">
+          <div class="mp-grid mp-grid-fixed mp-grid--4">
             <div class="mp-fld">
-              <span class="mp-fld-l">关键字</span>
+              <span class="mp-fld-l">{{ t('projects.query.keyword') }}</span>
               <el-input
                 v-model="keyword"
-                placeholder="编码 / 名称"
+                :placeholder="t('projects.query.keywordPlaceholder')"
                 clearable
                 class="page-filter-input"
                 :prefix-icon="Search"
               />
             </div>
-            <div class="mp-acts mp-acts--wide">
+            <!-- ⚠️ 不挂 --wide：`--4` 下 1 项 + span1 = 2 格，挂 --wide 只会
+                 让按钮组占 2 列、把空洞再拉大一列。「新建项目」2026-10-29
+                 移到列表操作栏（用户要求：查询栏只留查询/重置）。 -->
+            <div class="mp-acts">
               <el-button type="primary" :loading="loading" @click="onQuery">
-                <el-icon><search /></el-icon><span>查询</span>
+                <el-icon><search /></el-icon><span>{{ t('common.action.search') }}</span>
               </el-button>
               <el-button @click="onResetFilters">
-                <el-icon><refresh-left /></el-icon><span>重置</span>
-              </el-button>
-              <el-button type="primary" plain @click="openCreateDialog">
-                <el-icon><plus /></el-icon><span>新建项目</span>
+                <el-icon><refresh-left /></el-icon><span>{{ t('common.action.reset') }}</span>
               </el-button>
             </div>
           </div>
         </form>
       </div>
 
-      <div class="mp-sec mp-bar">
-        <div class="mp-bar-l"><span class="mp-sel" v-if="!loading">共 <b>{{ total }}</b> 个</span></div>
-        <div class="mp-bar-r" />
+      <div ref="barRef" class="mp-sec mp-bar">
+        <!-- 2026-10-29（用户：「之前让你改的几个页面新增功能都有问题，应该放在左侧，
+             和批量重置等功能一样放在同一个背景里」）：新增类按钮归操作行**左侧**，
+             与计数 / 批量操作同组；右侧（.mp-bar-r）不再单挂一个主按钮 ——
+             那会让它在窄屏压到批量按钮上（用户截图：新建用户盖住批量禁用）。
+             ⚠️ 顺序放在批量操作之后：批量按钮作用于「已选中的行」，新增作用于
+             整张表，视觉上从"对选中做什么"收尾到"造一条新的"。 -->
+        <div class="mp-bar-l">
+          <i18n-t keypath="common.count.total" tag="span" class="mp-sel" v-if="!loading"><template #n><b>{{ total }}</b></template></i18n-t>
+          <el-button type="primary" plain @click="openCreateDialog">
+            <el-icon><plus /></el-icon><span>{{ t('projects.bar.create') }}</span>
+          </el-button>
+        </div>
       </div>
 
       <div v-loading="loading" class="mp-sec mp-tbl-scroll">
       <el-table
         ref="tableRef"
         :data="projects"
-        empty-text="暂无项目"
         :show-overflow-tooltip="false"
         class="project-table"
       >
-        <el-table-column prop="code" label="编码" min-width="110" show-overflow-tooltip resizable>
+        <!-- ★ 2026-10-29（/impeccable polish）：空态原来只有一句写死的
+             「暂无项目」，把四种完全不同的处境说成同一句话。最糟的是第一种：
+             后端挂了、请求超时、无权限，用户看到的也是「暂无项目」——
+             会以为是自己没建过项目，而不是"加载失败，可以重试"。
+             四种：加载失败 / 搜索无结果 / 我加入的为空 / 我创建的为空 /
+             无公开项目 / 兜底。
+             ⚠️ 用 #empty 插槽而不是 :empty-text —— 只有插槽能放副行说明和
+                重试按钮（:empty-text 只吃一个字符串）。
+             ⚠️ 文案要"指出下一步"，不只描述现状：「暂无项目」+「点上方
+                『新建项目』创建第一个」才是一条完整的话。 -->
+        <template #empty>
+          <div class="pl-empty">
+            <template v-if="error">
+              <p class="pl-empty-t">{{ t('projects.empty.loadFailed') }}</p>
+              <p class="pl-empty-d">{{ error }}</p>
+              <el-button size="small" :loading="loading" @click="loadProjects">{{ t('common.action.retry') }}</el-button>
+            </template>
+            <template v-else-if="keyword.trim()">
+              <p class="pl-empty-t">{{ t('projects.empty.noMatch', { keyword: keyword.trim() }) }}</p>
+              <p class="pl-empty-d">{{ t('projects.empty.noMatchHint') }}</p>
+            </template>
+            <template v-else-if="scope === 'joined'">
+              <p class="pl-empty-t">{{ t('projects.empty.joined') }}</p>
+              <p class="pl-empty-d">{{ t('projects.empty.joinedHint') }}</p>
+            </template>
+            <template v-else-if="scope === 'mine'">
+              <p class="pl-empty-t">{{ t('projects.empty.mine') }}</p>
+              <p class="pl-empty-d">{{ t('projects.empty.mineHint') }}</p>
+            </template>
+            <template v-else-if="scope === 'public'">
+              <p class="pl-empty-t">{{ t('projects.empty.public') }}</p>
+              <p class="pl-empty-d">{{ t('projects.empty.publicHint') }}</p>
+            </template>
+            <template v-else>
+              <p class="pl-empty-t">{{ t('projects.empty.fallback') }}</p>
+              <p class="pl-empty-d">{{ t('projects.empty.fallbackHint') }}</p>
+            </template>
+          </div>
+        </template>
+        <el-table-column prop="code" :label="t('projects.columns.code')" min-width="110" show-overflow-tooltip resizable>
           <template #default="{ row }">
             <span class="mono">{{ row.code }}</span>
           </template>
         </el-table-column>
         <!-- ⚠️ 名称列里原先挂了一个「已禁用」tag，状态独立成列后已删除 ——
              同一信息在一行里显示两遍是本仓反复在治的问题（参照「展示」列的教训）。 -->
-        <el-table-column prop="name" label="名称" min-width="160" show-overflow-tooltip resizable>
+        <el-table-column prop="name" :label="t('projects.columns.name')" min-width="160" show-overflow-tooltip resizable>
           <template #default="{ row }">
             <span class="cell-strong">{{ row.name }}</span>
           </template>
@@ -92,40 +141,56 @@
         <!-- ⚠️ 窄屏隐藏（mp-col-opt）+ min-width 而非 width：路径前缀与描述是
              优先级最低的两列，窄屏先收掉它们，表格才不横滚（用户：「不要横向
              滚动条，做成兼容一屏」）。列名改中文，与其余表头一致（审计 P3-6）。 -->
-        <el-table-column prop="base_path" label="路径前缀" min-width="120" show-overflow-tooltip resizable>
+        <el-table-column prop="base_path" :label="t('projects.columns.basePath')" min-width="120" show-overflow-tooltip resizable>
           <template #default="{ row }">
             <span class="mono mono-muted">{{ row.base_path || '/' }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="可见性" width="100" resizable>
+        <el-table-column :label="t('projects.columns.visibility')" width="100" resizable>
           <template #default="{ row }">
             <el-tag
               :type="row.is_public ? 'success' : 'info'"
               size="small"
               effect="light"
             >
-              {{ row.is_public ? '公开' : '私有' }}
+              {{ row.is_public ? t('projects.visibility.public') : t('projects.visibility.private') }}
             </el-tag>
           </template>
         </el-table-column>
         <!-- 状态列（2026-10-11 新增，用户要求）：回显禁用 / 正常。
              口径与后端 is_disabled 一致 —— 禁用后 Mock 引擎返回 503，管理端照常可用。 -->
-        <el-table-column label="状态" width="100" resizable>
+        <el-table-column :label="t('projects.columns.status')" width="100" resizable>
           <template #default="{ row }">
             <el-tag
               :type="row.is_disabled ? 'danger' : 'success'"
               size="small"
               effect="light"
             >
-              {{ row.is_disabled ? '已禁用' : '正常' }}
+              {{ row.is_disabled ? t('projects.status.disabled') : t('projects.status.normal') }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="description" label="描述" min-width="160" show-overflow-tooltip resizable />
-        <el-table-column label="操作" width="220" align="right" resizable>
+        <el-table-column prop="description" :label="t('projects.columns.description')" min-width="160" show-overflow-tooltip resizable />
+        <!-- 操作列：图标按钮（2026-10-29 用户要求「几个按钮都换成和全局变量
+             一样、图表示的按钮，不展示文字」）。规格走全局 .mp-ops/.mp-op
+             （theme.css），与全局变量页那套 30×30 一致。
+             列宽从 220 收到 96：文字按钮「工作台」自带约 70px 宽，两个按钮
+             加间距要 200+；换成 30×30 图标后 2 枚 = 64，96 已含 .cell 的 24px
+             内距与右侧拖拽把手热区。让出的 124px 直接缓解整表溢出。 -->
+        <el-table-column :label="t('projects.columns.actions')" width="96" align="center" resizable>
           <template #default="{ row }">
-            <el-button type="primary" size="small" @click="openWorkbench(row)">工作台</el-button>
-            <el-button v-if="canManage(row)" link type="primary" @click="openSettings(row)">设置</el-button>
+            <div class="mp-ops">
+              <el-tooltip :content="t('projects.ops.workbench')" placement="top">
+                <button type="button" class="mp-op" :aria-label="t('projects.ops.workbench')" @click="openWorkbench(row)">
+                  <el-icon :size="18"><Monitor /></el-icon>
+                </button>
+              </el-tooltip>
+              <el-tooltip v-if="canManage(row)" :content="t('projects.ops.settings')" placement="top">
+                <button type="button" class="mp-op" :aria-label="t('projects.ops.settings')" @click="openSettings(row)">
+                  <el-icon :size="18"><Setting /></el-icon>
+                </button>
+              </el-tooltip>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -146,32 +211,32 @@
     </div>
 
     <!-- 新建项目对话框 -->
-    <el-dialog v-model="createDialogVisible" title="新建项目" width="480px">
+    <el-dialog v-model="createDialogVisible" :title="t('projects.create.title')" width="480px">
       <el-form ref="createFormRef" :model="createForm" :rules="createRules" label-width="90px">
-        <el-form-item label="编码" prop="code">
-          <el-input v-model="createForm.code" placeholder="字母/数字/-_, 3-50 字符" />
+        <el-form-item :label="t('projects.columns.code')" prop="code">
+          <el-input v-model="createForm.code" :placeholder="t('projects.create.codePlaceholder')" />
         </el-form-item>
-        <el-form-item label="名称" prop="name">
-          <el-input v-model="createForm.name" placeholder="项目名称" />
+        <el-form-item :label="t('projects.columns.name')" prop="name">
+          <el-input v-model="createForm.name" :placeholder="t('projects.create.namePlaceholder')" />
         </el-form-item>
         <el-form-item label="Base Path" prop="base_path">
-          <el-input v-model="createForm.base_path" placeholder="/{编码}" @input="onBasePathInput" />
+          <el-input v-model="createForm.base_path" :placeholder="t('projects.create.basePathPlaceholder', { code: t('projects.columns.code') })" @input="onBasePathInput" />
         </el-form-item>
-        <el-form-item label="描述">
+        <el-form-item :label="t('projects.columns.description')">
           <el-input
             v-model="createForm.description"
             type="textarea"
             :rows="3"
           />
         </el-form-item>
-        <el-form-item label="可见性">
-          <el-switch v-model="createForm.is_public" active-text="公开" inactive-text="私有" />
+        <el-form-item :label="t('projects.columns.visibility')">
+          <el-switch v-model="createForm.is_public" :active-text="t('projects.create.publicText')" :inactive-text="t('projects.create.privateText')" />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="createDialogVisible = false">取消</el-button>
+        <el-button @click="createDialogVisible = false">{{ t('common.action.cancel') }}</el-button>
         <el-button type="primary" :loading="creating" @click="onCreate">
-          创建
+          {{ t('common.action.create') }}
         </el-button>
       </template>
     </el-dialog>
@@ -179,11 +244,13 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useScrollHint } from '@/composables/useScrollHint'
 import { useTableColumnResize } from '@/utils/useContainerNarrow'
 import { useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import { Plus, RefreshLeft, Search } from '@element-plus/icons-vue'
+import { Monitor, Plus, RefreshLeft, Search, Setting } from '@element-plus/icons-vue'
 
 import AppShell from '@/components/AppShell.vue'
 import {
@@ -194,10 +261,19 @@ import {
 import { useAuthStore } from '@/stores/auth'
 
 const router = useRouter()
+const { t } = useI18n()
+/* 当前控件在 390px 下实测不溢出（scroll == client），但接入成本一行：
+   一旦以后加筛选条件，按钮就会静默藏到右侧。守卫按"有几个 .mp-bar 使用者"
+   穷举，新增页面不接会被 scroll-hint.test.mts 拦下。 */
+const barRef = ref<HTMLElement | null>(null)
+const syncBarHint = useScrollHint(barRef)
 const auth = useAuthStore()
 
 const projects = ref<Project[]>([])
 const loading = ref(false)
+/** 页面内错误说明。响应拦截器只弹 toast（几秒就消失），不落到页面上 ——
+ *  于是"加载失败"在页面上与"确实没有数据"完全同形。见 #empty 插槽。 */
+const error = ref('')
 const scope = ref<'all' | 'mine' | 'joined' | 'public'>('all')
 const keyword = ref('')
 const page = ref(1)
@@ -224,25 +300,25 @@ const createForm = reactive({
   is_public: false,
 })
 
-const createRules: FormRules = {
+const createRules = computed<FormRules>(() => ({
   code: [
-    { required: true, message: '请输入项目编码', trigger: 'blur' },
+    { required: true, message: t('projects.create.codeRequired'), trigger: 'blur' },
     {
       pattern: /^[a-zA-Z0-9_-]{3,50}$/,
-      message: '编码须为 3-50 位字母/数字/-/_',
+      message: t('projects.create.codeInvalid'),
       trigger: 'blur',
     },
   ],
-  name: [{ required: true, message: '请输入项目名称', trigger: 'blur' }],
+  name: [{ required: true, message: t('projects.create.nameRequired'), trigger: 'blur' }],
   base_path: [
-    { required: true, message: 'Base Path 不能为空，至少填 /', trigger: 'blur' },
+    { required: true, message: t('projects.create.basePathRequired'), trigger: 'blur' },
     {
       pattern: /^\/[A-Za-z0-9_\-/]*$/,
-      message: 'Base Path 需以 / 开头，仅允许字母/数字/-/_',
+      message: t('projects.create.basePathInvalid'),
       trigger: 'blur',
     },
   ],
-}
+}))
 
 /**
  * 用户是否手动改过 base_path。
@@ -265,6 +341,7 @@ watch(
 
 async function loadProjects() {
   loading.value = true
+  error.value = ''
   try {
     // 后端返回 PaginatedResponse：{items, total, page, page_size}
     // 之前误把整个分页对象当成 Project[] 赋给 el-table，会让表格
@@ -285,8 +362,15 @@ async function loadProjects() {
       page.value -= 1
       await loadProjects()
     }
-  } catch {
-    /* 拦截器已提示 */
+  } catch (e: any) {
+    // 拦截器的 toast 保留（用户在页面任何滚动位置都能看到）；这里再落一份到
+    // 页面上，让"失败"与"空"在视觉上分得开，并给出重试入口。
+    error.value = e?.response?.data?.message || e?.message || t('projects.create.networkError')
+    // ⚠️ 必须清空列表与计数：留着上一次成功的数据，页面会显示"共 N 个"+旧行，
+    //    失败被伪装成"有数据"。（当前只有翻页会走到这里，第 1 页失败时本就没有数据，
+    //    但「手动刷新按钮 + 将来加轮询」都可能触发这种脏状态。）
+    projects.value = []
+    total.value = 0
   } finally {
     loading.value = false
   }
@@ -337,7 +421,7 @@ async function onCreate() {
   creating.value = true
   try {
     await createProject(createForm)
-    ElMessage.success('创建成功')
+    ElMessage.success(t('projects.create.success'))
     createDialogVisible.value = false
     await loadProjects()
   } catch {
@@ -382,6 +466,47 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+/* 空态：标题一行 + 说明一行（加载失败时多一个重试按钮）。
+   居中由 EP 的 .el-table__empty-block 负责（它需要容器是 flex column，
+   见 theme.css .mp-tbl-scroll 的注释），这里只管纵向节奏与文字层级：
+   标题用 text-regular + 600，说明用 text-secondary + 12px —— 两级就够，
+   再加一级就等于没有层级。 */
+.pl-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 0;
+}
+.pl-empty-t {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--mp-color-text-regular);
+}
+.pl-empty-d {
+  margin: 0;
+  font-size: 12px;
+  color: var(--mp-color-text-secondary);
+}
+.pl-empty .el-button { margin-top: 4px; }
+
+/* ★ 2026-10-29（/impeccable polish）：本页查询栏只有「关键字」一个条件，
+   而 .mp-grid--4 有 4 列。单列时输入框 263px、按钮组钉在末列右对齐，
+   两者之间空 688px（实测 1440 视口：输入框右边界 549 / 按钮组左边界 1237）——
+   4 列结构直接裸露出来，看着像排版没做完。让关键字跨 2 列：
+   输入框 199 → 479px（搜索框本来就需要宽度），空洞 688 → 409px，
+   剩下的那一列空白读作"按钮靠右"，而不是"中间掉了一块"。
+   实测过第三种写法——关键字跨到 `1 / -2`（输入框 758px）：按钮贴住输入框了，
+   但 758px 的搜索框像评论输入框，视线要横跨整页才知道往哪打字，故弃用。
+   ⚠️ 不能无条件 span 2：≤559 容器档里 `.mp-grid--4` 只有 1 列，此时 span 2
+      会溢出到**隐式列**（与上一轮 `.mp-acts--tail` 写 `-1 / -1` 零跨度造隐式列
+      是同一类错误：显式列数之外凭空多一条），窄屏会多出一条空列、正文被挤。
+      所以只在 ≥560 生效 —— 该档起栅格至少 3 列，span 2 一定落在显式列内。 */
+@container mp-page (min-width: 560px) {
+  .mp-query .mp-grid--4 > .mp-fld { grid-column: span 2; }
+}
+
 /* ⚠️ 2026-10-11：.surface / .toolbar / .count 三段整块删除 —— 本页接入统一
    骨架 .mp-* 后，卡片外壳、查询栏、计数分别由 theme.css 的 .mp-page /
    .mp-query / .mp-sel 承担（五页共用一份，本页不再自带）。

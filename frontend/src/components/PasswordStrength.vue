@@ -21,23 +21,25 @@
         <Check v-if="r.passed" />
         <CircleClose v-else />
       </el-icon>
-      <span>{{ r.label }}</span>
+      <span>{{ t(r.labelKey) }}</span>
     </li>
   </ul>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { Check, CircleClose } from '@element-plus/icons-vue'
 import { PASSWORD_RULES } from '@/utils/passwordRules'
 
 const props = defineProps<{ value: string }>()
+const { t } = useI18n()
 
 /** 把规则跑一遍当前 value，给模板用 passed 状态 */
 const rules = computed(() =>
   PASSWORD_RULES.map((r) => ({
     key: r.key,
-    label: r.label,
+    labelKey: r.labelKey,
     passed: r.test(props.value || ''),
   })),
 )
