@@ -15,7 +15,6 @@ from app.models.ai_conversation import AIConversation, AIMessage
 MAX_TITLE_LEN = 200
 
 _CONV_NOT_FOUND = "AI 会话不存在"
-_CONV_NOT_FOUND_KEY = "errors.ai.conversationNotFound"
 
 
 async def create_global_conversation(
@@ -59,7 +58,11 @@ async def get_owned_conversation(
         )
     )).scalar_one_or_none()
     if conv is None:
-        raise AppError(ErrorCode.NOT_FOUND, _CONV_NOT_FOUND, key=_CONV_NOT_FOUND_KEY)
+        # key 必须是字符串字面量：i18n 守卫按 AST 扫常量，变量形式的键会被判不合规
+        raise AppError(
+            ErrorCode.NOT_FOUND, _CONV_NOT_FOUND,
+            key="errors.ai.conversationNotFound",
+        )
     return conv
 
 

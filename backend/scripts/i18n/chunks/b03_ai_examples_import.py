@@ -3,6 +3,8 @@
 ENTRIES = [
     # ---- AI 会话 ----
     ("AI 会话不存在", "errors.ai.conversationNotFound", "The AI conversation does not exist"),
+    ("该 AI 配置未开放个人使用，请联系管理员", "errors.ai.configNotPersonal",
+     "This AI configuration is not available for personal use; contact your administrator"),
     ("AI 会话 {} 不存在（或类型不匹配：模板/SQL 会话不通用）", "errors.ai.conversationMissingOrWrongKind",
      "AI conversation {p1} does not exist (or has the wrong kind: template and SQL "
      "conversations are not interchangeable)"),

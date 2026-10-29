@@ -61,6 +61,8 @@ class AIProviderPayload(BaseModel):
     api_key: str | None = Field(None, max_length=500,
                                 description="仅写入；缺省为纯模板")
     is_enabled: bool = True
+    # 允许个人动作使用（全局助手；设计 D20/M17）
+    allow_personal_use: bool = False
     sort_order: int = 0
     remark: str | None = Field(None, max_length=500)
     input_price_per_1m: float | None = Field(None, ge=0, le=1_000_000)
@@ -80,6 +82,7 @@ class AIProviderUpdate(BaseModel):
     api_key: str | None = Field(None, max_length=500,
                                 description="仅写入；缺省不动，空串清除")
     is_enabled: bool | None = None
+    allow_personal_use: bool | None = None
     sort_order: int | None = None
     remark: str | None = Field(None, max_length=500)
     input_price_per_1m: float | None = Field(None, ge=0, le=1_000_000)
@@ -99,6 +102,7 @@ class AIProviderRead(BaseModel):
     # 托管标记（布尔，非回显）：True=托管可用，False=纯模板
     has_hosted_key: bool = False
     is_enabled: bool
+    allow_personal_use: bool = False
     sort_order: int
     remark: str | None = None
     input_price_per_1m: float | None = None
@@ -121,6 +125,7 @@ def _read(p: AIConfig) -> AIProviderRead:
         # G2：按有效 Key 计算（解密出非空明文才算托管；空标记/坏密文视为纯模板）
         has_hosted_key=_row_hosted(p),
         is_enabled=p.is_enabled,
+        allow_personal_use=bool(getattr(p, "allow_personal_use", False)),
         sort_order=p.priority or 0, remark=p.remark,
         input_price_per_1m=float(p.input_price_per_1m) if p.input_price_per_1m is not None else None,
         output_price_per_1m=float(p.output_price_per_1m) if p.output_price_per_1m is not None else None,
@@ -182,7 +187,9 @@ async def create_provider(session: SessionDep, _: AdminDep, payload: AIProviderP
         max_tokens=payload.default_max_tokens,
         proxy_url=_check_proxy(payload.default_proxy_url),
         api_key_enc=encrypt_secret(api_key) if api_key else None,
-        is_enabled=payload.is_enabled, priority=payload.sort_order,
+        is_enabled=payload.is_enabled,
+        allow_personal_use=payload.allow_personal_use,
+        priority=payload.sort_order,
         remark=payload.remark,
         input_price_per_1m=payload.input_price_per_1m,
         output_price_per_1m=payload.output_price_per_1m,

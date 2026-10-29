@@ -3,12 +3,14 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
 from app.deps import get_current_user, require_admin
 from app.errors import AppError, ErrorCode
+from app.models.ai_config import AIConfig
 from app.models.ai_config_user_grant import AIConfigUserGrant
 from app.models.ai_conversation import AIConversation, AIMessage
 from app.models.ai_usage import AIUsage
@@ -39,6 +41,65 @@ router = APIRouter()
 async def get_me(current_user: Annotated[User, Depends(get_current_user)]):
     """获取当前登录用户信息。"""
     return current_user
+
+
+class PersonalAIConfigRead(BaseModel):
+    id: int
+    name: str
+    model: str
+    is_default: bool
+
+
+class PersonalAIConfigSet(BaseModel):
+    config_id: int | None = None
+
+
+@router.get("/users/me/ai-configs", response_model=list[PersonalAIConfigRead])
+async def list_my_ai_configs(
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+):
+    """个人动作可用的系统 AI 配置（管理员标记 allow_personal_use 的行）。"""
+    rows = (await session.execute(
+        select(AIConfig)
+        .where(
+            AIConfig.scope == "system",
+            AIConfig.allow_personal_use.is_(True),
+            AIConfig.is_enabled.is_(True),
+        )
+        .order_by(AIConfig.priority.is_(None), AIConfig.priority.asc(), AIConfig.id)
+    )).scalars().all()
+    default_id = getattr(current_user, "default_ai_config_id", None)
+    return [
+        PersonalAIConfigRead(
+            id=row.id, name=row.name, model=row.model,
+            is_default=row.id == default_id,
+        )
+        for row in rows
+    ]
+
+
+@router.put("/users/me/ai-config", status_code=204)
+async def set_my_ai_config(
+    body: PersonalAIConfigSet,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+):
+    """选择个人默认配置；传 null 表示交回「按 priority 取第一份」。"""
+    if body.config_id is None:
+        current_user.default_ai_config_id = None
+        await session.commit()
+        return
+    row = await session.get(AIConfig, body.config_id)
+    if (row is None or row.scope != "system"
+            or not row.allow_personal_use or not row.is_enabled):
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "该 AI 配置未开放个人使用，请联系管理员",
+            key="errors.ai.configNotPersonal",
+        )
+    current_user.default_ai_config_id = body.config_id
+    await session.commit()
 
 
 @router.get("/users/search", response_model=list[UserRead])
