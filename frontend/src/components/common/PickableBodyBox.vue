@@ -80,37 +80,37 @@
     <p v-if="noteVisible" class="pbb-note">
       <template v-if="pending">
         <!-- 只填正则模式：作用对象是整段规范正文，没有「路径」也没有「前缀」两栏 -->
-        <span v-if="isDocumentPending" class="pbb-txt">作用对象：整段规范正文</span>
+        <span v-if="isDocumentPending" class="pbb-txt">{{ t('pickBox.docTarget') }}</span>
         <span v-else class="pbb-txt">{{ pending.detail.path }}</span>
-        <span class="pbb-txt">选中 <code :title="cut(pending.detail.selected)">{{ cut(pending.detail.selected) }}</code></span>
-        <span v-if="!isDocumentPending" class="pbb-txt">前缀 <code :title="cut(pending.prefix)">{{ cut(pending.prefix) || '（无）' }}</code></span>
+        <span class="pbb-txt">{{ t('pickBox.selectedLabel') }} <code :title="cut(pending.detail.selected)">{{ cut(pending.detail.selected) }}</code></span>
+        <span v-if="!isDocumentPending" class="pbb-txt">{{ t('pickBox.prefixLabel') }} <code :title="cut(pending.prefix)">{{ cut(pending.prefix) || t('pickBox.none') }}</code></span>
         <!-- 容错 / 精确（规格 §3.1）：唯一的取舍是「组内按形状泛化」还是「逐字锁死」。
              切完闸门必复位 —— 换出来的是一条没测过的新正则。 -->
-        <span v-if="!isDocumentPending && canSwitchMode" class="pbb-txt">模式
+        <span v-if="!isDocumentPending && canSwitchMode" class="pbb-txt">{{ t('pickBox.modeLabel') }}
           <button
             type="button" class="cc-link" :class="{ 'is-on': pending.mode === 'shape' }"
-            title="容错：把连续的同类字符整段包进来，用字符类匹配。token 内容每次变（JWT、时间戳）时用它"
+            :title="t('pickBox.shapeTip')"
             @click.stop="switchMode('shape')"
-          >容错</button>
+          >{{ t('pickBox.shape') }}</button>
           <button
             type="button" class="cc-link" :class="{ 'is-on': pending.mode === 'literal' }"
-            title="精确：组内逐字锁死你框的那段。值固定时用它；连写无分隔符的数据（如 AV123IBV123I）也只能用它"
+            :title="t('pickBox.literalTip')"
             @click.stop="switchMode('literal')"
-          >精确</button>
+          >{{ t('pickBox.literal') }}</button>
         </span>
-        <span class="pbb-txt">推导正则 <code :title="cut(pending.detail.regex)">{{ cut(pending.detail.regex) }}</code></span>
+        <span class="pbb-txt">{{ t('pickBox.derivedRegex') }} <code :title="cut(pending.detail.regex)">{{ cut(pending.detail.regex) }}</code></span>
         <!-- 「猜的」标记：推导**必然可能猜错**，这不是免责声明而是对抗它的闸（规格 §5.4） -->
-        <span class="pbb-guess" title="框选推出的正则可能猜错：同一段文字在结果里出现多次时无法区分">猜的</span>
+        <span class="pbb-guess" :title="t('pickBox.guessTip')">{{ t('pickBox.guess') }}</span>
         <span v-if="pending.warn" class="pbb-warn">{{ pending.warn }}</span>
         <span v-if="deriveFail" class="pbb-warn">{{ deriveFail }}</span>
         <span v-if="pending.testMsg" :class="pending.gate.ok ? 'pbb-ok' : 'pbb-warn'">{{ pending.testMsg }}</span>
-        <span v-if="!pending.gate.tested && !pending.testMsg" class="pbb-warn">先测这条正则，通过后才能应用</span>
-        <button type="button" class="pbb-btn" :disabled="testBusy || !testDerived" @click="testPending">测试</button>
+        <span v-if="!pending.gate.tested && !pending.testMsg" class="pbb-warn">{{ t('pickBox.testFirst') }}</span>
+        <button type="button" class="pbb-btn" :disabled="testBusy || !testDerived" @click="testPending">{{ t('pickBox.test') }}</button>
         <button
           type="button" class="pbb-btn" :class="{ 'is-off': !applyOpen }"
           :disabled="!applyOpen" @click="applyPending"
-        >应用</button>
-        <button v-if="!isDocumentPending" type="button" class="pbb-btn" @click="useWholeValue">用整值</button>
+        >{{ t('pickBox.apply') }}</button>
+        <button v-if="!isDocumentPending" type="button" class="pbb-btn" @click="useWholeValue">{{ t('pickBox.wholeValue') }}</button>
       </template>
       <template v-else>{{ hintText }}</template>
     </p>
@@ -119,6 +119,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 
 import BodyPreviewBox from './BodyPreviewBox.vue'
 import { PREVIEW_HIGHLIGHT_MAX } from '@/utils/highlight'
@@ -184,10 +185,12 @@ const props = withDefaults(
     testDerived?: (req: DerivedTestRequest) => Promise<DerivedTestResult> | DerivedTestResult
   }>(),
   {
-    format: 'auto', maxHeight: '320px', emptyText: '（空）',
+    format: 'auto', maxHeight: '320px', emptyText: '',
     truncated: false, pickable: true, targetKind: 'value', targetPath: '',
   },
 )
+
+const { t } = useI18n()
 
 const emit = defineEmits<{
   pick: [detail: PickDetail]
@@ -579,7 +582,7 @@ type DeriveResult =
   | { ok: false; reason: string }
 
 /** 推导失败时附带的可执行下一步（不给结论也要给路） */
-const FAIL_NEXT = '；可改为框住整个值，或直接点该值整值回填'
+const failNext = (): string => t('pickBox.failNext')
 // 跨行选区被拒的文案在 `captureTargets.crossLineRefusal`（纯函数、可钉）：
 // 它要读活动行的路径来措辞，而路径只有宿主有，所以也不能留在组件里当常量。
 
@@ -601,43 +604,43 @@ function deriveSelection(leaf: Leaf, s: number, e: number): DeriveResult {
     // 但前提是这一行确实等于正文里的那一行 —— 退化 `<pre>` 的着色分支
     // 会重排文本（formatXml），此时前缀会算在错的位置上，不推导。
     if (leaf.raw === null) {
-      return { ok: false, reason: '这一行是原文展示，坐标系对不上原正文，无法推导' + FAIL_NEXT }
+      return { ok: false, reason: t('pickBox.lineNotSource') + failNext() }
     }
     if (leaf.rendered !== leaf.raw) {
-      return { ok: false, reason: '选中的是重排后的展示文本，与原文不一致，无法推导' }
+      return { ok: false, reason: t('pickBox.displayMismatch') }
     }
     const selected = leaf.rendered.slice(s, e)
-    if (!selected) return { ok: false, reason: '选段为空，无法推导' }
+    if (!selected) return { ok: false, reason: t('pickBox.emptySelection') }
     return { ok: true, selected, start: s }
   }
   const original = leaf.value
   // §4.2.1：拖选**仅支持字符串叶子**（数字/布尔/null 没有可抠的子串）
   if (typeof original !== 'string') {
-    return { ok: false, reason: '该值不是字符串，无法按子串推导（数字/布尔/null 没有可抠的子串）' + FAIL_NEXT }
+    return { ok: false, reason: t('pickBox.notString') + failNext() }
   }
   // 渲染文本必须就是 JSON.stringify(v)，否则偏移坐标系对不上（合成显示文本）
   if (leaf.rendered !== JSON.stringify(original)) {
-    return { ok: false, reason: '该值的展示文本与原值不一致，无法推导' }
+    return { ok: false, reason: t('pickBox.renderedMismatch') }
   }
   let decoded: string
   try {
     decoded = JSON.parse('"' + leaf.rendered.slice(s, e) + '"')
   } catch {
-    return { ok: false, reason: '选段从开引号起或切在引号/转义中间，不是合法的 JSON 片段，无法推导' + FAIL_NEXT }
+    return { ok: false, reason: t('pickBox.invalidJsonFragment') + failNext() }
   }
   const map = renderedToSourceOffsets(leaf.rendered, original)
   const srcStart = map[s]
   const srcEnd = map[e - 1]
   if (srcStart === undefined || srcEnd === undefined) {
-    return { ok: false, reason: '选段切在转义中间，无法换算回原值' }
+    return { ok: false, reason: t('pickBox.escapeBoundary') }
   }
   const start = srcStart
   const selected = original.slice(srcStart, srcEnd + 1)
-  if (!selected) return { ok: false, reason: '选段为空，无法推导' }
+  if (!selected) return { ok: false, reason: t('pickBox.emptySelection') }
   if (selected !== decoded) {
     // 这是内部自检（换算结果必须与解码结果逐字相同），理论上不可达；真到了
     // 这里只说事实 + 下一步，不把「宁可不给」这类设计理由写进用户界面。
-    return { ok: false, reason: '选段与原值对不上，无法推导' + FAIL_NEXT }
+    return { ok: false, reason: t('pickBox.decodeMismatch') + failNext() }
   }
   return { ok: true, selected, start }
 }
@@ -655,42 +658,43 @@ function deriveSelection(leaf: Leaf, s: number, e: number): DeriveResult {
  */
 function deriveDocumentSelection(range: Range): DeriveDocumentResult {
   if (effectiveTruncated.value) {
-    return { ok: false, reason: '正文已截断，拖选推导已禁用（只填正则模式同样禁：拿截断视图推导，匹配的是全文）' }
+    return { ok: false, reason: t('pickBox.truncatedDragOff') }
   }
   // 选区文本 = 树渲染文字（T）按偏移切出来的一段，见 treeText/treeOffsetAt 的注释
   // （**不能**用 Range.toString()：它在块级行之间不插换行，切出来的不是 T 的子串）
   const T = canonicalTextFromSource(props.text)
   if (T === null) {
-    return { ok: false, reason: '这段正文不是 JSON，跨行推导只支持 JSON 预览；可在变量行手写正则' + FAIL_NEXT }
+    return { ok: false, reason: t('pickBox.docNotJson') + failNext() }
   }
   const rendered = treeText()
   if (rendered === null) {
-    return { ok: false, reason: '这段正文没有按结构渲染，无法按行推导；可在变量行手写正则' }
+    return { ok: false, reason: t('pickBox.docNoTree') }
   }
   const s = treeOffsetAt(range.startContainer, range.startOffset)
   const e = treeOffsetAt(range.endContainer, range.endOffset)
   if (s === null || e === null || e <= s) {
-    return { ok: false, reason: '选区边界不在预览正文里（多半选到了行号列或盒外），无法推导' + FAIL_NEXT }
+    return { ok: false, reason: t('pickBox.selectionOutside') + failNext() }
   }
   const sel = rendered.slice(s, e)
-  if (!sel) return { ok: false, reason: '选段为空，无法推导' }
+  if (!sel) return { ok: false, reason: t('pickBox.emptySelection') }
   if (!T.includes(sel)) {
-    return { ok: false, reason: '选区不在规范正文里（多半跨过了收起的节点），无法推导；请先展开再框选' + FAIL_NEXT }
+    return { ok: false, reason: t('pickBox.collapsedNode') + failNext() }
   }
   try {
     return { ok: true, selected: sel, regex: synthRegexFromSelection(sel).regex }
   } catch (err) {
-    return { ok: false, reason: (err as Error)?.message || '选段无法合成正则' }
+    return { ok: false, reason: (err as Error)?.message || t('pickBox.regexSynthFailed') }
   }
 }
 
 function onOver(e: MouseEvent): void {
-  const t = e.target
-  if (t instanceof Element && t.closest(CLICK_EXCLUDE)) {
+  // 局部变量名避开 t：模块级 t 是 i18n 的 t，同名会静默遮蔽
+  const target = e.target
+  if (target instanceof Element && target.closest(CLICK_EXCLUDE)) {
     hover.value = null
     return
   }
-  const leaf = leafAt(t)
+  const leaf = leafAt(target)
   hover.value = leaf ? detailOf(leaf) : null
 }
 
@@ -755,14 +759,14 @@ function onUp(e: MouseEvent): void {
     return
   }
   const s = offsetWithin(start.el, range.startContainer, range.startOffset)
-  const t = offsetWithin(end.el, range.endContainer, range.endOffset)
-  if (s === null || t === null || t <= s) {
-    deriveFail.value = s === null || t === null
-      ? '选区边界不在这个值内部，无法推导' + FAIL_NEXT
-      : '选区是空的（起点落在终点之后），无法推导'
+  const endOff = offsetWithin(end.el, range.endContainer, range.endOffset)
+  if (s === null || endOff === null || endOff <= s) {
+    deriveFail.value = s === null || endOff === null
+      ? t('pickBox.boundaryOutsideValue') + failNext()
+      : t('pickBox.emptyRange')
     return
   }
-  if (coversWholeValue(start, s, t)) {
+  if (coversWholeValue(start, s, endOff)) {
     emitPick(start)
     return
   }
@@ -779,7 +783,7 @@ function onUp(e: MouseEvent): void {
   }
   // 走到这里说明用户确实在一个值里拖了选区：上一条失败说明作废
   deriveFail.value = null
-  const picked = deriveSelection(start, s, t)
+  const picked = deriveSelection(start, s, endOff)
   if (!picked.ok) {
     deriveFail.value = picked.reason
     return
@@ -790,7 +794,7 @@ function onUp(e: MouseEvent): void {
   const source = start.kind === 'json' ? String(start.value) : start.rendered
   const derived = deriveSubstringRegex(source, picked.start, picked.selected)
   if (!derived) {
-    deriveFail.value = '推导失败（选段与原值对不上），未生成正则；可改为框住整个值，或直接点该值整值回填'
+    deriveFail.value = t('pickBox.deriveFailed')
     return
   }
   // 长度告警按**原值**算：后端 apply_capture_regex 判的是 path 取到的那个值
@@ -830,8 +834,7 @@ function switchMode(m: DeriveMode): void {
   const d = deriveSubstringRegex(p.source, p.selStart, p.detail.selected, m)
   if (!d) {
     // 推不出来就说人话，不留在一个「切了但没生效」的中间态
-    deriveFail.value = '这个选段在「' + (m === 'shape' ? '容错' : '精确')
-      + '」模式下推不出正则；可改为框住整个值，或直接点该值整值回填'
+    deriveFail.value = t('pickBox.modeDeriveFailed', { mode: t(m === 'shape' ? 'pickBox.shape' : 'pickBox.literal') })
     return
   }
   p.mode = m
@@ -842,16 +845,16 @@ function switchMode(m: DeriveMode): void {
   p.warn = lengthWarn(p.warnValue, d.regex)
   p.gate = { tested: false, ok: false }
   p.testedHits = 0
-  p.testMsg = '模式已切换，请重新测试这条正则'
+  p.testMsg = t('pickBox.modeSwitched')
 }
 
 /** 会被后端拒绝的已知原因；没有就 null（用户看不到多余的告警）。 */
 function lengthWarn(value: string | null, regex: string): string | null {
   if (value !== null && value.length > MAX_VALUE_LEN) {
-    return `所选值 ${value.length} 字符，超出后端正则捕获上限（${MAX_VALUE_LEN}）`
+    return t('pickBox.valueTooLong', { len: value.length, max: MAX_VALUE_LEN })
   }
   if (regex.length > MAX_PATTERN_LEN) {
-    return `推导的正则 ${regex.length} 字符，超出后端上限（${MAX_PATTERN_LEN}）`
+    return t('pickBox.regexTooLong', { len: regex.length, max: MAX_PATTERN_LEN })
   }
   return null
 }
@@ -872,7 +875,7 @@ async function testPending(): Promise<void> {
   if (!tester) {
     p.gate = { tested: true, ok: false }
     p.testedHits = 0
-    p.testMsg = '这个预览没有可用的测试通道，正则只能手写'
+    p.testMsg = t('pickBox.noTestChannel')
     return
   }
   const mine = p
@@ -891,12 +894,12 @@ async function testPending(): Promise<void> {
     const hits = r?.hits ?? 0
     mine.gate = { tested: true, ok: !!r?.ok && hits > 0 }
     mine.testedHits = mine.gate.ok ? hits : 0
-    mine.testMsg = r?.message || (mine.gate.ok ? '测试通过' : '测试没有通过')
+    mine.testMsg = r?.message || (mine.gate.ok ? t('pickBox.testOk') : t('pickBox.testFail'))
   } catch {
     if (pending.value !== mine) return
     mine.gate = { tested: true, ok: false }
     mine.testedHits = 0
-    mine.testMsg = '测试没跑成，请重试'
+    mine.testMsg = t('pickBox.testError')
   } finally {
     testBusy.value = false
   }
@@ -913,7 +916,7 @@ function applyPending(): void {
   if (p.source !== null) {
     const d = deriveSubstringRegex(p.source, p.selStart, p.detail.selected, p.mode)
     if (!d) {
-      deriveFail.value = '这个选段已经推不出正则了（多半是底下的预览变了）；请重新框选或手写正则'
+      deriveFail.value = t('pickBox.staleSelection')
       p.gate = { tested: false, ok: false }
       p.testedHits = 0
       return
@@ -931,7 +934,7 @@ function applyPending(): void {
   // capture_rules 之前的最后一道，判据与按钮同一个函数（applyGateOpen），
   // 将来谁把按钮的 disabled 改漏了，值也落不下去。
   if (!applyGateOpen(p.gate)) {
-    deriveFail.value = '这条正则还没测过（或没命中），先点「测试」通过后再应用'
+    deriveFail.value = t('pickBox.gateClosed')
     return
   }
   emit('pick-range', { ...p.detail, testedHits: p.testedHits })
@@ -950,20 +953,20 @@ function useWholeValue(): void {
 /** note 条里单段文本的展示上限：`cut()` 同时用于可见文本与 `:title`。
  *  title 拿原串时，一段几百 KB 的选段会往 DOM 里塞超长属性。 */
 function cut(s: string): string {
-  return s.length > NOTE_CUT ? s.slice(0, NOTE_CUT) + `…（共 ${s.length} 字符）` : s
+  return s.length > NOTE_CUT ? s.slice(0, NOTE_CUT) + t('pickBox.cutSuffix', { n: s.length }) : s
 }
 
 const hintText = computed<string>(() => {
   // 曾经这里有一道 `if (!props.pickable) return ''`：不可达（note 本身是
   // `v-if="pickable"`，pickable=false 时整条都不渲染），已删。
-  if (!props.text.trim()) return '正文为空，无法按值回填；可在变量行手写正则'
-  if (unavailable.value === 'fallback') return '此响应不是 JSON，无法按值回填；可在变量行手写正则'
+  if (!props.text.trim()) return t('pickBox.emptyBody')
+  if (unavailable.value === 'fallback') return t('pickBox.notJsonBody')
   if (unavailable.value === 'no-leaf') {
     // XML 是**合法结构**，只是不参与 JSONPath 拾取 —— 文案必须与上面的
     // 「不是 JSON」区分开，否则用户会去查自己写错的 XML。
     return looksXml.value
-      ? '正文是 XML/HTML，不支持按值回填；可在变量行手写正则'
-      : '此响应里没有可拾取的值（空结构或全部收起）；可展开后再点值，或在变量行手写正则'
+      ? t('pickBox.xmlBody')
+      : t('pickBox.noLeaf')
   }
   // 只填正则模式：框选范围与作用对象都与「有 path」不同，提示必须说清。
   // 推导失败的原因排在最前面：这条分支在 pending 为空时也会走到，而
@@ -972,15 +975,16 @@ const hintText = computed<string>(() => {
   if (documentMode.value) {
     if (deriveFail.value) return deriveFail.value
     return effectiveTruncated.value
-      ? '本行只填正则：正文已截断，拖选推导已禁用'
-      : '本行只填正则：拖选（可跨行、跨节点）推导出正则，跑在整段规范正文上；点值仍然回填路径'
+      ? t('pickBox.docTruncated')
+      : t('pickBox.docHint')
   }
   const h = hover.value
   if (h) {
-    return `点击回填：${h.path}${effectiveTruncated.value ? '（正文已截断，拖选已禁用）' : ''}`
+    return t('pickBox.clickBackfill', { path: h.path })
+      + (effectiveTruncated.value ? t('pickBox.clickBackfillTruncated') : '')
   }
   if (deriveFail.value) return deriveFail.value
-  if (effectiveTruncated.value) return '正文已截断，拖选推导已禁用'
+  if (effectiveTruncated.value) return t('pickBox.dragOff')
   // 2026-10-10 用户原话「这一段提示我觉得也没有必要，用户点击已测试就行了」：
   // 常态那句「点值回填路径；在字符串值上拖选一段可推导正则」删掉。它是**操作
   // 教学**而不是状态说明 —— 而拾取是唯一会改变界面的动作（结果预览立刻多出
@@ -1025,8 +1029,8 @@ const noteVisible = computed<boolean>(
   padding: 0 4px;
   word-break: break-all;
 }
-.pbb-warn { color: #e6a23c; }
-.pbb-ok { color: #67c23a; }
+.pbb-warn { color: var(--mp-chip-template); }
+.pbb-ok { color: var(--mp-chip-get); }
 /* 「猜的」标记（规格 §5.4）：推导出来的正则**必然可能猜错**。
    它不是免责声明 —— 「应用」在测过之前是禁用的，这枚标记只是让人在测试前
    就知道自己拿到的是一条机器猜的。 */
@@ -1034,7 +1038,7 @@ const noteVisible = computed<boolean>(
   padding: 0 5px;
   border: 1px solid rgba(230, 162, 60, 0.55);
   border-radius: 3px;
-  color: #e6a23c;
+  color: var(--mp-chip-template);
   font-size: 11px;
   line-height: 15px;
   white-space: nowrap;

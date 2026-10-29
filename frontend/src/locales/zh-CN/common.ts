@@ -40,6 +40,7 @@ export default {
     enabled: '启用',
     default: '默认',
     failed: '失败',
+    empty: '（空）',
   },
   all: '全部',
   filter: {

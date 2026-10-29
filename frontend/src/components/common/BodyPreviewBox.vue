@@ -12,13 +12,16 @@
       v-if="text.trim()" :text="text" :format="format"
       :pickable="pickable" @pick="emit('pick', $event)"
       @pick-range="emit('pick-range', $event)" />
-    <p v-else class="mp-body-box-empty">{{ emptyText }}</p>
+    <p v-else class="mp-body-box-empty">{{ emptyText || t('common.state.empty') }}</p>
   </div>
 </template>
 
 <script setup lang="ts">
+import { useI18n } from 'vue-i18n'
 import JsonTreeView from './JsonTreeView.vue'
 import type { PickDetail, PickRangeDetail } from '@/utils/pickRule'
+
+const { t } = useI18n()
 
 const emit = defineEmits<{
   pick: [detail: PickDetail]
@@ -40,7 +43,7 @@ withDefaults(defineProps<{
    * 真正的点击/拖选交互在 PickableBodyBox（任务 11），本壳不实现。
    */
   pickable?: boolean
-}>(), { format: 'auto', maxHeight: '320px', emptyText: '（空）', pickable: false })
+}>(), { format: 'auto', maxHeight: '320px', emptyText: '', pickable: false })
 </script>
 
 <style scoped>

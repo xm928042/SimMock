@@ -38,6 +38,7 @@ export default {
     enabled: 'Enabled',
     default: 'Default',
     failed: 'Failed',
+    empty: '(empty)',
   },
   all: 'All',
   filter: {

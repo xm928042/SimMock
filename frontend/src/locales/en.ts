@@ -21,6 +21,7 @@ import bankOp from './en/bankOp.ts'
 import exampleEditor from './en/exampleEditor.ts'
 import aiAssist from './en/aiAssist.ts'
 import dataBank from './en/dataBank.ts'
+import pickBox from './en/pickBox.ts'
 import apiDetail from './en/apiDetail.ts'
 
 const en: MessageSchema = {
@@ -40,6 +41,7 @@ const en: MessageSchema = {
   exampleEditor,
   aiAssist,
   dataBank,
+  pickBox,
   apiDetail,
 }
 

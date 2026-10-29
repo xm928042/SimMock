@@ -20,6 +20,7 @@ import bankOp from './zh-CN/bankOp.ts'
 import exampleEditor from './zh-CN/exampleEditor.ts'
 import aiAssist from './zh-CN/aiAssist.ts'
 import dataBank from './zh-CN/dataBank.ts'
+import pickBox from './zh-CN/pickBox.ts'
 import apiDetail from './zh-CN/apiDetail.ts'
 
 const zhCN = {
@@ -39,6 +40,7 @@ const zhCN = {
   exampleEditor,
   aiAssist,
   dataBank,
+  pickBox,
   apiDetail,
 }
 
