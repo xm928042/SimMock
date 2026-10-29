@@ -918,7 +918,7 @@
   {
    "template": "接口 {} {} 的 {} 第 {} 步 timeout_ms 非法（需为 100~30000 之间的整数毫秒）",
    "key": "errors.import.badStepTimeout",
-   "en": "API {p1} {p2}: step {p4} of {p3} has an invalid timeout_ms (an integer between 100 and 30000 milliseconds)"
+   "en": "API {p1} {p2}: step {p3} #{p4} has an invalid timeout_ms (an integer between 100 and 30000 milliseconds)"
   },
   {
    "template": "接口 {} {} 的模板「{}」：{}",
