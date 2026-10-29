@@ -24,6 +24,7 @@ import { parse as parseSfc } from '@vue/compiler-sfc'
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const SRC = join(ROOT, 'src')
 const BASELINE_PATH = join(ROOT, 'scripts', 'i18n-cjk-baseline.json')
+const ALLOWLIST_PATH = join(ROOT, 'scripts', 'i18n-cjk-allowlist.json')
 const CATALOG_PREFIX = `src${sep}locales${sep}`
 
 const CJK_RE = /[㐀-䶿一-鿿豈-﫿]/
@@ -144,15 +145,39 @@ function walkDir(dir: string, files: string[] = []): string[] {
 }
 
 const findings: Finding[] = []
+/* allowlist：按文件 + **精确字符串** 豁免，只收「不是界面文案」的中文字面量
+   （如旧手册 slug 别名表 —— 那些字符串是外部链接的历史锚点）。
+   逐字列出而不是放宽整个文件，是为了让同一文件里新增的中文仍然变红；
+   条目失效（被允许的字符串在文件里找不到了）也变红，防止豁免悄悄留下来。 */
+type AllowEntry = { reason: string; values: string[] }
+let allowlist: Record<string, AllowEntry> = {}
+try {
+  allowlist = JSON.parse(readFileSync(ALLOWLIST_PATH, 'utf8')) as Record<string, AllowEntry>
+} catch {
+  allowlist = {}
+}
+const allowRemaining = new Map<string, Set<string>>()
+for (const [file, entry] of Object.entries(allowlist)) {
+  allowRemaining.set(file, new Set(entry.values))
+}
+
 for (const abs of walkDir(SRC).sort()) {
-  const strings = scanFile(abs)
-  if (strings.length === 0) continue
+  const file = relative(ROOT, abs).split(sep).join('/')
+  const allowed = allowRemaining.get(file)
+  const kept: string[] = []
+  for (const s of scanFile(abs)) {
+    if (allowed?.delete(s)) continue
+    kept.push(s)
+  }
+  if (kept.length === 0) continue
   findings.push({
-    file: relative(ROOT, abs).split(sep).join('/'),
-    count: strings.length,
-    samples: [...new Set(strings)].slice(0, 5),
+    file,
+    count: kept.length,
+    samples: [...new Set(kept)].slice(0, 5),
   })
 }
+const staleAllowed = [...allowRemaining.entries()]
+  .flatMap(([file, left]) => [...left].map((v) => `${file}: ${v}`))
 
 const current: Record<string, number> = {}
 for (const f of findings) current[f.file] = f.count
@@ -232,6 +257,13 @@ yes(
   stale.length === 0,
   `基线没有可下调的陈旧项（${stale.length} 个文件已低于基线，请跑 --update-baseline）`,
   stale.slice(0, 20).map((f) => `${f}: ${baseline[f]} → ${current[f] ?? 0}`).join('\n    '),
+)
+
+const allowValues = Object.values(allowlist).reduce((n, e) => n + e.values.length, 0)
+yes(
+  staleAllowed.length === 0,
+  `allowlist ${Object.keys(allowlist).length} 个文件 / ${allowValues} 条豁免都还在用（${staleAllowed.length} 条失效）`,
+  staleAllowed.slice(0, 20).join('\n    '),
 )
 
 console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)

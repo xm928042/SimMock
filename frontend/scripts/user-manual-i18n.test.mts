@@ -1,0 +1,136 @@
+/**
+ * 中英手册结构 parity 守卫（P4 §7 / 验收表"手册 slug parity"）。
+ *
+ * 检查什么：
+ *   1. 两份手册都存在，且 h2/h3 标题**数量相同**（漏译整章 = 数量不等）；
+ *   2. 逐位 slug 相同（英文镜像必须用**同一个**锚点，否则 `?` 帮助图标在英文下跳空）；
+ *   3. 中文手册的所有 slug 都是 ASCII（P4 给 34 个标题补了标记；退回中文 slug 就红）；
+ *   4. 静态 `anchor="..."` 引用的锚点在两份手册里都可达（或经 ANCHOR_ALIASES 可达）；
+ *   5. 别名表自身自洽：每个别名值都是现存 slug、每个别名键都不是现存 slug；
+ *   6. 代码块**块数与每块行数**一一相同（译文可把块内注释改成英文，但增删代码行
+ *      就是命令丢了一半；块内文本逐字比对不成立 —— 示例值按规范保留中文）。
+ *
+ * slug 实现只有一份（src/utils/manualSlug.ts）；本文件不复制正则 —— 测试里抄
+ * 一份解析器正是仓库已有的教训（两个解析器必然漂移）。
+ *
+ * 跑法：cd frontend && node --experimental-strip-types scripts/user-manual-i18n.test.mts
+ */
+import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { ANCHOR_ALIASES, slugify } from '../src/utils/manualSlug.ts'
+
+let pass = 0
+let fails = 0
+function yes(cond: boolean, label: string, detail = ''): void {
+  if (cond) { pass += 1; console.log(`✓ ${label}`) }
+  else { fails += 1; console.error(`✗ ${label}${detail ? `\n    ${detail}` : ''}`) }
+}
+
+const root = fileURLToPath(new URL('../..', import.meta.url))
+const zh = readFileSync(join(root, 'docs/user-manual.md'), 'utf8')
+let en = ''
+try {
+  en = readFileSync(join(root, 'docs/user-manual.en.md'), 'utf8')
+} catch {
+  /* 缺失单独报，别让 readFileSync 直接抛栈把其它断言一起带走 */
+}
+
+function headings(md: string): string[] {
+  return md.split('\n')
+    .filter((l) => /^#{2,3} /.test(l))
+    .map((l) => l.replace(/^#{2,3} /, ''))
+}
+
+/** 每个围栏代码块的行数（不含 ``` 本身），按出现顺序。 */
+function fences(md: string): number[] {
+  const out: number[] = []
+  let cur = -1
+  for (const line of md.split('\n')) {
+    if (line.trimStart().startsWith('```')) {
+      if (cur < 0) cur = 0
+      else { out.push(cur); cur = -1 }
+    } else if (cur >= 0) cur += 1
+  }
+  if (cur >= 0) out.push(cur) // 未闭合的围栏也记下来，别让它静默消失
+  return out
+}
+
+const zhHeads = headings(zh)
+const enHeads = headings(en)
+const zhSlugs = zhHeads.map(slugify)
+const enSlugs = enHeads.map(slugify)
+
+console.log(`\n== 手册规模 ==\nzh ${zhHeads.length} 个标题 / en ${enHeads.length} 个标题`)
+
+yes(en.length > 0, '英文手册 docs/user-manual.en.md 存在')
+yes(zhHeads.length > 0 && zhHeads.length === enHeads.length,
+  `标题数量一致（zh ${zhHeads.length} / en ${enHeads.length}）`,
+  `英文缺 ${zhHeads.length - enHeads.length} 个标题`)
+
+const firstDrift = zhSlugs.findIndex((s, i) => s !== enSlugs[i])
+yes(firstDrift < 0, '逐位 slug 一致（同一章节用同一锚点）',
+  firstDrift < 0 ? '' : `第 ${firstDrift + 1} 个：zh=${zhSlugs[firstDrift]} en=${enSlugs[firstDrift]}\n    zh 标题 ${zhHeads[firstDrift]}\n    en 标题 ${enHeads[firstDrift]}`)
+
+const nonAscii = zhSlugs.filter((s) => !/^[a-z0-9-]+$/.test(s))
+yes(nonAscii.length === 0, `中文手册 slug 全 ASCII（${nonAscii.length} 个不合格）`, nonAscii.slice(0, 10).join(', '))
+
+const dupes = zhSlugs.filter((s, i) => zhSlugs.indexOf(s) !== i)
+yes(dupes.length === 0, `slug 无重复（${dupes.length} 个）`, [...new Set(dupes)].slice(0, 10).join(', '))
+
+/* 代码块结构：块数与每块行数必须相同。译文改注释没问题，删/并代码行就是坏命令。 */
+const zhFences = fences(zh)
+const enFences = fences(en)
+const fenceDrift = zhFences.findIndex((n, i) => n !== enFences[i])
+yes(zhFences.length === enFences.length && fenceDrift < 0,
+  `代码块结构一致（zh ${zhFences.length} 块 / en ${enFences.length} 块）`,
+  zhFences.length !== enFences.length
+    ? `块数不同：zh=[${zhFences.join(',')}] en=[${enFences.join(',')}]`
+    : `第 ${fenceDrift + 1} 块行数 zh=${zhFences[fenceDrift]} en=${enFences[fenceDrift]}`)
+
+/* 静态 anchor：`anchor="xxx"` 的字符串字面量（动态 :anchor 不在静态检查范围）。 */
+const srcDir = join(root, 'frontend/src')
+function walk(dir: string, out: string[] = []): string[] {
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name)
+    if (statSync(p).isDirectory()) walk(p, out)
+    else if (/\.(vue|ts)$/.test(name)) out.push(p)
+  }
+  return out
+}
+const usedAnchors = new Set<string>()
+for (const file of walk(srcDir)) {
+  // 前面必须是空白：`text-anchor="middle"`（SVG）也是 `anchor=`，但它不是手册锚点
+  for (const m of readFileSync(file, 'utf8').matchAll(/\sanchor="([a-z0-9-]+)"/g)) {
+    usedAnchors.add(m[1])
+  }
+}
+const reachable = new Set(zhSlugs)
+const unreachable = [...usedAnchors].filter(
+  (a) => !reachable.has(a) && !reachable.has(ANCHOR_ALIASES[a] ?? ''),
+)
+yes(unreachable.length === 0,
+  `${usedAnchors.size} 个静态 anchor 在手册里都可跳（${unreachable.length} 个不可达）`,
+  unreachable.join(', '))
+
+const aliasValuesMissing = Object.values(ANCHOR_ALIASES).filter((v) => !reachable.has(v))
+yes(aliasValuesMissing.length === 0,
+  `别名表 ${Object.keys(ANCHOR_ALIASES).length} 条都指向现存 slug（${aliasValuesMissing.length} 条悬空）`,
+  aliasValuesMissing.slice(0, 10).join(', '))
+const selfAlias = Object.keys(ANCHOR_ALIASES).filter((k) => reachable.has(k))
+yes(selfAlias.length === 0, `别名键都不再是现存 slug（${selfAlias.length} 条自指）`, selfAlias.slice(0, 5).join(', '))
+
+/* 别名表是「旧外链还能跳」的唯一保障，删一条不会有别的断言发现：
+   条数锁 34（P4 由 git 历史机械生成），再钉住 §7.10 那条 —— 它的旧锚点在
+   AppShell 的 `?` 图标与用户书签里出现过，正是后端 xfail 当初登记的那一条。 */
+yes(Object.keys(ANCHOR_ALIASES).length === 34,
+  `别名表条数未变（${Object.keys(ANCHOR_ALIASES).length} / 34）`,
+  '增减别名请同步确认：删掉旧锚点 = 用户的旧书签跳空')
+yes(ANCHOR_ALIASES['710-预览区行号-折叠'] === 'preview-pane',
+  '§7.10 旧锚点仍在（710-预览区行号-折叠 → preview-pane）',
+  `当前：${ANCHOR_ALIASES['710-预览区行号-折叠'] ?? '(缺失)'}`)
+
+console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)
+if (fails > 0) { console.log('有断言失败'); process.exit(1) }
+console.log('全部通过')
