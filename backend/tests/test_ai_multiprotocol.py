@@ -216,7 +216,9 @@ async def test_connectivity_anthropic_success_ignores_probe_mode(monkeypatch):
                                        probe_mode="models", api_format="anthropic")
     assert r["ok"] is True
     assert r["tried"] == ["https://x/anthropic/messages"]  # 单发，无 /models
-    assert "Anthropic" in r["detail"]
+    # 8550806 刻意去掉〔协议〕前缀（前端 testDetailFooter 已展示协议+方式，
+    # 后端重复且中文裸漏英文界面）——断言跟产品决策走，改钉 200 语义
+    assert "连通成功" in r["detail"]
 
 
 async def test_connectivity_anthropic_401(monkeypatch):
@@ -226,7 +228,6 @@ async def test_connectivity_anthropic_401(monkeypatch):
                                        api_format="anthropic")
     assert r["ok"] is False
     assert "鉴权失败" in r["detail"]
-    assert "Anthropic" in r["detail"]
 
 
 async def test_connectivity_responses_400_model_hint(monkeypatch):
