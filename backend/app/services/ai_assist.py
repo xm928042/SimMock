@@ -3138,7 +3138,6 @@ async def test_connectivity(
     """
     mode = probe_mode if probe_mode in ("auto", "models", "chat") else "auto"
     api_format = _normalize_api_format(api_format)
-    label = _protocol_label(api_format)
     headers = _protocol_headers(api_format, api_key)
     tried: list[str] = []
     if api_format in ("anthropic", "openai_responses"):
@@ -3169,18 +3168,18 @@ async def test_connectivity(
             except httpx.HTTPError as e:
                 return {
                     "ok": False, "url": "", "models": [], "tried": tried,
-                    "detail": f"〔{label}协议〕网络错误：请求 {endpoint} 失败"
+                    "detail": f"网络错误：请求 {endpoint} 失败"
                     f"（{type(e).__name__}: {e}），请检查地址是否可达/代理是否正确",
                 }
             if resp.status_code == 200:
                 return {
                     "ok": True, "url": endpoint, "models": [], "tried": tried,
-                    "detail": f"〔{label}协议〕连通成功（最小对话探测验证）",
+                    "detail": "连通成功（最小对话探测验证）",
                 }
             if resp.status_code in (401, 403):
                 return {
                     "ok": False, "url": endpoint, "models": [], "tried": tried,
-                    "detail": f"〔{label}协议〕路径可达但鉴权失败（{resp.status_code}）："
+                    "detail": f"路径可达但鉴权失败（{resp.status_code}）："
                     "请检查 API Key 是否正确/有效",
                 }
             if resp.status_code == 400:
@@ -3189,7 +3188,7 @@ async def test_connectivity(
                     return {
                         "ok": False, "url": endpoint, "models": [], "tried": tried,
                         "detail": (
-                            f"〔{label}协议〕路径可达但上游拒绝对话（400）：模型名「{model}」本身无误，"
+                            f"路径可达但上游拒绝对话（400）：模型名「{model}」本身无误，"
                             f"上游提示偏向 Key/授权问题（{summary400}），请检查 API Key 是否有效、"
                             "有无欠费或免费额度限制；若经网关中转，也可能是网关侧渠道凭证失效。"
                         ),
@@ -3197,14 +3196,14 @@ async def test_connectivity(
                 return {
                     "ok": False, "url": endpoint, "models": [], "tried": tried,
                     "detail": (
-                        f"〔{label}协议〕路径可达但请求被拒（400）：请检查模型名「{model}」是否正确。"
+                        f"路径可达但请求被拒（400）：请检查模型名「{model}」是否正确。"
                         f"上游提示：{summary400}"
                     ),
                 }
             summary = _summarize_upstream_body(resp)
             return {
                 "ok": False, "url": "", "models": [], "tried": tried,
-                "detail": f"〔{label}协议〕连通失败：{endpoint} 返回 {resp.status_code}（{summary}）。"
+                "detail": f"连通失败：{endpoint} 返回 {resp.status_code}（{summary}）。"
                 "请核对 API 地址是否与所选协议匹配（地址栏应为该协议的 Base URL 前缀）",
             }
     prefix = _probe_prefix(base_url)

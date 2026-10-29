@@ -754,8 +754,11 @@ export interface AIMessageItem {
   meta?: {
     render_ok?: boolean | null
     error?: string | null
+    /** error 的 i18n 键（后端 2026-10-30 起带；无键则显示 error 原文） */
+    error_key?: string | null
     sample_output?: string | null
     attempts?: number | null
+    thinking_nodes?: { round?: number; note?: string; output?: string; reasoning?: string }[]
   } | null
 }
 

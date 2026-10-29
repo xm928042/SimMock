@@ -14,11 +14,13 @@
 """
 from __future__ import annotations
 
+import pathlib
 import re
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from app.errors import I18nValueError
 from app.main import app
 from app.models.bank_variable import SOURCE_AUTO, SOURCE_MANUAL, VARIABLE_SOURCES
 from app.models.user import User
@@ -245,3 +247,58 @@ def test_validate_match_regexes_raises_keyed_errors():
         assert zh in src, f"mock_router.py 里找不到原文 {zh!r}"
     for key in ("matchRegexInvalid", "matchTooMany", "matchRegexTooLong", "matchRegexBacktrack"):
         assert f'"errors.validate.{key}"' in src, f"源码里没引用 errors.validate.{key}"
+
+
+def test_refs_for_save_template_raises_keyed_error():
+    """上游引用扫描被预算截断时必须带 i18n 键（保存/克隆/回滚三条入口共用）。
+
+    2026-10-30 审计第 12 项：`refs_for_save_template` 原来是裸 ValueError，
+    上游 `examples.py` / `port.py` 用 `AppError(code, str(e))` 转发时把键丢掉，
+    英文界面看到中文。现在抛 I18nValueError，转发侧改用 app_error_from_value_error。
+    """
+    from app.errors import AppError, ErrorCode, app_error_from_value_error
+    from app.services.upstream_snapshots import refs_for_save_template
+
+    # 构造一个真的会耗尽预算的模板：大量未闭合 `${` + upstream 字样
+    # （`if "upstream" not in text: return set()` 是前置早退，必须带上）
+    bomb = '{"a":"upstream ' + "${" * 200_000 + '"}'
+    with pytest.raises(I18nValueError) as ei:
+        refs_for_save_template(bomb, {}, strict=True)
+    assert ei.value.i18n_key == "errors.template.scanTruncatedRefs"
+
+    # 转发后键不丢：这正是修的那条链路
+    err = app_error_from_value_error(ei.value, ErrorCode.BAD_REQUEST)
+    assert isinstance(err, AppError)
+    assert err.key == "errors.template.scanTruncatedRefs"
+
+
+def test_examples_forwards_refs_scan_error_with_key():
+    """`examples.py` 的两处转发必须走 app_error_from_value_error。
+
+    静态比对：写成 `AppError(code, str(e))` 会把 I18nValueError 的键吃掉，
+    英文界面回落到中文原文。这两个入口是保存新建与克隆（审计第 12 项覆盖的两处）。
+    """
+    src = (pathlib.Path(__file__).resolve().parents[1] / "app/routers/examples.py").read_text()
+    old = "raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e"
+    assert old not in src, (
+        "examples.py 还有裸转发（会丢 i18n 键），"
+        "请改成 app_error_from_value_error(e, ErrorCode.BAD_REQUEST)"
+    )
+    # 至少四处：save 新建 + 克隆 + 另两处同形态校验入口
+    assert src.count("app_error_from_value_error(e, ErrorCode.BAD_REQUEST)") >= 4
+
+
+def test_ai_stopped_result_carries_error_key():
+    """AI 停止路径的 error_key（2026-10-30 审计第 9 项）。
+
+    `TemplateAssistResult.error` 的中文「已停止生成」会落到会话消息 meta.error，
+    被 AiAssistDrawer 原样渲染。加 error_key 让英文界面能译。
+    """
+    src = (pathlib.Path(__file__).resolve().parents[1] / "app/routers/ai_assist.py").read_text()
+    # schema 有字段
+    assert "error_key: str | None = None" in src, "TemplateAssistResult 缺 error_key 字段"
+    # 两处（消息落库 + 返回值）都带键，且复用前端已有的 aiAssist.stopped
+    assert src.count('"error_key": "aiAssist.stopped"') == 1, "消息落库处缺 error_key"
+    assert src.count('error_key="aiAssist.stopped"') == 1, "返回值处缺 error_key"
+    # 中文原文保留（知识库与中文界面都读它）
+    assert '"已停止生成"' in src

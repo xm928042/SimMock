@@ -45,10 +45,11 @@ from app.template.context import build_default_context
 from app.services.render_isolated import render_isolated
 from app.services.render_pool import run_render
 from app.template.engine import (
+    _MAX_OUTPUT_CHARS,
     _scan_placeholders,
     scan_placeholders_ex,
     strip_leading_invisibles,
-)  # 内部 API：复用占位符扫描
+)  # 内部 API：复用占位符扫描与输出上限常量
 from app.template.functions.faker_fns import find_bare_member_use
 from app.template.json_ast import _parse_repeat_directive, looks_like_directive_typo
 from app.template.sandbox import find_syntax_error
@@ -1512,10 +1513,12 @@ def _try_expression_sync(expression: str, ctx: dict) -> dict[str, Any]:
             except Exception as e:  # noqa: BLE001 —— 兜底再失败也要给结构化错误，不许裸逃
                 return {"ok": False, "error": _err_dict(e)}
         # R2 红队 D2：try 是成员网关但仍需输出上限（'x'*1e8 可产出百 MB 响应）
-        if len(json.dumps(serialized, ensure_ascii=False)) > 1_000_000:
+        # 上限取 engine 的常量而不是写死：写死的数字会与引擎实际口径漂移
+        # （2026-10-30 审计：这里原为字面量 1000000，与 _MAX_OUTPUT_CHARS 双真相）
+        if len(json.dumps(serialized, ensure_ascii=False)) > _MAX_OUTPUT_CHARS:
             return {"ok": False, "error": {
                 "code": "output_too_large",
-                "message": "试运行输出超过上限 1000000 字符",
+                "message": f"试运行输出超过上限 {_MAX_OUTPUT_CHARS} 字符",
                 "path": None,
             }}
         return {"ok": True, "value": serialized, "type": type(value).__name__}

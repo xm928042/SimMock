@@ -371,6 +371,8 @@ export default {
     repeat_missing_template: "${'{'}repeat(...){'}'} 后面必须跟至少一个模板元素",
     set_invalid: "$set 的值必须是对象（变量名→表达式映射）",
     switch_invalid: "$switch 必须是数组",
+    // 保存/克隆/回滚时上游引用扫描被预算截断（I18nValueError 通道，非 ValidateIssue）
+    scanTruncatedRefs: "模板包含过多未闭合的 ${'{'} 占位符，无法完整计算上游引用；请检查并修复模板后重试",
     template_too_complex: "模板里有过多未闭合的 `${'{'}`（重扫预算耗尽），已中止渲染 —— 继续扫描会把服务拖死。请先修掉这些未闭合的 `${'{'}`。",
     json_expecting_value: "缺少有效的 JSON 值（可能多了逗号、漏写内容或写了非法字符）",
     json_extra_data: "JSON 结束后还有多余内容",

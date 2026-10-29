@@ -113,7 +113,7 @@
           </div>
           <template v-if="m.expanded">
             <el-alert v-if="m.parsed?.render_ok === false && m.meta?.error" type="error"
-              :closable="false" :title="m.meta.error" class="aa-err" />
+              :closable="false" :title="errorText(m)" class="aa-err" />
             <!-- 思考过程：生成过程节点（每轮模板产物与错误），默认折叠 -->
             <el-collapse
               v-if="m.meta?.thinking_nodes?.length"
@@ -392,11 +392,21 @@ interface ThreadMsg {
   meta?: {
     render_ok?: boolean | null
     error?: string | null
+    /** error 的 i18n 键：有键且当前语言有该键 → 按键渲染，否则回落中文原文 */
+    error_key?: string | null
     sample_output?: string | null
     attempts?: number | null
     thinking_nodes?: { round?: number; note?: string; output?: string; reasoning?: string }[]
   } | null
   parsed?: { template?: string; explain?: string; syntax_notes?: string[]; render_ok?: boolean } | null
+}
+
+/** 消息的 error 文案：有 error_key 且当前语言译了 → 按键；否则回落后端中文原文。
+ *  回落链与 axios 拦截器同口径（见 utils/errorText.ts），两处不许漂移。 */
+function errorText(m: ThreadMsg): string {
+  const k = m.meta?.error_key
+  if (k && te(k)) return t(k)
+  return m.meta?.error ?? ''
 }
 
 /** 折叠/展开单条回复 */
@@ -414,7 +424,7 @@ function foldAllButLast() {
   })
 }
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 
 const props = defineProps<{
   visible: boolean

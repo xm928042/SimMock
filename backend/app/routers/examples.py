@@ -233,7 +233,7 @@ async def create_example(
             strict=True,
         )
     except ValueError as e:
-        raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+        raise app_error_from_value_error(e, ErrorCode.BAD_REQUEST) from e
     example.upstream_refs = refs_to_column(_refs)
     example._upstream_refs_precomputed = True
     # 先锁父 API 并确认仍存在：与删接口串行化，避免删除先提交后这里
@@ -410,7 +410,7 @@ async def update_example(
                 example.response_headers, strict=True,
             )
         except ValueError as e:
-            raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+            raise app_error_from_value_error(e, ErrorCode.BAD_REQUEST) from e
         example.upstream_refs = refs_to_column(_refs)
         example._upstream_refs_precomputed = True
 
@@ -755,7 +755,7 @@ async def clone_example(
                 source.response_headers, strict=True,
             )
         except ValueError as e:
-            raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+            raise app_error_from_value_error(e, ErrorCode.BAD_REQUEST) from e
         cloned.upstream_refs = refs_to_column(_refs)
         cloned._upstream_refs_precomputed = True
     # 排到同 API 下最后

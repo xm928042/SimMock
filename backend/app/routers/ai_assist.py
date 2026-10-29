@@ -155,6 +155,9 @@ class TemplateAssistResult(BaseModel):
     render_ok: bool
     sample_output: str | None = None
     error: str | None = None
+    # 2026-10-30 i18n：error 的翻译键。中文 error 原样保留（知识库按中文关键词
+    # 匹配），前端有键则按键渲染、无键回落 error 原文。
+    error_key: str | None = None
     attempts: int
     thinking_nodes: list[dict[str, Any]] = Field(default_factory=list, description="生成过程节点（每轮模板产物与错误）")
     warning: str | None = Field(None, description="源回落等非致命提示（可用性优先不抛错）")
@@ -1254,14 +1257,16 @@ async def template_assist(
         await _append_messages(
             session,
             conv,
-            {"explain": "", "render_ok": False, "error": "已停止生成", "attempts": 0,
+            {"explain": "", "render_ok": False, "error": "已停止生成",
+             "error_key": "aiAssist.stopped", "attempts": 0,
              "thinking_nodes": nodes},
         )
         await session.commit()
         return TemplateAssistResult(
             conversation_id=conv.id, template="", explain="",
             syntax_notes=[], render_ok=False, sample_output=None,
-            error="已停止生成", attempts=0, thinking_nodes=nodes,
+            error="已停止生成", error_key="aiAssist.stopped",
+            attempts=0, thinking_nodes=nodes,
         )
     except GenerationCancelled:
         raise  # 已在上面单独捕获（此分支保底，防未来调整顺序）

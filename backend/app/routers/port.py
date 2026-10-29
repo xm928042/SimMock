@@ -1069,7 +1069,11 @@ def openapi_to_native(spec: dict[str, Any]) -> dict[str, Any]:
                     "description": op.get("description"),
                     "examples": [
                         {
-                            "name": "默认响应",
+                            # 走 default_example_name() 而不是裸字面量：默认名的
+                            # 语言归属只有一处真源（i18n.py）。OpenAPI 导入是
+                            # API 调用、没有 locale 上下文，按建库时的中文口径；
+                            # 写入后即用户数据，之后改名不再受此影响。
+                            "name": default_example_name("zh-CN"),
                             "status_code": 200,
                             "is_default": True,
                             "response_body": body_sample

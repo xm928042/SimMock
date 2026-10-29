@@ -36,6 +36,7 @@ from sqlalchemy import delete, func, or_, select, text
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.errors import I18nValueError
 from app.models.bank_operation import BankOperation
 from app.models.upstream_snapshot import UpstreamSnapshot
 
@@ -613,9 +614,11 @@ def refs_for_save_template(
         headers, full=True, report=out,
     )
     if strict and out:
-        raise ValueError(
+        # I18nValueError：中文原文给知识库与中文界面，i18n_key 给英文界面
+        raise I18nValueError(
+            "errors.template.scanTruncatedRefs",
             "模板包含过多未闭合的 ${ 占位符，无法完整计算上游引用；"
-            "请检查并修复模板后重试"
+            "请检查并修复模板后重试",
         )
     return refs
 

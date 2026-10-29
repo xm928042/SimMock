@@ -364,6 +364,8 @@ export default {
     repeat_missing_template: "A ${'{'}repeat(...){'}'} must be followed by at least one template element",
     set_invalid: "The value of $set must be an object (variable name → expression)",
     switch_invalid: "$switch must be an array",
+    // Save/clone/rollback upstream-ref scan hit its budget (I18nValueError channel, not ValidateIssue)
+    scanTruncatedRefs: "The template contains too many unclosed `${'{'}` placeholders, so the upstream references cannot be computed completely; fix the template and try again",
     template_too_complex: "The template has too many unclosed `${'{'}` (the rescan budget was exhausted), so rendering was stopped — scanning on would drag the service down. Fix those unclosed `${'{'}` first.",
     json_expecting_value: "No valid JSON value here (an extra comma, missing content, or an illegal character)",
     json_extra_data: "Extra content after the end of the JSON",
