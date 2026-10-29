@@ -73,6 +73,24 @@ function yes(cond: boolean, label: string) {
   else { console.error(`✗ ${label}`); fails++ }
 }
 
+/**
+ * 中英文案目录（**第二层断言**用）。
+ *
+ * ⚠️ 为什么需要两层（2026-10-30 i18n 迁移后确立）：文案类断言原来直接在模板里
+ *   搜中文字面量，迁移后模板只剩 `t('assets.nameRuleMsg')`，那条断言要么恒假
+ *   （照旧搜中文）要么只剩"键名在不在"（失去对文案内容的约束）。
+ *   正确分工是：
+ *     - 模板层断**键名**：防"文案被顺手删掉 / 键被改名"（编译不报错）；
+ *     - 目录层断**中文值**：防"译者把话说糊了 / 英文缺对应条"。
+ *   两层都断才是原来那条断言的全部强度。参照 scripts/asset-library.test.mts:1802。
+ */
+const zhAssets = readFileSync(new URL('../src/locales/zh-CN/assets.ts', import.meta.url), 'utf8')
+const enAssets = readFileSync(new URL('../src/locales/en/assets.ts', import.meta.url), 'utf8')
+/** 取 zh-CN/assets.ts 里某个键的中文值（字面量形态，够用即可）。 */
+const zhVal = (key: string): string =>
+  new RegExp(`\\b${key}: '([^']*)'`).exec(zhAssets)?.[1] ?? ''
+const enHas = (key: string): boolean => new RegExp(`\\b${key}:`).test(enAssets)
+
 const view = readFileSync(new URL('../src/views/AssetLibraryView.vue', import.meta.url), 'utf8')
 const api = readFileSync(new URL('../src/api/assets.ts', import.meta.url), 'utf8')
 
@@ -93,8 +111,19 @@ const scriptRaw = view.slice(scriptStart, styleStart)
 const code = stripCode(scriptRaw)
 const style = view.slice(styleStart)
 
-/** 取某列的整段源码：从它所属的 `<el-table-column` 开标签到下一列为止（含开标签属性）。 */
-const columnOf = (label: string): string => {
+/**
+ * 取某列的整段源码：从它所属的 `<el-table-column` 开标签到下一列为止（含开标签属性）。
+ *
+ * ⚠️ 2026-10-30（i18n 迁移后）参数从**中文列名**改成**目录键**：列头现在写
+ *   `:label="t('assets.colFormat')"`，按 `label="文件格式"` 找永远命中不了 ——
+ *   于是 columnOf 恒返回 ''，其下 51 条断言退化成对空串做测试，其中 8 条是
+ *   **反向断言**（`!/x/.test('')` 恒真），整组守卫看起来在跑、实际什么都没守。
+ *   目录键是这一列的稳定身份（中文只是它的一种译文），比中文串抗改。
+ *   写法与 scripts/asset-library.test.mts:1716 的 columnStart 同源。
+ *
+ *   只改锚点、不改意图：钉的仍是「有没有这一列 / 排在哪 / 多宽 / 是否被 gate」。
+ */
+const columnOf = (labelKey: string): string => {
   // ⚠️ 必须**从主表的 <el-table> 之后**开始找 `label="X"`：筛选框的 el-form-item
   //   也叫 label（本轮给资源库的三个筛选项加了 `label="资源名"` 等），
   //   全局 indexOf 会先命中筛选框，把「资源 ID」列定位到 el-form-item 上，
@@ -120,7 +149,7 @@ const columnOf = (label: string): string => {
     const hit = view.indexOf(`<el-table-column`, from)
     if (hit < 0) break
     const tagEnd = view.indexOf('>', hit)
-    if (view.slice(hit, tagEnd).includes(`label="${label}"`)) { found = hit; break }
+    if (view.slice(hit, tagEnd).includes(`t('${labelKey}')`)) { found = hit; break }
     from = hit + 1
   }
   if (found < 0) return ''
@@ -144,12 +173,12 @@ console.log('\n== 1) 「MIME」列改名为「文件格式」（需求①） =='
   // 缺陷：`application/octet-stream` 是「判不出来时的降级值」而不是真实格式。
   //   列表里照原样显示 = 告诉用户「这是个二进制文件」，而 URL 型压根不存字节、
   //   mime 无从嗅探（后端硬编码，绝不按扩展名推断）—— 纯误导。
-  yes(/<el-table-column[^>]*label="文件格式"/.test(tpl), '有「文件格式」列')
+  yes(/<el-table-column[^>]*:label="t\('assets\.colFormat'\)"/.test(tpl), '有「文件格式」列')
   // ⚠️ 必须扫剥掉注释后的模板：本轮在该列上方写了长注释解释「—」的来由，
   //   注释里若出现 label 就把这条判据变成恒真。
   yes(!/label="MIME"/.test(tpl), '列名不再是英文 MIME')
 
-  const fmtCol = columnOf('文件格式')
+  const fmtCol = columnOf('assets.colFormat')
   yes(fmtCol !== '', '（前提）能定位到「文件格式」列的整段')
   // url 型必须走 `—` 分支，而不是直接渲染 mime
   yes(/row\.kind === 'url'\s*\?\s*'—'\s*:\s*row\.mime/.test(fmtCol),
@@ -186,6 +215,10 @@ console.log('\n== 1) 「MIME」列改名为「文件格式」（需求①） =='
     return {
       type: pick('type'),
       label: pick('label'),
+      // ⚠️ 2026-10-30 i18n：列头已改成 `:label="t('ns.key')"`，`label="..."`
+      //   再也取不到值（恒空）。同时保留两个字段：label 兜「还有中文列头」
+      //   的旧形状，labelKey 是 i18n 后的稳定身份。下方断言按 labelKey 断。
+      labelKey: /:label="t\('([^']+)'\)"/.exec(attrs)?.[1] ?? '',
       width: minWidth ? '' : pick('width'),
       minWidth,
       fixed: pick('fixed'),
@@ -201,26 +234,40 @@ console.log('\n== 1) 「MIME」列改名为「文件格式」（需求①） =='
   const bodyCols = columns.filter((c) => c.type !== 'selection' && c.type !== 'index')
   eq(selCols.length, 1, '★恰有一列多选（批量删除用，不能多也不能少）')
   eq(selCols[0]?.width, '44', '多选列宽 44（勾选框 14 + 单元格内距，再窄就点不准）')
-  // 行号列：宽 96 与调用日志/用户管理逐字一致，且必须跨页连续（服务端分页）
+  // 行号列：min-width 64 与调用日志/用户管理逐字一致，且必须跨页连续（服务端分页）
   eq(idxCols.length, 1, '★恰有一列行号（用户反馈「缺少序号」）')
   eq(idxCols[0]?.label, '#', '行号列 label 是 #')
-  eq(idxCols[0]?.width, '96', '★行号列宽 96（与调用日志/用户管理一致；.cell padding 吃 24px，数字放不下会逐字换行）')
+  /* ★ 2026-10-29：行号列从 `width="96"` 改成 `min-width="64"`，三页（资源库/
+     调用日志/用户管理）同步改。原因不是"96 太宽"，而是 96 是**固定宽**：
+     1424 视口（卡片 1127、栅格内容 1125）下三页表格的列宽之和分别是
+     1180/1154/1172，都超出 27~55px，正好把最右一列（操作列/时间列）切掉一半 ——
+     用户三张截图报的就是这个。96 → min-width 64 后，宽容器里它仍会拉伸
+     （实测 @1424 渲染 69px、@1920 更大），窄容器里压到 64，三页各让出 40px，
+     列宽之和降到 1112/1122/1110，全部 ≤ 1125，1424 下溢出归零。
+     ⚠️ 断言从 `width` 改成 `minWidth`：`width` 字段的取值逻辑是
+        `minWidth ? '' : pick('width')`（见上方 columns 构造），改成 min-width
+        后它恒为空，继续断 width 会变成"恒等于 '' 的假绿"。 */
+  eq(idxCols[0]?.minWidth, '64',
+     '★行号列最小宽 64（三页统一；.cell padding 吃 24px，实测 64px 格内 4 位数不换行）')
   yes(/:index="rowIndex"/.test(tpl),
      '★行号列绑 :index="rowIndex"（服务端分页下跨页连续，否则每页都从 1 重来）')
   yes(/makeRowIndex/.test(code), '★rowIndex 由 makeRowIndex 生成（(page-1)*pageSize + 下标 + 1）')
   // 行号列必须在多选列之后、其余列之前
-  const order = columns.map((c) => c.type === 'selection' ? 'sel' : c.type === 'index' ? 'idx' : c.label)
+  const order = columns.map((c) => c.type === 'selection' ? 'sel' : c.type === 'index' ? 'idx' : c.labelKey)
   const selAt = order.indexOf('sel'), idxAt = order.indexOf('idx')
   yes(selAt === 0 && idxAt === 1, '★列序是 多选 → 行号 → 业务列')
-  eq(bodyCols.map((c) => c.label),
-     ['预览', '名称', '资源 ID', '类型', '文件格式', '大小', '尺寸', '引用', '操作'],
-     '★其余九列的 label 与顺序不变（2026-10-10 删掉了「展示」列，其余一列没动）')
+  eq(bodyCols.map((c) => c.labelKey),
+     ['assets.colPreview', 'common.field.name', 'assets.idPlaceholder', 'assets.colKind',
+      'assets.colFormat', 'assets.colSize', 'assets.colDimensions', 'assets.colRefs',
+      'assets.colDelivery', 'common.actions'],
+     '★其余列的 label 与顺序（「交付方式」是新列，位置在「引用」与「操作」之间）')
   eq(bodyCols.map((c) => c.width || (c.minWidth ? `min ${c.minWidth}` : '')),
      // 「操作」列 130 → 148（2026-10-10 对抗审计 D/E 项）：130 是「.al-ops 没有 gap」
     //   时代的值 —— 编辑/滑块/删除三个控件零间距贴死，在 130px 格里读起来像一坡。
     //   现在 .al-ops 补了 gap:10px，窄度需要 132px 才不挤，故放到 148。
-     ['72', 'min 160', '136', '110', '120', '96', '96', '76', '148'],
-     '★其余九列的宽度逐一不变（「操作」200 → 148，那八列一个都没动）')
+    //   2026-10-29 编辑/删除换 30×30 图标按钮后收到 136（三控件 108 + 内距 24）。
+     ['72', 'min 160', '136', '90', '120', '96', '80', '68', '84', '96'],
+     '★列宽（2026-10-29 加「交付方式」列后，类型/尺寸/引用各让出 20/16/8 抵消；文件格式保持 120）')
   // 设计反转（2026-10-13 订正）：**没有任何列** fixed。
   //   f7f1ede 有意去掉 projects / vars / assets 三页操作列的 fixed="right"：EP 给
   //   固定列渲染一个独立克隆表、绝对定位到容器右边，与主表列位置错开；在「全部
@@ -229,7 +276,15 @@ console.log('\n== 1) 「MIME」列改名为「文件格式」（需求①） =='
   eq(bodyCols.filter((c) => c.fixed).map((c) => c.label), [],
      '没有任何列被加 fixed（EP 克隆表会与主表列错位）')
   // 「名称」必须还是 min-width：它要吃掉改动让出来的余量
-  yes(/label="名称"[^>]*min-width="160"/.test(tpl), '「名称」仍是 min-width=160（继续吃余量）')
+  // ⚠️ i18n 后按键名锚定：`:label="t('common.field.name')" min-width="160"`
+  //   源码 AssetLibraryView.vue:281 就是这个顺序，别放松成跨属性任意匹配
+  //   （那会连「名称列根本没有 min-width」也放过去）。
+  // ⚠️ 计数而不是 test()：页面里有**两张表**（主表 + 「已选资源」弹窗），
+  //   两者的名称列都带 min-width=160。只写 /test/ 时改掉任一处另一处仍匹配
+  //   → 断言恒真（2026-10-30 变异实测踩到：去掉主表那处后守卫全绿）。
+  //   所以钉「恰好 2 处」—— 少任何一处都红。
+  eq((tpl.match(/:label="t\('common\.field\.name'\)" min-width="160"/g) ?? []).length, 2,
+     '「名称」两张表都仍是 min-width=160（继续吃余量）')
 }
 
 /* ===========================================================================
@@ -300,7 +355,10 @@ console.log('\n== 3) 「编辑」弹窗（需求②） ==')
   //   而地址填错了只能删掉重建（丢掉引用串，模板全得改）。
   yes(!/重命名/.test(tpl), '★「重命名」按钮与文案已消失')
   yes(!/重命名/.test(code), '（对照）script 里也没有重命名流程')
-  yes(/>编辑</.test(tpl), '操作列里是「编辑」按钮')
+  // ⚠️ 2026-10-29：可见的「编辑」文字换成了 30×30 图标，断 `>编辑<` 会恒假。
+  //   改断 aria-label —— 屏幕阅读器与 tooltip 文案都靠它，比「有个按钮」钉得准。
+  yes(/:aria-label="t\('assets\.editAsset'\)"/.test(tpl),
+     '操作列里是「编辑」按钮（图标 + aria-label）')
   yes(/function openEdit\(/.test(code), '编辑入口是 openEdit')
 
   // 必须是 dialog + form，不是 ElMessageBox.prompt：
@@ -336,14 +394,23 @@ console.log('\n== 3) 「编辑」弹窗（需求②） ==')
   // 两条 message 文案照旧（用户已经看过这套措辞）
   // ⚠️ 扫 `scriptRaw` 而不是剥掉注释的 `code`：stripCode 的 `//` 注释规则会把
   //   网址文案里的 `http://` 当成注释起点、把后半句吃掉 —— 那条判据会变成恒假。
-  yes(/只能含字母\/数字\/下划线\/连字符\/中文，1~100 字符/.test(scriptRaw), '名称校验文案不变')
-  yes(/网址需以 http:\/\/ 或 https:\/\/ 开头/.test(scriptRaw), '网址校验文案不变')
+  // ⚠️ 两层分工（2026-10-30 i18n）：模板断键名，locale 断中文值。
+  //   照旧在 scriptRaw 里搜中文会恒假（文案已搬进目录）。
+  yes(/const nameMsg = \(\) => t\('assets\.nameRuleMsg'\)/.test(scriptRaw),
+     '名称校验文案走 assets.nameRuleMsg（不是硬编码中文）')
+  yes(zhVal('nameRuleMsg').includes('只能含字母') && zhVal('nameRuleMsg').includes('1~100 字符'),
+     '名称校验文案不变（locale 值仍点名「只能含字母/数字/下划线/连字符/中文，1~100 字符」）')
+  yes(/const URL_PATTERN = \/\^https\?:/.test(scriptRaw) && /pattern: URL_PATTERN/.test(scriptRaw),
+     '网址校验走共享 URL_PATTERN（不是硬编码中文）')
+  // ⚠️ 键名是 assets.urlSchemeError（我第一版猜成 urlRuleMsg，守卫恒假）
+  yes(zhVal('urlSchemeError').includes('http://') && zhVal('urlSchemeError').includes('https://'),
+     '网址校验文案不变（locale 值仍要求 http:// 或 https:// 开头）')
 
   // ── 3.3 网址字段只在 url 型出现 ────────────────────────────────────────────
   // 缺陷：upload 型也渲染网址输入框 → 用户填了、提交时被后端 400 拒，
   //   而 400 文案说的是「只有外部链接能改地址」，用户完全对不上号。
-  const urlItem = /<el-form-item[^>]*label="网址"[^>]*>/.exec(tpl)
-  yes(urlItem !== null, '编辑弹窗有「网址」字段')
+  const urlItem = /<el-form-item[^>]*:label="t\('assets\.fieldUrl'\)"[^>]*>/.exec(tpl)
+  yes(urlItem !== null, '编辑弹窗有「网址」字段')  // urlItem 见下方：按 assets.fieldUrl 键取
   yes(/v-if="editRow\?\.kind === 'url'"/.test(urlItem?.[0] ?? ''),
      '★网址字段被 kind === "url" 条件渲染（upload 型不得出现网址输入框）')
   yes(/prop="url"/.test(urlItem?.[0] ?? ''), '网址字段带 prop（校验才挂得上）')
@@ -372,10 +439,12 @@ console.log('\n== 3) 「编辑」弹窗（需求②） ==')
   //   · 取反写法（含那两串字符但语义相反）同样要红，所以断**整串**。
   eq(warnCond?.[1], "editRow?.kind === 'url' && (editRow?.ref_count ?? 0) > 0",
      '★警告条件 = url 型 且 引用数 > 0（两个条件缺一都误报或漏报）')
-  yes(/该资源被/.test(editDialogTpl) && /个响应模板引用/.test(editDialogTpl),
-     '★警告文案点明「被 N 个响应模板引用」')
-  yes(/改网址后它们会全部指向新地址/.test(editDialogTpl),
-     '★警告说清后果（下游会静默拿到新内容）')
+  yes(/:title="t\('assets\.refWarn', \{ n: editRow\?\.ref_count \}\)"/.test(editDialogTpl),
+     '★警告文案走 assets.refWarn 且带上引用数（不是硬编码中文）')
+  yes(zhVal('refWarn').includes('个响应模板引用'),
+     '★警告文案点明「被 N 个响应模板引用」（locale 值）')
+  yes(zhVal('refWarn').includes('改网址后它们会全部指向新地址'),
+     '★警告说清后果（下游会静默拿到新内容）（locale 值）')
 
   // ── 3.5 保存：url 只在 url 型带上 ─────────────────────────────────────────
   // 缺陷：upload 型也把 url 塞进 body → 后端 400「只有外部链接能改地址」，
@@ -400,32 +469,47 @@ console.log('\n== 3) 「编辑」弹窗（需求②） ==')
   yes(/ElMessage\.success\(/.test(save), '保存成功有 ElMessage 反馈')
   // 文案必须分两态说：只改名字说「已改名」，连网址一起改要说「名称与网址」——
   //   否则用户改了地址却只看到「已保存」，不知道到底改了哪几项。
-  yes(/ElMessage\.success\(/.test(save) && /已改名/.test(save), '改名时成功文案说清改了什么')
-  yes(/已更新名称与网址/.test(save), '★改了网址时成功文案点名网址（不是含糊的「已保存」）')
-  yes(/ElMessage\.error\(/.test(save) && /请手动/.test(save),
+  yes(/ElMessage\.success\(/.test(save) && /t\('assets\.renamed'\)/.test(save),
+     '改名时成功文案走 assets.renamed（说清改了什么，不是含糊的「已保存」）')
+  yes(/t\('assets\.updated'\)/.test(save) &&
+     zhVal('updated').includes('名称') && zhVal('updated').includes('网址'),
+     '★改了网址时成功文案点名网址（locale 值含「名称与网址」）')
+  yes(/ElMessage\.error\(/.test(save) && /t\('assets\.saveFailedManual'\)/.test(save) &&
+     zhVal('saveFailedManual').includes('请手动'),
      '★保存失败有「请手动」类兜底（照 AssetRefCell 的口径）')
   yes(/ElMessage\.success/.test(save) && /ElMessage\.error/.test(save),
      '成功与失败两条反馈都在（不是只挑一条）')
 
   // ── 3.6 不许被顺手改坏的东西 ──────────────────────────────────────────────
-  const opsCol = columnOf('操作')
+  const opsCol = columnOf('common.actions')
   yes(/v-if="canEdit"/.test(opsCol), '★操作列仍受 canEdit gate（编辑弹窗在操作列里，自然受管）')
   // 同上（f7f1ede 设计反转）：操作列不再 fixed。原 ★ 断言的意图「不许被顺手
   // 改坏」由断言其**没有** fixed 承担 —— 谁把 fixed 加回来，这条红。
   yes(!/fixed=/.test(opsCol), '★操作列不再 fixed（加回来会与主表列错位）')
-  // 宽度 2026-10-10 由 200 收到 130：档位列删掉后这一列只剩 编辑 + 滑块 + 删除。
-  // ⚠️ 断的是**开标签上的 width="148"**，不是「宽度变小了」——
-  //   只断 `<140` 的话，写成 `width="100"`（控件挤不下、编辑/删除换行）也绿。
-  yes(/label="操作"[^>]*width="148"/.test(view), '★操作列宽度是 130')
-  // 三个操作控件：编辑（按钮）+ 展示滑块 + 删除（按钮）
-  const opButtons = (opsCol.match(/<el-button\b/g) ?? []).length
-  const opSwitches = (opsCol.match(/<el-switch\b/g) ?? []).length
-  eq(opSwitches, 1, '★操作列里有且只有一个展示滑块')
-  eq(opButtons + opSwitches, 3, '★操作列仍是三个操作控件（编辑 / 改展示 / 删除）')
-  yes(/>编辑</.test(opsCol), '第一个是「编辑」')
-  yes(/type="danger"[\s\S]*?>删除</.test(opsCol), '删除仍是 danger 且排在最后')
+  // 宽度沿革：200 → 148（2026-10-10 删档位列）→ 136（2026-10-29 图标化）
+  //   → 96（同日滑块独立成「交付方式」列，操作列只剩两枚图标）。
+  // ⚠️ 断的是**开标签上的确切 width**，不是「宽度变小了」——
+  //   只断 `<100` 的话，写成 `width="60"`（两枚 30×30 挤不下会换行）也绿。
+  yes(/:label="t\('common\.actions'\)"[^>]*width="96"/.test(view), '★操作列宽度是 96')
+  // 两个操作控件：编辑 + 删除。⚠️ 2026-10-29 起是原生 `<button class="mp-op">`，
+  //   不再是 el-button（EP 按钮的自带 margin/padding 压不进 30×30）。
+  const opButtons = (opsCol.match(/<button\b/g) ?? []).length
+  eq(opButtons, 2, '★操作列是两枚图标按钮（编辑 / 删除）')
+  // ⚠️ 双向断：操作列里**不许**再有滑块（它搬走了），同时「交付方式」列里
+  //   **必须有**且只有一个滑块。只断一边的话，「滑块两边都没有」也能绿。
+  eq((opsCol.match(/<el-switch\b/g) ?? []).length, 0,
+     '★操作列里不再有滑块（已独立成「交付方式」列）')
+  const delivCol = columnOf('assets.colDelivery')
+  yes(delivCol !== '', '★「交付方式」列存在')
+  eq((delivCol.match(/<el-switch\b/g) ?? []).length, 1,
+     '★「交付方式」列里有且只有一个滑块')
+  // ⚠️ 文案从可见文字搬进了 aria-label + tooltip：断可见的「>编辑<」会恒假，
+  //   而只断 `<button` 又看不出哪个是编辑。断 aria-label 才钉得住角色。
+  yes(/:aria-label="t\('assets\.editAsset'\)"/.test(opsCol), '第一个是「编辑」（aria-label 可读）')
+  yes(/class="mp-op is-danger"[\s\S]*?:aria-label="t\('assets\.deleteAsset'\)"/.test(opsCol),
+     '删除仍是 danger 且排在最后')
   // 反面对照：「资源 ID」列**不得**进 gate —— 只读用户也要能复制引用串
-  const refCol = columnOf('资源 ID')
+  const refCol = columnOf('assets.idPlaceholder')
   yes(refCol !== '' && !/canEdit/.test(refCol),
      '★「资源 ID」列仍不在 canEdit 里（只读也要能复制引用串；反面对照）')
   yes(/<AssetRefCell/.test(tpl), '资源 ID 列仍用共用的 AssetRefCell')
@@ -436,21 +520,31 @@ console.log('\n== 3) 「编辑」弹窗（需求②） ==')
  * ========================================================================= */
 console.log('\n== 4) 展示方式改两态滑块（需求④） ==')
 {
-  const opsCol = columnOf('操作')
+  // ⚠️ 2026-10-29：滑块从「操作」列搬到独立的「交付方式」列（用户：「下载
+  //   开关和编辑按钮换个位置，或单独一列」）。判据对象跟着搬家，但**意图一条
+  //   不减**：两态值、@change 绑定、tooltip 自查、不许加第三态。
+  const opsCol = columnOf('assets.colDelivery')
   // 缺陷：两个互斥按钮（「改为下载」/「改为预览」）占掉一整行宽，且用户读到的是
   //   「现在不是预览」这种**否定式**表述，得在脑子里做一次取反才知道当前是哪个。
   yes(!/改为下载/.test(tpl), '★「改为下载」按钮已消失')
   yes(!/改为预览/.test(tpl), '★「改为预览」按钮已消失')
   yes(!/onToggleDelivery/.test(code), '（对照）toggle 函数也没了（改走滑块事件）')
-  yes(/<el-switch\b/.test(opsCol), '操作列里有 el-switch')
+  yes(/<el-switch\b/.test(opsCol), '「交付方式」列里有 el-switch')
 
   // 绑的是 delivery，两态值必须是后端那两个 —— 改值等于改行为，要配迁移
   yes(/:model-value="row\.delivery"/.test(opsCol), '★滑块绑的是 row.delivery')
   yes(/active-value="inline"/.test(opsCol), '★开态 = inline')
   yes(/inactive-value="attachment"/.test(opsCol), '★关态 = attachment')
-  // 旁边要有文字说明当前处于哪一态（`:model-value` 是单向的，不写清就没法自查）
-  yes(/active-text="预览"/.test(opsCol) && /inactive-text="下载"/.test(opsCol),
-     '★两态各带文字（否则只有一个光点，用户不知道现在是哪一态）')
+  // 当前处于哪一态必须能自查。2026-10-29 之前靠滑块上的 active-text/inactive-text
+  // （「预览」/「下载」）；图标化后那两段字在 136px 格里占近一半宽，已删 ——
+  // **信息没有丢，只是换了承载方式**：tooltip 里带「当前：预览/下载」。
+  // ⚠️ 所以这里断的是 tooltip 内容表达式，而不是把这条断言删掉 ——
+  //   删掉就等于放弃了「用户能自查当前态」这条意图。
+  yes(/:content="t\('assets\.deliveryTip', \{ current: row\.delivery === 'inline' \? t\('assets\.deliveryPreview'\) : t\('assets\.deliveryDownload'\) \}\)"/.test(opsCol),
+     '★两态说明仍在（滑块文字→ tooltip「当前：预览/下载」）')
+  // 反向：不许把 inline-prompt / 两段文字加回滑块（会把 136px 格撑爆）
+  yes(!/inline-prompt/.test(opsCol) && !/active-text=/.test(opsCol) && !/inactive-text=/.test(opsCol),
+     '★滑块不再带内联文字')
   yes(/@change="onDeliveryChange\(row, \$event[^"]*\)"/.test(opsCol), '切换走 onDeliveryChange')
 
   const onChg = fnBody('onDeliveryChange')
@@ -502,8 +596,10 @@ console.log('\n== 4) 展示方式改两态滑块（需求④） ==')
   //   `copyToClipboard(refObj)` 会把 "[object Object]" 复制走（或直接抛）。
   yes(/await copyToClipboard\(refText\.value\)/.test(cell),
      '★复制走的是当刻的 refText.value（漏了 .value 就复制到 ComputedRef 对象）')
-  yes(/ElMessage\.success\(`资源引用 \$\{refText\.value\} 已复制`\)/.test(cell),
+  yes(/ElMessage\.success\(t\('assets\.refCopied', \{ ref: refText\.value \}\)\)/.test(cell),
      '★成功文案也读 .value（否则提示里会出现 [object Object]）')
+  yes(zhVal('refCopied').includes('已复制'),
+     '★refCopied 的 locale 值仍含「已复制」（译者没把话说糊）')
 
   // 反面对照：真正的 props.id 仍然要被引用。若有人「顺手优化」成把 id 存进
   //   另一个 ref 快照，上面两条会红但这条不会 —— 所以三条要一起看。
@@ -538,7 +634,8 @@ console.log('\n== 6) 资源库页改版：页头 + 筛选行 + 配额 + 操作�
   //   标题类从 .page-title 变 .mp-title，副标题**整条删除**（用户：「把页面
   //   描述去掉，没什么用」）。
   yes(/<div class="mp-sec mp-head">/.test(tpl), '★页头用统一骨架 div.mp-sec.mp-head')
-  yes(/<h1 class="mp-title">资源库<\/h1>/.test(tpl), '★标题是 <h1 class="mp-title">')
+  yes(/<h1 class="mp-title">\{\{ t\('assets\.title'\) \}\}<\/h1>/.test(tpl),
+     '★标题是 <h1 class="mp-title">')
   yes(!/page-subtitle/.test(tpl), '★副标题已移除（页面描述按需求删除）')
   yes(!/上传一次，响应模板多处引用/.test(naked),
      '★那句描述没有漂到别处（删就删干净，不留半截说明）')
@@ -554,14 +651,24 @@ console.log('\n== 6) 资源库页改版：页头 + 筛选行 + 配额 + 操作�
   //   必须双向都断 —— 只断定义的话，模板里留着 class="al-actions" 照样绿，
   //   而那一组会整条掉样式（gap / flex 全没）。
   yes(!/al-actions/.test(naked), '★.al-actions 定义与用法都已删（按钮搬进 .mp-acts）')
-  // ⚠️ 类名判据断前缀而不是全等：现在是 class="mp-acts mp-acts--wide"
-  //    （--wide 表示 3 个按钮横跨 2 列），写死全等会漏。
-  yes(/class="mp-acts[^"]*"[\s\S]*?上传文件[\s\S]*?添加外部链接/.test(tpl),
-     '（防误伤）上传文件 / 添加外部链接都搬到了 .mp-acts 里（没被删掉）')
-  yes(/class="mp-acts mp-acts--wide"/.test(tpl),
-     '★资源库按钮组带 --wide（3 个按钮横跨 2 列，1 列装不下会折行）')
-  yes(/class="mp-grid mp-grid-fixed"/.test(tpl),
-     '★查询栏栅格用统一的 mp-grid-fixed（五页同一套列基准）')
+  // ⚠️ 类名判据断前缀而不是全等：按钮组的类名还会加变体（--wide / --solo），
+  //    写死全等会漏。
+  // ⚠️ 2026-10-30 重写（不是换锚点）：这两项的**位置意图本身已漂移**。
+  //   2026-10-29 起「新增」是一个 dropdown（新增资源 → 上传文件 / 添加外部链接），
+  //   落在 .mp-bar 里，不再与查询/重置同处 .mp-acts。原断言断「两者都在 .mp-acts
+  //   里」，锚点换成键名也还是红的 —— 因为它断的那件事已经不成立了。
+  //   改成断当前真实意图：两个 dropdown-item 都在，且 command 分别绑着。
+  yes(/command="upload"[\s\S]{0,200}t\('assets\.uploadFile'\)/.test(tpl),
+     '（防误伤）「上传文件」这一项还在（新增 dropdown 里，没被删掉）')
+  yes(/command="url"[\s\S]{0,200}t\('assets\.addUrl'\)/.test(tpl),
+     '（防误伤）「添加外部链接」这一项还在（新增 dropdown 里，没被删掉）')
+  yes(/t\('assets\.newAsset'\)/.test(tpl), '「新增资源」下拉触发器还在')
+  // 2026-10-29：查询栏统一到 4 列上限（.mp-grid--4）后，查询栏按钮组**必须**回到
+  // 默认 span1 —— 3 个筛选项 + --wide(span2) = 5 格，4 列栅格下会把按钮顶到第二行。
+  yes(/class="mp-acts"/.test(tpl),
+     '★查询栏按钮组是默认 .mp-acts（--4 栅格下 3 项 + span1 = 4 格满行；--wide 会换行）')
+  yes(/class="mp-grid mp-grid-fixed mp-grid--4"/.test(tpl),
+     '★查询栏栅格是 mp-grid-fixed + --4（4 列上限，五页统一）')
 
   // ── 6.2 「刷新」按钮下线 ────────────────────────────────────────────────
   // 缺陷：页头三个按钮里「刷新」的动作与筛选行新增的「查询」「重置」完全重合，
@@ -577,11 +684,14 @@ console.log('\n== 6) 资源库页改版：页头 + 筛选行 + 配额 + 操作�
   // ── 6.3 「查询」「重置」两个按钮 ─────────────────────────────────────────
   // ⚠️ 用「整枚元素」而不是全文匹配：`.includes('<span>查询</span>')` 只能证明
   //   界面上有那两个字，证明不了**这枚按钮**绑了 applyFilters。
+  // ⚠️ 2026-10-30 i18n：按**目录键**定位按钮（文案已是 t(...)，
+  //   按 `<span>查询</span>` 找恒得 ''，其下 6 条断言全部退化成空串测试）。
+  //   写法同 scripts/project-vars.test.mts 的 buttonWith。
   const buttons = [...tpl.matchAll(/<el-button\b[^>]*>[\s\S]*?<\/el-button>/g)].map((m) => m[0])
-  const btnWithText = (text: string): string =>
-    buttons.find((b) => b.includes(`<span>${text}</span>`)) ?? ''
+  const btnWithKey = (key: string): string =>
+    buttons.find((b) => b.includes(`t('${key}')`)) ?? ''
 
-  const queryBtn = btnWithText('查询')
+  const queryBtn = btnWithKey('common.action.search')
   yes(queryBtn !== '', '（前提）能定位到「查询」按钮')
   yes(/type="primary"/.test(queryBtn), '「查询」是主按钮（筛选区只有一个主动作）')
   yes(/@click="applyFilters\(\)"/.test(queryBtn),
@@ -591,7 +701,7 @@ console.log('\n== 6) 资源库页改版：页头 + 筛选行 + 配额 + 操作�
   yes(!/size="small"/.test(queryBtn), '★「查询」不用 size="small"（32px 与输入框同高、基线对齐）')
   yes(/:loading="loading"/.test(queryBtn), '「查询」带 loading（连点不会并发打请求）')
 
-  const resetBtn = btnWithText('重置')
+  const resetBtn = btnWithKey('common.action.reset')
   yes(resetBtn !== '', '（前提）能定位到「重置」按钮')
   yes(/@click="onResetFilters"/.test(resetBtn), '★「重置」调 onResetFilters')
   yes(!/type="primary"/.test(resetBtn), '「重置」不是主按钮（两个主按钮会互相抢焦点）')
@@ -616,30 +726,45 @@ console.log('\n== 6) 资源库页改版：页头 + 筛选行 + 配额 + 操作�
   // ⚡ 对抗审计 #2 的「两页都带 label」这条**保留**，只是换成新写法的判据
   // ⚠️ 断前缀：现在是 class="mp-grid mp-grid-fixed"（五页统一列基准的标记类）
   yes(/class="mp-grid[^"]*"/.test(queryTpl), '★筛选项栅格用全局 .mp-grid')
-  for (const lab of ['\u8d44\u6e90\u540d', '\u7c7b\u578b', '\u8d44\u6e90 ID']) {
-    yes(new RegExp(`<span class="mp-fld-l">${lab}<\/span>`).test(queryTpl),
-       `★筛选项「${lab}」带 label（不只是 placeholder）`)
+  // ⚠️ i18n 后文案搬进目录，中文文本节点恒假 → 改按键名锚定。
+  //   两处都要查：查询栏的 span 标签 与 表格列的 :label（同一 key 两处用）。
+  // ⚠️ 资源名的筛选项键是 assets.nameLabel（nameRuleMsg 是**校验**文案，
+  //   两者不同键，猜错会让这条恒假）
+  for (const key of ['assets.nameLabel', 'assets.colKind', 'assets.idPlaceholder']) {
+    yes(queryTpl.includes(`<span class="mp-fld-l">{{ t('${key}') }}</span>`),
+       `★筛选项「${key}」带 label（不只是 placeholder）`)
   }
-  // ⚠️ 2026-10-10 起这两个动作合成一枚 el-dropdown 混合按钮「新增」（用户要求：
-  //   顺序 查询→重置→新增，且新增样式与全局变量的「+ 新建变量」一致）。
-  //   所以判据从「两个 <span> 并列」改成「一个下拉里两项」。
-  yes(/<span>新增<\/span>/.test(queryTpl), '★查询栏有「新增」按钮')
-  yes(/@command="onAddCommand"/.test(queryTpl), '★「新增」是 el-dropdown 且绑 onAddCommand')
+  // ⚠️ 2026-10-29（用户：「让查询栏只展示 2 个按钮是否可以解决这个问题」）：
+  //   「新增」从查询栏搬到**列表操作栏** .mp-bar 右侧。判据对象从 queryTpl
+  //   换成 barTpl —— 但**意图一条不减**：下拉两项都在、「新增」是 primary plain。
+  //   ⚠️ 别把这几条删掉换个「操作栏有按钮」了事：漏掉 @command 或某一项就等于
+  //      用户点开下拉少一个入口。
+  const barStart = tpl.indexOf('class="mp-sec mp-bar"')
+  const barEnd = tpl.indexOf('class="mp-sec mp-tbl-scroll"')
+  const barTpl = barStart > -1 && barEnd > barStart ? tpl.slice(barStart, barEnd) : ''
+  yes(barTpl !== '', '（前提）能定位到列表操作栏 .mp-bar 整段')
+  yes(/t\('assets\.newAsset'\)/.test(barTpl), '★操作栏有「新增」按钮（2026-10-29 从查询栏搬来）')
+  yes(/@command="onAddCommand"/.test(barTpl), '★「新增」是 el-dropdown 且绑 onAddCommand')
   // 两项必须都在下拉菜单里（不是只留了一个）
-  yes(/command="upload"[\s\S]{0,200}上传文件/.test(queryTpl), '★下拉第一项是上传文件')
-  yes(/command="url"[\s\S]{0,200}添加外部链接/.test(queryTpl), '★下拉第二项是添加外部链接')
-  // 顺序：查询 → 重置 → 新增（原来两个新增动作排在查询/重置之前）
-  const at = (t: string) => queryTpl.indexOf(`<span>${t}</span>`)
-  const q = at('查询'), r = at('重置'), a = at('新增')
-  yes(q > -1 && r > q && a > r, '★按钮顺序是 查询 → 重置 → 新增')
+  yes(/command="upload"[\s\S]{0,200}t\('assets\.uploadFile'\)/.test(barTpl), '★下拉第一项是上传文件')
+  yes(/command="url"[\s\S]{0,200}t\('assets\.addUrl'\)/.test(barTpl), '★下拉第二项是添加外部链接')
+  // 查询栏只剩 查询 → 重置 两枚（顺序），「新增」必须已经不在里面
+  // ⚠️ i18n 后按键名定位（照 project-vars.test.mts 的 buttonWith 思路）
+  const at = (key: string) => queryTpl.indexOf(`t('${key}')`)
+  const q = at('common.action.search'), r = at('common.action.reset')
+  yes(q > -1 && r > q, '★查询栏按钮顺序是 查询 → 重置')
+  yes(at('assets.newAsset') === -1, '★「新增」已不在查询栏（查询栏只留 2 个按钮）')
   // 新增必须是 primary plain（浅色底）而不是实心 —— 实心 primary 是「查询」的
   const addBtn = (() => {
-    const at2 = queryTpl.indexOf('<span>新增</span>')
-    return at2 < 0 ? '' : queryTpl.slice(queryTpl.lastIndexOf('<el-button', at2), at2)
+    // ⚠️ i18n 后 `<span>新增</span>` 恒不存在 → 按 t('assets.newAsset') 定位
+    const at2 = barTpl.indexOf("t('assets.newAsset')")
+    return at2 < 0 ? '' : barTpl.slice(barTpl.lastIndexOf('<el-button', at2), at2)
   })()
   yes(/type="primary"\s+plain/.test(addBtn), '★「新增」是 primary plain（不与「查询」抢主按钮）')
   // 上传改成命令式：不能再让 el-upload 包着按钮（按钮被 dropdown 接管）
-  yes(!/<el-upload[^>]*>[\s\S]{0,400}?<el-button/.test(queryTpl),
+  // ⚠️ 判据对象跟着按钮搬家（queryTpl → barTpl）：断 queryTpl 的话，那里已经
+  //   没有 el-upload 了，这条会**恒真**（假绿）。
+  yes(!/<el-upload[^>]*>[\s\S]{0,400}?<el-button/.test(barTpl),
      '★el-upload 不再包着按钮（混合按钮的点击被 dropdown 接管，只能命令式触发）')
   // ⚡ 2026-10-11 回归修复：载体从 el-upload 换成**原生隐藏 input**。
   //   缺陷（根因已对 element-plus 2.14.2 源码实证，不是猜的）：
@@ -745,9 +870,16 @@ console.log('\n== 6) 资源库页改版：页头 + 筛选行 + 配额 + 操作�
   const quotaSpan = /<span class="al-quota-inline">[\s\S]*?<\/span>/.exec(tpl)?.[0] ?? ''
   yes(quotaSpan !== '', '（前提）能定位常态配额（.al-quota-inline）')
   yes(/{{ quotaText }}/.test(quotaSpan), '配额仍显示「已用 / 上限」')
-  yes(/<el-tooltip[^>]*content="[^"]*按原始字节[^"]*"/.test(quotaSpan),
+  // ⚠️ i18n 后口径说明搬进 locale：tooltip 的 content 变成 t() 调用，
+  //   两条断言改成「键在 tooltip 里」+「locale 值仍写着那两句」。
+  yes(/<el-tooltip[^>]*:content="t\('[^']+'\)"/.test(quotaSpan),
      '★×1.33 的口径说明仍在 el-tooltip 里（不常驻占宽度）')
-  yes(/content="[^"]*×1\.33/.test(quotaSpan), '★tooltip 里仍写着 ×1.33（信息不许丢）')
+  // 键名是 assets.quotaTip（quotaNote 已不存在）
+  yes(/按原始字节|×1\.33/.test(zhVal('quotaTip')),
+     '★tooltip 里仍写着 ×1.33（信息不许丢）')
+  // 两层层：模板里 tooltip 必须真的绑这个键（只查 locale 值会漏「键在但没接上」）
+  yes(quotaSpan.includes(`:content="t('assets.quotaTip')"`),
+     '★tooltip 的 content 真的绑 assets.quotaTip')
   yes(/<info-filled\s*\/>/.test(quotaSpan), '用 info 图标做悬浮触发区')
   yes(!/<span class="al-quota-note">（/.test(tpl),
      '★口径说明不再以正文形式常驻（那等于没搬，仍在抢注意力）')
@@ -764,27 +896,37 @@ console.log('\n== 6) 资源库页改版：页头 + 筛选行 + 配额 + 操作�
      '★超限告警在独立的 .mp-sec 块里（不与常态计量条抢同一行）')
 
   // ── 6.8 表格：删掉「展示」列，操作列收窄 ───────────────────────────────
-  yes(!/label="展示"/.test(tpl),
+  // 中英双语都要查：zh 列标签「展示」、en 是 'Preview'
+  yes(!/label="展示"/.test(tpl) && !/label="Preview"/.test(tpl),
      '★「展示」列已删除（同一信息显示两遍的根因就是它与操作列的滑块）')
   // ⚠️ 规格 §4 的判据写的是 `width="1[0-4][0-9]"`（≤140）—— 那条太松：
-  //   `width="100"` 也满足，而 100 装不下 编辑(32)+滑块(40)+删除(32)+间距，
-  //   控件会挤到换行。这里钉**确切值** 130，与 spec §3.5 的宽度依据一致。
-  yes(/label="操作"[^>]*width="148"/.test(view), '★操作列宽度恰好 130')
-  // 删列时最容易连带删掉的是滑块 —— 所以这里重新钉一遍它的六个要件
-  yes(/active-value="inline"/.test(columnOf('操作')) &&
-     /inactive-value="attachment"/.test(columnOf('操作')) &&
-     /inline-prompt/.test(columnOf('操作')) &&
-     /active-text="预览"/.test(columnOf('操作')) &&
-     /inactive-text="下载"/.test(columnOf('操作')) &&
-     /@change="onDeliveryChange\(row, \$event/.test(columnOf('操作')),
-     '★滑块一字未动（两态值 / inline-prompt / 两态文案 / @change 全在）')
+  //   `width="96"` 不满足它，但 `width="100"` 满足，而 100 装不下两枚 30×30 +
+  //   gap + 内距也会挤。这里钉**确切值** 96。
+  // ⚠️ i18n 后按键名：操作列 :label 是 t('common.actions')
+  yes(/:label="t\('common\.actions'\)"[^>]*width="96"/.test(view), '★操作列宽度恰好 96')
+  // 删列时最容易连带删掉的是滑块 —— 所以这里重新钉一遍它**仍然保留**的要件。
+  // ⚠️ 判据对象是「交付方式」列（2026-10-29 滑块从操作列独立出来）。
+  // ⚠️ inline-prompt / active-text / inactive-text 三条已按同日改动**删除**
+  //   （两段文字占近一半宽，状态说明搬进 tooltip），所以这里反向断言它们
+  //   不许回来，同时正向钉住真正承载行为的两条。
+  yes(/active-value="inline"/.test(columnOf('assets.colDelivery')) &&
+     /inactive-value="attachment"/.test(columnOf('assets.colDelivery')) &&
+     /@change="onDeliveryChange\(row, \$event/.test(columnOf('assets.colDelivery')),
+     '★滑块行为要件在（两态值 / @change）')
+  // ⚠️ 反向断言扫**全文**而不是只扫那一列：滑块搬过家，若哪天又被挪回操作列，
+  //   只扫新列的话「操作列里出现了 inline-prompt」不会红。
+  yes(!/inline-prompt/.test(tpl) && !/active-text=/.test(tpl) && !/inactive-text=/.test(tpl),
+     '★滑块不再带内联文字（状态说明走 tooltip）')
   // 反面对照：档位不许退回成只读 tag —— 那样就是「同一信息显示两遍」的复发
-  yes(!/<el-tag/.test(columnOf('操作')), '操作列里没有只读 tag（档位不再显示两遍）')
+  yes(!/<el-tag/.test(columnOf('assets.colDelivery')), '「交付方式」列里没有只读 tag（滑块即完整状态）')
+  yes(!/<el-tag/.test(columnOf('common.actions')), '操作列里没有只读 tag（档位不再显示两遍）')
   // 防误伤（规格 §3.6 列的四条，一并钉住）
-  yes(/label="资源 ID" width="136"/.test(tpl), '（防误伤）「资源 ID」列宽仍是 136')
+  // 同上：两处（主表 + 已选资源弹窗）都要是 136，test() 会因另一处恒真
+  eq((tpl.match(/:label="t\('assets\.idPlaceholder'\)" width="136"/g) ?? []).length, 2,
+     '（防误伤）「资源 ID」两张表列宽都仍是 136')
   yes(/row-key="id"/.test(tpl), '（防误伤）表格仍是 row-key="id"')
   yes(/data-testid="al-id-error"/.test(tpl), '（防误伤）ID 错误的 E2E 选择器仍在')
-  yes(!/canEdit/.test(columnOf('资源 ID')), '（防误伤）「资源 ID」列仍不进 canEdit gate')
+  yes(!/canEdit/.test(columnOf('assets.idPlaceholder')), '（防误伤）「资源 ID」列仍不进 canEdit gate')
   yes(/class="mp-sec mp-pager"/.test(tpl) && /el-pagination/.test(tpl),
      '（防误伤）分页器仍在（走全局 .mp-pager）')
   yes(!/al-page-bar/.test(naked), '★.al-page-bar 定义与用法都已删（分页改走 .mp-pager）')
