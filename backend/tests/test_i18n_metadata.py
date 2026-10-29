@@ -92,3 +92,24 @@ def test_variable_source_constants_match_frontend():
     listed = re.findall(r"SOURCE_(?:MANUAL|AUTO)", src)
     assert set(listed) >= {"SOURCE_MANUAL", "SOURCE_AUTO"}
     assert len(VARIABLE_SOURCES) == 2, "来源枚举只能有两项（前端下拉按此渲染）"
+
+
+def test_category_labels_carry_en():
+    """函数库页签标签必须带 label_en（2026-10-30 i18n）。
+
+    这个 dict 直接渲染成函数库面板的 tab，缺英文列时英文界面会裸奔中文。
+    `label` 永远保留中文 —— AI 知识库按中文关键词匹配。
+
+    ⚠️ 必须读 `_CATEGORY_LABELS` **原文**而不是 `list_categories()` 的返回值：
+    list_categories() 里有 `en or zh` 回落，英文列被清空时它会拿中文顶上，
+    于是"缺英文列"这个缺陷从返回值上**看不见**。第一版就是这么写的，
+    三个变异（清空英文列 / 把中文列英文化）全部逃逸，测试恒真。
+    """
+    from app.template.manual import _CATEGORY_LABELS
+
+    assert _CATEGORY_LABELS, "_CATEGORY_LABELS 不该为空"
+    missing = [k for k, (zh, en) in _CATEGORY_LABELS.items() if not en]
+    assert not missing, f"这些分类缺英文标签: {missing}"
+    # 中文列必须还是中文（知识库按它做关键词匹配，不能顺手英文化）
+    for k, (zh, _en) in _CATEGORY_LABELS.items():
+        assert zh and not zh.isascii(), f"{k} 的中文标签被英文化了: {zh!r}"

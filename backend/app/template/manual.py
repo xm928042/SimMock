@@ -289,17 +289,21 @@ _FUNCTIONS.extend(faker_locale_entries())
 
 
 # 分类显示名（前端 tab 用）
-_CATEGORY_LABELS: dict[str, str] = {
-    "random": "随机",
-    "id": "标识",
-    "time": "时间",
-    "encode": "编解码",
-    "faker": "Faker 假数据",
-    "faker_lang": "假数据语言",
-    "context": "上下文变量",
-    "directive": "控制指令",
-    "http": "HTTP 回调",
-    "utils": "工具",
+# 中英双列（2026-10-30 i18n）：`label` 是中文原文、`label_en` 是英文。
+# 这两个值是**页签标签**（函数库面板直接渲染），与系统设置同一条约定：
+# 后端不做语言裁决，两列都给，`or` 回落中文；英文列缺失时界面退回中文，
+# 比留一个空 tab 好。
+_CATEGORY_LABELS: dict[str, tuple[str, str]] = {
+    "random": ("随机", "Random"),
+    "id": ("标识", "Identifiers"),
+    "time": ("时间", "Time"),
+    "encode": ("编解码", "Encoding"),
+    "faker": ("Faker 假数据", "Faker data"),
+    "faker_lang": ("假数据语言", "Faker languages"),
+    "context": ("上下文变量", "Context variables"),
+    "directive": ("控制指令", "Directives"),
+    "http": ("HTTP 回调", "HTTP callbacks"),
+    "utils": ("工具", "Utilities"),
 }
 
 
@@ -328,8 +332,12 @@ def list_functions(category: str | None = None) -> list[FunctionMeta]:
 
 
 def list_categories() -> list[dict[str, str]]:
-    """返回 [{key, label}, ...] 给前端 tab 渲染用。"""
+    """返回 [{key, label, label_en}, ...] 给前端 tab 渲染用。
+
+    `label` 永远保留中文原文（AI 知识库按中文关键词匹配，见 ai_knowledge.py）；
+    前端按当前语言取 `label` / `label_en`，缺 `label_en` 时回落中文。
+    """
     return [
-        {"key": k, "label": v}
-        for k, v in _CATEGORY_LABELS.items()
+        {"key": k, "label": zh, "label_en": en or zh}
+        for k, (zh, en) in _CATEGORY_LABELS.items()
     ]
