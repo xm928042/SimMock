@@ -26,6 +26,8 @@ import apiDetail from './zh-CN/apiDetail.ts'
 import importRequest from './zh-CN/importRequest.ts'
 import apiSteps from './zh-CN/apiSteps.ts'
 import assetLibrary from './zh-CN/assetLibrary.ts'
+import matchOps from './zh-CN/matchOps.ts'
+import matchCond from './zh-CN/matchCond.ts'
 
 const zhCN = {
   common,
@@ -50,6 +52,8 @@ const zhCN = {
   importRequest,
   apiSteps,
   assetLibrary,
+  matchOps,
+  matchCond,
 }
 
 export type MessageSchema = typeof zhCN

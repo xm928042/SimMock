@@ -12,10 +12,10 @@
   <tr class="mcr-row">
     <!-- key：联想框或普通输入框，由 keyMode 决定 -->
     <td class="mcr-td mcr-td-enable">
-      <el-tooltip :content="item.enabled === false ? '未勾选：该条件不参与匹配（仍会保存）' : '勾选：该条件参与匹配'" placement="top">
+      <el-tooltip :content="item.enabled === false ? t('matchCond.disabledTip') : t('matchCond.enabledTip')" placement="top">
         <el-checkbox
           :model-value="!!item.key && item.enabled !== false" :disabled="readonly"
-          :aria-label="`启用条件 ${item.key || ''}`"
+          :aria-label="t('matchCond.enableAria', { key: item.key || '' })"
           @update:model-value="(v: any) => { item.enabled = !!v; emit('change') }"
         />
       </el-tooltip>
@@ -75,7 +75,7 @@
     <!-- 操作：Aa/测 在左，删除在右 -->
     <td class="mcr-td mcr-td-act">
       <div class="mcr-acts">
-        <el-tooltip v-if="showsCaseToggle(item.operator)" content="忽略大小写" placement="top">
+        <el-tooltip v-if="showsCaseToggle(item.operator)" :content="t('matchCond.ignoreCase')" placement="top">
           <button
             type="button"
             class="ci-toggle"
@@ -84,8 +84,8 @@
             @click="item.caseInsensitive = !item.caseInsensitive"
           >Aa</button>
         </el-tooltip>
-        <el-tooltip v-if="showsRegexTest(item.operator)" content="测试正则（浏览器端校验，仅供参考）" placement="top">
-          <el-button size="small" link type="primary" @click="testMatchRegex">测</el-button>
+        <el-tooltip v-if="showsRegexTest(item.operator)" :content="t('matchCond.testRegexTip')" placement="top">
+          <el-button size="small" link type="primary" @click="testMatchRegex">{{ t('matchCond.testButton') }}</el-button>
         </el-tooltip>
         <!-- 没有辅助控件时撑开左侧，把删除键顶到右边 -->
         <span v-if="!showsCaseToggle(item.operator) && !showsRegexTest(item.operator)" class="mcr-act-gap" />
@@ -94,7 +94,7 @@
           size="small"
           class="mp-icon-danger"
           link
-          aria-label="删除该条件"
+          :aria-label="t('matchCond.removeAria')"
           @click="emit('remove')"
         >
           <el-icon><delete /></el-icon>
@@ -106,12 +106,13 @@
 
 <script setup lang="ts">
 import { computed, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Delete } from '@element-plus/icons-vue'
 import VarInput from './VarInput.vue'
 import type { RequestCtx } from '@/api/template'
 import {
-  MATCH_OPERATOR_OPTIONS,
+  localizedOperatorOptions,
   resolveOperatorOptions,
   matchValuePlaceholder,
   showsCaseToggle,
@@ -141,14 +142,14 @@ const props = withDefaults(defineProps<{
   projectId?: number | null
 }>(), {
   readonly: false,
-  // 复制一份，避免调用方就地 mutate 共享的选项集常量
-  operatorOptions: () => [...MATCH_OPERATOR_OPTIONS],
   keyMode: 'input',
   keyPlaceholder: '',
   keyTitle: '',
 })
 
 const emit = defineEmits<{ (e: 'remove'): void; (e: 'change'): void }>()
+
+const { t } = useI18n()
 
 /**
  * 勾选框跟随内容自动切换（用户要求）：
@@ -169,28 +170,29 @@ watch(
   },
 )
 
-/** 未知运算符补原值选项，避免下拉空白（见 matchOps.resolveOperatorOptions） */
+/** 未知运算符补原值选项，避免下拉空白（见 matchOps.resolveOperatorOptions）。
+ *  选项文案在**计算时**按当前语言取：写成 withDefaults 的默认值会随 setup 冻结。 */
 const resolvedOptions = computed(() =>
-  resolveOperatorOptions(props.operatorOptions, props.item.operator),
+  resolveOperatorOptions(props.operatorOptions ?? localizedOperatorOptions(), props.item.operator),
 )
 
 /** 「测」按钮：浏览器端拿样例值试一次正则，仅供参考，不落库 */
 async function testMatchRegex() {
   try {
     const { value } = await ElMessageBox.prompt(
-      '输入样例值试匹配（浏览器端校验，仅供参考）',
-      '正则测试',
-      { confirmButtonText: '测试', cancelButtonText: '取消' },
+      t('matchCond.promptMessage'),
+      t('matchCond.promptTitle'),
+      { confirmButtonText: t('matchCond.promptConfirm'), cancelButtonText: t('matchCond.promptCancel') },
     )
     let hit = false
     try {
       hit = new RegExp(props.item.value || '', props.item.caseInsensitive ? 'i' : '').test(value || '')
     } catch (e: any) {
-      ElMessage.error(`正则非法：${e?.message || e}`)
+      ElMessage.error(t('matchCond.invalidRegex', { msg: e?.message || String(e) }))
       return
     }
-    if (hit) ElMessage.success('命中：样例符合该正则')
-    else ElMessage.warning('未命中：样例不符合该正则')
+    if (hit) ElMessage.success(t('matchCond.hit'))
+    else ElMessage.warning(t('matchCond.miss'))
   } catch { /* 用户取消 */ }
 }
 </script>
@@ -251,10 +253,10 @@ async function testMatchRegex() {
   width: 24px;
   height: 24px;
   box-sizing: border-box; /* 显式写出来，不依赖 Chrome UA 对 button 的 border-box 默认 */
-  border: 1px solid #dcdfe6;
+  border: 1px solid var(--mp-color-border);
   border-radius: 4px;
   background: #fff;
-  color: #c0c4cc;
+  color: var(--mp-color-text-secondary);
   font-size: 12px;
   font-weight: 700;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -266,12 +268,12 @@ async function testMatchRegex() {
   transition: all .15s;
 }
 .ci-toggle:hover {
-  border-color: #c0c4cc;
-  color: #909399;
+  border-color: var(--mp-color-text-secondary);
+  color: var(--mp-color-text-secondary);
 }
 .ci-toggle.active {
   background: #ecf5ff;
-  border-color: #409eff;
-  color: #409eff;
+  border-color: var(--mp-color-primary);
+  color: var(--mp-color-primary);
 }
 </style>

@@ -13,6 +13,7 @@
  */
 import { join, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import zhCN from '../src/locales/zh-CN.ts'
 
 // scripts/ 的上一级 = frontend/
 const FE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -23,8 +24,11 @@ const src = process.env.MATCHOPS_SRC
   || pathToFileURL(join(FE_ROOT, 'src', 'utils', 'matchOps.ts')).href
 
 type Opt = { label: string; value: string }
+/** 选项表存的是目录键（i18n 迁移后），译文由 localizedOperatorOptions() 在调用时取 */
+type OptSrc = { labelKey: string; value: string }
 type Mod = {
-  MATCH_OPERATOR_OPTIONS: Opt[]
+  MATCH_OPERATOR_OPTIONS: OptSrc[]
+  localizedOperatorOptions: () => Opt[]
   resolveOperatorOptions: (options: Opt[], current: string) => Opt[]
   matchValuePlaceholder: (op: string) => string
   showsCaseToggle: (op: string) => boolean
@@ -102,10 +106,11 @@ const pick = (op: string) => OPTS.find(o => o.value === op)!
 console.log('\n[1] 算子选项集')
 eq('选项数量=7', OPTS.length, 7)
 eq('value 唯一', new Set(VALUES).size, 7)
-eq('label 唯一（下拉里两项同名会分不清）', new Set(OPTS.map(o => o.label)).size, 7)
-eq('label 去空白后非空', OPTS.filter(o => o.label.trim().length === 0).map(o => o.value), [])
+eq('labelKey 唯一（下拉里两项同名会分不清）', new Set(OPTS.map(o => o.labelKey)).size, 7)
+eq('labelKey 去空白后非空', OPTS.filter(o => o.labelKey.trim().length === 0).map(o => o.value), [])
 eq('value 去空白后非空', OPTS.filter(o => o.value.trim().length === 0).length, 0)
-eq('每项只含 label/value 两键', [...new Set(OPTS.map(o => Object.keys(o).sort().join(',')))], ['label,value'])
+eq('每项只含 labelKey/value 两键（选项表只存目录键，不存译文）',
+  [...new Set(OPTS.map(o => Object.keys(o).sort().join(',')))], ['labelKey,value'])
 // 与后端算子集双向对齐（防「改了前端集合忘了后端」/反之）
 eq('前端算子集 ⊆ 后端算子集', VALUES.filter(v => !BACKEND_OPS.includes(v)), [])
 eq('后端算子集 ⊆ 前端算子集', BACKEND_OPS.filter(v => !VALUES.includes(v)), [])
@@ -114,10 +119,26 @@ eq('value 无前后空白', OPTS.filter(o => o.value !== o.value.trim()).map(o =
 // 声明顺序 = 手册 §算子一览 的顺序，用户在四组下拉里看到的顺序应一致
 eq('选项顺序=手册顺序', VALUES, MANUAL_OP_ORDER)
 
-console.log('\n[2] 中文标签逐项钉死（改了文案四组界面一起变，须同步手册/设计稿）')
+console.log('\n[2] 标签逐项钉死（改了文案四组界面一起变，须同步手册/设计稿）')
+/** 按目录键取 zh-CN 文案（选项表存键，不存译文） */
+const zhOf = (key: string): unknown =>
+  key.split('.').reduce<any>((o, k) => o?.[k], zhCN)
 eq(
-  '标签映射',
-  Object.fromEntries(OPTS.map(o => [o.value, o.label])),
+  '标签键映射',
+  Object.fromEntries(OPTS.map(o => [o.value, o.labelKey])),
+  {
+    equalTo: 'matchOps.opEqualTo',
+    notEqual: 'matchOps.opNotEqual',
+    contains: 'matchOps.opContains',
+    notContains: 'matchOps.opNotContains',
+    matches: 'matchOps.opMatches',
+    exists: 'matchOps.opExists',
+    absent: 'matchOps.opAbsent',
+  },
+)
+eq(
+  '标签文案（zh-CN）',
+  Object.fromEntries(OPTS.map(o => [o.value, zhOf(o.labelKey)])),
   {
     equalTo: '等于',
     notEqual: '不等于',
@@ -128,6 +149,9 @@ eq(
     absent: '不存在',
   },
 )
+eq('localizedOperatorOptions 按当前语言给标签（zh 下与目录一致）',
+  mod.localizedOperatorOptions().map(o => o.label),
+  OPTS.map(o => zhOf(o.labelKey) as string))
 
 // ---------------------------------------------------------------- 3. resolveOperatorOptions
 console.log('\n[3] resolveOperatorOptions 未知算子自愈')

@@ -51,6 +51,12 @@
  * ===========================================================================
  */
 
+import { i18n } from '../locales/index.ts'
+
+/** 目录取值：调用时取，切语言后立即生效。 */
+const tr = (key: string, named?: Record<string, unknown>): string =>
+  i18n.global.t(key, named ?? {}) as string
+
 /** 一条匹配条件。父级 ExampleEditor 与子组件 MatchCondRow 共用此类型，不要各写一份。 */
 export interface MatchCond {
   _key: string
@@ -67,15 +73,25 @@ export interface MatchCond {
 }
 
 /** 运算符选项集。7 项，与后端 mock_router._check_condition 实现的算子一一对应。 */
-export const MATCH_OPERATOR_OPTIONS: { label: string; value: string }[] = [
-  { label: '等于', value: 'equalTo' },
-  { label: '不等于', value: 'notEqual' },
-  { label: '包含', value: 'contains' },
-  { label: '不包含', value: 'notContains' },
-  { label: '正则', value: 'matches' },
-  { label: '存在', value: 'exists' },
-  { label: '不存在', value: 'absent' },
+export const MATCH_OPERATOR_OPTIONS: { labelKey: string; value: string }[] = [
+  { labelKey: 'matchOps.opEqualTo', value: 'equalTo' },
+  { labelKey: 'matchOps.opNotEqual', value: 'notEqual' },
+  { labelKey: 'matchOps.opContains', value: 'contains' },
+  { labelKey: 'matchOps.opNotContains', value: 'notContains' },
+  { labelKey: 'matchOps.opMatches', value: 'matches' },
+  { labelKey: 'matchOps.opExists', value: 'exists' },
+  { labelKey: 'matchOps.opAbsent', value: 'absent' },
 ]
+
+/**
+ * 当前语言的算子选项。
+ *
+ * 是**函数**不是常量：常量在 import 时求值一次，切语言后下拉标签会停在旧语言。
+ * 值（equalTo/…）是后端契约，永远不翻译。
+ */
+export function localizedOperatorOptions(): { label: string; value: string }[] {
+  return MATCH_OPERATOR_OPTIONS.map((o) => ({ label: tr(o.labelKey), value: o.value }))
+}
 
 /**
  * 未知运算符自愈：存量/导入数据里的 operator 若不在选项集内，下拉会显示空白，
@@ -90,12 +106,11 @@ export function resolveOperatorOptions(
   current: string,
 ): { label: string; value: string }[] {
   if (!current || options.some(o => o.value === current)) return options
-  return [...options, { label: `${current}（未知）`, value: current }]
+  return [...options, { label: tr('matchOps.unknownOp', { op: current }), value: current }]
 }
 
 export function matchValuePlaceholder(op: string): string {
-  if (op === 'matches') return '输入正则表达式，如 ^\\d+$'
-  return '输入匹配值'
+  return tr(op === 'matches' ? 'matchOps.regexPlaceholder' : 'matchOps.valuePlaceholder')
 }
 
 /**

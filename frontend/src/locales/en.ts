@@ -27,6 +27,8 @@ import apiDetail from './en/apiDetail.ts'
 import importRequest from './en/importRequest.ts'
 import apiSteps from './en/apiSteps.ts'
 import assetLibrary from './en/assetLibrary.ts'
+import matchOps from './en/matchOps.ts'
+import matchCond from './en/matchCond.ts'
 
 const en: MessageSchema = {
   common,
@@ -51,6 +53,8 @@ const en: MessageSchema = {
   importRequest,
   apiSteps,
   assetLibrary,
+  matchOps,
+  matchCond,
 }
 
 export default en
