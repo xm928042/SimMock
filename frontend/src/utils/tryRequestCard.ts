@@ -19,6 +19,12 @@
  */
 
 /** 与后端 _TEMPLATE_PARAM_RE 同名同式：\{([a-zA-Z_][a-zA-Z0-9_]*)\} */
+import { i18n } from '../locales/index.ts'
+
+/** 取译文。**调用时**取：模块级常量在 import 时求值，会把语言冻住。 */
+const tr = (key: string, named?: Record<string, unknown>): string =>
+  i18n.global.t(key, named ?? {}) as string
+
 const TEMPLATE_PARAM_RE = /\{([a-zA-Z_][a-zA-Z0-9_]*)\}/g
 
 /** 与前端 Api.match_type 的取值域一致（api/apis.ts 的 MatchType，此处不引入以免拖进 axios） */
@@ -127,10 +133,10 @@ export function parseHeadersText(text: string): HeadersParse {
   try {
     v = JSON.parse(s)
   } catch (e) {
-    return { ok: false, error: `Headers 不是合法 JSON：${(e as Error).message}` }
+    return { ok: false, error: tr('tryRequestCard.invalidJson', { msg: (e as Error).message }) }
   }
   if (typeof v !== 'object' || v === null || Array.isArray(v)) {
-    return { ok: false, error: 'Headers 必须是 JSON 对象，例如 {"Content-Type": "application/json"}' }
+    return { ok: false, error: tr('tryRequestCard.mustBeObject') }
   }
   return { ok: true, headers: v as Record<string, any> }
 }

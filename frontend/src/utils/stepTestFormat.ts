@@ -13,6 +13,11 @@
  */
 import { PREVIEW_HIGHLIGHT_MAX } from './highlight'
 import type { BankOperation } from '@/api/bank'
+import { i18n } from '../locales/index.ts'
+
+/** 取译文。**调用时**取：模块级常量在 import 时求值，会把语言冻住。 */
+const tr = (key: string, named?: Record<string, unknown>): string =>
+  i18n.global.t(key, named ?? {}) as string
 
 export type TestBodyKind = 'json' | 'xml' | 'html' | 'text'
 
@@ -53,7 +58,9 @@ export interface StepTestResult {
  */
 function writeNoteOf(data: { interface_written_vars?: Record<string, unknown> | null } | null): string {
   const names = Object.keys(data?.interface_written_vars || {})
-  return names.length ? `已写入本接口的接口级变量：${names.join('、')}` : ''
+  return names.length
+    ? tr('stepTestFormat.writtenVars', { list: names.join(tr('stepTestFormat.nameSep')) })
+    : ''
 }
 
 function headerOf(headers: unknown, name: string): string {
@@ -96,10 +103,10 @@ function httpSummary(result: Record<string, unknown>, kind: TestBodyKind): strin
   const status = result.status
   const ct = headerOf(result.headers, 'content-type')
   const parts: string[] = []
-  parts.push(typeof status === 'number' ? String(status) : '未知状态')
+  parts.push(typeof status === 'number' ? String(status) : tr('stepTestFormat.unknownStatus'))
   if (ct) parts.push(ct.split(';')[0].trim())
   parts.push(kind.toUpperCase())
-  if (result.truncated === true) parts.push('后端已截断')
+  if (result.truncated === true) parts.push(tr('stepTestFormat.truncatedByBackend'))
   return parts.join(' · ')
 }
 
@@ -107,8 +114,8 @@ function dbSummary(result: Record<string, unknown>): string {
   const n = Number(result.row_count)
   const rows = Array.isArray(result.rows) ? result.rows.length : undefined
   const parts = ['JSON']
-  if (Number.isFinite(n)) parts.push(`${n} 行`)
-  else if (rows !== undefined) parts.push(`${rows} 行`)
+  if (Number.isFinite(n)) parts.push(tr('stepTestFormat.rowCount', { n }))
+  else if (rows !== undefined) parts.push(tr('stepTestFormat.rowCount', { n: rows }))
   return parts.join(' · ')
 }
 
@@ -159,7 +166,7 @@ export function buildStepTestFailure(
     opName: op.name || `#${op.id}`,
     ok: false,
     ms,
-    status: '失败',
+    status: tr('stepTestFormat.statusFailed'),
     kind: 'text',
     body: message,
     truncated: false,

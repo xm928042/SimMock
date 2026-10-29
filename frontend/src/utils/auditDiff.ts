@@ -23,6 +23,12 @@ export interface FieldDiff {
 }
 
 // 这些字段是自动生成 / 不可变的，diff 时跳过，避免噪音
+import { i18n } from '../locales/index.ts'
+
+/** 取译文。**调用时**取：模块级常量在 import 时求值，会把语言冻住。 */
+const tr = (key: string, named?: Record<string, unknown>): string =>
+  i18n.global.t(key, named ?? {}) as string
+
 const IGNORED_KEYS = new Set(['id', 'created_at', 'updated_at', 'project_id', 'api_id'])
 
 // 超过这个长度的字符串视为「长文本」，单独成块展示
@@ -122,7 +128,7 @@ export function computeAuditDiff(
 
 /** 把值转成简短可读字符串，null/undefined → 「未设置」 */
 export function formatValue(value: unknown): string {
-  if (value === null || value === undefined) return '未设置'
+  if (value === null || value === undefined) return tr('auditDiff.notSet')
   if (typeof value === 'boolean') return value ? 'true' : 'false'
   if (typeof value === 'object') {
     try {
@@ -156,13 +162,13 @@ export function summarizeAuditDiff(
   let head: string
   if (first.valueType === 'long' || first.valueType === 'json') {
     // 长文本/JSON 不在行内展开值，只标字段名
-    head = `${first.key} 已变更`
+    head = tr('auditDiff.fieldChanged', { field: first.key })
   } else {
     head = `${first.key}: ${formatValue(first.before)} → ${formatValue(first.after)}`
   }
 
   if (diffs.length > 1) {
-    return `${head} 等 ${diffs.length} 项`
+    return tr('auditDiff.moreItems', { head, n: diffs.length })
   }
   return head
 }

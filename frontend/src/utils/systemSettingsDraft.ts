@@ -14,6 +14,11 @@
  * 本文件只做纯计算：不 import vue、不碰 API、不读 DOM。
  */
 import type { SystemSettingItem } from '@/api/systemSettings'
+import { i18n } from '../locales/index.ts'
+
+/** 取译文。**调用时**取：模块级常量在 import 时求值，会把语言冻住。 */
+const tr = (key: string, named?: Record<string, unknown>): string =>
+  i18n.global.t(key, named ?? {}) as string
 
 /** 草稿表：key → 用户本次输入的原始字符串 */
 export type Drafts = Record<string, string>
@@ -148,6 +153,9 @@ export function planTabSave(items: SystemSettingItem[], drafts: Drafts): SavePla
  *  原因来自用户输入，传 item.value（库里的旧值）会答非所问：
  *  清空了一个本来就有值的框，提示却说「格式不对」。 */
 export function describeSkip(item: SystemSettingItem, draftValue: string): string {
-  if (item.key === RATE_KEY) return `${item.label}（次数需为正整数）`
-  return `${item.label}（${draftValue === '' ? '不能为空' : '格式不对'}）`
+  if (item.key === RATE_KEY) return tr('systemSettingsDraft.ratePositiveInt', { label: item.label })
+  return tr('systemSettingsDraft.describeSkip', {
+    label: item.label,
+    reason: draftValue === '' ? tr('systemSettingsDraft.empty') : tr('systemSettingsDraft.badFormat'),
+  })
 }

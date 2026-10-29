@@ -351,7 +351,7 @@ import { ElMessage, ElNotification } from 'element-plus'
 import { confirmAction } from '@/utils/confirm'
 import { parseUtc } from '@/utils/datetime'
 import { prettyTemplate } from '@/utils/templateFormat'
-import { INTENT_HINT, meaninglessIntent } from '@/utils/intentGuard'
+import { intentHint, meaninglessIntent } from '@/utils/intentGuard'
 import { formatTime } from '@/utils/datetime'
 // MagicStick / Plus 随 header 整块进了壳：标题文字由壳的 title 承担，「新开窗口」
 // 用壳自己左列的按钮。Close 原本也是这类未用导入（它随 header 一起进壳了），本轮清掉。
@@ -1261,7 +1261,7 @@ async function onGenerate() {
   // 会绕过 finally 的 generating 复位，叠加三路关闭禁用即抽屉死锁
   // 意图守卫：无意义输入（纯数字/重复字符）直接引导，不烧 LLM 调用
   if (meaninglessIntent(intent.value)) {
-    ElMessage.warning(INTENT_HINT)
+    ElMessage.warning(intentHint())
     return
   }
   let smart: SmartExtra = { query: {}, passthrough: {}, notes: '' }

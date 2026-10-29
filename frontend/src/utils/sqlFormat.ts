@@ -58,6 +58,12 @@
  */
 
 /** SQL 关键字（大小写无关比较；产出统一大写）。够用即止，不是全量关键字表。 */
+import { i18n } from '../locales/index.ts'
+
+/** 取译文。**调用时**取：模块级常量在 import 时求值，会把语言冻住。 */
+const tr = (key: string, named?: Record<string, unknown>): string =>
+  i18n.global.t(key, named ?? {}) as string
+
 const KEYWORDS = new Set([
   'ADD', 'ALL', 'ALTER', 'AND', 'AS', 'ASC', 'BEGIN', 'BETWEEN', 'BY',
   'CASE', 'CAST', 'COLUMN', 'COMMIT', 'CONSTRAINT', 'CREATE', 'CROSS',
@@ -200,7 +206,7 @@ function scan(sql: string): Scan {
     }
     if (c === '/' && sql[i + 1] === '*') {
       const end = sql.indexOf('*/', i + 2)
-      if (end === -1) return { code, depth, error: '块注释未闭合（缺少 */），已保留原文不动' }
+      if (end === -1) return { code, depth, error: tr('sqlFormat.unclosedComment') }
       mark(i, end + 2)
       i = end + 2
       if (sql[i] === '\n') { endLine(); i++ }
@@ -219,20 +225,20 @@ function scan(sql: string): Scan {
         }
         j++
       }
-      if (!closed) return { code, depth, error: `引号未闭合（${c} 没有配对），已保留原文不动` }
+      if (!closed) return { code, depth, error: tr('sqlFormat.unclosedQuote', { quote: c }) }
       mark(i, j); i = j; continue
     }
     if (c === '(') { d++; i++; continue }
     if (c === ')') {
       d--
-      if (d < 0) return { code, depth, error: '括号未闭合：出现了没有配对的右括号 )，已保留原文不动' }
+      if (d < 0) return { code, depth, error: tr('sqlFormat.unmatchedCloseParen') }
       i++
       continue
     }
     i++
   }
   if (lineStart) depth.push(d)
-  if (d !== 0) return { code, depth, error: '括号未闭合：左括号多于右括号，已保留原文不动' }
+  if (d !== 0) return { code, depth, error: tr('sqlFormat.unbalancedParen') }
   return { code, depth, error: null }
 }
 

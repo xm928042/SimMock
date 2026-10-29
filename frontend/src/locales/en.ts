@@ -43,6 +43,12 @@ import varInput from './en/varInput.ts'
 import aiSqlPanel from './en/aiSqlPanel.ts'
 import aiPanel from './en/aiPanel.ts'
 import codeFormat from './en/codeFormat.ts'
+import sqlFormat from './en/sqlFormat.ts'
+import stepTestFormat from './en/stepTestFormat.ts'
+import auditDiff from './en/auditDiff.ts'
+import systemSettingsDraft from './en/systemSettingsDraft.ts'
+import intentGuard from './en/intentGuard.ts'
+import tryRequestCard from './en/tryRequestCard.ts'
 
 const en: MessageSchema = {
   common,
@@ -83,6 +89,12 @@ const en: MessageSchema = {
   aiSqlPanel,
   aiPanel,
   codeFormat,
+  sqlFormat,
+  stepTestFormat,
+  auditDiff,
+  systemSettingsDraft,
+  intentGuard,
+  tryRequestCard,
 }
 
 export default en

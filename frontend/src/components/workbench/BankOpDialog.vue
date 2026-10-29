@@ -915,7 +915,7 @@ import AiPanelShell, { type ShellMessage } from '@/components/common/AiPanelShel
 import PickableBodyBox from '@/components/common/PickableBodyBox.vue'
 import BodyKvRows from './BodyKvRows.vue'
 import CodeTemplateCard from './CodeTemplateCard.vue'
-import { INTENT_HINT, meaninglessIntent } from '@/utils/intentGuard'
+import { intentHint, meaninglessIntent } from '@/utils/intentGuard'
 // 裸数字判定：与放大窗（CodeExpandDialog）、响应模板编辑器共用一份 ——
 // 三处的 parse→stringify 都曾被 20 位以上整数换成科学计数法（2026-10-12 实测）。
 import { isBareNumber } from '@/utils/codeFormat'
@@ -2843,7 +2843,7 @@ function onAiIntentKeydown(e: KeyboardEvent) {
 async function onGenerateSql() {
   if (props.readonly) return
   if (meaninglessIntent(aiSqlIntent.value)) {
-    ElMessage.warning(INTENT_HINT)
+    ElMessage.warning(intentHint())
     return
   }
   if (!props.projectId || !opForm.value.datasource_id) {

@@ -5,9 +5,19 @@
  * 纯启发式规则（零 LLM token）：宁可漏拦（让 AI 自己应对模糊需求），
  * 不误拦真实需求——规则只抓明显无语义的输入。
  */
-export const INTENT_HINT =
-  '这个描述不太具体，无法生成有效内容。请描述想要的结果，例如：' +
-  '"返回订单列表，vip 用户打 8 折"、"生成 5 条用户数据，姓名随机"'
+import { i18n } from '../locales/index.ts'
+
+/** 取译文。**调用时**取：模块级常量在 import 时求值，会把语言冻住。 */
+const tr = (key: string, named?: Record<string, unknown>): string =>
+  i18n.global.t(key, named ?? {}) as string
+
+/**
+ * 引导语。是**函数**不是常量：常量在 import 时求值，切语言后仍是旧语言的句子。
+ * （调用点：BankOpDialog 与 AiAssistDrawer 的 ElMessage.warning。）
+ */
+export function intentHint(): string {
+  return tr('intentGuard.hint')
+}
 
 /** 是否为无意义输入：过短 / 重复字符 / 数字占比过高 / 无任何中英文字母 */
 export function meaninglessIntent(text: string): boolean {

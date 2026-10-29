@@ -42,6 +42,12 @@ import varInput from './zh-CN/varInput.ts'
 import aiSqlPanel from './zh-CN/aiSqlPanel.ts'
 import aiPanel from './zh-CN/aiPanel.ts'
 import codeFormat from './zh-CN/codeFormat.ts'
+import sqlFormat from './zh-CN/sqlFormat.ts'
+import stepTestFormat from './zh-CN/stepTestFormat.ts'
+import auditDiff from './zh-CN/auditDiff.ts'
+import systemSettingsDraft from './zh-CN/systemSettingsDraft.ts'
+import intentGuard from './zh-CN/intentGuard.ts'
+import tryRequestCard from './zh-CN/tryRequestCard.ts'
 
 const zhCN = {
   common,
@@ -82,6 +88,12 @@ const zhCN = {
   aiSqlPanel,
   aiPanel,
   codeFormat,
+  sqlFormat,
+  stepTestFormat,
+  auditDiff,
+  systemSettingsDraft,
+  intentGuard,
+  tryRequestCard,
 }
 
 export type MessageSchema = typeof zhCN

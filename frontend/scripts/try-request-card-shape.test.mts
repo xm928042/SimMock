@@ -29,6 +29,8 @@ import { readFileSync } from 'node:fs'
 const SRC = readFileSync(new URL('../src/components/workbench/TryRequestCard.vue', import.meta.url), 'utf8')
 const CARD = readFileSync(new URL('../src/components/workbench/CodeTemplateCard.vue', import.meta.url), 'utf8')
 const RUNNER = readFileSync(new URL('../src/components/workbench/TryRunner.vue', import.meta.url), 'utf8')
+/** 文案已迁到目录：模板断言「用了哪个 key」，目录断言「那个 key 说的还是这句话」 */
+const TRY_ZH = readFileSync(new URL('../src/locales/zh-CN/try.ts', import.meta.url), 'utf8')
 
 /** 剥掉 <!-- --> 注释：判据扫模板，注释里的示例代码不算 */
 function stripComments(s: string): string {
@@ -117,16 +119,21 @@ console.log('\n== 3) trc-* 类都有 CSS，且没有死规则（3 条）==')
 
 console.log('\n== 4) 关键文案与钩子没被误删（12 条）==')
 {
-  yes(TPL.includes('测试发送'), '卡内第一行有「测试发送」按钮')
-  yes(TPL.includes('aria-label="请求方法"'), '方法有 aria-label')
-  yes(TPL.includes('aria-label="请求路径"'), '路径有 aria-label')
-  yes(TPL.includes('aria-label="客户端 IP"'), '客户端 IP 有 aria-label')
+  yes(TPL.includes("t('try.send')") && TRY_ZH.includes("send: '测试发送'"),
+      '卡内第一行有「测试发送」按钮')
+  yes(TPL.includes("t('try.methodAria')") && TRY_ZH.includes("methodAria: '请求方法'"),
+      '方法有 aria-label')
+  yes(TPL.includes("t('try.pathAria')") && TRY_ZH.includes("pathAria: '请求路径'"),
+      '路径有 aria-label')
+  yes(TPL.includes("t('try.clientIp')") && TRY_ZH.includes("clientIp: '客户端 IP'"),
+      '客户端 IP 有 aria-label')
   yes(TPL.includes('role="tablist"') && TPL.includes('role="tab"'), '页签条有 tablist/tab 语义')
   yes(TPL.includes('role="tabpanel"'), '面板有 tabpanel 语义')
-  yes(TPL.includes(':tabindex="activeTab === t.key ? 0 : -1"'), '页签 roving tabindex')
+  yes(TPL.includes(':tabindex="activeTab === tab.key ? 0 : -1"'), '页签 roving tabindex')
   yes(TPL.includes('@keydown="onTabKeydown"'), '页签有方向键处理')
   yes(TPL.includes('id="pathEcho"') || TPL.includes('class="trc-echo"'), 'path_params 只读回显还在')
-  yes(TPL.includes('由路径提取 · 只读'), '回显标注「只读」（不让人以为能改）')
+  yes(TPL.includes("t('try.echoExtracted')") && TRY_ZH.includes("echoExtracted: '由路径提取 · 只读'"),
+      '回显标注「只读」（不让人以为能改）')
   yes(TPL.includes('mode="params"'), 'Params 页签仍复用 BodyKvRows')
   yes(SRC.includes('data-group') === false, '卡片不再自带键值行实现（统一走 BodyKvRows）')
 }
@@ -224,7 +231,7 @@ console.log('\n== 5) 视觉修复的 CSS 值（12 条）==')
     '★徽标固定宽高（否则计数出现/消失时页签宽度跳）',
   )
   yes(cssNoComment.includes('.trc-tab-n.is-blank'), '空白徽标用 is-blank 占位')
-  yes(TPL.includes("'is-blank': !t.count"), '徽标始终渲染（无计数时 is-blank）')
+  yes(TPL.includes("'is-blank': !tab.count"), '徽标始终渲染（无计数时 is-blank）')
 
   // 页签选中下划线：用 border-bottom，不许回到 ::after + 硬编码偏移（会悬空/错位）
   const tabRule = rulesOf(cssNoComment, '.trc-tab')[0] || ''
@@ -237,10 +244,11 @@ console.log('\n== 5) 视觉修复的 CSS 值（12 条）==')
 
   // 格式化入口只能有**一个**：第 52 轮曾在 raw 文本框旁再加一个，与工具栏刷子图标重复
   eq(
-    (TPL.match(/aria-label="格式化 JSON"/g) || []).length,
+    (TPL.match(/t\('try\.formatJsonAria'\)/g) || []).length,
     1,
     '★格式化入口只有一个（工具栏刷子图标；不许在编辑区再放一个）',
   )
+  yes(TRY_ZH.includes("formatJsonAria: '格式化 JSON'"), '★格式化入口的无障碍名仍是「格式化 JSON」')
 
   // Content-Type 同步不能删用户已有的 headers（否则 Headers 计数 1↔0 来回跳）
   yes(SRC.includes('if (!ct) return'), '★none/form-data 不动用户 headers')
