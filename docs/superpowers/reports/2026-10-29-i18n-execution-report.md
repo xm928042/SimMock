@@ -166,7 +166,26 @@ p3/p4 互换后 V3/V4 都还在。原注释还写着「不查顺序：英文可�
 | `backend/tests/test_manual_section_audit.py` | `audit_manual.py` 门禁全绿 | 4 passed |
 | `npm run build` | vue-tsc + vite | BUILD_EXIT=0 |
 
-## 7. 不属于本次改动的红（并行会话）
+## 7. 并行会话冲突（已通知对方，未代为修改）
+
+`frontend/src/locales/en/errors.ts` 被另一条会话在未提交 diff 里改动，与本线冲突：
+
+1. **删掉了 `api.notFound`**（`api` 域只剩 `notInProject`）。该键后端仍在用且活跃：
+   `routers/apis.py:80`、`routers/examples.py:110`，chunk `b01_routers.py:28`、
+   `errors_map.json`、`zh-CN/errors.ts:49` 四处都在，只有 en 目录没有 →
+   `te(key)=false` 回退中文，英文界面显示「API V1 不存在」
+   （守卫实测：`英文渲染无中文 1 条`，EXIT=1）。
+   已发消息给对方会话，建议加回该行；若确实要让后端不再发此键，
+   须**四处同删**（调用点 + chunk + map + zh 目录），只删 en 目录一定掉中文。
+2. **`badApi` 占位顺序被改**：`API {p1} {p2}: {p3}` → `API {p1} {p3}: {p2}`。
+   后端 `vars = [method, path, detail]`，改后英文渲染成「API GET <detail>: /path」。
+   已请对方确认是否有意。
+
+**归属判定**：以上两条均在对方未提交 diff 里。本线提交 `HEAD` 版本的
+`en/errors.ts:45` 仍含 `notFound: "API {p1} does not exist"`，所以守卫红**不是**
+本线的回归。按纪律不修改并行会话的脏文件，只通知 + 登记。
+
+## 8. 不属于本次改动的红（并行会话）
 
 `asset-library-edit` / `page-style` / `project-vars` / `heading-hierarchy` / `mp-ops`
 五个守卫当前为红，其测试文件与目标 `.vue` 都在并行会话的未提交 diff 里（已用
