@@ -29,6 +29,39 @@ yes(missing.length === 0, missing.length === 0
   ? `${files.length} 个守卫全部已注册`
   : `有 ${missing.length} 个守卫没注册：${missing.join(', ')}`)
 
+/* ★ 注册 ≠ 能跑（2026-10-29 对抗审计，上面那条只查字符串，抓不到这类）。
+ *
+ * 实测漏洞：tpl-completion / tpl-completion-provider 两段**明明在 test 链
+ * 字符串里**，却漏了 `--import ./scripts/register-guard-hook.mjs`，而它们
+ * import 的 src/utils/tplCompletion.ts 用了 `@/locales` 别名 —— 没有那个
+ * loader 就 ERR_MODULE_NOT_FOUND。这两个守卫在 CI 里从来没通过过，
+ * 而"已注册"这条断言对它们全绿。
+ *
+ * 所以这里把链上每一段**真的跑一遍**，只认一种失败是注册缺陷：
+ * 模块解析失败（ERR_MODULE_NOT_FOUND / Cannot find package|module）。
+ * 断言红不算 —— 那是该守卫自己的事（并行会话改一半的守卫就会红，
+ * 不能因此连坐"注册表有问题"）。
+ *
+ * 耗时：实测 71 段逐个 spawn 共约 12 秒，最慢一段 923ms，全部有界。
+ * ⚠️ 第一版我把结果接进 `| tail -8`，管道缓冲让输出迟迟不落地，
+ *   被当成超时挂起 —— 不是死循环，是管道。现在直接收进变量。
+ */
+import { spawnSync } from 'node:child_process'
+const segments = (pkg.scripts?.test ?? '').split(' && ')
+const unloadable: string[] = []
+for (const seg of segments) {
+  const m = /scripts\/([a-z0-9.-]+\.test\.mts)/.exec(seg)
+  if (!m) continue
+  const r = spawnSync(seg, { shell: true, cwd: root, encoding: 'utf8', timeout: 30_000 })
+  const out = `${r.stdout ?? ''}${r.stderr ?? ''}`
+  if (r.status !== 0 && /ERR_MODULE_NOT_FOUND|Cannot find (?:package|module)/.test(out)) {
+    unloadable.push(`${m[1]}：模块解析失败（多半漏 --import ./scripts/register-guard-hook.mjs）`)
+  }
+}
+yes(unloadable.length === 0, unloadable.length === 0
+  ? `${segments.length} 段链都能加载（0 段解析失败）`
+  : `链上有 ${unloadable.length} 段注册了却加载不了：\n    ${unloadable.join('\n    ')}`)
+
 console.log('\n== 注册表里是否指向不存在的文件（反向）==')
 const referenced = [...allScripts.matchAll(/scripts\/([a-z0-9.-]+\.test\.mts)/g)].map((m) => m[1])
 const ghost = referenced.filter((f) => !files.includes(f))
