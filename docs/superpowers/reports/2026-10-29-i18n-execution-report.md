@@ -300,3 +300,49 @@ TS 注释根本不进去，它在告诉下一个人一个不存在的约束）�
 `asset-library-edit` / `page-style` / `project-vars` / `heading-hierarchy` / `mp-ops`
 五个守卫当前为红，其测试文件与目标 `.vue` 都在并行会话的未提交 diff 里（已用
 `git diff --stat` 确认）。本报告不认领也不修。
+
+## 4c. 提交历史的归属错误（2026-10-29 深夜自查，未改写历史）
+
+### 怎么发现的
+
+按 §4b 新立的纪律「提交后 `git show HEAD --name-only` 逐个对照 message 点名的路径」，
+逐个复核今天 12 个 commit，发现三个 commit 的 **message 与内容张冠李戴**：
+
+| commit | message 说 | 实际内容 |
+|---|---|---|
+| `5c02b37` | 「新建 `docs/i18n/glossary.md`：27 条术语」 | **没有 glossary.md**（12 个文件全是 locales + 2 个守卫） |
+| `d14dc91` | 「第 45/58 段、链尾 9 个守卫」 | `frontend/package.json`（内容对，数字错：实测 46/53 段、24 个） |
+| `54e4f8d` | 「tpl-completion 漏 --import」 | **只有 `docs/i18n/glossary.md`**（50 行新增） |
+
+### 成因
+
+`git commit --amend` 我本意是改 `d14dc91` 的 message，但当时 HEAD 已经是补提交
+glossary 的那个 commit（`0494acb`），amend 落在**错误的 HEAD** 上：它把 `0494acb`
+替换成 `54e4f8d`，并继承了我要写的 tpl-completion subject/body。
+`git rev-parse 0494acb^{tree} 54e4f8d^{tree}` 两者相同，证实就是这个事故。
+
+**内容没有丢**：`--import` 修复经由 `d14dc91` 在 HEAD 的 `frontend/package.json` 里
+完好（实测第 46/53 段都带 `--import`），glossary.md 也经由 `54e4f8d` 在仓库里。
+坏的只是**两个 message 与各自内容的对应关系**。
+
+### 为什么不改写历史
+
+`git filter-branch` 拒绝执行：`Cannot rewrite branches: You have unstaged changes.`
+未提交的 20+ 个文件是**并行会话正在做的工作**（`ai_assist/*`、多个 `*.test.mts`、
+`ProjectListView.vue` 等），按纪律绝不能 stash、更不能被历史改写卷走。
+两个 commit 均未推送（`git merge-base --is-ancestor <sha> origin/m1-foundation` 都返回非 0，
+本地领先远端 237 个 commit），所以技术上可改写，但代价是拿别人的工作冒险 —— 不值。
+
+已建备份分支 `backup-before-msg-fix`（= `e986d59`）以便将来工作区干净时再决定。
+
+### 结论与后续
+
+历史不可信的部分用本文件钉住，任何人 `git log` 看到这两个 message 时，
+以本节为准：
+- 想知道 `--import` 修复的真实范围 → 看 `d14dc91` 的内容 + §4b 的 24 个名单
+- 想知道 glossary.md 是谁带进仓库的 → 是 `54e4f8d`（不是 `5c02b37`）
+- `5c02b37` 关于 glossary 的那句话是假的，它真正做的是术语/语气收敛
+
+**教训**：`--amend` 前必须先 `git log -1 --format=%s` 确认 HEAD 就是我要改的那个
+commit。这次我假设了 HEAD 而未验证 —— 与「写好了 ≠ 进门禁」同源：
+**我以为我在改 X，实际改的是 Y**。
