@@ -31,6 +31,14 @@ export default {
     enabled: 'Enabled',
     default: 'Default',
   },
+  all: 'All',
+  filter: {
+    collapse: 'Collapse filters',
+    expand: 'Expand filters',
+  },
+  list: {
+    totalItems: '{n} in total',
+  },
   count: {
     items: '{n} item | {n} items',
     total: '{n} total',

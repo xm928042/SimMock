@@ -12,6 +12,7 @@ import errors from './zh-CN/errors.ts'
 import settings from './zh-CN/settings.ts'
 import users from './zh-CN/users.ts'
 import logs from './zh-CN/logs.ts'
+import audit from './zh-CN/audit.ts'
 import apiDetail from './zh-CN/apiDetail.ts'
 
 const zhCN = {
@@ -23,6 +24,7 @@ const zhCN = {
   settings,
   users,
   logs,
+  audit,
   apiDetail,
 }
 

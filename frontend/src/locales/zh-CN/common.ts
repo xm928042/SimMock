@@ -33,6 +33,14 @@ export default {
     enabled: '启用',
     default: '默认',
   },
+  all: '全部',
+  filter: {
+    collapse: '收起筛选',
+    expand: '展开筛选',
+  },
+  list: {
+    totalItems: '共 {n} 条',
+  },
   count: {
     items: '{n} 条',
     total: '共 {n} 个',

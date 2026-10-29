@@ -14,15 +14,15 @@
     <!-- 删除：不逐字段列"删除 method/path/..."，只给一句话提示。
          完整删除前内容可点下方"查看完整 JSON"。 -->
     <div v-if="isDelete" class="ad-notice ad-notice-delete">
-      该资源已被删除
+      {{ t('audit.deletedResource') }}
     </div>
     <!-- 新建：同理给一句话提示 -->
     <div v-else-if="isCreate" class="ad-notice ad-notice-create">
-      新建了该资源
+      {{ t('audit.createdResource') }}
     </div>
 
     <template v-else>
-      <div v-if="diffs.length === 0" class="ad-empty">无字段级变更</div>
+      <div v-if="diffs.length === 0" class="ad-empty">{{ t('audit.noFieldDiff') }}</div>
 
       <ul v-else class="ad-list">
         <li v-for="d in diffs" :key="d.key" class="ad-item" :class="`kind-${d.kind}`">
@@ -64,18 +64,18 @@
     <!-- 完整 JSON 兜底 -->
     <div class="ad-raw">
       <el-button link type="primary" size="small" @click="showRaw = !showRaw">
-        {{ showRaw ? '收起完整 JSON' : '查看完整 JSON' }}
+        {{ showRaw ? t('audit.hideRaw') : t('audit.showRaw') }}
       </el-button>
       <div v-if="showRaw" class="ad-raw-pair">
         <div v-if="before" class="ad-raw-col">
-          <div class="ad-raw-label">变更前</div>
+          <div class="ad-raw-label">{{ t('audit.before') }}</div>
           <body-preview-box :text="prettyValue(before)" format="auto" max-height="360px" />
         </div>
         <div v-if="after" class="ad-raw-col">
-          <div class="ad-raw-label">变更后</div>
+          <div class="ad-raw-label">{{ t('audit.after') }}</div>
           <body-preview-box :text="prettyValue(after)" format="auto" max-height="360px" />
         </div>
-        <div v-if="!before && !after" class="ad-empty">无快照数据</div>
+        <div v-if="!before && !after" class="ad-empty">{{ t('audit.noSnapshot') }}</div>
       </div>
     </div>
   </div>
@@ -83,6 +83,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import {
   computeAuditDiff,
   formatValue,
@@ -96,6 +97,7 @@ const props = defineProps<{
   after: Record<string, any> | null
 }>()
 
+const { t } = useI18n()
 const showRaw = ref(false)
 
 // delete = 只有 before；create = 只有 after。两者不逐字段展开。
@@ -107,14 +109,14 @@ const diffs = computed<FieldDiff[]>(() =>
 )
 
 function kindLabel(kind: DiffKind): string {
-  if (kind === 'added') return '新增'
-  if (kind === 'removed') return '删除'
-  return '修改'
+  if (kind === 'added') return t('audit.kindAdded')
+  if (kind === 'removed') return t('audit.kindRemoved')
+  return t('audit.kindModified')
 }
 
 /** 长文本/JSON 的多行展示：对象走 JSON.stringify(2)，字符串原样 */
 function prettyValue(value: unknown): string {
-  if (value === null || value === undefined) return '未设置'
+  if (value === null || value === undefined) return t('audit.unset')
   if (typeof value === 'object') {
     try {
       return JSON.stringify(value, null, 2)

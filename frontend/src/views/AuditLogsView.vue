@@ -11,34 +11,39 @@
          ⚠️ 页面描述已移除（2026-10-10 用户「把页面描述去掉，没什么用」）。 -->
     <div class="mp-page" ref="pageRef">
       <div class="mp-sec mp-head">
-        <h1 class="mp-title">审计日志</h1>
-        <!-- ⚠️ 2026-10-12：原页头右侧有个「展开筛选 / 收起筛选」开关，已删。
-             用户要求「3 个查询条件足以放在同一行，不需要展开收起筛选按钮」。
-             本页一共 5 个条件（项目/资源类型/操作/关键字/时间），此前把「时间」
-             收进展开区、靠这个按钮切换；现在 5 个条件全部平铺在主栅格里，
-             放不下时栅格自然换行，不再需要「藏起来再展开」这一层。 -->
-        <div class="mp-head-r" />
+        <h1 class="mp-title">{{ t('audit.title') }}</h1>
+        <!-- 2026-10-29（用户：「审计日志默认应该只展示 3 个查询条件，将 4 个
+             缩减到 3 个」）：恢复「展开筛选」开关，与调用日志同一套。
+             主区默认 3 个（项目/操作/关键字）——定位范围、审计核心动作、
+             搜索，这三个最常用；「资源类型」收进展开区。
+             ⚠️ 2026-10-12 曾删掉这个开关（当时把 5 个条件全平铺），本次是
+             用户明确要求缩回 3 个，所以开关回来了，样式仍走 theme.css 的
+             .au-filter-toggle（已与调用日志统一，本页不再自带副本）。 -->
+        <div class="mp-head-r">
+          <el-button class="au-filter-toggle" @click="filterExpanded = !filterExpanded">
+            <el-icon><Menu /></el-icon><span>{{ filterExpanded ? t('common.filter.collapse') : t('common.filter.expand') }}</span>
+          </el-button>
+        </div>
       </div>
 
       <!--
-        查询栏：五个筛选项分两段 —— 主区放最常用的三个（项目/资源类型/操作），
-        「时间」「关键字」收进展开区（与调用日志同一套展开收起逻辑）。
+        查询栏：默认 3 个条件（项目/操作/关键字），第 4 个「资源类型」收在展开态。
+        时间区间（since/until）不在这里 —— 本页从来只有 4 个可见条件。
         ⚠️ Enter 统一由 <form @submit.prevent> 兜住（原来只有 keyword 那个框挂了
-           @keyup.enter，日期选择器里回车不会查 —— 现在五个条件任何一个都能回车）。
-        ⚠️ 原 .toolbar 的定宽 style 全部去掉，宽度交给 .mp-grid 的 auto-fit 栅格。
+           @keyup.enter，日期选择器里回车不会查 —— 现在任何一个条件都能回车）。
+        ⚠️ 原 .toolbar 的定宽 style 全部去掉，宽度交给 .mp-grid 的固定列栅格。
       -->
       <div class="mp-sec mp-query">
         <form class="mp-query-body" @submit.prevent="onQuery">
-          <!-- ⚠️ 固定 4 列（au-grid）：5 个筛选项用 auto-fit 会变成 3+2，
-               第二行两个框被拉宽、和第一行 3 个框对不齐；关键字更会被 1fr
-               拉满整行（用户截图指出的「变形」）。固定列数后每行框宽一致，
-               最后一行不满时空在右侧，不会被拉变形。 -->
-          <div class="mp-grid mp-grid-fixed">
+          <!-- ⚠️ 固定列（mp-grid-fixed）：auto-fit 会让「收起 3 项 / 展开 4 项」
+               排出不同列宽（收起时每列更宽），一展开就整行重排、框宽跳变。
+               固定列后收起/展开的框宽一致，只有末尾按钮的跨列数变。 -->
+          <div class="mp-grid mp-grid-fixed mp-grid--4">
             <div class="mp-fld">
-              <span class="mp-fld-l">项目</span>
+              <span class="mp-fld-l">{{ t('audit.colProject') }}</span>
               <el-select
                 v-model="filters.project_id"
-                placeholder="全部"
+                :placeholder="t('common.all')"
                 clearable
                 filterable
                 class="page-filter-input"
@@ -51,76 +56,94 @@
                 />
               </el-select>
             </div>
-            <div class="mp-fld">
-              <span class="mp-fld-l">资源类型</span>
+            <!-- 资源类型：收起时隐藏（v-show），展开后主区正好 4 个。
+                 这样「带按钮时一排 3 个、展开后一排 4 个」才对得上 ——
+                 与调用日志第 5 个筛选项（方法）同一套做法。
+                 ⚠️ 用 v-show 不用 v-if：它的值可能来自 URL，条件保留着、
+                 只是暂时看不见，收起来再展开不能丢。 -->
+            <div class="mp-fld" v-show="filterExpanded">
+              <span class="mp-fld-l">{{ t('audit.resourceType') }}</span>
               <el-select
                 v-model="filters.resource_type"
-                placeholder="全部"
+                :placeholder="t('common.all')"
                 clearable
                 class="page-filter-input"
               >
-                <el-option label="项目" value="project" />
+                <el-option :label="t('audit.resourceProject')" value="project" />
                 <el-option label="API" value="api" />
-                <el-option label="响应模板" value="example" />
-                <el-option label="目录" value="directory" />
-                <el-option label="成员" value="member" />
+                <el-option :label="t('audit.resourceExample')" value="example" />
+                <el-option :label="t('audit.resourceDirectory')" value="directory" />
+                <el-option :label="t('audit.resourceMember')" value="member" />
               </el-select>
             </div>
             <div class="mp-fld">
-              <span class="mp-fld-l">操作</span>
+              <span class="mp-fld-l">{{ t('common.actions') }}</span>
               <el-select
                 v-model="filters.action"
-                placeholder="全部"
+                :placeholder="t('common.all')"
                 clearable
                 class="page-filter-input"
               >
-                <el-option label="创建" value="create" />
-                <el-option label="修改" value="update" />
-                <el-option label="删除" value="delete" />
-                <el-option label="接管" value="takeover" />
+                <el-option :label="t('audit.opCreate')" value="create" />
+                <el-option :label="t('audit.opUpdate')" value="update" />
+                <el-option :label="t('audit.opDelete')" value="delete" />
+                <el-option :label="t('audit.opTakeover')" value="takeover" />
               </el-select>
+            </div>
+            <!-- 关键字：常驻（收起时占第 3 列）。⚠️ 必须排在「资源类型」之后、
+                 按钮之前 —— 收起态的顺序因此是 项目/操作/关键字，
+                 资源类型收起时只是不占位，不影响后两项的次序。 -->
+            <div class="mp-fld">
+              <span class="mp-fld-l">{{ t('audit.keyword') }}</span>
+              <el-input
+                v-model="filters.keyword"
+                :placeholder="t('audit.keywordPlaceholder')"
+                clearable
+                class="page-filter-input"
+              />
             </div>
             <!-- ⚠️ 按钮是栅格**最后一项**，不是 form 里的独立 flex 项 —— 只有这样才和
                  输入框真正并排（同一行、同一列基准）。实测放在 form 末尾时，主栅格
                  flex:1 占满整行，按钮被挤到下一行，与输入框对不齐。
-                 展开时按钮移到展开区那一行（见 au-filter-more 内那份），两份按状态
-                 二选一，不会同时出现。 -->
+                 本页只有一条栅格，按钮始终在这一条里（span 随展开态变），
+                 不像调用日志那样要「两份按钮二选一」。 -->
             <!-- ⚠️ 查询栏只留「查询/重置」：导出与清理过期已移到列表操作栏（与调用日志
-                 一致 —— 那两个是对一批数据的操作，不是查询条件）。这样按钮只占 1 列，
-                 主区能放满 4 个筛选项。 -->
-            <!-- ★ 2026-10-11 从展开区移到主区（用户：「一行可以放更多条件」）。
-                 实测容器 1204px / 5 列 = 每列 220px，4 筛选项 + 按钮 1 列刚好 5 列，
-                 右边不再空一大片。关键字比「时间」优先留下 —— date-picker 自身
-                 约 300px，放主区会一个人占掉一列半。 -->
-            <div class="mp-fld">
-                <span class="mp-fld-l">关键字</span>
-                <el-input
-                  v-model="filters.keyword"
-                  placeholder="资源名 / 快照"
-                  clearable
-                  class="page-filter-input"
-                />
-              </div>
+                 一致 —— 那两个是对一批数据的操作，不是查询条件）。 -->
+            <!-- ★ 2026-10-29 收回 3 个条件（用户：「默认只展示 3 个」）。
+                 主区只留 项目/操作/关键字；「资源类型」用 v-show 收起来。
+                 按钮组**按状态切 span**：
+                   · 收起：3 筛选项占 1-3 列，按钮 --wide 跨 4-5 列 = 5 列满行；
+                   · 展开：4 筛选项占 1-4 列，按钮退回普通 span = 第 5 列，仍满行。
+                 ⚠️ 不能固定用 --wide：展开时 4 + 2 = 6 > 5，按钮会被挤到第二行，
+                    和调用日志展开后「按钮跟着走」的观感不一致。 -->
+            <!-- 2026-10-29 统一查询栏栅格（用户：「都按调用日志的查询栏规则来统一」）：
+               栅格收到 --4 之后收起态 3 项 + 按钮 = 4 格正好一行，按钮**不能再是
+               --wide（span2）** —— 3 + 2 = 5 格会把它顶到第二行。
+               ⚠️ 展开态也不加 --solo（跨满整行）：用户在 3 列档实测反馈
+               「查询按钮没有和查询条件保持在同一栏」，而 --solo 会强制按钮
+               起新行。用默认 `-2 / -1`（钉在最后一列）时，4 项 + 按钮 = 5 格
+               在 3 列档自然落成「关键字 + 按钮」同一行，和调用日志页一致。 -->
             <div class="mp-acts">
-              <el-button type="primary" :loading="loading" @click="onQuery"><el-icon><search /></el-icon><span>查询</span></el-button>
-              <el-button @click="onReset"><el-icon><refresh-left /></el-icon><span>重置</span></el-button>
+              <el-button type="primary" :loading="loading" @click="onQuery"><el-icon><search /></el-icon><span>{{ t('common.action.search') }}</span></el-button>
+              <el-button @click="onReset"><el-icon><refresh-left /></el-icon><span>{{ t('common.action.reset') }}</span></el-button>
             </div>
           </div>
-          <!-- ⚠️ 2026-10-12：「时间」原在展开区、靠页头的展开收起开关切换，现已并入
-               主栅格常驻。5 个条件 + 按钮在 5 列栅格里放不下就自然换行 —— 栅格是
-               minmax(0,1fr)，列宽随容器收缩，不会撑破容器，也比「藏起来再展开」好找。 -->
-          <!-- 展开区：只放「时间」。收起时主栅格 4 个条件 + 按钮 = 5 项，正好铺满
-               5 列一行；展开后按钮移到这一行，5 个条件全显。与调用日志同一套规则。 -->
+          <!-- 2026-10-29 定稿：主区 3 个条件（项目/操作/关键字）常驻，「资源类型」
+               用 v-show 收在同一条栅格里（不是另起展开区）—— 收起/展开都是 5 列满行，
+               行高与宽度都不跳。本页没有第二个要收的条件，所以不建 .au-filter-more
+               （那个类只服务于「展开区真的另有内容」的调用日志）。 -->
         </form>
       </div>
 
       <!-- 列表操作栏：计数（本页无多选，故没有批量操作） -->
       <!-- 列表操作栏：导出 / 清理过期 从查询栏移到这里（与调用日志一致）。 -->
-      <div class="mp-sec mp-bar">
+      <div ref="barRef" class="mp-sec mp-bar">
         <div class="mp-bar-l">
-          <span class="mp-sel">共 <b>{{ total }}</b> 条</span>
-          <el-button :loading="exporting" @click="onExport"><el-icon><download /></el-icon><span>导出</span></el-button>
-          <el-button :loading="cleaning" @click="onCleanExpired"><el-icon><delete /></el-icon><span>清理过期</span></el-button>
+          <i18n-t keypath="common.list.totalItems" tag="span" class="mp-sel">
+            <template #n><b>{{ total }}</b></template>
+          </i18n-t>
+          <el-button :loading="exporting" @click="onExport"><el-icon><download /></el-icon><span>{{ t('audit.export') }}</span></el-button>
+          <el-button :loading="cleaning" @click="onCleanExpired"><el-icon><delete /></el-icon><span>{{ t('audit.cleanExpired') }}</span></el-button>
         </div>
         <div class="mp-bar-r" />
       </div>
@@ -131,7 +154,7 @@
         ref="tableRef"
         :data="logs"
         stripe
-        empty-text="暂无变更记录"
+        :empty-text="t('audit.empty')"
         size="small"
         class="audit-table"
       >
@@ -145,12 +168,12 @@
         <!-- 行号列：用 makeRowIndex 让服务端分页下的行号跨页连续（否则每页从 1 重来）。
              列宽 96px 理由见 UserManagementView 主表 # 列注释。 -->
         <el-table-column type="index" label="#" width="96" :index="rowIndex" :resizable="false" />
-        <el-table-column label="操作人" width="110" resizable>
+        <el-table-column :label="t('audit.colActor')" width="110" resizable>
           <template #default="{ row }">
             <span class="audit-user">{{ row.username }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="项目" min-width="120" resizable>
+        <el-table-column :label="t('audit.colProject')" min-width="120" resizable>
           <template #default="{ row }">
             <span class="audit-project">
               {{ projectNameOf(row.project_id) || '—' }}
@@ -160,7 +183,7 @@
         <!-- ⚠️ 列名是「操作类型」不是「操作」：行内按钮列（下方）才叫「操作」。
              2026-10-11 修审计 P2-5 —— 原先两列同名，表头出现两个「操作」，
              用户分不清哪列是操作类型、哪列是按钮。 -->
-        <el-table-column label="操作类型" width="90" resizable>
+        <el-table-column :label="t('audit.colAction')" width="90" resizable>
           <template #default="{ row }">
             <el-tag
               :type="actionTagType(row.action)"
@@ -171,7 +194,7 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="资源" min-width="240" resizable>
+        <el-table-column :label="t('audit.colResource')" min-width="240" resizable>
           <template #default="{ row }">
             <div class="audit-resource-cell">
               <span class="audit-resource">
@@ -184,23 +207,35 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="时间" width="190" resizable>
+        <el-table-column :label="t('audit.colTime')" width="190" resizable>
           <template #default="{ row }">
             <span class="audit-time" :title="utcTitle(row.created_at)">{{ formatTime(row.created_at) }}</span>
           </template>
         </el-table-column>
-          <el-table-column label="操作" width="100" align="right" resizable>
+          <!-- 操作列：图标按钮（2026-10-29 与其余四页统一，规格见 theme.css
+               的 .mp-ops/.mp-op）。还原 = RefreshLeft；请求在途时换成旋转的
+               Loading —— 原生 button 没有 :loading，靠图标类做反馈。
+               不可还原的行仍保留破折号占位：这列的语义是「每条记录能否还原」，
+               整列空着会让人以为列坏了。 -->
+          <el-table-column :label="t('common.actions')" width="96" align="center" resizable>
             <template #default="{ row }">
-              <el-button
-                v-if="canRestore(row)"
-                link
-                type="primary"
-                :loading="restoringId === row.id"
-                @click="onRestoreAsk(row)"
-              >
-                还原
-              </el-button>
-              <span v-else style="color: #c0c4cc">—</span>
+              <div v-if="canRestore(row)" class="mp-ops">
+                <el-tooltip :content="t('audit.restore')" placement="top">
+                  <button
+                    type="button"
+                    class="mp-op"
+                    :aria-label="t('audit.restore')"
+                    :class="{ 'is-disabled': restoringId === row.id }"
+                    @click="restoringId === row.id || onRestoreAsk(row)"
+                  >
+                    <el-icon :size="18" :class="{ 'is-loading': restoringId === row.id }">
+                      <Loading v-if="restoringId === row.id" />
+                      <RefreshLeft v-else />
+                    </el-icon>
+                  </button>
+                </el-tooltip>
+              </div>
+              <span v-else style="color: var(--mp-color-text-placeholder)">—</span>
             </template>
           </el-table-column>
       </el-table>
@@ -224,13 +259,16 @@
 
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
+import { useScrollHint } from '@/composables/useScrollHint'
 import { useTableColumnResize } from '@/utils/useContainerNarrow'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { localNaiveToUtcIso } from '@/utils/datetime'
 import {
   Delete,
   Download,
+  Loading,
   Menu,
   RefreshLeft,
   Search,
@@ -245,8 +283,16 @@ import { formatTime, utcTitle } from '@/utils/datetime'
 import { makeRowIndex } from '@/utils/rowIndex'
 
 const logs = ref<AuditLogEntry[]>([])
+/* 当前控件在 390px 下实测不溢出（scroll == client），但接入成本一行：
+   一旦以后加筛选条件，按钮就会静默藏到右侧。守卫按"有几个 .mp-bar 使用者"
+   穷举，新增页面不接会被 scroll-hint.test.mts 拦下。 */
+const barRef = ref<HTMLElement | null>(null)
+const syncBarHint = useScrollHint(barRef)
 const projects = ref<Project[]>([])
 const loading = ref(false)
+/** 「展开筛选」开关：收起时主区只显示 3 个条件（项目/操作/关键字），
+ *  「资源类型」用 v-show 藏在同一栅格里（与调用日志同一套，见 LogListView）。 */
+const filterExpanded = ref(false)
 /** 容器窄于 995 时藏「项目」列 —— 断点 = 藏掉它之后剩余列最小宽之和 + 5px 余量 */
 /** `.mp-page` 卡片自身的 ref —— 容器宽度变化的观察目标（见 useContainerNarrow.ts） */
 const pageRef = ref<HTMLElement>()
@@ -337,14 +383,14 @@ async function load() {
 const cleaning = ref(false)
 async function onCleanExpired() {
   const ok = await confirmAction(
-    '清理 180 天前的审计（delete 动作永久保留）？建议先导出取证包。',
-    '清理确认',
+    t('audit.cleanConfirm'),
+    t('audit.cleanTitle'),
   )
   if (!ok) return
   cleaning.value = true
   try {
     const { data } = await cleanExpiredAudits(180)
-    ElMessage.success(`已清理 ${data.deleted} 条过期审计`)
+    ElMessage.success(t('audit.cleaned', { n: data.deleted }))
     await load()
   } finally {
     cleaning.value = false
@@ -370,7 +416,7 @@ async function onExport() {
     a.download = 'audit-logs.csv'
     a.click()
     URL.revokeObjectURL(url)
-    ElMessage.success('导出已开始下载')
+    ElMessage.success(t('audit.exportStarted'))
   } catch {
     /* 拦截器已提示 */
   } finally {
@@ -378,6 +424,7 @@ async function onExport() {
   }
 }
 
+const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 
@@ -432,20 +479,20 @@ function actionTagType(action: string) {
 }
 
 function actionLabel(action: string) {
-  if (action === 'create') return '创建'
-  if (action === 'update') return '修改'
-  if (action === 'delete') return '删除'
-  if (action === 'takeover') return '接管'
+  if (action === 'create') return t('audit.opCreate')
+  if (action === 'update') return t('audit.opUpdate')
+  if (action === 'delete') return t('audit.opDelete')
+  if (action === 'takeover') return t('audit.opTakeover')
   return action
 }
 
 function resourceTypeLabel(type: string) {
   const map: Record<string, string> = {
-    project: '项目',
+    project: t('audit.resourceProject'),
     api: 'API',
-    example: '响应模板',
-    directory: '目录',
-    member: '成员',
+    example: t('audit.resourceExample'),
+    directory: t('audit.resourceDirectory'),
+    member: t('audit.resourceMember'),
   }
   return map[type] || type
 }
@@ -466,14 +513,14 @@ function canRestore(row: AuditLogEntry) {
 }
 
 async function onRestoreAsk(row: AuditLogEntry) {
-  const ok = await confirmAction(`确认还原该${resourceTypeLabel(row.resource_type)}？`, '还原确认')
+  const ok = await confirmAction(t('audit.restoreConfirm', { resource: resourceTypeLabel(row.resource_type) }), t('audit.restoreTitle'))
   if (ok) await onRestore(row)
 }
 async function onRestore(row: AuditLogEntry) {
   restoringId.value = row.id
   try {
     await restoreAuditLog(row.id)
-    ElMessage.success('已还原')
+    ElMessage.success(t('audit.restored'))
     await load()
   } catch {
     /* 拦截器已提示 */
@@ -500,6 +547,9 @@ onMounted(async () => {
   }
   if (q.resource_type) {
     filters.resource_type = q.resource_type
+    // 从 URL 带回来的条件在收起态是**看不见**的 —— 不展开的话列表被它
+    // 过滤着，用户却找不到是哪个条件在生效（以为「列表莫名变少」）。
+    filterExpanded.value = true
     restored = true
   }
   if (q.action) {

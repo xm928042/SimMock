@@ -21,7 +21,7 @@
         <!-- 展开/收起筛选项。图标与样式按用户给的参照图：☰ 三横线 + 文字，
              普通按钮（不是 link 纯文字）—— 一个可点的开关要看起来能点。 -->
         <el-button class="lg-filter-toggle" @click="filterExpanded = !filterExpanded">
-          <el-icon><Menu /></el-icon><span>{{ filterExpanded ? t('logs.collapseFilter') : t('logs.expandFilter') }}</span>
+          <el-icon><Menu /></el-icon><span>{{ filterExpanded ? t('common.filter.collapse') : t('common.filter.expand') }}</span>
         </el-button>
       </div>
     </div>
@@ -39,7 +39,7 @@
         <div class="mp-grid mp-grid-fixed mp-grid--4">
           <div class="mp-fld">
             <span class="mp-fld-l">{{ t('logs.hitStatus') }}</span>
-            <el-select v-model="hitStatus" :placeholder="t('logs.all')" clearable class="page-filter-input">
+            <el-select v-model="hitStatus" :placeholder="t('common.all')" clearable class="page-filter-input">
               <el-option :label="t('logs.matched')" value="matched" />
               <el-option :label="t('logs.unmatched')" value="unmatched" />
             </el-select>
@@ -68,7 +68,7 @@
                自然是 4 + (3+按钮) 两行（见 .mp-acts--tail 的注释）。 -->
           <div class="mp-fld" v-show="filterExpanded">
             <span class="mp-fld-l">{{ t('logs.method') }}</span>
-            <el-select v-model="filter.method" :placeholder="t('logs.all')" clearable class="page-filter-input">
+            <el-select v-model="filter.method" :placeholder="t('common.all')" clearable class="page-filter-input">
               <el-option v-for="m in METHODS" :key="m" :label="m" :value="m" />
             </el-select>
           </div>
@@ -111,7 +111,7 @@
       <div class="mp-bar-l">
         <!-- ⚠️ 「共 N 条」必须在最前：其余四页都是这个顺序，调用日志原来把它放在
              操作栏末尾，五页扫过去起点不齐（用户反馈）。 -->
-        <i18n-t keypath="logs.totalItems" tag="span" class="mp-sel">
+        <i18n-t keypath="common.list.totalItems" tag="span" class="mp-sel">
           <template #n><b>{{ total }}</b></template>
         </i18n-t>
         <i18n-t keypath="logs.selectedItems" tag="span" class="mp-sel">

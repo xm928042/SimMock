@@ -4,10 +4,7 @@
 export default {
   // ---- List page ----
   title: 'Call Logs',
-  collapseFilter: 'Collapse filters',
-  expandFilter: 'Expand filters',
   hitStatus: 'Match status',
-  all: 'All',
   matched: 'Matched',
   unmatched: 'Missed',
   apiName: 'API name',
@@ -20,7 +17,6 @@ export default {
   apiId: 'API ID',
   templateId: 'Template ID',
   numberPlaceholder: 'Enter a number',
-  totalItems: '{n} in total',
   selectedItems: '{n} selected',
   deleteSelected: 'Delete selected',
   clean: 'Clean up',

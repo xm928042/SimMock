@@ -4,10 +4,7 @@
 export default {
   // ---- 列表页 ----
   title: '调用日志',
-  collapseFilter: '收起筛选',
-  expandFilter: '展开筛选',
   hitStatus: '命中状态',
-  all: '全部',
   matched: '命中',
   unmatched: '未命中',
   apiName: '接口名称',
@@ -20,7 +17,6 @@ export default {
   apiId: '接口 ID',
   templateId: '模板 ID',
   numberPlaceholder: '请输入',
-  totalItems: '共 {n} 条',
   selectedItems: '已选 {n} 条',
   deleteSelected: '删除选中',
   clean: '清理',

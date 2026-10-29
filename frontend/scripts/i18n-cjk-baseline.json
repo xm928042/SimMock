@@ -1,6 +1,5 @@
 {
   "src/api/client.ts": 3,
-  "src/components/AuditDiff.vue": 10,
   "src/components/GlobalSearch.vue": 5,
   "src/components/LoginBg3D.vue": 2,
   "src/components/common/AiPanelShell.vue": 9,
@@ -53,7 +52,6 @@
   "src/utils/useContainerNarrow.ts": 1,
   "src/views/ApiDetailView.vue": 2,
   "src/views/AssetLibraryView.vue": 48,
-  "src/views/AuditLogsView.vue": 27,
   "src/views/LoginView.vue": 1,
   "src/views/NotFoundView.vue": 3,
   "src/views/ProjectSettingsView.vue": 12,

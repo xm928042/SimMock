@@ -13,6 +13,7 @@ import errors from './en/errors.ts'
 import settings from './en/settings.ts'
 import users from './en/users.ts'
 import logs from './en/logs.ts'
+import audit from './en/audit.ts'
 import apiDetail from './en/apiDetail.ts'
 
 const en: MessageSchema = {
@@ -24,6 +25,7 @@ const en: MessageSchema = {
   settings,
   users,
   logs,
+  audit,
   apiDetail,
 }
 
