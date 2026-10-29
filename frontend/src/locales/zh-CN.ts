@@ -15,6 +15,7 @@ import logs from './zh-CN/logs.ts'
 import audit from './zh-CN/audit.ts'
 import assets from './zh-CN/assets.ts'
 import workbench from './zh-CN/workbench.ts'
+import tryit from './zh-CN/try.ts'
 import apiDetail from './zh-CN/apiDetail.ts'
 
 const zhCN = {
@@ -29,6 +30,7 @@ const zhCN = {
   audit,
   assets,
   workbench,
+  try: tryit,
   apiDetail,
 }
 

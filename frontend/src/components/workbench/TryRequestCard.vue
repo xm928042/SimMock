@@ -53,7 +53,7 @@
              GET→POST 服务端仍收 GET）。path/ip/body 各有 @input、headers 走
              onHeadersInput、query 走 onQueryRows，唯独 select 没有原生 input 事件。 -->
         <select
-          v-model="local.method" class="trc-native-sel trc-method" aria-label="请求方法"
+          v-model="local.method" class="trc-native-sel trc-method" :aria-label="t('try.methodAria')"
           @change="commit"
         >
           <option v-for="m in METHODS" :key="m" :value="m">{{ m }}</option>
@@ -61,17 +61,17 @@
         <div class="trc-path-field">
           <input
             v-model="local.path" class="trc-native-input trc-path-input" type="text"
-            placeholder="/api/xxx" spellcheck="false" aria-label="请求路径"
+            placeholder="/api/xxx" spellcheck="false" :aria-label="t('try.pathAria')"
             @input="commit" @change="onPathChange"
           >
           <span class="trc-path-acts">
-            <el-tooltip content="复制路径" placement="top">
-              <button type="button" class="trc-icon-btn" aria-label="复制路径" @click="copyPath">
+            <el-tooltip :content="t('try.copyPath')" placement="top">
+              <button type="button" class="trc-icon-btn" :aria-label="t('try.copyPath')" @click="copyPath">
                 <el-icon><document-copy /></el-icon>
               </button>
             </el-tooltip>
-            <el-tooltip content="放大编辑" placement="top">
-              <button type="button" class="trc-icon-btn" aria-label="放大编辑路径" @click="expandField = 'path'">
+            <el-tooltip :content="t('try.expandEdit')" placement="top">
+              <button type="button" class="trc-icon-btn" :aria-label="t('try.expandPathAria')" @click="expandField = 'path'">
                 <el-icon><full-screen /></el-icon>
               </button>
             </el-tooltip>
@@ -86,7 +86,7 @@
               size="small" class="trc-run" :loading="sending"
               :disabled="!mockBaseUrl || !!headersErr" @click="emit('send')"
             >
-              <el-icon><video-play /></el-icon>测试发送
+              <el-icon><video-play /></el-icon>{{ t('try.send') }}
             </el-button>
           </span>
         </el-tooltip>
@@ -95,59 +95,59 @@
       <!-- path_params 只读回显：紧跟路径框，因为它就是路径的一种看法 -->
       <p class="trc-echo" :class="{ 'is-warn': echo.kind === 'miss' }" :title="echoTip">
         <span>{{ echoText }}</span>
-        <span v-if="echo.kind === 'ok'" class="trc-echo-tag">由路径提取 · 只读</span>
-        <span v-else-if="echo.kind === 'miss'" class="trc-echo-tag">路由模板 {{ apiPath || '未配置' }}</span>
+        <span v-if="echo.kind === 'ok'" class="trc-echo-tag">{{ t('try.echoExtracted') }}</span>
+        <span v-else-if="echo.kind === 'miss'" class="trc-echo-tag">{{ t('try.echoTemplate', { path: apiPath || t('try.notConfigured') }) }}</span>
       </p>
 
       <div class="trc-meta-row">
-        <span class="trc-meta-label">客户端 IP</span>
+        <span class="trc-meta-label">{{ t('try.clientIp') }}</span>
         <input
           v-model="local.client_ip" class="trc-native-input trc-ip" type="text"
-          placeholder="可选" aria-label="客户端 IP" @input="commit"
+          :placeholder="t('try.optional')" :aria-label="t('try.clientIp')" @input="commit"
         >
       </div>
       <!-- Mock 端点独立成行：与客户端 IP 同行时只剩几百 px，URL 一长就折成两三行
            碎字（2026-10-12 用户反馈的「变形」）。 -->
-      <p class="trc-meta-hint">Mock 端点：{{ mockBaseUrl || '未配置' }} —— 路径即命中路由</p>
+      <p class="trc-meta-hint">{{ t('try.mockEndpoint', { url: mockBaseUrl || t('try.notConfigured') }) }}</p>
     </template>
 
     <!-- 页签条：落在卡片自己的分隔线上（CodeTemplateCard 的 header 底边） -->
     <template #format>
-      <div class="trc-tabs" role="tablist" aria-label="请求组成">
+      <div class="trc-tabs" role="tablist" :aria-label="t('try.tablistAria')">
         <button
-          v-for="t in tabs" :key="t.key" type="button" class="trc-tab"
-          :class="{ 'is-on': activeTab === t.key }" role="tab"
-          :id="`trc-tab-${t.key}`" :aria-controls="`trc-pane-${t.key}`"
-          :aria-selected="activeTab === t.key ? 'true' : 'false'"
-          :tabindex="activeTab === t.key ? 0 : -1"
-          @click="activeTab = t.key" @keydown="onTabKeydown"
+          v-for="tab in tabs" :key="tab.key" type="button" class="trc-tab"
+          :class="{ 'is-on': activeTab === tab.key }" role="tab"
+          :id="`trc-tab-${tab.key}`" :aria-controls="`trc-pane-${tab.key}`"
+          :aria-selected="activeTab === tab.key ? 'true' : 'false'"
+          :tabindex="activeTab === tab.key ? 0 : -1"
+          @click="activeTab = tab.key" @keydown="onTabKeydown"
         >
-          {{ t.label }}
-          <span v-if="t.err" class="trc-tab-err" aria-label="Headers 不是合法 JSON">!</span>
+          {{ tab.label }}
+          <span v-if="tab.err" class="trc-tab-err" :aria-label="t('try.headersInvalidAria')">!</span>
           <!-- 计数徽标**始终占位**（无计数时 visibility:hidden）：
                只在有值时渲染会让页签宽度随计数出现/消失而跳。 -->
-          <span v-else class="trc-tab-n" :class="{ 'is-blank': !t.count }">{{ t.count || '' }}</span>
+          <span v-else class="trc-tab-n" :class="{ 'is-blank': !tab.count }">{{ tab.count || '' }}</span>
         </button>
-        <span v-if="bodySet" class="trc-body-dot" aria-label="已设置正文" />
+        <span v-if="bodySet" class="trc-body-dot" :aria-label="t('try.bodySetAria')" />
       </div>
     </template>
 
     <template #actions>
       <el-tooltip :content="fmtTip" placement="top">
         <span>
-          <button type="button" class="trc-icon-btn" :disabled="!canFormat" aria-label="格式化 JSON" @click="onFormat">
+          <button type="button" class="trc-icon-btn" :disabled="!canFormat" :aria-label="t('try.formatJsonAria')" @click="onFormat">
             <el-icon><brush /></el-icon>
           </button>
         </span>
       </el-tooltip>
-      <el-tooltip content="复制当前页签的内容" placement="top">
-        <button type="button" class="trc-icon-btn" aria-label="复制当前页签内容" @click="onCopyTab">
+      <el-tooltip :content="t('try.copyTabTip')" placement="top">
+        <button type="button" class="trc-icon-btn" :aria-label="t('try.copyTabAria')" @click="onCopyTab">
           <el-icon><document-copy /></el-icon>
         </button>
       </el-tooltip>
-      <el-tooltip :content="activeTab === 'params' ? '参数页签是表格，没有可放大的文本' : '放大编辑'" placement="top">
+      <el-tooltip :content="activeTab === 'params' ? t('try.paramsNoExpand') : t('try.expandEdit')" placement="top">
         <span>
-          <button type="button" class="trc-icon-btn" :disabled="activeTab === 'params'" aria-label="放大编辑" @click="expandField = activeTab">
+          <button type="button" class="trc-icon-btn" :disabled="activeTab === 'params'" :aria-label="t('try.expandEdit')" @click="expandField = activeTab">
             <el-icon><full-screen /></el-icon>
           </button>
         </span>
@@ -169,10 +169,10 @@
           />
         </div>
         <p v-if="dupKeys.length" class="trc-dup">
-          参数名重复：{{ dupKeys.join('、') }} —— 后端按单值字典接收，只发送最后一行的值
+          {{ t('try.dupKeys', { keys: dupKeys.join(t('common.sep.list')) }) }}
         </p>
         <p class="trc-pane-note trc-pane-note--fixed">
-          这些参数会拼到 Mock URL 的查询串里；取消勾选的行不发送，但留在表里。
+          {{ t('try.paramsHint') }}
         </p>
       </div>
 
@@ -181,19 +181,19 @@
           <textarea
             v-model="headersText" class="op-code-input trc-fill-ta" spellcheck="false"
             placeholder='{"Content-Type": "application/json"}'
-            aria-label="请求 headers（JSON）" @input="onHeadersInput"
+            :aria-label="t('try.headersAria')" @input="onHeadersInput"
           />
         </div>
         <p v-if="headersErr" class="trc-err">{{ headersErr }}</p>
         <p v-else class="trc-pane-note trc-pane-note--fixed">
-          JSON 对象；解析失败时保留上一次的合法值，不会把半截 JSON 静默吞掉。
+          {{ t('try.headersHint') }}
         </p>
       </div>
 
       <div v-show="activeTab === 'body'" id="trc-pane-body" class="trc-pane" role="tabpanel" aria-labelledby="trc-tab-body">
         <!-- 第 50 轮：与「数据银行 → 新建 → 接口请求」一致的 Body 四分类 -->
         <div class="trc-fmt-row">
-          <div class="trc-fmt-group" role="radiogroup" aria-label="Body 格式" @keydown="onFmtKeydown">
+          <div class="trc-fmt-group" role="radiogroup" :aria-label="t('try.bodyFormatAria')" @keydown="onFmtKeydown">
             <button
               v-for="f in BODY_FORMATS" :key="f.value" type="button" class="trc-fmt-btn"
               :class="{ 'is-on': bodyFormat === f.value }"
@@ -206,7 +206,7 @@
           </div>
           <select
             v-if="bodyFormat === 'raw'" v-model="bodyRawType"
-            class="trc-native-sel" aria-label="raw 子类型" @change="applyBodyToCtx"
+            class="trc-native-sel" :aria-label="t('try.rawSubtypeAria')" @change="applyBodyToCtx"
           >
             <option v-for="r in RAW_TYPES" :key="r.value" :value="r.value">{{ r.label }}</option>
           </select>
@@ -218,13 +218,13 @@
         <div class="trc-pane-fill">
           <div class="trc-body-editor">
             <p v-if="bodyFormat === 'none'" class="trc-pane-note trc-pane-note--flat">
-              该请求不带 Body。切回其它格式时，之前填的正文/字段还在。
+              {{ t('try.bodyNoneHint') }}
             </p>
             <textarea
               v-else-if="bodyFormat === 'raw'"
               v-model="local.body" class="op-code-input trc-body-raw" spellcheck="false"
-              placeholder="例如 JSON 字符串；模板里用 ${json_parse(request.body).x} 取字段"
-              aria-label="请求 body（原始字符串）" @input="commit"
+              :placeholder="t('try.rawBodyPlaceholder')"
+              :aria-label="t('try.rawBodyAria')" @input="commit"
             />
             <body-kv-rows
               v-else-if="bodyFormat === 'urlencoded'"
@@ -238,15 +238,20 @@
             />
           </div>
           <p v-if="bodyFormat === 'raw'" class="trc-pane-note trc-pane-note--fixed">
-            按原始字符串发送：发出去的就是这一段字节，模板里用
-            <code>${json_parse(request.body).x}</code> 取字段。
+            <i18n-t keypath="try.rawHint" tag="span">
+              <template #code><code>${json_parse(request.body).x}</code></template>
+            </i18n-t>
           </p>
           <p v-else-if="bodyFormat === 'urlencoded'" class="trc-pane-note trc-pane-note--fixed">
-            按 <code>application/x-www-form-urlencoded</code> 发送；停用的行不会发出。
+            <i18n-t keypath="try.urlencodedHint" tag="span">
+              <template #type><code>application/x-www-form-urlencoded</code></template>
+            </i18n-t>
           </p>
           <p v-else-if="bodyFormat === 'form_data'" class="trc-pane-note trc-pane-note--fixed">
-            按 <code>multipart/form-data</code> 发送，boundary 由浏览器生成 ——
-            所以不要手写 Content-Type。文件字段只能选资产库的<b>上传型</b>。
+            <i18n-t keypath="try.formDataHint" tag="span">
+              <template #type><code>multipart/form-data</code></template>
+              <template #kind><b>{{ t('try.formDataKindAsset') }}</b></template>
+            </i18n-t>
           </p>
         </div>
       </div>
@@ -256,13 +261,13 @@
 
   <!-- 放大编辑：长 JSON / 长 body 用。保存时写回当前页签对应的字段。 -->
   <el-dialog
-    v-model="expandOpen" :title="`放大编辑 · ${expandTitle}`" width="760px" append-to-body
+    v-model="expandOpen" :title="t('try.expandTitle', { name: expandTitle })" width="760px" append-to-body
     :close-on-click-modal="false"
   >
     <textarea v-model="expandText" class="op-code-input trc-expand" rows="20" spellcheck="false" />
     <template #footer>
-      <el-button @click="expandOpen = false">取消</el-button>
-      <el-button type="primary" @click="applyExpand">保存</el-button>
+      <el-button @click="expandOpen = false">{{ t('common.action.cancel') }}</el-button>
+      <el-button type="primary" @click="applyExpand">{{ t('common.action.save') }}</el-button>
     </template>
   </el-dialog>
 </template>
@@ -270,6 +275,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import { useI18n } from 'vue-i18n'
 import { Brush, DocumentCopy, FullScreen, VideoPlay } from '@element-plus/icons-vue'
 
 import type { RequestCtx } from '@/api/template'
@@ -288,6 +294,8 @@ import {
 import { applyCtx, ctxSnapshot, normalizeCtx } from '@/utils/requestCtxSync'
 
 const METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']
+
+const { t } = useI18n()
 
 const props = defineProps<{
   modelValue: RequestCtx
@@ -477,19 +485,19 @@ const echo = computed(() => pathParamsEcho(props.apiPath, props.apiMatchType, lo
 const echoText = computed(() => {
   if (echo.value.kind === 'ok') {
     const items = Object.entries(echo.value.params).map(([k, v]) => `${k}=${v}`)
-    return `路径参数 ${items.join(' · ')}`
+    return t('try.pathParamsEcho', { items: items.join(' · ') })
   }
   // ⚠️ 空路径的判断必须排在 miss 之前：路径被兜底成 '/' 时 echo 也是 miss，
   // 先返回 miss 文案就永远走不到这里，用户看到的是"对不上模板"而不是"路径为空"。
   // 空路径 ≠ 匹配方式不提参数：模板路由本来是提参数的，说成"不提"会让人改接口类型。
   const curPath = (local.path || '').trim()
   if (props.apiMatchType === 'template' && props.apiPath && (curPath === '' || curPath === '/')) {
-    return '路径为空，无法提取路径参数'
+    return t('try.pathEmpty')
   }
-  if (echo.value.kind === 'miss') return '提不出路径参数：当前路径与路由模板对不上'
-  return '该接口的匹配方式不提取路径参数'
+  if (echo.value.kind === 'miss') return t('try.pathMiss')
+  return t('try.noPathParamsMode')
 })
-const echoTip = '由上方路径按路由模板提取，只读；仅匹配与真实请求都由后端从路径重提'
+const echoTip = computed(() => t('try.echoTip'))
 
 /* ---------------- 页签与徽标 ---------------- */
 const tabs = computed(() => [
@@ -615,14 +623,14 @@ const canFormat = computed(() => {
   try { JSON.parse(s); return true } catch { return false }
 })
 const sendTip = computed(() => {
-  if (headersErr.value) return `Headers 还是非法的 JSON，先修好再发：${headersErr.value}`
-  if (!props.mockBaseUrl) return '未配置 Mock 端点，无法发送'
-  return '用当前模拟请求真打一次 Mock 端点，查看完整响应'
+  if (headersErr.value) return t('try.headersStillInvalid', { detail: headersErr.value })
+  if (!props.mockBaseUrl) return t('try.noMockBase')
+  return t('try.sendTip')
 })
 const fmtTip = computed(() => {
-  if (activeTab.value === 'params') return 'Params 页签没有可格式化的文本'
-  if (!currentText.value.trim()) return '当前页签是空的'
-  return canFormat.value ? '格式化成两行缩进的 JSON' : '当前内容不是合法 JSON，不能格式化'
+  if (activeTab.value === 'params') return t('try.paramsNoFormat')
+  if (!currentText.value.trim()) return t('try.tabEmpty')
+  return canFormat.value ? t('try.fmtTipOk') : t('try.fmtTipBad')
 })
 
 function onFormat() {
@@ -644,18 +652,18 @@ async function onCopyTab() {
     : currentText.value
   try {
     await copyToClipboard(text)
-    ElMessage.success('已复制当前页签内容')
+    ElMessage.success(t('try.copiedTab'))
   } catch {
-    ElMessage.error('复制失败，请手动复制')
+    ElMessage.error(t('common.copy.failed'))
   }
 }
 
 async function copyPath() {
   try {
     await copyToClipboard(local.path || '')
-    ElMessage.success('路径已复制')
+    ElMessage.success(t('try.copiedPath'))
   } catch {
-    ElMessage.error('复制失败，请手动复制')
+    ElMessage.error(t('common.copy.failed'))
   }
 }
 
@@ -665,9 +673,11 @@ const expandOpen = computed({
   get: () => expandField.value !== '',
   set: (v) => { if (!v) expandField.value = '' },
 })
-const EXPAND_TITLES: Record<string, string> =
-  { path: '路径', params: 'Params', headers: 'Headers', body: 'Body' }
-const expandTitle = computed(() => EXPAND_TITLES[expandField.value] || '')
+const expandTitle = computed(() => {
+  if (expandField.value === 'path') return t('try.expandPath')
+  if (!expandField.value) return ''
+  return expandField.value.charAt(0).toUpperCase() + expandField.value.slice(1)
+})
 const expandText = ref('')
 watch(expandField, (f) => {
   if (!f) return
@@ -813,7 +823,7 @@ function applyExpand() {
 /* 「已设置正文」的蓝点：扫一眼就知道这个请求带 body */
 /* Body 格式切换（第 50 轮）：**照抄数据银行 BankOpDialog 的深色口径**
    （#262626 底 / #3e3e3e 边 / #9ca3af 字 / 选中 #22323d+#9cdcfe）。
-   第一版写成浅色（#fff 底、#606266 字），放在深色代码卡上是一排白块 —— 用户截图反馈。 */
+   第一版写成浅色（#fff 底、var(--mp-color-text-regular) 字），放在深色代码卡上是一排白块 —— 用户截图反馈。 */
 .trc-fmt-row {
   display: flex;
   align-items: center;
