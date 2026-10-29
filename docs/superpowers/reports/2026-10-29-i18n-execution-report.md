@@ -95,6 +95,102 @@ p3/p4 互换后 V3/V4 都还在。原注释还写着「不查顺序：英文可�
 另：中途手写 `json.dump(indent=2)` 改生成物，把 1529 行全部重写，
 已改用 `build_map.py` 重新生成（diff 回到 1 增 1 删）。
 
+## 4b. 第二轮审计闭环（2026-10-29 深夜，8 个 commit）
+
+第一轮审计（§4）之后继续按 P2 清单执行，完成后**又做了一轮 subagent 对抗审计**。
+这一轮抓到的缺陷全部出在我自己身上，其中 3 个是「声称与事实不符」——
+同一类坑在这一天里踩了第三次，值得单独记。
+
+### P0-1 `glossary.md` 声称新建，实际从未 `git add`
+
+5c02b37 的 message 第 1 条写「新建 docs/i18n/glossary.md」，把它当作
+P2-1（术语表缺失）的修复。实测：
+
+```
+git show 5c02b37 --name-only          → 12 个文件，无 glossary.md
+git log --oneline -- docs/i18n/      → 空
+git status --porcelain docs/i18n/    → ?? docs/i18n/glossary.md
+```
+
+文件 17:21 写好、commit 17:26，中间 5 分钟没被 add。clone 新仓库、换机器、
+CI checkout，术语表都不存在 —— P2-1 宣称已修，实际未修。补提交 `0494acb`。
+
+### P0-2 commit message 的段号与名单错了一半以上
+
+d14dc91 写「它们排在第 45/58 段，于是链尾 9 个守卫没被跑到」并只列 11 个名字。
+实测 tpl-completion 是第 **46** 段、provider 是第 **53** 段，挡住的是
+第 47..70 段共 **24 个**守卫。已 amend（`54e4f8d`）并在 message 里逐一点名。
+
+这不是笔误级别：这 24 个守卫「上一次真的通过是什么时候」是这次修复的
+全部价值度量，名单漏一半会让后人无法判断它们的健康状况。逐个单独跑过，
+其中 `mp-ops` 现在红 9 条（属并行会话脏文件），证明它们确实长期未被验证。
+
+### P0-3 HTML 守卫的正则漏 4 种形态，且注释依赖一个错误前提
+
+第一版我手写 `HTML_TAG_RE = /<[a-zA-Z][a-zA-Z0-9_-]*(?:\s[^<>]*)?>/`。
+用仓库真实安装的 vue-i18n 11.4.16 逐形态编译验证，intlify 对 5 种形态告警，
+我的正则只抓到 1 种：
+
+| 形态 | 我的正则 | intlify |
+|---|---|---|
+| `Bearer <token>` | MATCH | WARN |
+| `text </div> here` | miss | WARN |
+| `line <br/> break` | miss | WARN |
+| `a <123> b` | miss | WARN |
+| `a < resource ID > b` | miss | WARN |
+| `a < b` | miss | silent（intlify 也不告警） |
+
+这正是「手写第二份解析器必然漂移」：判据的权威在 intlify 编译器里。
+已改为在**已有的**编译循环里挂 `console.warn` 只收 `Detected HTML`，
+零新增成本且与 intlify 同口径。5 种形态各变异一次，5/5 rc=1。
+
+同时删掉那条错误注释（「注释也会被扫」——`flatten` 走运行时对象，
+TS 注释根本不进去，它在告诉下一个人一个不存在的约束）和一条死代码
+（`if (typeof v !== 'string') continue`，`flatten` 已 `String()` 过每个值）。
+
+### 其余修复
+
+| 项 | 内容 |
+|---|---|
+| P2-2 | `logs.ts` 三个（实际四个）匹配标签漏改：zh「精确匹配」vs en 裸 `Exact`，与已修的 `apiDetail` 同构。穷举确认无第三处 |
+| P1-2 | `flatten` 把数组值 `String()` 成逗号串（`[object Object]），属未定义行为；改为显式跳过并新增断言 |
+| P1-3 | 8.15 的硬编码兜底与 `errors.request.failed` 的隐含耦合没有断言钉住。**审计怀疑是两处独立文案，实测是同源**（改一处两条同时红），但断言仍值得留 |
+| P2-4 | 手册 13 处 `Try it` 与按钮 `Try It` 不一致，违反我自己刚写的 glossary 第 3 行 |
+| 守卫缺口 | `guards-registered` 只查"文件名在 script 字符串里"，抓不到「注册了但加载不了」；改为把链上每段真的跑一遍，只认模块解析失败 |
+
+### 一个自己造出来又自己拆掉的假缺陷
+
+`guards-registered` 第一版把输出接进 `| tail -8`，管道缓冲让输出迟迟不落地，
+被工具判定超时 kill。我据此写了「实测单遍约 1-2 分钟」——**没测就写的数字**。
+实测 71 段逐个 spawn 共约 12 秒，最慢一段 923ms。回退重写，结果直接收进变量。
+顺带记：`cmd | grep ...; echo EXIT=$?` 打出来的是 grep 的退出码，不是测试的，
+验证失败必须另跑一次取真退出码（本轮有两次差点因此误判为通过）。
+
+### 变异验证汇总（每条都确认变异落进文件、且红的方向对得上）
+
+| 变异 | 结果 |
+|---|---|
+| `en/errors.ts` 还原成裸 `<token>` | 红 |
+| `en/assets.ts` 还原成裸 `<resource ID>` | 红 |
+| 两处同时打开 | 红，计数 2 |
+| `</div>` / `<br/>` / `<123>` / `< x >` 四种新形态 | 4/4 红（旧判据全抓不到） |
+| `common.confirmTitle` 塞回 `Please confirm` | 红 |
+| `badJsonPath` 的 `’s` 改回 `'s` | 红，且打出整条消息 |
+| `common.ts` 塞 `__probeArray` | 红，且参数名一致性仍绿 |
+| `errors.request.failed` 改文案 | 8.15 与 8.15a 同时红 |
+| 去掉 `tpl-completion` 段的 `--import` | 红，精确报出文件名 |
+| `ExampleEditor` 的 anchor 改成不存在的中文锚点 | 红，报出具体锚点名 |
+| 手册 287 行改回 `"Try it"` | 红，报出 `en.md:287` |
+| `ProjectListView` 塞 i18n-t 中文插槽 / style content / `<i18n>` 块 | 三条各红且只红对应那条 |
+
+### 仍未修（诚实记录）
+
+- **P2-8 518 字符 tooltip**（`exampleEditor.matchModeDetail`）：不是翻译质量问题而是
+  可用性缺陷 —— tooltip 是 hover 浮层，没人能读 518 字符。同文件已有短版
+  `matchModeHintLong` 承担摘要。拆它要动 `ExampleEditor.vue` 且需要产品决策
+  （拆弹窗？链到手册？），超出 i18n 范畴，**defer**。
+- **P2-3 已复核为不存在**：locale 11 处全是 `Try It`；手册侧 13 处小写已在 P2-4 修掉。
+
 ### 手册排版（typeset 前置评估）
 
 手册的"排版"在渲染层，不在 markdown 源：`ManualDrawer.vue` 用 marked 渲染，
@@ -145,6 +241,13 @@ p3/p4 互换后 V3/V4 都还在。原注释还写着「不查顺序：英文可�
    本轮复核：组件内的 `slugify` 与真源**逐字相同**、手册别名表无漂移（机械比对），
    所以这个 defer 暂时无风险；但那 4 条组件本地别名（`grants → auth` 等）是
    抽屉 tab 锚点，与手册旧锚点无关，别混为一谈。
+4. **`exampleEditor.matchModeDetail` 是 518 字符的 tooltip**（P2-8，defer）
+   不是翻译质量问题而是**可用性缺陷**：tooltip 是 hover 触发的短暂浮层，
+   没人能读 518 字符还记住。实测同文件已有短版 `matchModeHintLong`（179 字符）
+   承担摘要职能，长版还挂在 `<help-icon :tip>` 上是冗余。
+   zh 侧同样长，所以不是"翻译写太长"，是**设计上就该拆**。
+   未修原因：拆它要动 `ExampleEditor.vue`（历史上有并行会话碰过），且需要产品
+   决策（拆弹窗？链到手册？），超出 i18n 范畴。
 4. **前端 `client.ts` 的 `message_key` 消费**：`userFacingErrorText()` 已支持，`client.ts`
    已改为调用它（该改动属并行会话，已核对与我的实现兼容）。
 
@@ -152,14 +255,15 @@ p3/p4 互换后 V3/V4 都还在。原注释还写着「不查顺序：英文可�
 
 | 守卫 | 覆盖 | 状态 |
 |---|---|---|
-| `frontend/scripts/locales-parity.test.mts` | 键集合/类型/参数/空值/命名/英文无中文/可编译 | EXIT=0 |
+| `frontend/scripts/locales-parity.test.mts` | 键集合/类型/参数/空值/命名/英文无中文/可编译 + **intlify HTML 告警 / Please / 所有格撇号 / 数组值**（**16 条**） | EXIT=0 |
 | `frontend/scripts/error-key-coverage.test.mts` | 305 条后端键两侧可渲染、zh 等于 template、en 占位集合+**顺序**与 zh 一致 | EXIT=0 |
 | `frontend/scripts/diagnostics-key-coverage.test.mts` | 诊断码该有键的有、不该有的没有 | EXIT=0 |
-| `frontend/scripts/error-text.test.mts` | 422 映射 + 传输层 + message_key 链（121 条） | EXIT=0 |
-| `frontend/scripts/user-manual-i18n.test.mts` | 手册结构/slug/代码块/anchor/别名（11 条） | EXIT=0 |
+| `frontend/scripts/error-text.test.mts` | 422 映射 + 传输层 + message_key 链 + templateErrorText/validateIssueText 运行时（**136 条**） | EXIT=0 |
+| `frontend/scripts/user-manual-i18n.test.mts` | 手册结构/slug/代码块/anchor/别名/Try It 大小写（**12 条**） | EXIT=0 |
 | `frontend/scripts/no-hardcoded-cjk.test.mts` | CJK 棘轮 + allowlist 失效检测 | EXIT=0 |
 | `frontend/scripts/i18n-key-usage.test.mts` | 目录键无死键 | EXIT=0 |
-| `frontend/scripts/guards-registered.test.mts` | 每个 `*.test.mts` 都在 package.json 里 | EXIT=0 |
+| `frontend/scripts/guards-registered.test.mts` | 每个 `*.test.mts` 都在 package.json 里 **+ 链上每段真的能加载**（3 条，实测 71 段 spawn 共约 12s） | EXIT=0 |
+| `frontend/scripts/visible-cjk-scope.test.mts` | **新增**：`<style>` content / `<i18n-t>` 插槽 / `<i18n>` 自定义块三处无中文（把「这三个洞实测为空」固化成断言） | EXIT=0 |
 | `frontend/scripts/error-text-usage.test.mts` | 没人绕过 `userFacingErrorText` 真源直读 `data.message`（allowlist + 失效检测） | EXIT=0 |
 | `backend/tests/test_error_keys.py` | 静态点全建键、key 正则、params 与 f-string 槽位一致、builder 新鲜度、**后端发出的键两侧可解析** | 7 passed |
 | `backend/tests/test_manual_i18n.py` | 语言解析/回退/Vary/缓存/镜像部署（18 条） | 18 passed |
