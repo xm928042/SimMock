@@ -646,19 +646,25 @@ async def apply_delete(
             key="errors.aiAssistant.applyRejected",
         )
     # 删除必须留痕（Task 8 实测抓到的缺口；与 C6/C4 apply、undo 同一约束）。
-    # 名称快照从载荷取（执行前重读比对已通过，载荷 names 即删除时点名称）。
+    # 名称与 ID 清单都从 AIAction 行取（审计 I-1）：target_ids 是服务端
+    # 去重后的集合（客户端重复 ID 不虚增审计行），deleted[] 是执行前重读
+    # 的实时名称（客户端 names 可为空/错位，不可信）。
     from app.services.audit_writer import write_audit
 
+    from app.models.ai_action import AIAction as _AA
+
+    action_row = await session.get(_AA, action_id)
     audit_type = {"bank_variable": "bank_variable", "api": "api",
                   "project": "project"}.get(payload.target_type,
                                             payload.target_type)
-    for tid, tname in zip(payload.target_ids,
-                          payload.names or [""] * len(payload.target_ids)):
+    deleted = (action_row.snapshot_after or {}).get("deleted") or [] \
+        if action_row is not None else []
+    for item in deleted:
         await write_audit(
             session, project_id=payload.project_id,
             user=f"ai:{current_user.username}"[:50], action="delete",
-            resource_type=audit_type, resource_id=tid,
-            resource_name=tname,
+            resource_type=audit_type, resource_id=item["id"],
+            resource_name=str(item.get("name") or ""),
             snapshot_before={"via": "ai_assistant", "confirm": "token"},
             snapshot_after=None,
         )

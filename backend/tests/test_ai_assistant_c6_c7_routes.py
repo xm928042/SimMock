@@ -867,3 +867,54 @@ def test_c6_apply_audit_no_or_zero_coercion():
     src = open("app/routers/ai_assistant.py").read()
     assert "project_id or 0" not in src, (
         "C6 审计不得用 or 0 把 None 压成 0（脏数据）；必须 None 透传")
+
+
+async def test_c7_apply_audit_uses_server_side_ids_and_names(session):
+    """I-1：审计清单取服务端去重 ID + 执行前重读的实时名称。
+
+    修复前两个洞：(1) 客户端 target_ids=[7,7,9] → 审计写 3 条（虚增）；
+    (2) 前端 delete 卡不带 names → resource_name 恒空串——审计回答不了
+    「删了哪些数据」（用户约束 3）。
+    """
+    owner, proj = await _seed_owner(session, "t7i1aud")
+    conv = await _conv(session, owner, proj.id)
+    v1 = BankVariable(project_id=proj.id, api_id=None, name="i1var",
+                      value="1", scope="global", source="手动")
+    session.add(v1)
+    await session.commit()
+    await session.refresh(v1)
+    from app.services.ai_assistant.write_actions import (
+        build_delete_payload,
+        c4_payload_digest,
+    )
+    from app.services.confirm_token import issue as issue_token
+
+    # 票据按去重后 [v1.id] 签；客户端 apply 传重复 ID + 不带 names
+    payload = build_delete_payload(
+        target_type="bank_variable", target_ids=[v1.id], project_id=proj.id,
+    )
+    token = issue_token(
+        c4_payload_digest(payload), None,
+        {"project_id": proj.id, "impact": payload["impact_digest"]}, True,
+    )
+    async with _client() as c:
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/delete/apply",
+            json={"conversation_id": conv.id, "project_id": proj.id,
+                  "target_type": "bank_variable",
+                  "target_ids": [v1.id, v1.id],
+                  "names": None, "confirm_token": token},
+            headers=_bearer("t7i1aud"),
+        )
+        assert r.status_code == 200, r.text[:300]
+    from sqlalchemy import text as _text
+
+    rows = (await session.execute(
+        _text("SELECT resource_id, resource_name FROM mockplat_audit_logs "
+              "WHERE username='ai:t7i1aud' AND action='delete'")
+    )).mappings().all()
+    assert len(rows) == 1, (
+        f"重复 ID 不得虚增审计行（服务端去重），实际 {len(rows)} 条")
+    assert rows[0]["resource_id"] == v1.id
+    assert rows[0]["resource_name"] == "i1var", (
+        f"审计名称必须是执行前重读的实时名称，实际 {rows[0]['resource_name']!r}")

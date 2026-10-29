@@ -947,7 +947,13 @@ async def confirm_and_delete_targets(
             "target_type", "target_ids", "project_id", "names", "impact_digest",
         }),
         snapshot_before=None,
-        snapshot_after={"deleted_ids": sorted(ids)},
+        # 实时名称快照（审计 I-1）：来自执行前重读的 ORM 行，不是客户端
+        # names——业务审计表（人查的主表）用它回答「删了哪些数据」。
+        snapshot_after={"deleted_ids": sorted(ids),
+                        "deleted": [{"id": tid, "name": (
+                            (by_id[tid].path if target_type == "api"
+                             else getattr(by_id[tid], "name", ""))
+                        )} for tid in sorted(ids)]},
     )
     session.add(action)
     await session.flush()
