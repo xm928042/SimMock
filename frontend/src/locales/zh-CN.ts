@@ -39,6 +39,9 @@ import tplProvider from './zh-CN/tplProvider.ts'
 import tplCompletion from './zh-CN/tplCompletion.ts'
 import assetPicker from './zh-CN/assetPicker.ts'
 import varInput from './zh-CN/varInput.ts'
+import aiSqlPanel from './zh-CN/aiSqlPanel.ts'
+import aiPanel from './zh-CN/aiPanel.ts'
+import codeFormat from './zh-CN/codeFormat.ts'
 
 const zhCN = {
   common,
@@ -76,6 +79,9 @@ const zhCN = {
   tplCompletion,
   assetPicker,
   varInput,
+  aiSqlPanel,
+  aiPanel,
+  codeFormat,
 }
 
 export type MessageSchema = typeof zhCN

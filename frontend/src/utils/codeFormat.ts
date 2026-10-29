@@ -18,7 +18,9 @@
  * （弹一个「JSON 已格式化」而用户按的是 SQL，等于告诉他「你的 SQL 是 JSON」）。
  * 想知道「刚才按的是什么规则」看按钮所在的卡，不让 toast 复述一遍。
  */
-// ⚠️ 本模块**只有 type import，零运行时依赖**。三条腿（保精度 JSON 美化 / XML 美化 /
+// ⚠️ 本模块原本**只有 type import**。唯一新增的运行时依赖是 i18n 单例（与
+// utils/assetLibrary.ts / importRequest.ts 同款），因为结果提示要跟语言走；
+// 三条腿（保精度 JSON 美化 / XML 美化 /
 // SQL 美化）由调用方经 `FormatHelpers` 传进来，理由是三个都各有理由不静态引入：
 //   · prettyJson 在 utils/jsonPretty.ts（自己无依赖，但让调用方传可保持对称 + 可 stub）
 //   · formatXml 在 utils/highlight.ts —— **拖着高亮依赖**，只用 JSON 档的调用方不该付
@@ -93,6 +95,14 @@ export interface FormatHelpers {
   formatSql: (sql: string, keyword?: KeywordPredicate) => SqlFormatOutcome
 }
 
+import { i18n } from '../locales/index.ts'
+
+/**
+ * 取译文。**调用时**取（不是模块级常量）：常量在 import 时求值一次，切语言会冻结。
+ */
+const tr = (key: string, named?: Record<string, unknown>): string =>
+  i18n.global.t(key, named ?? {}) as string
+
 export function formatCodeText(
   input: string,
   kind: CodeFormatKind,
@@ -100,7 +110,7 @@ export function formatCodeText(
 ): FormatResult {
   const body = input ?? ''
   if (!body.trim()) {
-    return { text: body, message: '内容为空', level: 'warning' }
+    return { text: body, message: tr('codeFormat.empty'), level: 'warning' }
   }
   try {
     if (kind === 'json') {
@@ -109,7 +119,7 @@ export function formatCodeText(
       if (isBareNumber(body)) {
         return {
           text: body.trim(),
-          message: '已格式化',
+          message: tr('codeFormat.done'),
           level: 'success',
         }
       }
@@ -126,7 +136,7 @@ export function formatCodeText(
         JSON.parse(body.trim()) // 验合法性（结果不用，只为决定分支）
         return {
           text: helpers.prettyJson(body.trim()),
-          message: '已格式化',
+          message: tr('codeFormat.done'),
           level: 'success',
         }
       } catch {
@@ -137,7 +147,7 @@ export function formatCodeText(
         // 的人是噪音。真想看解析错误的地方，那是模板编辑器的实时预览该管的事。
         return {
           text: body.trim(),
-          message: '已格式化',
+          message: tr('codeFormat.done'),
           level: 'success',
         }
       }
@@ -147,7 +157,7 @@ export function formatCodeText(
       // HTML 走同一份（它含空元素处理），不另写一套。
       return {
         text: helpers.formatXml(body),
-        message: '已格式化',
+        message: tr('codeFormat.done'),
         level: 'success',
       }
     }
@@ -158,15 +168,15 @@ export function formatCodeText(
         // 可能把它改成另一条能跑的语句，那比不格式化坏得多。
         return { text: body, message: r.error, level: 'warning' }
       }
-      return { text: r.text, message: '已格式化', level: 'success' }
+      return { text: r.text, message: tr('codeFormat.done'), level: 'success' }
     }
     return {
       text: body.trim(),
-      message: '已格式化',
+      message: tr('codeFormat.done'),
       level: 'success',
     }
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e)
-    return { text: body, message: `格式化失败：${msg}`, level: 'warning' }
+    return { text: body, message: tr('codeFormat.failed', { msg }), level: 'warning' }
   }
 }

@@ -73,6 +73,9 @@ function lacks(hay: string, needle: string, label: string) {
   if (!hay.includes(needle)) ok(label)
   else bad(label, `壳里仍然有：${JSON.stringify(needle)}`)
 }
+/** 布尔断言：把条件收成 true/false 再走 eq，失败时同样打印标签 */
+function yes(cond: boolean, label: string) { eq(cond, true, label) }
+
 /**
  * 从 `from` 处开始配对 `<div>` / `</div>`，返回**它自己那个**闭合 `</div>` 的下标。
  *
@@ -279,6 +282,15 @@ lacks(shell, 'op-ai-browse-tip', '③ A 的只读提示条不在壳里（它属�
 // ============================================================================
 const A_PATH = 'src/components/workbench/BankOpDialog.vue'
 const a = readFileSync(new URL(`../${A_PATH}`, import.meta.url), 'utf8')
+/* 2026-10-29（i18n 迁移）：面板标题 / loadingHint / AI 源 / 阶段名这些**文案**
+ * 搬进了语言目录，宿主模板里只剩 `t('<键>')`。原来的字面量断言拆成两半：
+ *   ① 宿主**取的是哪个键**（键名写错 → 红）
+ *   ② 目录里那条译文的**正文**（文案被改空/改错 → 红）
+ * 只查 ① 会退化成"有个 t() 调用"，只查 ② 则宿主不接线也照样绿。 */
+const catalogBankOp = readFileSync(
+  new URL('../src/locales/zh-CN/bankOp.ts', import.meta.url), 'utf8')
+const catalogAiAssist = readFileSync(
+  new URL('../src/locales/zh-CN/aiAssist.ts', import.meta.url), 'utf8')
 // 壳的开标签（`<ai-panel-shell …>`）：判「宿主类名有没有写回壳的标记上」要按标签切，
 // 按整文件搜会误伤插槽里的合法用法（`db-hint` 在 #composer 里就该有）
 const aOpenTag = (() => {
@@ -292,14 +304,17 @@ const aOpenTag = (() => {
 has(a, '<ai-panel-shell', '④ A 的 AI 面板改用共享壳了')
 has(a, 'ref="aiShellRef"', '④ A 持有壳的实例（滚到底要走壳 expose 的方法）')
 has(a, 'v-model="aiSqlVisible"', '④ 开关接壳的 modelValue（v-model）')
-has(a, 'title="AI 生成 SQL"', '④ 弹窗标题接壳的 title')
+has(a, ":title=\"t('bankOp.aiTitle')\"", '④ 弹窗标题取目录键 bankOp.aiTitle')
+yes(/aiTitle:[^\n]*AI 生成 SQL/.test(catalogBankOp), '④ 该键的文案仍是「AI 生成 SQL」')
 has(a, ':mode="aiMode"', '④ 四态接壳的 mode（四态判定仍在 A，壳只显示）')
 has(a, ':head-title="aiHeadTitle"', '④ 顶栏标题接壳的 headTitle')
 has(a, ':empty-hint="aiEmptyHint"', '④ 消息区空态提示接壳的 emptyHint')
 has(a, ':history-hint="aiHistoryHint"', '④ 左列提示接壳的 historyHint')
 // ↓ 这两条是本组存在的头号理由：文案搬对了，但**忘了传 prop** 就等于删了这行
 has(a, 'loading-hint=', '④ 显式传 loadingHint（壳里它是 prop，不传就不渲染这一行）')
-has(a, 'AI 正在生成并在本数据源真实试运行', '④ loadingHint 那句文案仍在 A 侧（生成在飞的提示没被吞掉）')
+has(a, ":loading-hint=\"t('bankOp.aiLoadingHint')\"", '④ loadingHint 接上目录键 bankOp.aiLoadingHint（生成在飞的提示没被吞掉）')
+yes(/aiLoadingHint:[^\n]*AI 正在生成并在本数据源真实试运行/.test(catalogBankOp),
+  '④ 该键的文案仍点明「在本数据源真实试运行」')
 has(a, ':stream-error="aiMsgsError"', '④ 流上方错误条接壳的 streamError')
 has(a, ':loading="aiSqlLoading"', '④ 生成在飞接壳的 loading（锁左列与「继续编辑」）')
 has(a, ':convs="aiConvs"', '④ 左列会话列表接壳的 convs')
@@ -427,7 +442,8 @@ has(b, '<ai-panel-shell', '⑤ B 的 AI 面板改用共享壳了')
 has(b, 'ref="aiShellRef"', '⑤ B 持有壳的实例（滚到底要走壳 expose 的方法）')
 has(b, ':model-value="visible"', '⑤ 开关接壳的 modelValue（B 的 visible 是只读 prop，不能写 v-model）')
 has(b, "@update:model-value=\"$emit('update:visible', $event)\"", '⑤ 关闭回传仍是 update:visible（父组件 ExampleEditor 的契约不变）')
-has(b, 'title="AI 助手"', '⑤ 弹窗标题接壳的 title')
+has(b, ":title=\"t('aiAssist.title')\"", '⑤ 弹窗标题取目录键 aiAssist.title')
+yes(/title:[^\n]*AI 助手/.test(catalogAiAssist), '⑤ 该键的文案仍是「AI 助手」')
 has(b, ':mode="aaMode"', '⑤ 四态接壳的 mode（复用 aiSqlPanel 的 panelMode，判定仍在 B）')
 has(b, ':head-title="aaHeadTitle"', '⑤ 顶栏标题接壳的 headTitle')
 has(b, ':empty-hint="aaEmptyHint"', '⑤ 消息区空态提示接壳的 emptyHint')
@@ -461,8 +477,21 @@ has(b, 'aa-thinking', '⑤ 能力① 思考过程折叠 .aa-thinking（+ .aa-thi
 has(b, 'aa-think-node', '⑤ 能力① 思考过程节点 .aa-think-node（每轮的 note/reasoning/output）')
 has(b, 'aa-notes', '⑤ 能力② 语法解释「为什么这么写」.aa-notes')
 has(b, 'aa-explain-clip', '⑤ 能力② 折叠摘要行里的一句话解释 .aa-explain-clip（hover 看全文）')
-has(b, 'STAGE_LABELS', '⑤ 能力③ 进度三阶段的阶段名表 STAGE_LABELS（generating/validating/repairing）')
-has(b, 'STAGE_TIPS', '⑤ 能力③ 三阶段的提示文案 STAGE_TIPS')
+/* ⚠️ 断言写成**完整声明 + 注释名**：只写 'STAGE_KEY' 的话，
+ * `const STAGE_KEYS_X:` 里仍包含这串子串 → 改名变异逃逸（实测 M3 全绿）。
+ * 用点也一起钉：表存在但没人用 = 阶段文案又退回硬编码。 */
+has(b, 'const STAGE_KEY: Record<string, string> = {',
+  '⑤ 能力③ 进度三阶段的**键表** STAGE_KEY（generating/validating/repairing）')
+has(b, 't(STAGE_KEY[p.stage]', '⑤ 能力③ 阶段名确实从 STAGE_KEY 取（表存在但没人用 = 又退回硬编码）')
+has(b, 'const STAGE_TIP_KEY: Record<string, string> = {',
+  '⑤ 能力③ 三阶段的提示键表 STAGE_TIP_KEY')
+has(b, 't(STAGE_TIP_KEY[p.stage])', '⑤ 能力③ 阶段提示确实从 STAGE_TIP_KEY 取')
+for (const k of ['stageGenerating', 'stageValidating', 'stageRepairing']) {
+  yes(new RegExp(`${k}:`).test(catalogAiAssist), `⑤ 目录里有阶段名 ${k}`)
+}
+for (const k of ['stageTipGenerating', 'stageTipValidating', 'stageTipRepairing']) {
+  yes(new RegExp(`${k}:`).test(catalogAiAssist), `⑤ 目录里有阶段提示 ${k}`)
+}
 has(b, 'getGenerationProgress', '⑤ 能力③ 进度轮询走 getGenerationProgress（后端真实阶段，3s 一跳）')
 has(b, 'aa-generating', '⑤ 能力③ 生成中占位卡 .aa-generating')
 has(b, 'aa-gen-bar', '⑤ 能力③ 进度条 .aa-gen-bar')
@@ -629,13 +658,17 @@ eq(
 )
 // 挪位置 ≠ 顺手改内容：开标签、标签文字、绑定逐字钉住
 has(b, '<div class="aa-source-row">', '⑤-6 源行开标签一字未改（没顺手加 v-if、没改类名）')
-has(b, '<span class="aa-source-label">AI 源</span>', '⑤-6 源行里的标签文字与类名一字未改')
+has(b, '<span class="aa-source-label">{{ t(\'aiAssist.sourceLabel\') }}</span>',
+  '⑤-6 源行标签的结构与类名一字未改，文字取目录键')
+yes(/sourceLabel:[^\n]*AI 源/.test(catalogAiAssist), '⑤-6 该键的文案仍是「AI 源」')
 has(b, '<ai-source-select v-model="sourceSel" :sources="aiSourcesList" :loading="sourcesLoading" />', '⑤-6 源选择器的绑定一字未改（挪插槽不影响 v-model / sources / loading）')
 // ---- 基准 A：只读、一行未动（顺序一起钉）----
 const aComposerOpen = a.indexOf('<template #composer>')
 const aComposerClose = matchingTemplateClose(a, aComposerOpen)
 const aComposerSeg = a.slice(aComposerOpen, aComposerClose)
-has(aComposerSeg, '<el-form-item label="AI 源">', '⑤-6 A 的 AI 源仍是 #composer 里的 el-form-item label="AI 源"（B 参照的形态基准没变）')
+has(aComposerSeg, '<el-form-item :label="t(\'bankOp.aiSourceLabel\')">',
+  '⑤-6 A 的 AI 源仍是 #composer 里的 el-form-item（标签取目录键，B 参照的形态基准没变）')
+yes(/aiSourceLabel:[^\n]*AI 源/.test(catalogBankOp), '⑤-6 该键的文案仍是「AI 源」')
 eq((a.match(/<ai-source-select/g) ?? []).length, 1, '⑤-6 A 里仍只有一个 <ai-source-select>（没被复制、也没被删）')
 eq(
   aComposerSeg.indexOf(':label="aiSqlConvId ?') < aComposerSeg.indexOf('<ai-source-select')

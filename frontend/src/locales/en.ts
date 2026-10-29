@@ -40,6 +40,9 @@ import tplProvider from './en/tplProvider.ts'
 import tplCompletion from './en/tplCompletion.ts'
 import assetPicker from './en/assetPicker.ts'
 import varInput from './en/varInput.ts'
+import aiSqlPanel from './en/aiSqlPanel.ts'
+import aiPanel from './en/aiPanel.ts'
+import codeFormat from './en/codeFormat.ts'
 
 const en: MessageSchema = {
   common,
@@ -77,6 +80,9 @@ const en: MessageSchema = {
   tplCompletion,
   assetPicker,
   varInput,
+  aiSqlPanel,
+  aiPanel,
+  codeFormat,
 }
 
 export default en

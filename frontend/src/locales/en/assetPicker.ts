@@ -4,9 +4,10 @@
  * Column names, kinds and placeholders reuse the `assets` catalog (same words in
  * the same domain); only dialog-specific copy lives here.
  *
- * `hintPrefix` / `hintSuffix` carry no surrounding spaces: vue-i18n trims message
- * edges, so a leading space would vanish and the words would run together. The
- * gap comes from the literal space text nodes beside the mustaches in the template.
+ * `hintPrefix` / `hintSuffix` carry no surrounding spaces: the gap comes from the
+ * literal space text nodes beside the mustaches in the template, and writing it in
+ * both places would double it. (We once believed vue-i18n trims message edges;
+ * a probe measured that it does **not** — `'x; '` renders as `"x; "`.)
  */
 export default {
   title: 'Choose an asset',

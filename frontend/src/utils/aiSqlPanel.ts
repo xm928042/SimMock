@@ -27,6 +27,13 @@
 // node --experimental-strip-types 既不认 @/ 别名，值导入也必须有扩展名
 // （import type 会被擦除所以看不出问题，值导入会直接 ERR_MODULE_NOT_FOUND）。
 import { parseUtc } from './datetime.ts'
+import { i18n } from '../locales/index.ts'
+
+/**
+ * 取译文。**调用时**取（不是模块级常量）：常量在 import 时求值一次，切语言会冻结。
+ */
+const tr = (key: string, named?: Record<string, unknown>): string =>
+  i18n.global.t(key, named ?? {}) as string
 
 /** 与后端 `_VAR_NAME_PATTERN` / `opCaptureRules.VAR_NAME_RE` 同一套判据（字母开头）。 */
 const VAR_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/
@@ -121,15 +128,15 @@ export function formatConvTime(s?: string | null, now: number = Date.now()): str
   if (!t) return ''
   const d = new Date(t)
   const diff = Math.max(0, now - t)
-  if (diff < 60_000) return '刚刚'
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`
+  if (diff < 60_000) return tr('aiSqlPanel.justNow')
+  if (diff < 3_600_000) return tr('aiSqlPanel.minutesAgo', { n: Math.floor(diff / 60_000) })
+  if (diff < 86_400_000) return tr('aiSqlPanel.hoursAgo', { n: Math.floor(diff / 3_600_000) })
   const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
   const today = new Date(now)
   // 日历减一天（不是减 86400 秒）：夏令时切换那天本地日长 23/25 小时，
   // 减 24 小时会算错「昨天」是哪天
   if (isSameLocalDay(d, new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1))) {
-    return `昨天 ${hm}`
+    return tr('aiSqlPanel.yesterdayAt', { time: hm })
   }
   if (d.getFullYear() === today.getFullYear()) {
     return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${hm}`
@@ -149,7 +156,7 @@ function isSameLocalDay(a: Date, b: Date): boolean {
  */
 export function convTitle(c?: ConvBriefLike | null): string {
   const t = (c?.title || '').trim()
-  if (!t) return '（无标题会话）'
+  if (!t) return tr('aiSqlPanel.untitledConv')
   return t.length > TITLE_MAX ? `${t.slice(0, TITLE_MAX)}…` : t
 }
 
@@ -342,19 +349,21 @@ export function planCaptureMerge(
  */
 export function captureMergeNote(plan: CaptureMergePlan): string {
   const parts: string[] = []
-  if (plan.added > 0) parts.push(`已回填 ${plan.added} 个变量`)
-  if (plan.conflictNames.length) parts.push(`同名未覆盖：${plan.conflictNames.join('、')}`)
-  if (plan.invalidNames.length) parts.push(`名字不合法已跳过：${plan.invalidNames.join('、')}`)
-  if (plan.malformed > 0) parts.push(`${plan.malformed} 条建议格式不合法已跳过`)
-  return parts.join('；')
+  if (plan.added > 0) parts.push(tr('aiSqlPanel.capturedAdded', { n: plan.added }))
+  const nameSep = tr('aiSqlPanel.nameSep')
+  if (plan.conflictNames.length) {
+    parts.push(tr('aiSqlPanel.conflictNames', { list: plan.conflictNames.join(nameSep) }))
+  }
+  if (plan.invalidNames.length) {
+    parts.push(tr('aiSqlPanel.invalidNames', { list: plan.invalidNames.join(nameSep) }))
+  }
+  if (plan.malformed > 0) parts.push(tr('aiSqlPanel.malformedSkipped', { n: plan.malformed }))
+  return parts.join(tr('aiSqlPanel.itemSep'))
 }
 
 // ---------------------------------------------------------------------------
 // 五、迟到响应被丢弃时的提示语
 // ---------------------------------------------------------------------------
-
-/** 丢弃分支的固定前半句（面板已经换人了，这一轮不会画到任何流上）。 */
-const DISCARD_HEAD = '这次生成属于别的会话，已丢弃；'
 
 /**
  * 「这一轮被丢弃了，但用户找不找得到它」的提示语。
@@ -391,7 +400,9 @@ export function discardTurnHint(sentOpId: number | null): string {
   // 判「带没带编号」而不是判 truthy：脏值（undefined / NaN / 0 / 负数）一律归到
   // 「没带」那一档 —— 那一档的承诺由待绑名单兜底，不依赖这个判据本身。
   const bound = typeof sentOpId === 'number' && Number.isInteger(sentOpId) && sentOpId > 0
-  return `${DISCARD_HEAD}${bound ? '那一轮还在历史里' : '保存这次操作后可在历史里找到它'}`
+  return tr('aiSqlPanel.discarded', {
+    tail: bound ? tr('aiSqlPanel.discardedInHistory') : tr('aiSqlPanel.discardedAfterSave'),
+  })
 }
 
 // ---------------------------------------------------------------------------

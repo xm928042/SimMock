@@ -25,7 +25,7 @@
        （回填按钮）顶出视口外，得滚动才够得着。消息区高度用 clamp 跟着视口走，
        见 .aip-stream。 -->
   <el-dialog
-    :model-value="modelValue" :title="title" width="min(900px, 94vw)" top="6vh"
+    :model-value="modelValue" :title="title || t('aiPanel.title')" width="min(900px, 94vw)" top="6vh"
     append-to-body :close-on-click-modal="false" class="aip-dialog"
     @update:model-value="emit('update:modelValue', $event)"
   >
@@ -39,22 +39,22 @@
     <div class="aip-body">
       <!-- 左：历史列（只列宿主认定的那些会话；筛选/未读这类真功能走 #side-actions） -->
       <aside class="aip-side">
-        <el-button size="small" :icon="Plus" :disabled="loading" @click="emit('new-conv')">新开窗口</el-button>
+        <el-button size="small" :icon="Plus" :disabled="loading" @click="emit('new-conv')">{{ t('aiPanel.newWindow') }}</el-button>
         <slot name="side-actions" />
         <p v-if="historyHint" class="aip-hint aip-side-hint">{{ historyHint }}</p>
-        <div v-if="convsLoading" class="aip-hint aip-side-hint">载入历史…</div>
+        <div v-if="convsLoading" class="aip-hint aip-side-hint">{{ t('aiPanel.loadingHistory') }}</div>
         <ul v-else class="aip-conv-list">
           <li v-for="c in safeConvs" :key="c.id">
             <button
               type="button" class="aip-conv" :class="{ 'is-active': c.id === activeConvId }"
               :aria-current="c.id === activeConvId ? 'true' : undefined"
-              :disabled="loading" :title="loading ? '生成中，先等这一轮出来' : undefined"
+              :disabled="loading" :title="loading ? t('aiPanel.generatingTip') : undefined"
               @click="emit('select-conv', c.id)"
             >
               <span class="aip-conv-title">{{ convTitle(c) }}</span>
               <!-- 轮数只给**打开的那条**：列表接口不返回消息数 -->
               <span class="aip-conv-meta">
-                {{ formatConvTime(c.updated_at) || '时间未知' }}<template v-if="c.id === activeConvId"> · {{ activeTurnCount }} 轮</template>
+                {{ formatConvTime(c.updated_at) || t('aiPanel.unknownTime') }}<template v-if="c.id === activeConvId"> · {{ t('aiPanel.turnCount', { n: activeTurnCount }) }}</template>
               </span>
             </button>
           </li>
@@ -64,11 +64,11 @@
       <!-- 右：会话区 -->
       <section class="aip-main">
         <div class="aip-head">
-          <el-tag size="small" :type="MODE_TAG[mode]">{{ MODE_LABEL[mode] }}</el-tag>
+          <el-tag size="small" :type="MODE_TAG[mode]">{{ t(MODE_LABEL_KEY[mode]) }}</el-tag>
           <span class="aip-head-title">{{ headTitle }}</span>
           <el-button v-if="mode === 'browse'" size="small" :disabled="loading"
-            :title="loading ? '生成中，先等这一轮出来' : undefined"
-            @click="emit('resume-conv')">继续编辑</el-button>
+            :title="loading ? t('aiPanel.generatingTip') : undefined"
+            @click="emit('resume-conv')">{{ t('aiPanel.resumeEditing') }}</el-button>
         </div>
         <el-alert v-if="streamError" type="error" :closable="false" :title="streamError" class="aip-err" />
 
@@ -78,7 +78,7 @@
                是当前的 bug，是契约太松：一个新宿主漏传就会静默拿到空白。 -->
           <p v-if="!safeMessages.length && emptyHint" class="aip-hint aip-empty">{{ emptyHint }}</p>
           <div v-for="(m, i) in safeMessages" :key="m.key" class="aip-msg" :class="`is-${m.role}`">
-            <div class="aip-msg-role">{{ m.role === 'user' ? '我' : 'AI' }}</div>
+            <div class="aip-msg-role">{{ m.role === 'user' ? t('aiPanel.roleUser') : 'AI' }}</div>
             <div class="aip-msg-body">
               <!-- user：原文留在壳里渲染（两侧没有业务差异）；
                    assistant：整块交给宿主，它才知道这条消息「是什么」。 -->
@@ -100,6 +100,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { Plus } from '@element-plus/icons-vue'
 import {
   convTitle, formatConvTime,
@@ -126,8 +127,15 @@ export interface ShellMessage {
  * 编号一落定状态就从 new 翻成 last，这一秒之前根本没有「上次」）。
  * 「上次记录」会让用户以为看到的是别人/上一轮的记录。
  */
-const MODE_LABEL = { closed: '已关闭', new: '新会话', last: '最近会话', browse: '历史浏览' } as const
+const MODE_LABEL_KEY = {
+  closed: 'aiPanel.mode.closed',
+  new: 'aiPanel.mode.new',
+  last: 'aiPanel.mode.last',
+  browse: 'aiPanel.mode.browse',
+} as const
 const MODE_TAG = { closed: 'info', new: 'primary', last: 'success', browse: 'warning' } as const
+
+const { t } = useI18n()
 
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
@@ -178,7 +186,8 @@ const props = withDefaults(defineProps<{
   /** 归一化后的消息流 */
   messages?: ShellMessage[]
 }>(), {
-  title: 'AI 助手',
+  /** 空串 = 用目录里的默认标题（默认值会在模块加载时求值，不能直接写 t()） */
+  title: '',
   mode: 'closed',
   headTitle: '',
   emptyHint: '',
