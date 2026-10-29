@@ -462,7 +462,12 @@ async def grant_ds_users(session: SessionDep, admin: AdminDep,
             select(_User).where(_User.id == uid)
         )).scalar_one_or_none()
         if u is None:
-            raise AppError(ErrorCode.NOT_FOUND, f"用户 {uid} 不存在")
+            raise AppError(
+                ErrorCode.NOT_FOUND,
+                f"用户 {uid} 不存在",
+                key="errors.user.notFound",
+                params={"p1": uid},
+            )
         g = (await session.execute(
             select(DataSourceUserGrant).where(
                 DataSourceUserGrant.preset_id == preset_id,

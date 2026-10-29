@@ -6,6 +6,71 @@
  * 后端带来的 `message_key` 由 P3 补齐（设计 §6）。
  */
 export default {
+  // ---- BEGIN GENERATED
+  api: {
+    notFound: "API {p1} 不存在",
+    notInProject: "未找到属于当前项目的 API",
+  },
+  auth: {
+    accountDisabled: "账号已被禁用，请联系管理员",
+    badCredentials: "用户名或密码错误",
+  },
+  comment: {
+    apiForeignProject: "api_id 不属于当前项目",
+    deleteOthers: "只能删除自己的评论",
+    emptyBody: "评论正文不能为空",
+    exampleForeignApi: "example_id 不属于 api_id",
+    exampleForeignProject: "example_id 不属于当前项目",
+    missingTarget: "评论必须挂在 api_id 或 example_id 上",
+    notFound: "评论不存在",
+  },
+  directory: {
+    foreign: "目录不属于当前项目",
+    moveIntoDescendant: "不能把目录移动到自身的后代下",
+    nameTaken: "同级目录已存在同名 '{p1}'",
+    notFound: "目录 {p1} 不存在",
+    parentForeignProject: "父目录与当前目录不属于同一项目",
+    parentMissing: "父目录 {p1} 不存在",
+    selfParent: "不能把目录设置为自身的父目录",
+  },
+  member: {
+    alreadyMember: "用户 {p1} 已经是项目成员",
+    alreadyOwner: "该用户已经是负责人",
+    batchTooLarge: "单次最多添加 50 个成员",
+    changeOwnerRole: "不能修改 owner 的角色",
+    notMember: "该用户不是项目成员",
+    ownerAlreadyMember: "owner 不可重复添加为成员",
+    removeOwner: "不能移除 owner",
+    userMissing: "目标用户不存在",
+  },
+  project: {
+    codeExists: "项目编码 {p1} 已存在",
+    defaultAiSourceDisabled: "默认 AI 源「{p1}」已禁用，请先启用",
+    defaultAiSourceMissing: "默认 AI 源不存在",
+    defaultAiSourceMissingOrForeign: "默认 AI 源不存在（或不属于本项目）",
+    defaultAiSourceNoKey: "默认 AI 源「{p1}」暂无可用 Key，不可设为默认",
+    defaultAiSourceNotGranted: "默认 AI 源未被授权给本项目，请联系管理员授权",
+    defaultDatasourceDisabled: "默认数据源「{p1}」已禁用，请先启用",
+    defaultDatasourceMissing: "默认数据源不存在（或不属于本项目）",
+    unsupportedFakerLocale: "不支持的假数据语言 {p1}；可用值见 GET /api/v1/template/faker/locales（共 {p2} 个）",
+  },
+  setting: {
+    unknownKey: "未知的配置项：{p1}",
+  },
+  token: {
+    notFound: "Token {p1} 不存在",
+  },
+  user: {
+    cannotDeleteSelf: "不能删除当前登录用户",
+    cannotDisableSelf: "不能禁用当前登录用户",
+    cannotRevokeOwnAdmin: "不能取消自己的管理员权限",
+    deleteAdminFirst: "不能直接删除管理员，请先将其设为普通用户",
+    disableAdminFirst: "不能直接禁用管理员，请先将其设为普通用户",
+    exists: "用户 {p1} 已存在",
+    notFound: "用户 {p1} 不存在",
+    oldPasswordWrong: "旧密码错误",
+  },
+  // ---- END GENERATED ----
   network: {
     timeout: '请求超时，服务长时间没有响应，请稍后重试',
     unreachable: '无法连接服务器，请检查后端服务是否已启动',

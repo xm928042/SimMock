@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""AppError 文案 → message_key 的机械工具（P3，见 i18n 设计 §6.2）。
+
+三个子命令：
+
+  extract                扫 app/ 下所有 AppError 调用，输出模板清单 JSON
+                         （唯一模板 = 一条待建键的中文文案；`{}` 即插值位）
+  apply   --map MAP      按映射文件给每个静态文案的调用点补 `key=` / `params=`
+                         —— **message 参数一个字节都不动**（中文渲染必须与今天逐字一致）
+  gen     --map MAP      由映射生成前端 locale 目录 src/locales/{zh-CN,en}/errors.ts
+  check   --map MAP      覆盖率：静态文案必须 100% 有键；动态文案在 allowlist 里按模块配额
+
+设计要点（都是踩过坑的）：
+
+- **模板身份不是行号**：`apply` 按模板文本匹配，`extract` 之后随便改行都不失效。
+  同一句话出现在多个模块 = 同一条键（译文本来就该一样）。
+- **插值一律命名 p1..pN**：同一模板在不同调用点的表达式变量名不同（`n` / `limit`），
+  目录里只能有一套占位符名；按表达式取名必然在第二个调用点就对不上。
+- **`!r` 转换在调用点求值**（`repr(expr)`），模板保持 `{}`：目录里拿到的是
+  已经字符串化的 repr，渲染结果与原 f-string 逐字节一致。
+- **只补 kwargs，不改参数**：`AppError(code, msg)` → `AppError(code, msg, key=…, params=…)`。
+  源码用 AST 定位后按**字符**偏移插入（ast 的 col_offset 是 UTF-8 **字节**偏移，
+  中文一多就会切错 —— 必须逐行做字节→字符换算）。
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import pathlib
+import re
+import sys
+
+APP = pathlib.Path(__file__).resolve().parent.parent / "app"
+FRONT = pathlib.Path(__file__).resolve().parent.parent.parent / "frontend"
+LOCALES = FRONT / "src" / "locales"
+
+
+# ---------------------------------------------------------------- 提取
+
+
+def _module_constants(tree: ast.Module) -> dict[str, str]:
+    """模块级 `X = "..."` 常量（含 `MSG: str = "..."`），供 Name 消息解析。"""
+    out: dict[str, str] = {}
+    for node in tree.body:
+        targets: list[ast.expr] = []
+        value = None
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = [node.target], node.value
+        if not isinstance(value, ast.Constant) or not isinstance(value.value, str):
+            continue
+        for tgt in targets:
+            if isinstance(tgt, ast.Name):
+                out[tgt.id] = value.value
+    return out
+
+
+def _template_of(node: ast.AST, consts: dict[str, str]) -> dict | None:
+    """把 message 表达式归一成 {kind, template, slots, dynamic_reason}。
+
+    slots: [{"expr": "...", "repr": bool}]；template 里的插值写成 {}。
+    返回 None 表示**不是**静态文案（动态），由调用方计入 allowlist。
+    """
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return {"kind": "literal", "template": node.value, "slots": []}
+    if isinstance(node, ast.Name) and node.id in consts:
+        return {"kind": "const", "template": consts[node.id], "slots": []}
+    if isinstance(node, ast.JoinedStr):
+        parts: list[str] = []
+        slots: list[dict] = []
+        for v in node.values:
+            if isinstance(v, ast.Constant):
+                parts.append(str(v.value))
+                continue
+            if not isinstance(v, ast.FormattedValue):
+                return None
+            if v.format_spec is not None:
+                return None          # 带格式说明（:.2f）的不自动迁移
+            parts.append("{}")
+            slots.append({"expr": ast.unparse(v.value), "repr": v.conversion == ord("r")})
+        return {"kind": "fstring", "template": "".join(parts), "slots": slots}
+    return None
+
+
+def iter_sites():
+    """遍历所有 AppError(...) 调用点。"""
+    for path in sorted(APP.rglob("*.py")):
+        src = path.read_text()
+        try:
+            tree = ast.parse(src)
+        except SyntaxError as e:            # pragma: no cover - 坏文件直接报出来
+            print(f"PARSE FAIL {path}: {e}", file=sys.stderr)
+            continue
+        consts = _module_constants(tree)
+        lines = src.splitlines(keepends=True)
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and getattr(node.func, "id", None) == "AppError"):
+                continue
+            msg = node.args[1] if len(node.args) > 1 else None
+            info = _template_of(msg, consts) if msg is not None else None
+            yield {
+                "path": path,
+                "src": src,
+                "lines": lines,
+                "call": node,
+                "msg": msg,
+                "info": info,
+                "rel": str(path.relative_to(APP.parent)).replace("app/", "", 1),
+                "has_key": any(k.arg == "key" for k in node.keywords),
+            }
+
+
+def cmd_extract(args: argparse.Namespace) -> int:
+    seen: dict[str, dict] = {}
+    dynamic: list[dict] = []
+    for s in iter_sites():
+        if s["info"] is None:
+            dynamic.append({"module": s["rel"], "line": s["call"].lineno,
+                            "expr": ast.unparse(s["msg"]) if s["msg"] is not None else "<none>"})
+            continue
+        key = s["info"]["template"]
+        entry = seen.setdefault(key, {
+            "template": key, "kind": s["info"]["kind"], "sites": 0,
+            "modules": set(), "vars": set(),
+        })
+        entry["sites"] += 1
+        entry["modules"].add(s["rel"])
+        entry["vars"].add(tuple(x["expr"] for x in s["info"]["slots"]))
+    out = {
+        "templates": [
+            {**{k: v for k, v in e.items() if k not in ("modules", "vars")},
+             "modules": sorted(e["modules"]),
+             "vars": sorted([list(v) for v in e["vars"]])}
+            for e in sorted(seen.values(), key=lambda e: (min(e["modules"]), e["template"]))
+        ],
+        "dynamic": dynamic,
+    }
+    text = json.dumps(out, ensure_ascii=False, indent=1)
+    pathlib.Path(args.out).write_text(text + "\n")
+    print(f"模板 {len(out['templates'])} 条 / 动态 {len(dynamic)} 处 → {args.out}")
+    return 0
+
+
+# ---------------------------------------------------------------- 应用
+
+
+def _char_index(lines: list[str], lineno: int, col_byte: int) -> int:
+    """(行, UTF-8 字节列) → 全文**字符**偏移。
+
+    ast 的 col_offset 按 UTF-8 字节计；中文注释/文案在行内时，按字符切会错位。
+    """
+    prefix = sum(len(x) for x in lines[: lineno - 1])
+    line = lines[lineno - 1] if lineno - 1 < len(lines) else ""
+    prefix += len(line.encode("utf-8")[:col_byte].decode("utf-8", errors="ignore"))
+    return prefix
+
+
+def _rebuild_call(src: str, lines: list[str], call: ast.Call,
+                  key: str, slots: list[dict]) -> tuple[str, int, int]:
+    """把一次 AppError(...) 调用重排成「每参数一行」，并追加 key/params。
+
+    返回 (新文本, 起, 止)：调用方按偏移替换。**只动这个调用的源码区间**，
+    参数表达式（含跨行拼接的 f-string）原样搬运 —— 中文 message 一个字符都不改。
+    """
+    start = _char_index(lines, call.lineno, call.col_offset)
+    end = _char_index(lines, call.end_lineno, call.end_col_offset or 0)
+    line_start = src.rfind("\n", 0, start) + 1
+    base = re.match(r"[ \t]*", src[line_start:start]).group(0)
+    pad = base + "    "
+    arg_texts = [ast.get_source_segment(src, a) or "" for a in call.args]
+    kw_texts = [ast.get_source_segment(src, k) or "" for k in call.keywords if k.arg]
+    parts = [*arg_texts, *kw_texts, f"key={json.dumps(key)}"]
+    if slots:
+        pairs = ", ".join(
+            f'"{f"p{i + 1}"}": {("repr(" + s["expr"] + ")") if s["repr"] else s["expr"]}'
+            for i, s in enumerate(slots)
+        )
+        parts.append(f"params={{{pairs}}}")
+    body = "".join(f"{pad}{p},\n" for p in parts)
+    return f"AppError(\n{body}{base})", start, end
+
+
+def _load_map(path: str) -> dict[str, dict]:
+    data = json.loads(pathlib.Path(path).read_text())
+    return {e["template"]: e for e in data["entries"]}
+
+
+def cmd_apply(args: argparse.Namespace) -> int:
+    mapping = _load_map(args.map)
+    changed = 0
+    per_file: dict[pathlib.Path, list] = {}
+    for s in iter_sites():
+        if s["has_key"] or s["info"] is None:
+            continue
+        entry = mapping.get(s["info"]["template"])
+        if entry is None:
+            continue
+        per_file.setdefault(s["path"], []).append((s, entry["key"]))
+
+    for path, items in per_file.items():
+        src = items[0][0]["src"]
+        lines = src.splitlines(keepends=True)
+        # 从后往前改：前面的偏移不受影响
+        for s, key in sorted(items, key=lambda x: (x[0]["call"].lineno, x[0]["call"].col_offset),
+                             reverse=True):
+            new_text, start, end = _rebuild_call(src, lines, s["call"], key, s["info"]["slots"])
+            src = src[:start] + new_text + src[end:]
+            changed += 1
+        path.write_text(src)
+        print(f"{path.relative_to(APP.parent)}: {len(items)} 处")
+    print(f"共改 {changed} 处")
+    return 0
+
+
+# ---------------------------------------------------------------- 目录生成
+
+_VUE_SPECIAL = re.compile(r"(?<!\$)([{}@|])")
+
+
+def _vue_escape(text: str) -> str:
+    """vue-i18n 消息里 `{ } @ |` 是语法字符；字面量要写成 {'{'} 这类转义。"""
+    return _VUE_SPECIAL.sub(lambda m: "{'" + m.group(1) + "'}", text)
+
+
+def _named(template: str) -> str:
+    """中文模板：`{}` 顺序 → `{p1}` `{p2}`，并把其余语法字符转义。"""
+    out, n = [], 0
+    for chunk in re.split(r"(\{\})", template):
+        if chunk == "{}":
+            n += 1
+            out.append(f"{{p{n}}}")
+        else:
+            out.append(_vue_escape(chunk))
+    return "".join(out)
+
+
+def _en_named(text: str) -> str:
+    """英文模板已经写成 `{p1}`：**保护**这些占位符，只转义其余语法字符。"""
+    out: list[str] = []
+    pos = 0
+    for m in re.finditer(r"\{p\d+\}", text):
+        out.append(_vue_escape(text[pos:m.start()]))
+        out.append(m.group(0))
+        pos = m.end()
+    out.append(_vue_escape(text[pos:]))
+    return "".join(out)
+
+
+def cmd_gen(args: argparse.Namespace) -> int:
+    data = json.loads(pathlib.Path(args.map).read_text())
+    for locale in ("zh-CN", "en"):
+        tree: dict = {}
+        for e in sorted(data["entries"], key=lambda x: x["key"]):
+            parts = e["key"].split(".")[1:]      # 去掉前缀 errors
+            node = tree
+            for p in parts[:-1]:
+                node = node.setdefault(p, {})
+            node[parts[-1]] = _named(e["template"]) if locale == "zh-CN" else _en_named(e["en"])
+        _write_catalog(locale, tree)
+    return 0
+
+
+def _write_catalog(locale: str, tree: dict) -> None:
+    def emit(node: dict, depth: int) -> str:
+        pad = "  " * depth
+        lines = []
+        for k, v in node.items():
+            if isinstance(v, dict):
+                lines.append(f"{pad}{k}: {{\n{emit(v, depth + 1)}{pad}}},")
+            else:
+                lines.append(f"{pad}{k}: {json.dumps(v, ensure_ascii=False)},")
+        return "\n".join(lines) + ("\n" if lines else "")
+
+    body = emit(tree, 1)
+    path = LOCALES / locale / "errors.ts"
+    # ⚠️ 只替换标记之间的段落：这个目录文件里还有**手写**的前端兜底文案
+    #    （network / request / 422 detail），整文件重写会把它们抹掉（已踩过一次）。
+    text = path.read_text()
+    begin = "  // ---- BEGIN GENERATED"
+    end = "  // ---- END GENERATED ----\n"
+    i = text.find(begin)
+    j = text.find(end)
+    if i < 0 or j < 0:
+        raise SystemExit(f"{path} 缺少生成标记，拒绝覆盖")
+    text = text[: i + len(begin)] + "\n" + body + text[j:]
+    path.write_text(text)
+    print(f"写出 {path}（保留手写段）")
+
+
+# ---------------------------------------------------------------- 覆盖率
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    mapping = _load_map(args.map)
+    missing: list[str] = []
+    dynamic = 0
+    for s in iter_sites():
+        if s["has_key"]:
+            continue
+        if s["info"] is None:
+            dynamic += 1
+            continue
+        if s["info"]["template"] not in mapping:
+            missing.append(f"{s['rel']}:{s['call'].lineno} {s['info']['template'][:50]}")
+    total = sum(1 for _ in iter_sites())
+    print(f"调用点 {total} 处；动态（allowlist）{dynamic} 处；未建键静态 {len(missing)} 处")
+    for m in missing[:20]:
+        print("  缺键:", m)
+    return 1 if missing else 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    e = sub.add_parser("extract")
+    e.add_argument("--out", default=str(pathlib.Path(__file__).parent / "i18n" / "errors_extract.json"))
+    e.set_defaults(fn=cmd_extract)
+    for name, fn in (("apply", cmd_apply), ("gen", cmd_gen), ("check", cmd_check)):
+        p = sub.add_parser(name)
+        p.add_argument("--map", required=True)
+        p.set_defaults(fn=fn)
+    args = ap.parse_args()
+    return args.fn(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -55,11 +55,23 @@ class AppError(Exception):
         if not user:
             raise AppError(ErrorCode.NOT_FOUND, "用户不存在")
     """
-    def __init__(self, code: ErrorCode, message: str):
+    def __init__(
+        self,
+        code: ErrorCode,
+        message: str,
+        *,
+        key: str | None = None,
+        params: dict[str, object] | None = None,
+    ):
         self.code_enum = code         # 枚举原值（程序内部使用）
         self.code = code.value        # 字符串值（响应给客户端）
         self.status = _STATUS[code]   # 对应的 HTTP 状态码
-        self.message = message        # 人类可读消息
+        self.message = message        # 人类可读消息（中文，**不变**）
+        # 叠加层：前端按 Accept-Language 翻译用的键与插值。
+        # 中文 message 必须与迁移前逐字一致 —— ai_knowledge.knowledge_for_error()
+        # 按文案关键词做强制注入，测试与日志也依赖它；键只做**追加**。
+        self.key = key
+        self.params = params
         super().__init__(message)
 
 
@@ -98,10 +110,13 @@ def register_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(AppError)
     async def _handler(request: Request, exc: AppError):
-        return JSONResponse(
-            status_code=exc.status,
-            content={"error": exc.code, "message": exc.message},
-        )
+        content: dict[str, object] = {"error": exc.code, "message": exc.message}
+        # 只在有值时附加：无键的旧调用点响应形状与今天逐字节一致
+        if exc.key:
+            content["message_key"] = exc.key
+        if exc.params:
+            content["params"] = exc.params
+        return JSONResponse(status_code=exc.status, content=content)
 
     @app.middleware("http")
     async def _catch_unhandled(request: Request, call_next):
@@ -118,5 +133,7 @@ def register_handlers(app: FastAPI) -> None:
                 content={
                     "error": ErrorCode.INTERNAL.value,
                     "message": "服务器内部错误，请稍后再试",
+                    # 500 兜底也要带键：否则英文界面最后一道错误仍是中文
+                    "message_key": "errors.internal.unexpected",
                 },
             )

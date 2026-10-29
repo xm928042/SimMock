@@ -123,6 +123,11 @@ async def revoke_token(
         )
     ).scalar_one_or_none()
     if tok is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"Token {token_id} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"Token {token_id} 不存在",
+            key="errors.token.notFound",
+            params={"p1": token_id},
+        )
     tok.revoked = True
     await session.commit()

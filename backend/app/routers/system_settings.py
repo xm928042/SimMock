@@ -41,7 +41,12 @@ async def list_settings(session: SessionDep, _: AdminDep):
 @router.put("/system-settings/{key}")
 async def update_setting(key: str, payload: SystemSettingUpdate, session: SessionDep, admin: AdminDep):
     if key not in SETTING_DEFS:
-        raise AppError(ErrorCode.BAD_REQUEST, f"未知的配置项：{key}")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"未知的配置项：{key}",
+            key="errors.setting.unknownKey",
+            params={"p1": key},
+        )
     if payload.value is True:
         raw = "true"
     elif payload.value is False:

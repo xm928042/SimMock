@@ -1,0 +1,229 @@
+{
+ "entries": [
+  {
+   "template": "API {} 不存在",
+   "key": "errors.api.notFound",
+   "en": "API {p1} does not exist"
+  },
+  {
+   "template": "未找到属于当前项目的 API",
+   "key": "errors.api.notInProject",
+   "en": "No API belonging to this project was found"
+  },
+  {
+   "template": "账号已被禁用，请联系管理员",
+   "key": "errors.auth.accountDisabled",
+   "en": "This account is disabled — please contact an administrator"
+  },
+  {
+   "template": "用户名或密码错误",
+   "key": "errors.auth.badCredentials",
+   "en": "Incorrect username or password"
+  },
+  {
+   "template": "api_id 不属于当前项目",
+   "key": "errors.comment.apiForeignProject",
+   "en": "api_id does not belong to this project"
+  },
+  {
+   "template": "只能删除自己的评论",
+   "key": "errors.comment.deleteOthers",
+   "en": "You can only delete your own comments"
+  },
+  {
+   "template": "评论正文不能为空",
+   "key": "errors.comment.emptyBody",
+   "en": "The comment body cannot be empty"
+  },
+  {
+   "template": "example_id 不属于 api_id",
+   "key": "errors.comment.exampleForeignApi",
+   "en": "example_id does not belong to that api_id"
+  },
+  {
+   "template": "example_id 不属于当前项目",
+   "key": "errors.comment.exampleForeignProject",
+   "en": "example_id does not belong to this project"
+  },
+  {
+   "template": "评论必须挂在 api_id 或 example_id 上",
+   "key": "errors.comment.missingTarget",
+   "en": "A comment must belong to an api_id or an example_id"
+  },
+  {
+   "template": "评论不存在",
+   "key": "errors.comment.notFound",
+   "en": "The comment does not exist"
+  },
+  {
+   "template": "目录不属于当前项目",
+   "key": "errors.directory.foreign",
+   "en": "The directory does not belong to this project"
+  },
+  {
+   "template": "不能把目录移动到自身的后代下",
+   "key": "errors.directory.moveIntoDescendant",
+   "en": "A directory cannot be moved into its own descendant"
+  },
+  {
+   "template": "同级目录已存在同名 '{}'",
+   "key": "errors.directory.nameTaken",
+   "en": "A sibling directory named '{p1}' already exists"
+  },
+  {
+   "template": "目录 {} 不存在",
+   "key": "errors.directory.notFound",
+   "en": "Directory {p1} does not exist"
+  },
+  {
+   "template": "父目录与当前目录不属于同一项目",
+   "key": "errors.directory.parentForeignProject",
+   "en": "The parent directory belongs to a different project"
+  },
+  {
+   "template": "父目录 {} 不存在",
+   "key": "errors.directory.parentMissing",
+   "en": "Parent directory {p1} does not exist"
+  },
+  {
+   "template": "不能把目录设置为自身的父目录",
+   "key": "errors.directory.selfParent",
+   "en": "A directory cannot be its own parent"
+  },
+  {
+   "template": "用户 {} 已经是项目成员",
+   "key": "errors.member.alreadyMember",
+   "en": "User {p1} is already a member of this project"
+  },
+  {
+   "template": "该用户已经是负责人",
+   "key": "errors.member.alreadyOwner",
+   "en": "That user is already the owner"
+  },
+  {
+   "template": "单次最多添加 50 个成员",
+   "key": "errors.member.batchTooLarge",
+   "en": "At most 50 members can be added at a time"
+  },
+  {
+   "template": "不能修改 owner 的角色",
+   "key": "errors.member.changeOwnerRole",
+   "en": "The owner's role cannot be changed"
+  },
+  {
+   "template": "该用户不是项目成员",
+   "key": "errors.member.notMember",
+   "en": "That user is not a member of this project"
+  },
+  {
+   "template": "owner 不可重复添加为成员",
+   "key": "errors.member.ownerAlreadyMember",
+   "en": "The owner is already a member and cannot be added again"
+  },
+  {
+   "template": "不能移除 owner",
+   "key": "errors.member.removeOwner",
+   "en": "The owner cannot be removed"
+  },
+  {
+   "template": "目标用户不存在",
+   "key": "errors.member.userMissing",
+   "en": "The target user does not exist"
+  },
+  {
+   "template": "项目编码 {} 已存在",
+   "key": "errors.project.codeExists",
+   "en": "Project code {p1} already exists"
+  },
+  {
+   "template": "默认 AI 源「{}」已禁用，请先启用",
+   "key": "errors.project.defaultAiSourceDisabled",
+   "en": "The default AI source “{p1}” is disabled — enable it first"
+  },
+  {
+   "template": "默认 AI 源不存在",
+   "key": "errors.project.defaultAiSourceMissing",
+   "en": "The default AI source does not exist"
+  },
+  {
+   "template": "默认 AI 源不存在（或不属于本项目）",
+   "key": "errors.project.defaultAiSourceMissingOrForeign",
+   "en": "The default AI source does not exist (or does not belong to this project)"
+  },
+  {
+   "template": "默认 AI 源「{}」暂无可用 Key，不可设为默认",
+   "key": "errors.project.defaultAiSourceNoKey",
+   "en": "The default AI source “{p1}” has no usable key, so it cannot be the default"
+  },
+  {
+   "template": "默认 AI 源未被授权给本项目，请联系管理员授权",
+   "key": "errors.project.defaultAiSourceNotGranted",
+   "en": "The default AI source is not granted to this project — ask an administrator to grant it"
+  },
+  {
+   "template": "默认数据源「{}」已禁用，请先启用",
+   "key": "errors.project.defaultDatasourceDisabled",
+   "en": "The default datasource “{p1}” is disabled — enable it first"
+  },
+  {
+   "template": "默认数据源不存在（或不属于本项目）",
+   "key": "errors.project.defaultDatasourceMissing",
+   "en": "The default datasource does not exist (or does not belong to this project)"
+  },
+  {
+   "template": "不支持的假数据语言 {}；可用值见 GET /api/v1/template/faker/locales（共 {} 个）",
+   "key": "errors.project.unsupportedFakerLocale",
+   "en": "Unsupported fake-data locale {p1}; see GET /api/v1/template/faker/locales for the {p2} supported values"
+  },
+  {
+   "template": "未知的配置项：{}",
+   "key": "errors.setting.unknownKey",
+   "en": "Unknown setting: {p1}"
+  },
+  {
+   "template": "Token {} 不存在",
+   "key": "errors.token.notFound",
+   "en": "Token {p1} does not exist"
+  },
+  {
+   "template": "不能删除当前登录用户",
+   "key": "errors.user.cannotDeleteSelf",
+   "en": "You cannot delete the signed-in user"
+  },
+  {
+   "template": "不能禁用当前登录用户",
+   "key": "errors.user.cannotDisableSelf",
+   "en": "You cannot disable the signed-in user"
+  },
+  {
+   "template": "不能取消自己的管理员权限",
+   "key": "errors.user.cannotRevokeOwnAdmin",
+   "en": "You cannot revoke your own administrator rights"
+  },
+  {
+   "template": "不能直接删除管理员，请先将其设为普通用户",
+   "key": "errors.user.deleteAdminFirst",
+   "en": "Demote the administrator to a regular user before deleting the account"
+  },
+  {
+   "template": "不能直接禁用管理员，请先将其设为普通用户",
+   "key": "errors.user.disableAdminFirst",
+   "en": "Demote the administrator to a regular user before disabling the account"
+  },
+  {
+   "template": "用户 {} 已存在",
+   "key": "errors.user.exists",
+   "en": "User {p1} already exists"
+  },
+  {
+   "template": "用户 {} 不存在",
+   "key": "errors.user.notFound",
+   "en": "User {p1} does not exist"
+  },
+  {
+   "template": "旧密码错误",
+   "key": "errors.user.oldPasswordWrong",
+   "en": "The current password is incorrect"
+  }
+ ]
+}

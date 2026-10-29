@@ -56,7 +56,12 @@ async def _get_directory_or_404(
         )
     ).scalar_one_or_none()
     if directory is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"目录 {directory_id} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"目录 {directory_id} 不存在",
+            key="errors.directory.notFound",
+            params={"p1": directory_id},
+        )
     return directory
 
 
@@ -76,14 +81,27 @@ async def _ensure_same_project_parent(
     if parent_id == 0:
         return
     if self_id is not None and parent_id == self_id:
-        raise AppError(ErrorCode.BAD_REQUEST, "不能把目录设置为自身的父目录")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "不能把目录设置为自身的父目录",
+            key="errors.directory.selfParent",
+        )
     parent = (
         await session.execute(select(Directory).where(Directory.id == parent_id))
     ).scalar_one_or_none()
     if parent is None:
-        raise AppError(ErrorCode.BAD_REQUEST, f"父目录 {parent_id} 不存在")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"父目录 {parent_id} 不存在",
+            key="errors.directory.parentMissing",
+            params={"p1": parent_id},
+        )
     if parent.project_id != project_id:
-        raise AppError(ErrorCode.BAD_REQUEST, "父目录与当前目录不属于同一项目")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "父目录与当前目录不属于同一项目",
+            key="errors.directory.parentForeignProject",
+        )
 
 
 async def _ensure_no_cycle(
@@ -99,7 +117,11 @@ async def _ensure_no_cycle(
     visited: set[int] = set()
     while current and current != 0:
         if current == directory_id:
-            raise AppError(ErrorCode.BAD_REQUEST, "不能把目录移动到自身的后代下")
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "不能把目录移动到自身的后代下",
+                key="errors.directory.moveIntoDescendant",
+            )
         if current in visited:
             # 数据已经存在环（理论上不该发生），中止防止死循环
             break
@@ -130,7 +152,12 @@ async def _ensure_no_duplicate_name(
     if exclude_id is not None:
         stmt = stmt.where(Directory.id != exclude_id)
     if (await session.execute(stmt)).scalar_one_or_none() is not None:
-        raise AppError(ErrorCode.CONFLICT, f"同级目录已存在同名 '{name}'")
+        raise AppError(
+            ErrorCode.CONFLICT,
+            f"同级目录已存在同名 '{name}'",
+            key="errors.directory.nameTaken",
+            params={"p1": name},
+        )
 
 
 async def _collect_descendant_ids(

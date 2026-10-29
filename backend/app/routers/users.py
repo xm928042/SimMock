@@ -78,7 +78,11 @@ async def change_password(
 ):
     """修改当前用户密码。"""
     if not verify_password(body.old_password, current_user.password_hash):
-        raise AppError(ErrorCode.UNAUTHORIZED, "旧密码错误")
+        raise AppError(
+            ErrorCode.UNAUTHORIZED,
+            "旧密码错误",
+            key="errors.user.oldPasswordWrong",
+        )
 
     current_user.password_hash = hash_password(body.new_password)
     current_user.must_change_password = False
@@ -102,7 +106,12 @@ async def create_user(
         await session.execute(select(User).where(User.username == body.username))
     ).scalar_one_or_none()
     if exists:
-        raise AppError(ErrorCode.CONFLICT, f"用户 {body.username} 已存在")
+        raise AppError(
+            ErrorCode.CONFLICT,
+            f"用户 {body.username} 已存在",
+            key="errors.user.exists",
+            params={"p1": body.username},
+        )
 
     new_user = User(
         username=body.username,
@@ -165,7 +174,12 @@ async def admin_reset_password(
         await session.execute(select(User).where(User.id == user_id))
     ).scalar_one_or_none()
     if target is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"用户 {user_id} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"用户 {user_id} 不存在",
+            key="errors.user.notFound",
+            params={"p1": user_id},
+        )
 
     target.password_hash = hash_password(body.new_password)
     target.must_change_password = True
@@ -192,7 +206,12 @@ async def admin_update_user(
         await session.execute(select(User).where(User.id == user_id))
     ).scalar_one_or_none()
     if target is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"用户 {user_id} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"用户 {user_id} 不存在",
+            key="errors.user.notFound",
+            params={"p1": user_id},
+        )
 
     # 通过 model_dump(exclude_unset=True) 区分「未传字段」与「显式传 None」
     payload = body.model_dump(exclude_unset=True)
@@ -206,15 +225,27 @@ async def admin_update_user(
     if "is_admin" in payload and payload["is_admin"] is not None:
         new_role = bool(payload["is_admin"])
         if target.id == current_user.id and not new_role:
-            raise AppError(ErrorCode.BAD_REQUEST, "不能取消自己的管理员权限")
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "不能取消自己的管理员权限",
+                key="errors.user.cannotRevokeOwnAdmin",
+            )
         target.is_admin = new_role
 
     if "is_disabled" in payload and payload["is_disabled"] is not None:
         new_disabled = bool(payload["is_disabled"])
         if target.id == current_user.id and new_disabled:
-            raise AppError(ErrorCode.BAD_REQUEST, "不能禁用当前登录用户")
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "不能禁用当前登录用户",
+                key="errors.user.cannotDisableSelf",
+            )
         if target.is_admin and new_disabled:
-            raise AppError(ErrorCode.BAD_REQUEST, "不能直接禁用管理员，请先将其设为普通用户")
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "不能直接禁用管理员，请先将其设为普通用户",
+                key="errors.user.disableAdminFirst",
+            )
         target.is_disabled = new_disabled
 
     await session.commit()
@@ -293,16 +324,29 @@ async def delete_user(
     其在其它项目里的成员关系删除；存活项目里审计日志的 user_id 置空。
     """
     if user_id == current_user.id:
-        raise AppError(ErrorCode.BAD_REQUEST, "不能删除当前登录用户")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "不能删除当前登录用户",
+            key="errors.user.cannotDeleteSelf",
+        )
 
     target = (
         await session.execute(select(User).where(User.id == user_id))
     ).scalar_one_or_none()
     if target is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"用户 {user_id} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"用户 {user_id} 不存在",
+            key="errors.user.notFound",
+            params={"p1": user_id},
+        )
 
     if target.is_admin:
-        raise AppError(ErrorCode.BAD_REQUEST, "不能直接删除管理员，请先将其设为普通用户")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "不能直接删除管理员，请先将其设为普通用户",
+            key="errors.user.deleteAdminFirst",
+        )
 
     # 名下项目保留并转给执行删除的管理员，其余引用按 ondelete= 语义逐条清理
     await _purge_user_references(

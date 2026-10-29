@@ -88,11 +88,20 @@ async def add_member(
         await session.execute(select(User).where(User.username == body.username))
     ).scalar_one_or_none()
     if target_user is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"用户 {body.username} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"用户 {body.username} 不存在",
+            key="errors.user.notFound",
+            params={"p1": body.username},
+        )
 
     # 不允许把自己（owner）再加为 member
     if target_user.id == project.owner_id:
-        raise AppError(ErrorCode.CONFLICT, "owner 不可重复添加为成员")
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "owner 不可重复添加为成员",
+            key="errors.member.ownerAlreadyMember",
+        )
 
     # 检查是否已经是成员
     exists = (
@@ -104,7 +113,12 @@ async def add_member(
         )
     ).scalar_one_or_none()
     if exists:
-        raise AppError(ErrorCode.CONFLICT, f"用户 {body.username} 已经是项目成员")
+        raise AppError(
+            ErrorCode.CONFLICT,
+            f"用户 {body.username} 已经是项目成员",
+            key="errors.member.alreadyMember",
+            params={"p1": body.username},
+        )
 
     member = ProjectMember(
         project_id=project.id,
@@ -157,7 +171,11 @@ async def batch_add_members(
             if name and name not in names:
                 names.append(name)
     if len(names) > 50:
-        raise AppError(ErrorCode.BAD_REQUEST, "单次最多添加 50 个成员")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "单次最多添加 50 个成员",
+            key="errors.member.batchTooLarge",
+        )
 
     added: list[str] = []
     failed: list[MemberBatchFailure] = []
@@ -213,7 +231,11 @@ async def set_member_role(
 ):
     """切换成员角色（member/viewer/admin）。owner 或项目 admin 可调用，不能改 owner。"""
     if user_id == project.owner_id:
-        raise AppError(ErrorCode.BAD_REQUEST, "不能修改 owner 的角色")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "不能修改 owner 的角色",
+            key="errors.member.changeOwnerRole",
+        )
     member = (
         await session.execute(
             select(ProjectMember).where(
@@ -223,7 +245,11 @@ async def set_member_role(
         )
     ).scalar_one_or_none()
     if member is None:
-        raise AppError(ErrorCode.NOT_FOUND, "该用户不是项目成员")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            "该用户不是项目成员",
+            key="errors.member.notMember",
+        )
     member.role = body.role
     await session.flush()
     await write_audit(
@@ -266,7 +292,11 @@ async def remove_member(
     不能移除 owner 自己（要换负责人走转让接口）。
     """
     if user_id == project.owner_id:
-        raise AppError(ErrorCode.BAD_REQUEST, "不能移除 owner")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "不能移除 owner",
+            key="errors.member.removeOwner",
+        )
 
     member = (
         await session.execute(
@@ -277,7 +307,11 @@ async def remove_member(
         )
     ).scalar_one_or_none()
     if member is None:
-        raise AppError(ErrorCode.NOT_FOUND, "该用户不是项目成员")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            "该用户不是项目成员",
+            key="errors.member.notMember",
+        )
 
     # Get username for the audit record before deletion
     target_user = (
@@ -319,10 +353,18 @@ async def transfer_owner(
         await session.execute(select(User).where(User.id == body.user_id))
     ).scalar_one_or_none()
     if target_user is None:
-        raise AppError(ErrorCode.NOT_FOUND, "目标用户不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            "目标用户不存在",
+            key="errors.member.userMissing",
+        )
 
     if target_user.id == project.owner_id:
-        raise AppError(ErrorCode.BAD_REQUEST, "该用户已经是负责人")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "该用户已经是负责人",
+            key="errors.member.alreadyOwner",
+        )
 
     target_member = (
         await session.execute(

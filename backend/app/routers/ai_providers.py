@@ -506,7 +506,12 @@ async def grant_users(session: SessionDep, admin: AdminDep,
             select(User).where(User.id == uid)
         )).scalar_one_or_none()
         if u is None:
-            raise AppError(ErrorCode.NOT_FOUND, f"用户 {uid} 不存在")
+            raise AppError(
+                ErrorCode.NOT_FOUND,
+                f"用户 {uid} 不存在",
+                key="errors.user.notFound",
+                params={"p1": uid},
+            )
         g = (await session.execute(
             select(AIConfigUserGrant).where(
                 AIConfigUserGrant.system_config_id == provider_id,

@@ -2,6 +2,71 @@
  * Errors and diagnostics: frontend fallback copy.
  */
 export default {
+  // ---- BEGIN GENERATED
+  api: {
+    notFound: "API {p1} does not exist",
+    notInProject: "No API belonging to this project was found",
+  },
+  auth: {
+    accountDisabled: "This account is disabled — please contact an administrator",
+    badCredentials: "Incorrect username or password",
+  },
+  comment: {
+    apiForeignProject: "api_id does not belong to this project",
+    deleteOthers: "You can only delete your own comments",
+    emptyBody: "The comment body cannot be empty",
+    exampleForeignApi: "example_id does not belong to that api_id",
+    exampleForeignProject: "example_id does not belong to this project",
+    missingTarget: "A comment must belong to an api_id or an example_id",
+    notFound: "The comment does not exist",
+  },
+  directory: {
+    foreign: "The directory does not belong to this project",
+    moveIntoDescendant: "A directory cannot be moved into its own descendant",
+    nameTaken: "A sibling directory named '{p1}' already exists",
+    notFound: "Directory {p1} does not exist",
+    parentForeignProject: "The parent directory belongs to a different project",
+    parentMissing: "Parent directory {p1} does not exist",
+    selfParent: "A directory cannot be its own parent",
+  },
+  member: {
+    alreadyMember: "User {p1} is already a member of this project",
+    alreadyOwner: "That user is already the owner",
+    batchTooLarge: "At most 50 members can be added at a time",
+    changeOwnerRole: "The owner's role cannot be changed",
+    notMember: "That user is not a member of this project",
+    ownerAlreadyMember: "The owner is already a member and cannot be added again",
+    removeOwner: "The owner cannot be removed",
+    userMissing: "The target user does not exist",
+  },
+  project: {
+    codeExists: "Project code {p1} already exists",
+    defaultAiSourceDisabled: "The default AI source “{p1}” is disabled — enable it first",
+    defaultAiSourceMissing: "The default AI source does not exist",
+    defaultAiSourceMissingOrForeign: "The default AI source does not exist (or does not belong to this project)",
+    defaultAiSourceNoKey: "The default AI source “{p1}” has no usable key, so it cannot be the default",
+    defaultAiSourceNotGranted: "The default AI source is not granted to this project — ask an administrator to grant it",
+    defaultDatasourceDisabled: "The default datasource “{p1}” is disabled — enable it first",
+    defaultDatasourceMissing: "The default datasource does not exist (or does not belong to this project)",
+    unsupportedFakerLocale: "Unsupported fake-data locale {p1}; see GET /api/v1/template/faker/locales for the {p2} supported values",
+  },
+  setting: {
+    unknownKey: "Unknown setting: {p1}",
+  },
+  token: {
+    notFound: "Token {p1} does not exist",
+  },
+  user: {
+    cannotDeleteSelf: "You cannot delete the signed-in user",
+    cannotDisableSelf: "You cannot disable the signed-in user",
+    cannotRevokeOwnAdmin: "You cannot revoke your own administrator rights",
+    deleteAdminFirst: "Demote the administrator to a regular user before deleting the account",
+    disableAdminFirst: "Demote the administrator to a regular user before disabling the account",
+    exists: "User {p1} already exists",
+    notFound: "User {p1} does not exist",
+    oldPasswordWrong: "The current password is incorrect",
+  },
+  // ---- END GENERATED ----
   network: {
     timeout: 'The request timed out — the service did not respond. Try again later.',
     unreachable: 'Cannot reach the server — check that the backend service is running.',

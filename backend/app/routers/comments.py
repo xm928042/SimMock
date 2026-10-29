@@ -80,9 +80,17 @@ async def create_comment(
 ) -> CommentRead:
     text = body.body.strip()
     if not text:
-        raise AppError(ErrorCode.BAD_REQUEST, "评论正文不能为空")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "评论正文不能为空",
+            key="errors.comment.emptyBody",
+        )
     if body.api_id is None and body.example_id is None:
-        raise AppError(ErrorCode.BAD_REQUEST, "评论必须挂在 api_id 或 example_id 上")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "评论必须挂在 api_id 或 example_id 上",
+            key="errors.comment.missingTarget",
+        )
     # 校验父行存在的同时**锁住它们**（FOR UPDATE）：否则「校验通过 → 别人删掉
     # 这个接口/模板 → 我们插入评论」这个窗口里，评论会挂到一个已经不存在的父行
     # 上。生产库零外键（见 mockapi_schema.sql 文件头），没人会来兜底，这条评论
@@ -97,7 +105,11 @@ async def create_comment(
             .with_for_update()
         )).scalar_one_or_none()
         if locked is None:
-            raise AppError(ErrorCode.BAD_REQUEST, "api_id 不属于当前项目")
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "api_id 不属于当前项目",
+                key="errors.comment.apiForeignProject",
+            )
     if body.example_id is not None:
         # 单表锁模板行：删模板走 examples.py 的 delete(ApiExample)，会撞同一行。
         owner_api = (await session.execute(
@@ -106,9 +118,17 @@ async def create_comment(
             .with_for_update()
         )).scalar_one_or_none()
         if owner_api is None:
-            raise AppError(ErrorCode.BAD_REQUEST, "example_id 不属于当前项目")
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "example_id 不属于当前项目",
+                key="errors.comment.exampleForeignProject",
+            )
         if body.api_id is not None and owner_api != body.api_id:
-            raise AppError(ErrorCode.BAD_REQUEST, "example_id 不属于 api_id")
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "example_id 不属于 api_id",
+                key="errors.comment.exampleForeignApi",
+            )
         # 项目归属另查一次（不加锁，锁已经拿在上一条语句上）
         ok = (await session.execute(
             select(ApiExample.id).join(Api, Api.id == ApiExample.api_id).where(
@@ -116,7 +136,11 @@ async def create_comment(
             )
         )).scalar_one_or_none()
         if ok is None:
-            raise AppError(ErrorCode.BAD_REQUEST, "example_id 不属于当前项目")
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "example_id 不属于当前项目",
+                key="errors.comment.exampleForeignProject",
+            )
     c = Comment(
         project_id=project.id, api_id=body.api_id, example_id=body.example_id,
         user_id=user.id, body=text,
@@ -139,7 +163,11 @@ async def delete_comment(
 ) -> None:
     c = (await session.execute(select(Comment).where(Comment.id == comment_id))).scalar_one_or_none()
     if c is None:
-        raise AppError(ErrorCode.NOT_FOUND, "评论不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            "评论不存在",
+            key="errors.comment.notFound",
+        )
     project = (await session.execute(
         select(Project).where(Project.id == c.project_id)
     )).scalar_one_or_none()
@@ -150,7 +178,11 @@ async def delete_comment(
         # 统一 404"同一口径，避免按 id 枚举）。
         # 早先这里用 scalar_one()，孤儿行会让 DELETE /comments/{id} 直接 500。
         if not getattr(user, "is_admin", False):
-            raise AppError(ErrorCode.NOT_FOUND, "评论不存在")
+            raise AppError(
+                ErrorCode.NOT_FOUND,
+                "评论不存在",
+                key="errors.comment.notFound",
+            )
     elif not getattr(user, "is_admin", False):
         member = (await session.execute(
             select(ProjectMember.id).where(
@@ -160,8 +192,16 @@ async def delete_comment(
         )).scalar_one_or_none()
         # 非成员与不存在统一 404，避免按 id 枚举评论
         if member is None and project.owner_id != user.id:
-            raise AppError(ErrorCode.NOT_FOUND, "评论不存在")
+            raise AppError(
+                ErrorCode.NOT_FOUND,
+                "评论不存在",
+                key="errors.comment.notFound",
+            )
         if project.owner_id != user.id and c.user_id != user.id:
-            raise AppError(ErrorCode.FORBIDDEN, "只能删除自己的评论")
+            raise AppError(
+                ErrorCode.FORBIDDEN,
+                "只能删除自己的评论",
+                key="errors.comment.deleteOthers",
+            )
     await session.delete(c)
     await session.commit()

@@ -64,3 +64,6 @@ graphify-out/
 
 # 基准评测的 LLM 回复缓存（本地产物，不入库）
 backend/benchmark/.cache.json
+
+# 生成物（i18n 工具中间产物）
+backend/scripts/i18n/errors_extract.json

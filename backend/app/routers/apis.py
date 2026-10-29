@@ -74,7 +74,12 @@ async def _get_api_or_404(session: AsyncSession, api_id: int) -> Api:
         await session.execute(select(Api).where(Api.id == api_id))
     ).scalar_one_or_none()
     if api is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"API {api_id} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"API {api_id} 不存在",
+            key="errors.api.notFound",
+            params={"p1": api_id},
+        )
     return api
 
 
@@ -90,9 +95,18 @@ async def _validate_directory(
         )
     ).scalar_one_or_none()
     if d is None:
-        raise AppError(ErrorCode.BAD_REQUEST, f"目录 {directory_id} 不存在")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"目录 {directory_id} 不存在",
+            key="errors.directory.notFound",
+            params={"p1": directory_id},
+        )
     if d.project_id != project_id:
-        raise AppError(ErrorCode.BAD_REQUEST, "目录不属于当前项目")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "目录不属于当前项目",
+            key="errors.directory.foreign",
+        )
 
 
 def _validate_path_for_match_type(match_type: str, path: str) -> None:
@@ -422,7 +436,11 @@ async def batch_move_apis(
     ).all()
     valid_ids = [r[0] for r in rows]
     if not valid_ids:
-        raise AppError(ErrorCode.BAD_REQUEST, "未找到属于当前项目的 API")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "未找到属于当前项目的 API",
+            key="errors.api.notInProject",
+        )
 
     await session.execute(
         update(Api)

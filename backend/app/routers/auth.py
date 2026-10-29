@@ -55,11 +55,19 @@ async def login(
             await session.commit()
         except Exception:
             await session.rollback()
-        raise AppError(ErrorCode.UNAUTHORIZED, "用户名或密码错误")
+        raise AppError(
+            ErrorCode.UNAUTHORIZED,
+            "用户名或密码错误",
+            key="errors.auth.badCredentials",
+        )
 
     # 被禁用的账号明确拒绝（用户名密码对了才走到这里，不存在枚举问题）
     if getattr(user, "is_disabled", False):
-        raise AppError(ErrorCode.FORBIDDEN, "账号已被禁用，请联系管理员")
+        raise AppError(
+            ErrorCode.FORBIDDEN,
+            "账号已被禁用，请联系管理员",
+            key="errors.auth.accountDisabled",
+        )
 
     # 登录有效期：管理员在「系统设置」页保存后优先于环境变量（下次登录起生效）
     from app.services.system_settings import get_bool_setting, get_int_setting

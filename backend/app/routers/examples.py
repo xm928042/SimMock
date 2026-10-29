@@ -102,7 +102,12 @@ async def _get_api_or_404(session: AsyncSession, api_id: int) -> Api:
         await session.execute(select(Api).where(Api.id == api_id))
     ).scalar_one_or_none()
     if api is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"API {api_id} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"API {api_id} 不存在",
+            key="errors.api.notFound",
+            params={"p1": api_id},
+        )
     return api
 
 

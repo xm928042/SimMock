@@ -39,7 +39,12 @@ async def create_project(
         await session.execute(select(Project).where(Project.code == body.code))
     ).scalar_one_or_none()
     if exists:
-        raise AppError(ErrorCode.CONFLICT, f"项目编码 {body.code} 已存在")
+        raise AppError(
+            ErrorCode.CONFLICT,
+            f"项目编码 {body.code} 已存在",
+            key="errors.project.codeExists",
+            params={"p1": body.code},
+        )
 
     project = Project(
         code=body.code,
@@ -261,14 +266,15 @@ async def update_project(
         # 「上游删了一个 locale」会变成「想改都得先改约束」。
         loc = update_data["faker_locale"]
         if not faker_locales.is_supported(loc):
-            # ⚠️ `AppError(code, message)` 只有两个参数。多传第三个会让构造器
-            # TypeError → 500 逃逸（写测试时才发现的）。所以出路信息拼进
-            # message，而不是塞进不存在的 detail 参数。
+            # 出路信息拼进 message（而不是另开参数）：中文 message 是 AI 修复
+            # 链路与日志的输入，必须自洽可读；可翻译的机器可读部分走 key+params。
             raise AppError(
                 ErrorCode.BAD_REQUEST,
                 f"不支持的假数据语言 {loc!r}；"
                 f"可用值见 GET /api/v1/template/faker/locales"
                 f"（共 {len(faker_locales.ALL_LOCALES)} 个）",
+                key="errors.project.unsupportedFakerLocale",
+                params={"p1": repr(loc), "p2": len(faker_locales.ALL_LOCALES)},
             )
     if "default_ai_binding_id" in update_data:
         bid = update_data["default_ai_binding_id"]
@@ -281,12 +287,18 @@ async def update_project(
                 select(AIConfig).where(AIConfig.id == bid)
             )).scalar_one_or_none()
             if row is None:
-                raise AppError(ErrorCode.BAD_REQUEST,
-                               "默认 AI 源不存在")
+                raise AppError(
+                    ErrorCode.BAD_REQUEST,
+                    "默认 AI 源不存在",
+                    key="errors.project.defaultAiSourceMissing",
+                )
             if getattr(row, "scope", None) == "project":
                 if row.project_id != project.id:
-                    raise AppError(ErrorCode.BAD_REQUEST,
-                                   "默认 AI 源不存在（或不属于本项目）")
+                    raise AppError(
+                        ErrorCode.BAD_REQUEST,
+                        "默认 AI 源不存在（或不属于本项目）",
+                        key="errors.project.defaultAiSourceMissingOrForeign",
+                    )
             elif getattr(row, "scope", None) == "system":
                 grant = (await session.execute(
                     select(AIConfigGrant).where(
@@ -296,17 +308,31 @@ async def update_project(
                     )
                 )).scalar_one_or_none()
                 if grant is None:
-                    raise AppError(ErrorCode.BAD_REQUEST,
-                                   "默认 AI 源未被授权给本项目，请联系管理员授权")
+                    raise AppError(
+                        ErrorCode.BAD_REQUEST,
+                        "默认 AI 源未被授权给本项目，请联系管理员授权",
+                        key="errors.project.defaultAiSourceNotGranted",
+                    )
             else:
-                raise AppError(ErrorCode.BAD_REQUEST,
-                               "默认 AI 源不存在（或不属于本项目）")
+                raise AppError(
+                    ErrorCode.BAD_REQUEST,
+                    "默认 AI 源不存在（或不属于本项目）",
+                    key="errors.project.defaultAiSourceMissingOrForeign",
+                )
             if not row.is_enabled:
-                raise AppError(ErrorCode.BAD_REQUEST,
-                               f"默认 AI 源「{row.name}」已禁用，请先启用")
+                raise AppError(
+                    ErrorCode.BAD_REQUEST,
+                    f"默认 AI 源「{row.name}」已禁用，请先启用",
+                    key="errors.project.defaultAiSourceDisabled",
+                    params={"p1": row.name},
+                )
             if not _row_hosted(row):
-                raise AppError(ErrorCode.BAD_REQUEST,
-                               f"默认 AI 源「{row.name}」暂无可用 Key，不可设为默认")
+                raise AppError(
+                    ErrorCode.BAD_REQUEST,
+                    f"默认 AI 源「{row.name}」暂无可用 Key，不可设为默认",
+                    key="errors.project.defaultAiSourceNoKey",
+                    params={"p1": row.name},
+                )
     if "default_datasource_id" in update_data:
         dsid = update_data["default_datasource_id"]
         if dsid is not None:
@@ -319,11 +345,18 @@ async def update_project(
                 )
             )).scalar_one_or_none()
             if ds is None:
-                raise AppError(ErrorCode.BAD_REQUEST,
-                               "默认数据源不存在（或不属于本项目）")
+                raise AppError(
+                    ErrorCode.BAD_REQUEST,
+                    "默认数据源不存在（或不属于本项目）",
+                    key="errors.project.defaultDatasourceMissing",
+                )
             if not getattr(ds, "is_enabled", True):
-                raise AppError(ErrorCode.BAD_REQUEST,
-                               f"默认数据源「{ds.name}」已禁用，请先启用")
+                raise AppError(
+                    ErrorCode.BAD_REQUEST,
+                    f"默认数据源「{ds.name}」已禁用，请先启用",
+                    key="errors.project.defaultDatasourceDisabled",
+                    params={"p1": ds.name},
+                )
     for key, value in update_data.items():
         setattr(project, key, value)
     await session.flush()
