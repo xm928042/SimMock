@@ -73,9 +73,9 @@
             <el-select v-model="sourceFilter" :placeholder="t('projectVars.sourceAll')" clearable class="page-filter-input">
               <el-option
                 v-for="o in sourceOptions"
-                :key="o"
-                :label="o"
-                :value="o"
+                :key="o.value"
+                :label="o.label"
+                :value="o.value"
               />
             </el-select>
           </div>
@@ -189,7 +189,7 @@
            空串），保留只为防空值渲染出空白单元格。 -->
       <el-table-column :label="t('projectVars.colSource')" width="110" resizable>
         <template #default="{ row }">
-          <span>{{ row.source || t('common.state.manual') }}</span>
+          <span>{{ sourceLabel(row.source) }}</span>
         </template>
       </el-table-column>
       <el-table-column :label="t('projectVars.colUpdatedAt')" width="170" resizable>
@@ -283,7 +283,7 @@
           </template>
         </el-table-column>
         <el-table-column :label="t('projectVars.colSource')" width="90">
-          <template #default="{ row }">{{ row.source || t('common.state.manual') }}</template>
+          <template #default="{ row }">{{ sourceLabel(row.source) }}</template>
         </el-table-column>
         <el-table-column :label="t('projectVars.colActions')" width="70" align="right">
           <template #default="{ row }">
@@ -314,7 +314,7 @@
           <el-input v-model="form.description" type="textarea" :rows="2" maxlength="500" />
         </el-form-item>
         <el-form-item v-if="form.id" :label="t('projectVars.colSource')">
-          <span class="vars-ro">{{ editingSource || t('common.state.manual') }}{{ t('projectVars.readonlySuffix') }}</span>
+          <span class="vars-ro">{{ sourceLabel(editingSource) }}{{ t('projectVars.readonlySuffix') }}</span>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -374,7 +374,6 @@ import {
   MAX_PAGE_SIZE,
   PAGE_SIZE,
   batchDeleteVariables,
-  listVariableSources,
   createVariable,
   deleteVariable,
   listVariables,
@@ -385,6 +384,7 @@ import { confirmAction } from '@/utils/confirm'
 import { invalidateBankVars } from '@/utils/bankVarNames'
 import { formatTime, utcTitle } from '@/utils/datetime'
 import { makeRowIndex } from '@/utils/rowIndex'
+import { sourceLabel, sourceOptions as sourceOptionList } from '@/utils/varSource'
 import CodeExpandDialog from '@/components/common/CodeExpandDialog.vue'
 
 const { t } = useI18n()
@@ -453,15 +453,13 @@ const sourceFilter = ref('')
  * ⚠️ 历史上「硬编码手动/导入」踩过的坑（库里根本没有「导入」，那一项永远筛出
  * 0 条）正是这次翻转要避免复发的东西：选项必须与库里**能出现**的值同源。
  */
-const sourceOptions = ref<string[]>([])
-async function loadSourceOptions() {
-  try {
-    const { data } = await listVariableSources(projectId.value)
-    sourceOptions.value = data.items
-  } catch {
-    // 取不到就留空下拉（只剩「全部」）—— 不影响其它筛选，不要为它弹 toast
-  }
-}
+/** 筛选项：恒定两项（手动 / 自动写入），空库也两项。
+ *  ⚠️ 取自 utils/varSource.ts 的固定枚举，**不再请求后端 sources 端点**：
+ *  那个端点返回的是后端的中文原值，英文界面下直接渲染就是中文（2026-10-30
+ *  实测），而前端拿着它做筛选参数又必须用中文 —— 同一个值两种身份，交给
+ *  单一入口处理：`value` 用中文原值发请求，`label` 走 i18n 显示。
+ *  后端 `list_variables` 仍只认这两个值，故这里的 value 与它逐字一致。 */
+const sourceOptions = sourceOptionList()
 /** 已明文展示的行 id；掩码行不在此集合 */
 // 2026-10-13：去掉「值掩码 + 查看明文」整套机制（用户要求全局变量直接显示明文）。
 // 列表统一 masked=false（2026-10-13 起去掉掩码/查看明文整套机制），值列与弹窗直接用 row.value。
@@ -692,7 +690,7 @@ async function onBatchDelete() {
 onMounted(() => {
   reload()
   // 来源下拉的选项要单独取（与列表并行，不互相阻塞）
-  void loadSourceOptions()
+  // 来源筛选项是固定枚举（见 sourceOptions 注释），无需加载
 })
 watch(
   () => route.params.id,
@@ -703,10 +701,8 @@ watch(
     keyword.value = ''
     sourceFilter.value = ''
     page.value = 1
-    // 来源是**项目级**的：换项目后上一项目的来源列表可能完全不适用，
-    // 不清就会出现「下拉里有一项，筛出来永远是 0 条」。
-    sourceOptions.value = []
-    void loadSourceOptions()
+    // 来源筛选项是固定枚举（见 sourceOptions 注释），换项目不变；要清的是
+    // **已选值**，否则上一项目选的「自动写入」会被带到新项目。
     void reload(1)
   },
 )

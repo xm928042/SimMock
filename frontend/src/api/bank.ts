@@ -478,8 +478,11 @@ export function listBankVarNames(projectId: number) {
  * 已收窄成受控枚举（后端 `app/models/bank_variable.py` 顶部有完整理由），前提
  * 就没了：动态取在项目没有接口写回的变量时，下拉只剩「手动」一项，筛选等于失效。
  *
- * 仍然由后端给而不是前端写死两项：枚举的唯一真相在模型层 `VARIABLE_SOURCES`，
- * 前端再抄一份就是第二个会漂的副本。空库也返回两项，顺序即下拉顺序。
+ * ⚠️ 2026-10-30 起**前端已不再调用它**（来源下拉改走 utils/varSource.ts 的固定
+ * 枚举）：本端点返回的是后端的中文原值，而调用方既要拿它当筛选参数（必须中文）
+ * 又要把它当 option label 显示（英文界面下必须是英文）—— 一个值两种身份，
+ * 任何一侧的翻译都会让另一侧失效。端点保留：后端测试仍以它锁定「空库也返回
+ * 两项 / 不泄操作名」这条契约，且它是对外 API 的既有形状，删它要改文档。
  */
 export function listVariableSources(projectId: number) {
   return api.get<{ items: string[] }>(

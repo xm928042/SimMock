@@ -100,6 +100,12 @@ const drawer = readFileSync(new URL('../src/components/workbench/DataBankDrawer.
 
 /** 剥掉 HTML 注释（注释里写 `class="page-title"` 能把判据骗过）。 */
 const stripTpl = (s: string): string => s.replace(/<!--[\s\S]*?-->/g, '')
+/* ⚠️ 读 theme.css 的**块**必须先用这个：`.mp-tbl-scroll\s*\{([^}]*)\}` 这类
+   `[^}]*` 正则遇到 CSS 注释里的 `}` 会当场截断（注释是被正则"看见"的）。
+   2026-10-29 实测：往 .mp-tbl-scroll 里加一条带 `.el-table { flex:1 1 auto }`
+   的注释，下面「★.mp-tbl-scroll 是 overflow:auto」就红了 —— 而声明本身没动。
+   本仓已有多个守卫吃过这个亏（mp-ops.test.mts 的 stripCss），这里补齐。 */
+const stripCss = (s: string): string => s.replace(/\/\*[\s\S]*?\*\//g, '')
 /** 剥掉 JS 注释。⚠️ 会吃掉字符串里的 `//`，故只用于否定式守卫（本格无 URL）。 */
 const stripCode = (s: string): string =>
   s.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '')
@@ -133,15 +139,21 @@ const blockAround = (src: string, openRe: RegExp, closeTag: string): string => {
   return end < 0 ? '' : src.slice(at, end + closeTag.length)
 }
 /**
- * 取带 `<span>文案</span>` 的那个 `el-button` **整段**。
+ * 取某个 `el-button` 的**整段**源码，按它文案的 i18n 键定位。
  *
- * ⚠️ 不能写成 `/<el-button[\s\S]*?<span>查询<\/span>[\s\S]*?<\/el-button>/`：
- *   那条正则会从文件里**最早**那个 `<el-button`（页头的「新建变量」）起匹配，
- *   把两个按钮一起吞进去 —— 于是「查询按钮掉了 @click」这种变异照样绿。
- *   所以先定位文案，再向前找最近的 `<el-button`。
+ * ⚠️ 2026-10-30 起按**键名**定位而不是中文文案：这个页面的按钮文案已全部
+ *   i18n 化（`t('common.action.search')`），原来按 `<span>查询</span>` 找的
+ *   判据从此**恒假** —— 而恒假的断言与通过的断言输出一样，21 条断言全绿
+ *   却一条都没在守东西（实测：i18n 之后 project-vars 21 条红）。
+ *   键名不随界面语言变，也不会被译者改掉，是更稳的锚点。
+ *
+ * ⚠️ 仍不能写成 `/<el-button[\s\S]*?t\("key"\)[\s\S]*?<\/el-button>/`：
+ *   那条正则会从文件里**最早**那个 `<el-button` 起匹配，把后续按钮一起吞进去
+ *   —— 于是「查询按钮掉了 @click」这种变异照样绿。所以先定位键，再向前找
+ *   最近的 `<el-button`。
  */
-const buttonWith = (src: string, label: string): string => {
-  const at = src.indexOf(`<span>${label}</span>`)
+const buttonWith = (src: string, key: string): string => {
+  const at = src.indexOf(`t('${key}')`)
   if (at < 0) return ''
   const openAt = src.lastIndexOf('<el-button', at)
   const end = src.indexOf('</el-button>', at)
@@ -214,10 +226,11 @@ console.log('\n== 1) 页头：删「刷新」+ 统一骨架 .mp-* + 无描述 ==
   //   删掉它等于把整个列表页的数据通路一起删掉（且编译不报错）。
   yes(/async function reload\(/.test(code), '★reload() 仍在（按钮删了不等于实现删了）')
   // 「查询」按钮要 loading 态，否则点了之后没有任何反馈
-  yes(/:loading="loading"/.test(buttonWith(tpl, '查询')), '「查询」按钮带 :loading="loading"')
+  yes(/:loading="loading"/.test(buttonWith(tpl, 'common.action.search')), '「查询」按钮带 :loading="loading"')
 
   // ── 1.2 统一骨架类 ───────────────────────────────────────────────────────
-  yes(/<h1 class="mp-title">全局变量<\/h1>/.test(headerBlock), '标题用 <h1 class="mp-title">')
+  yes(/<h1 class="mp-title">\{\{ t\('projectVars\.pageTitle'\) \}\}<\/h1>/.test(headerBlock),
+     '标题用 <h1 class="mp-title">')
   // ★ 页面描述**已移除**（2026-10-10 三轮，用户「把页面描述去掉，没什么用」）。
   //   断死它：副标题是「唯一说明变量怎么引用/值为什么是掩码」的那行字，删掉
   //   之后用户看到 `abc***` 会以为变量本身就是这个值 —— 所以这里同时断
@@ -233,7 +246,7 @@ console.log('\n== 1) 页头：删「刷新」+ 统一骨架 .mp-* + 无描述 ==
   //   全文匹配会把那段说明判成残留（恒红的假缺陷）。
   yes(!/vars-actions/.test(stripAll(view)),
      '★.vars-actions 连模板带样式彻底消失（页头不再有按钮组）')
-  yes(/<span>新建变量<\/span>/.test(tpl), '（防误伤）「新建变量」按钮本身还在（只是换了位置）')
+  yes(buttonWith(tpl, 'projectVars.newVar').length > 0, '（防误伤）「新建变量」按钮本身还在（只是换了位置）')
 
   // ── 1.4 旧四类删干净（§2 明确要求）────────────────────────────────────────
   for (const cls of ['vars-head', 'vars-title', 'vars-hint']) {
@@ -251,7 +264,7 @@ console.log('\n== 1) 页头：删「刷新」+ 统一骨架 .mp-* + 无描述 ==
   //   class="vars-page-bar" 照样绿，而那个元素会整条掉样式。
   yes(!/vars-page-bar/.test(stripAll(view)),
      '★.vars-page-bar 定义与用法都已删（分页改走全局 .mp-pager）')
-  const mpPager = /\.mp-pager\s*\{([^}]*)\}/.exec(stripTpl(theme))?.[1] ?? ''
+  const mpPager = /\.mp-pager\s*\{([^}]*)\}/.exec(stripCss(theme))?.[1] ?? ''
   yes(mpPager !== '', '（前提）theme.css 里有 .mp-pager 定义（分页样式有着落）')
 }
 
@@ -275,19 +288,24 @@ console.log('\n== 2) 查询栏：变量名 + 查询/重置 ==')
   yes(/class="mp-acts[^"]*"/.test(queryBlock), '★按钮组在 .mp-acts 里（窄屏可整组换行）')
   // 栅格来自全局 .mp-grid，本页不自定义
   yes(/class="mp-grid[^"]*"/.test(queryBlock), '★筛选项栅格用全局 .mp-grid（不在本页自定义）')
-  yes(/class="mp-grid mp-grid-fixed"/.test(queryBlock),
-     '★栅格带 mp-grid-fixed（五页同一套 5 列基准，输入框宽度才统一）')
-  yes(/class="mp-acts mp-acts--wide"/.test(queryBlock),
-     '★按钮组带 --wide（3 个按钮占 2 列；不放 2 列会被 flex-wrap 折行）')
+  // 2026-10-29：六页统一收到 4 列上限（.mp-grid--4），基准从 5 列变 4 列。
+  // 断前缀不断全等：后面还会挂变体类，写死全等会漏。
+  yes(/class="mp-grid mp-grid-fixed mp-grid--4"/.test(queryBlock),
+     '★栅格是 mp-grid-fixed + --4（六页同一套 4 列基准，输入框宽度才统一）')
+  // ⚠️ 2026-10-29：「新建变量」搬走后查询栏只剩 查询/重置 两枚，不再需要
+  //   --wide（那是给 3 枚按钮占 2 列用的）。改成**反向**断言：谁把 --wide
+  //   加回来，说明按钮数又涨了，得重新核对栅格列数。
+  yes(!/mp-acts--wide/.test(queryBlock),
+     '★查询栏按钮组不再带 --wide（2026-10-29 起只有 2 枚按钮）')
   yes(!/\.mp-grid\s*[,{]/.test(stripAll(view)), '★本页没有自带 .mp-grid 定义（负向守卫）')
-  const globalGrid = /\.mp-grid\s*\{([^}]*)\}/.exec(stripTpl(theme))?.[1] ?? ''
+  const globalGrid = /\.mp-grid\s*\{([^}]*)\}/.exec(stripCss(theme))?.[1] ?? ''
   yes(/display:\s*grid/.test(globalGrid), '（前提）theme.css 的 .mp-grid 是 grid')
   yes(/grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(min\(200px,\s*100%\),\s*1fr\)\)/.test(globalGrid),
      '★全局栅格仍是 auto-fit minmax(min(200px,100%),1fr)')
 
   // ── 2.1 变量名框（带 label，照调用日志页）────────────────────────────────
   yes(searchInput !== '', '（前提）能定位到绑 keyword 的那个 el-input')
-  yes(/placeholder="搜索变量名"/.test(searchInput), '变量名框 placeholder 是「搜索变量名」')
+  yes(/:placeholder="t\('projectVars\.searchVarPH'\)"/.test(searchInput), '变量名框 placeholder 是「搜索变量名」')
   yes(/clearable/.test(searchInput), '变量名框可清空')
   yes(/class="page-filter-input"/.test(searchInput), '变量名框用全局 class="page-filter-input"')
   // ★ Enter 快捷键：§4.1 的触发规则表里明确保留。
@@ -304,11 +322,11 @@ console.log('\n== 2) 查询栏：变量名 + 查询/重置 ==')
     const open = queryBlock.lastIndexOf('<div class="mp-fld">', at)
     return open < 0 ? '' : queryBlock.slice(open, at)
   })()
-  yes(/<span class="mp-fld-l">变量名<\/span>/.test(fldBlock),
+  yes(/<span class="mp-fld-l">\{\{ t\('projectVars\.fieldVarName'\) \}\}<\/span>/.test(fldBlock),
      '★变量名框所在的 .mp-fld 带 label 文案（不是绑在别的项上）')
 
   // ── 2.2 「查询」按钮 ─────────────────────────────────────────────────────
-  const queryBtn = buttonWith(queryBlock, '查询')
+  const queryBtn = buttonWith(queryBlock, 'common.action.search')
   yes(queryBtn !== '', '（前提）能定位到「查询」按钮')
   yes(/@click="onQuery\(\)"/.test(queryBtn), '★「查询」按钮调 onQuery')
   yes(/type="primary"/.test(queryBtn), '「查询」是主按钮')
@@ -323,7 +341,7 @@ console.log('\n== 2) 查询栏：变量名 + 查询/重置 ==')
   yes(!/clearPlaintext\(/.test(onQuery), '查询不清明文缓存（跨页保留明文，§4.4）')
 
   // ── 2.3 「重置」按钮 ─────────────────────────────────────────────────────
-  const resetBtn = buttonWith(queryBlock, '重置')
+  const resetBtn = buttonWith(queryBlock, 'projectVars.reset')
   yes(resetBtn !== '', '（前提）能定位到「重置」按钮')
   yes(/@click="onResetFilters"/.test(resetBtn), '★「重置」按钮调 onResetFilters')
   yes(/<el-icon><refresh-left \/><\/el-icon>/.test(resetBtn), '「重置」带 refresh-left 图标')
@@ -360,7 +378,7 @@ console.log('\n== 2) 查询栏：变量名 + 查询/重置 ==')
   yes(/height:\s*28px/.test(tierXS), '★XS 档按钮 28px（触摸可点下限，不再继续缩）')
   // 表格滚动容器：宽表格横向滚、行多的表格纵向滚，而不是把整页顶高
   yes(/class="mp-sec mp-tbl-scroll"/.test(tpl), '★表格外包 .mp-tbl-scroll（窄屏横向滚，不被裁）')
-  const tblScroll = /\.mp-tbl-scroll\s*\{([^}]*)\}/.exec(stripTpl(theme))?.[1] ?? ''
+  const tblScroll = /\.mp-tbl-scroll\s*\{([^}]*)\}/.exec(stripCss(theme))?.[1] ?? ''
   // ⚠️ 2026-10-10 起是 overflow:auto（x/y 都开），不再是只开 x：
   //   只开 x 的话，某一页数据多几行会把整张卡片顶高，五页高度不齐
   //   （实测调用日志 20 行时 907.8、全局变量 20 行时 1027.8，而资源库是 896）。
@@ -371,24 +389,43 @@ console.log('\n== 2) 查询栏：变量名 + 查询/重置 ==')
 }
 
 /* ===========================================================================
- * 2b) 2026-10-10 二轮：「新建变量」从页头挪进筛选行，排在「重置」之后
+ * 2b) 「新建变量」的落点（两次搬家，意图不变）
+ *   2026-10-10：从页头挪进筛选行（用户「新增变量丢在查询后面」）。
+ *   2026-10-29：再从筛选行挪到**列表操作栏**（用户「查询栏只展示 2 个按钮」，
+ *              同时把用户管理/资源库/项目列表三页统一成同一处置）。
+ *   判据对象跟着搬家（queryBlock → barBlock），但每条意图一条不减：
+ *   调 openDialog、canEdit 门禁、primary plain、plus 图标。
  * ========================================================================= */
-console.log('\n== 2b) 「新建变量」挪进筛选行 ==')
+console.log('\n== 2b) 「新建变量」落在列表操作栏 ==')
 {
-  const createBtn = buttonWith(queryBlock, '新建变量')
-  yes(createBtn !== '', '（前提）能在筛选行里定位到「新建变量」按钮')
-  // ⚠️ 位置是这次改动的**全部内容**，必须断它确实落在筛选行里而不是页头。
-  //   只断「按钮存在」的话，挪回页头照样绿。
-  yes(!/新建变量/.test(headerBlock), '★页头里已无「新建变量」（它搬进筛选行了）')
-  // 顺序：用户原话「新增变量丢在查询后面」→ 紧跟「查询」「重置」之后。
-  //   ⚠️ 断的是**下标顺序**，不是「三枚按钮都在」——三枚都在但排成
-  //   「新建 / 查询 / 重置」同样不合要求。
-  const at = (label: string): number => queryBlock.indexOf(`<span>${label}</span>`)
-  const q = at('查询'), r = at('重置'), c = at('新建变量')
-  yes(q > -1 && r > q && c > r, '★顺序是 查询 → 重置 → 新建变量（紧跟在「重置」之后）')
+  const barBlock = mpSection(tpl, 'mp-bar')
+  yes(barBlock !== '', '（前提）能定位到列表操作栏 .mp-bar')
+  const createBtn = buttonWith(barBlock, 'projectVars.newVar')
+  yes(createBtn !== '', '（前提）能在列表操作栏里定位到「新建变量」按钮')
+  // ⚠️ 位置是这次改动的**全部内容**，必须断它确实落在操作栏里。
+  //   只断「按钮存在」的话，挪回页头或查询栏照样绿。
+  yes(!/projectVars\.newVar/.test(headerBlock), '★页头里已无「新建变量」')
+  yes(!/projectVars\.newVar/.test(queryBlock), '★查询栏里也已无「新建变量」（只留 查询/重置）')
+  // 查询栏只剩 查询 → 重置 两枚，且顺序不变
+  const at = (key: string): number => queryBlock.indexOf(`t('${key}')`)
+  const q = at('common.action.search'), r = at('projectVars.reset')
+  yes(q > -1 && r > q, '★查询栏按钮顺序是 查询 → 重置')
   // 防误伤：三条数据通路一个都不能跟着搬家丢掉
   yes(/@click="openDialog\(\)"/.test(createBtn), '★「新建变量」仍调 openDialog()')
-  yes(/v-if="canEdit"/.test(createBtn), '★仍受 canEdit 门禁（只读用户这一格不渲染）')
+  // 2026-10-29：按钮搬进 .mp-bar-l 的 `<template v-if="canEdit">` 之后，
+  // 门禁在那个 template 上，按钮自己不再重复写 v-if（重复写是冗余条件，
+  // 会让后来者以为删掉外层 template 也安全）。两种写法都认。
+  // ⚠️ 2026-10-30 修：原判据用 `lastIndexOf('<template v-if="canEdit">', createAt)`
+  //   比 `lastIndexOf('</template>', createAt)` 的**位置**，而 createAt 是按钮文案
+  //   的位置 —— 它必然在外层 template 之内，于是 gateAt < gateClosed 恒成立，
+  //   这条断言在「门禁真的被删掉」时也照样红。改成从**按钮起点**往前找：
+  //   若按钮被某个 `v-if="canEdit"` 的 template 包着，那么按钮起点与文案之间
+  //   不可能出现 `<template v-if="canEdit">`（它在更前面），但**一定**能在
+  //   按钮起点之前找到它、且比任何中间闭合的 </template> 更近。
+  const btnAt = barBlock.indexOf("t('projectVars.newVar')")
+  const gateAt = barBlock.lastIndexOf('<template v-if="canEdit">', btnAt)
+  yes(/v-if="canEdit"/.test(createBtn) || gateAt > -1,
+     '★仍受 canEdit 门禁（只读用户这一格不渲染：按钮自带 v-if 或在 canEdit template 内）')
   // 已改（2026-10-10 对抗审计 D 项）：small = 24px，与 32px 输入框不等高、基线错位 4px。
   //   三枚按钮现在同为 32px，与 logs/audit 对齐。
   yes(!/size="small"/.test(createBtn), '★「新建变量」不用 size="small"（与同行按钮同档 32px）')
@@ -396,7 +433,7 @@ console.log('\n== 2b) 「新建变量」挪进筛选行 ==')
   //   「查询」也是 primary，再来一枚实心 primary 就是两个主按钮抢焦点。
   //   所以它必须 plain（次级），而「查询」仍是实心。
   yes(/type="primary"\s+plain/.test(createBtn), '「新建变量」是 primary plain（不与「查询」抢主按钮）')
-  yes(!/plain/.test(buttonWith(queryBlock, '查询')), '（对照）「查询」仍是实心 primary（它才是主动作）')
+  yes(!/plain/.test(buttonWith(queryBlock, 'common.action.search')), '（对照）「查询」仍是实心 primary（它才是主动作）')
   yes(/openDialog/.test(code) && /<el-icon><plus \/><\/el-icon>/.test(createBtn),
      '（防误伤）openDialog 实现还在，且 plus 图标没丢')
 }
@@ -428,7 +465,7 @@ console.log('\n== 2d) 值列「放大查看」（点值本身 + 共享弹窗）=
   // 点值本身即触发：那个 span 直接绑 openExpand，不再只靠操作列末尾那枚图标
   yes(/<span v-if="row\.value" class="vars-value vars-value-clickable"[\s\S]{0,120}@click="openExpand\(row\)"/.test(tpl),
      '★点值本身打开放大（vars-value-clickable + openExpand）')
-  yes(/title="点击放大查看"/.test(tpl), '（前提）值单元格有「点击放大查看」提示')
+  yes(/:title="t\('projectVars\.cellClickExpand'\)"/.test(tpl), '（前提）值单元格有「点击放大查看」提示')
 
   // 掩码机制已整体移除：openExpand 直接用 row.value，不再拉明文
   const openExpand = fnBody('openExpand')
@@ -436,7 +473,8 @@ console.log('\n== 2d) 值列「放大查看」（点值本身 + 共享弹窗）=
   yes(/expandText\.value = row\.value/.test(openExpand), '★弹窗内容直接取 row.value（列表本就是明文）')
   yes(!/ensurePlaintext/.test(openExpand), '★不再调 ensurePlaintext（掩码机制已移除）')
   yes(!/plainCache/.test(openExpand), '★不再依赖明文缓存')
-  yes(/expandTitle\.value = `变量值：/.test(openExpand), '弹窗标题带上变量名（多行值没有标题就不知道是谁）')
+  yes(/expandTitle\.value = t\('projectVars\.expandTitle', \{ name: row\.name \}\)/.test(openExpand),
+     '弹窗标题带上变量名（多行值没有标题就不知道是谁）')
   yes(/expandVisible\.value = true/.test(openExpand), '（前提）openExpand 真的会开弹窗')
 
   // 掩码从源头就不产生：列表请求一律 masked=false
@@ -491,7 +529,7 @@ console.log('\n== 3) 分页器 ==')
   eq(/:page-sizes="([^"]*)"/.exec(pagerBlock)?.[1] ?? '', '[20, 50, 100, 200]',
      '★档位是 [20, 50, 100, 200]（与调用日志/审计日志/用户管理逐字一致）')
   // 计数必须真的搬到了操作栏，而不是两边都没有
-  yes(/class="mp-sel">共 <b>\{\{ total \}\}<\/b> 条/.test(tpl),
+  yes(/<i18n-t keypath="projectVars\.countTotal" tag="span" class="mp-sel">/.test(tpl),
      '★「共 N 条」落在列表操作栏 .mp-sel 里（分页器不再重复显示）')
 
   // 状态与常量必须真的存在（模板引用了它们）

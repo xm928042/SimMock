@@ -19,7 +19,7 @@
         <el-tab-pane
           v-for="g in groups"
           :key="g.name"
-          :label="g.name"
+          :label="g.label"
           :name="g.name"
         >
           <el-card class="ss-card" shadow="never">
@@ -27,7 +27,7 @@
             <div v-if="it.key !== 'http_allowlist'" class="ss-row">
               <div class="ss-row-main">
                 <div class="ss-row-label mp-item-name">
-                  {{ it.label }}
+                  {{ it.label_en && currentLocale === 'en' ? it.label_en : it.label }}
                   <el-tag size="small" :type="sourceTag(it)">{{ sourceText(it) }}</el-tag>
                   <el-tag v-if="isDirty(it)" size="small" type="warning" effect="plain">{{ t('settings.unsaved') }}</el-tag>
                   <el-tooltip
@@ -39,7 +39,7 @@
                     <span class="ss-warn-dot" :aria-label="t('settings.privateNetAria')"><el-icon><WarningFilled /></el-icon></span>
                   </el-tooltip>
                 </div>
-                <div class="ss-row-desc mp-item-desc">{{ it.description }}</div>
+                <div class="ss-row-desc mp-item-desc">{{ it.description_en && currentLocale === 'en' ? it.description_en : it.description }}</div>
               </div>
               <div class="ss-ctrl">
                 <el-tooltip
@@ -478,6 +478,7 @@ import { onBeforeRouteLeave } from 'vue-router'
 import { WarningFilled } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
+import { currentLocale } from '@/locales/index.ts'
 import AppShell from '@/components/AppShell.vue'
 import { useAuthStore } from '@/stores/auth'
 import {
@@ -531,6 +532,11 @@ import { listProjects } from '@/api/projects'
 import { listMembers, type ProjectMember } from '@/api/members'
 
 const { t } = useI18n()
+
+/** 按当前语言取设置项文案；后端未提供英文时退回中文（`label_en` 为空串也算未提供）。 */
+function labelOf(it: SystemSettingItem): string {
+  return currentLocale.value === 'en' && it.label_en ? it.label_en : it.label
+}
 const auth = useAuthStore()
 const loading = ref(false)
 const switching = ref(false)
@@ -538,6 +544,12 @@ const settings = ref<SystemSettingItem[]>([])
 /** 当前 Tab：默认第一个后端分组；后端新增分组自动成为新 Tab */
 const activeTab = ref('')
 
+/**
+ * 分组：Tab 的 `name` 仍用后端中文原值（`activeTab` 与之比对，且后端分组是
+ * 稳定标识），**显示的 label 走当前语言**。双语都从后端拿（`group` /
+ * `group_en`），前端不维护第二张分组译名表 —— 新增分组时漏译会比漏一个
+ * label 更显眼，而两张表必然漂移。
+ */
 const groups = computed(() => {
   const order: string[] = []
   const map = new Map<string, SystemSettingItem[]>()
@@ -548,7 +560,11 @@ const groups = computed(() => {
     }
     map.get(it.group)!.push(it)
   }
-  return order.map((name) => ({ name, items: map.get(name)! }))
+  return order.map((name) => ({
+    name,
+    label: currentLocale.value === 'en' ? (map.get(name)![0].group_en ?? name) : name,
+    items: map.get(name)!,
+  }))
 })
 
 function sourceTag(it: SystemSettingItem) {
@@ -851,7 +867,7 @@ async function onTabChange(next: string) {
     prevTab.value = next
     return
   }
-  const names = settings.value.filter(isDirty).map((it) => it.label)
+  const names = settings.value.filter(isDirty).map((it) => labelOf(it))
   const ok = await confirmAction(
     t('settings.unsavedSwitch', { names: names.join(t('common.sep.list')) }),
     t('settings.unsavedTitle'),

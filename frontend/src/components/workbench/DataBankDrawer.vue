@@ -203,7 +203,7 @@
               <el-input v-model="varKeyword" :placeholder="t('dataBank.varSearchPH')" clearable size="small" class="db-filter-kw"
                 @keyup.enter="onQueryVars" />
               <el-select v-model="varSourceFilter" :placeholder="t('dataBank.sourceAll')" clearable size="small" class="db-filter-type">
-                <el-option v-for="o in varSourceOptions" :key="o" :label="o" :value="o" />
+                <el-option v-for="o in varSourceOptions" :key="o.value" :label="o.label" :value="o.value" />
               </el-select>
               <div class="db-filter-acts">
                 <el-button size="small" type="primary" :icon="Search" @click="onQueryVars">{{ t('dataBank.query') }}</el-button>
@@ -221,7 +221,7 @@
               <el-table class="db-vars-table" :data="variables" size="small" border>
               <el-table-column prop="name" :label="t('dataBank.colVarName')" min-width="140" />
               <el-table-column :label="t('dataBank.colSource')" width="90">
-                <template #default="{ row }">{{ row.source || t('dataBank.manualSource') }}</template>
+                <template #default="{ row }">{{ sourceLabel(row.source) }}</template>
               </el-table-column>
               <!-- 值列（2026-10-13 三轮）：**点击值本身**打开放大窗口，弃用悬浮层。
                    悬浮层（el-tooltip）的三个问题：多行值与 850 字符长值仍要靠着
@@ -338,7 +338,7 @@
                 </template>
               </el-table-column>
               <el-table-column :label="t('dataBank.colSource')" width="90">
-                <template #default="{ row }">{{ row.source || t('dataBank.manualSource') }}</template>
+                <template #default="{ row }">{{ sourceLabel(row.source) }}</template>
               </el-table-column>
               <!-- 新鲜度：接口变量的值多半由 mock 请求写回，用户看的是"这值什么时候
                    变的"，所以与项目变量页同款给「更新时间」（formatTime + utcTitle）。 -->
@@ -461,7 +461,6 @@ import {
   deleteVariable,
   listOperations,
   listVariables,
-  listVariableSources,
   getBankUsage,
   runOperation,
   updateVariable,
@@ -472,6 +471,7 @@ import {
 } from '@/api/bank'
 import { listApis } from '@/api/apis'
 import { formatTime, utcTitle } from '@/utils/datetime'
+import { sourceLabel, sourceOptions } from '@/utils/varSource'
 import BankOpDialog from './BankOpDialog.vue'
 import CodeExpandDialog from '@/components/common/CodeExpandDialog.vue'
 import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
@@ -562,8 +562,8 @@ function onQueryOps() {
 async function reloadOpsOnly() {
   // ⚠️ 这里**不自己取代际号**。早先它 ++opSeq，结果 reload() 也持有一个 seq：
   //    reload 一进来取到 5，reloadOpsOnly 立刻把它顶成 6，于是 reload 后面那几处
-  //    `if (seq === opSeq)` 永远不成立 —— **来源下拉（listVariableSources）与引用
-  //    看板（bank-usage）会静默不刷新**，而且没有任何报错。
+  //    `if (seq === opSeq)` 永远不成立 —— **引用看板（bank-usage）会静默不刷新**，
+  //    而且没有任何报错。
   //    代际号统一由最外层入口取：reload() 自己取，翻页/切页长走 onOpPageChange 那条
   //    路时没有并发写者（同一时刻只有一个分页交互），不需要额外取号。
   try {
@@ -623,10 +623,9 @@ function onVarSizeChange(size: number) {
   varPage.value = 1
   void loadVariables()
 }
-// source 选项走后端固定枚举端点（2026-10-12）：listVariableSources 恒定返回
 // 「手动 / 自动写入」两项、空库也有。前端 distinct 在项目没有回写变量时下拉只剩
 // 「手动」，筛选失效——与 backend list_variable_sources、ProjectVarsView 同源。
-const varSourceOptions = ref<string[]>([])
+const varSourceOptions = sourceOptions()
 // 变量列表加载（自带代际号防竞态：reload 与翻页/切页长会并发触发，先发后至丢弃旧响应）。
 let varSeq = 0
 async function loadVariables() {
@@ -725,10 +724,7 @@ async function loadInterfaceVars() {
 let opSeq = 0
 async function reload() {
   const seq = ++opSeq
-  // 次要数据先各自独立发、失败静默，不被主列表的成败连坐（主列表 403/500 时它们仍要出）
-  listVariableSources(props.projectId)
-    .then((r) => { if (seq === opSeq) varSourceOptions.value = r.data.items ?? [] })
-    .catch(() => { /* 下拉留空，不弹错打扰 */ })
+  // ⚠️ 来源下拉不再请求后端（2026-10-30）：选项是固定枚举，见 varSourceOptions 注释。
   // 接口下拉的数据源同样是"次要数据"：拉失败只是下拉空着，不挡列表。
   // 一次拉全量：后端默认 20/页，接口多的项目会被截断，而下拉里少一个接口就意味着
   // 那个接口下的变量**在界面上永远看不见**（本 Tab 的入口就是先选接口）。
@@ -745,8 +741,8 @@ async function reload() {
   // opSeq 无关，纳入 await 不影响代际号语义。
   const ifaceP = loadInterfaceVars()
   // 操作与变量两个列表并行拉；reloadOpsOnly 内部自带空页退页逻辑（见那边的注释），
-  // 且**不自己取代际号** —— 否则会把本函数持有的 seq 顶过期，后面 listVariableSources
-  // 与 bank-usage 的 `seq === opSeq` 就永远不成立，那两处会静默不刷新。
+  // 且**不自己取代际号** —— 否则会把本函数持有的 seq 顶过期，后面 bank-usage 的
+  // `seq === opSeq` 就永远不成立，那处会静默不刷新。
   const opsP = reloadOpsOnly()
   const varsP = loadVariables()
   await Promise.all([opsP, varsP, ifaceP])
