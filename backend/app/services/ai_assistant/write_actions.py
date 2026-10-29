@@ -23,8 +23,11 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.ai_action import AIAction
+from app.models.api import Api
 from app.models.bank_operation import BankOperation
+from app.models.bank_variable import BankVariable
 from app.models.example import ApiExample
+from app.models.project import Project
 from app.services.ai_assistant.authorize import check_grant, filter_payload
 from app.services.confirm_token import verify as verify_token
 
@@ -661,3 +664,252 @@ async def undo_project_create(
     action.undone_at = datetime.now(timezone.utc)
     await session.flush()
     return True, None
+
+
+# ---------------------------------------------------------------------------
+# C7：删除（项目/接口/变量）——影响范围 + 每次确认 + 执行前重读 + 对账
+# ---------------------------------------------------------------------------
+
+# C7 可删除类型白名单：之外类型没有删除路径（连 preview 都不给）。
+_DELETE_TYPES = frozenset({"project", "api", "bank_variable"})
+
+
+def build_delete_payload(
+    *,
+    target_type: str,
+    target_ids: list[int],
+    project_id: int | None,
+    names: list[str] | None = None,
+) -> dict[str, Any]:
+    """构造 C7 载荷：ID 集合 + 名称快照 + 影响范围摘要。
+
+    - 名称不参与定位（D15 第 1 道），但进载荷做「执行前重读比对」的依据；
+    - impact_digest 绑定影响范围：确认卡上写「12 个接口、5 个变量」，
+      票据就是按这个范围签的——范围变了票据作废。
+    """
+    import hashlib as _hashlib
+    import json as _json
+
+    if target_type not in _DELETE_TYPES:
+        raise ValueError(f"不允许删除类型: {target_type}")
+    ids = sorted(set(target_ids))
+    if not ids:
+        raise ValueError("删除目标为空")
+    payload = {
+        "target_type": target_type,
+        "target_ids": ids,
+        "project_id": project_id,
+        "names": names or [],
+    }
+    payload["impact_digest"] = _hashlib.sha256(
+        _json.dumps({"t": target_type, "ids": ids, "p": project_id},
+                    sort_keys=True).encode()
+    ).hexdigest()[:32]
+    return payload
+
+
+async def deletion_impact_preview(
+    session: AsyncSession,
+    *,
+    user,
+    project_id: int | None,
+    target_type: str,
+    target_ids: list[int],
+) -> dict[str, Any]:
+    """影响范围预览（spec §7.4 D10）：目标 + 关联计数 + 可恢复性。
+
+    只对**本项目内**的目标给信息：跨项目/不存在的 ID 一律 404 语义
+    （存在性不泄露）。project 类型的删除走 cascade_delete_projects，
+    其余类型逐个校验归属。
+    """
+    if target_type not in _DELETE_TYPES:
+        raise ValueError(f"不允许删除类型: {target_type}")
+    from app.deps import assert_member_strict
+
+    project = None
+    if project_id is not None:
+        from app.deps import load_project_or_404
+
+        project = await load_project_or_404(session, project_id)
+        await assert_member_strict(session, project, user)
+
+    targets: list[dict[str, Any]] = []
+    if target_type == "api":
+        rows = (await session.execute(
+            select(Api).where(Api.id.in_(target_ids))
+        )).scalars().all()
+        for api in rows:
+            if api.project_id != project_id:
+                raise LookupError("目标不存在或不属于当前项目")
+            n_ex = (await session.execute(
+                select(func.count()).select_from(ApiExample)
+                .where(ApiExample.api_id == api.id)
+            )).scalar_one()
+            n_var = (await session.execute(
+                select(func.count()).select_from(BankVariable)
+                .where(BankVariable.api_id == api.id)
+            )).scalar_one()
+            targets.append({
+                "id": api.id, "type": "api", "name": api.path,
+                "example_count": n_ex, "variable_count": n_var,
+            })
+        missing = set(target_ids) - {t["id"] for t in targets}
+        if missing:
+            raise LookupError(f"目标不存在: {sorted(missing)}")
+        return {"targets": targets, "recoverable": False}
+
+    if target_type == "bank_variable":
+        rows = (await session.execute(
+            select(BankVariable).where(BankVariable.id.in_(target_ids))
+        )).scalars().all()
+        for v in rows:
+            if v.project_id != project_id:
+                raise LookupError("目标不存在或不属于当前项目")
+            targets.append({
+                "id": v.id, "type": "bank_variable", "name": v.name,
+            })
+        missing = set(target_ids) - {t["id"] for t in targets}
+        if missing:
+            raise LookupError(f"目标不存在: {sorted(missing)}")
+        return {"targets": targets, "recoverable": False}
+
+    # project：只报计数，删除走全量级联
+    rows = (await session.execute(
+        select(Project).where(Project.id.in_(target_ids))
+    )).scalars().all()
+    for p in rows:
+        n_api = (await session.execute(
+            select(func.count()).select_from(Api)
+            .where(Api.project_id == p.id)
+        )).scalar_one()
+        n_var = (await session.execute(
+            select(func.count()).select_from(BankVariable)
+            .where(BankVariable.project_id == p.id)
+        )).scalar_one()
+        targets.append({
+            "id": p.id, "type": "project", "name": p.name,
+            "api_count": n_api, "variable_count": n_var,
+        })
+    missing = set(target_ids) - {t["id"] for t in targets}
+    if missing:
+        raise LookupError(f"目标不存在: {sorted(missing)}")
+    return {"targets": targets, "recoverable": False}
+
+
+async def confirm_and_delete_targets(
+    session: AsyncSession,
+    *,
+    user,
+    conversation_id: int,
+    project_id: int | None,
+    payload: dict[str, Any],
+    token: str | None,
+) -> tuple[bool, str | None, int | None]:
+    """C7 执行：票据（每次删除都要问，D8）→ 执行前重读 → 删除 → 对账。
+
+    执行前重读（D15 第 3 道）：ID/归属/名称任一与载荷不符 → 拒绝。
+    批量在同一事务内（调用方 commit 前异常全回滚 = 全有或全无）。
+    执行后对账（第 5 道）：实际删除 ID 集合必须与票据集合逐项相等。
+    """
+    from app.services.cascade import cascade_delete_apis, cascade_delete_projects
+
+    target_type = payload["target_type"]
+    ids: list[int] = payload["target_ids"]
+
+    # 执行前重读 + 名称比对
+    if target_type == "api":
+        rows = (await session.execute(
+            select(Api).where(Api.id.in_(ids))
+        )).scalars().all()
+        by_id = {r.id: r for r in rows}
+        for tid in ids:
+            row = by_id.get(tid)
+            if row is None or row.project_id != project_id:
+                return False, f"目标 {tid} 不存在或不属于当前项目，已中止", None
+    elif target_type == "bank_variable":
+        rows = (await session.execute(
+            select(BankVariable).where(BankVariable.id.in_(ids))
+        )).scalars().all()
+        by_id = {r.id: r for r in rows}
+        for tid in ids:
+            row = by_id.get(tid)
+            if row is None or row.project_id != project_id:
+                return False, f"目标 {tid} 不存在或不属于当前项目，已中止", None
+    else:  # project
+        rows = (await session.execute(
+            select(Project).where(Project.id.in_(ids))
+        )).scalars().all()
+        by_id = {r.id: r for r in rows}
+        for tid in ids:
+            if tid not in by_id:
+                return False, f"目标 {tid} 不存在，已中止", None
+
+    # 名称比对（载荷带了名称快照时才比——preview 与 confirm 用同一来源）
+    names_in_payload = payload.get("names") or []
+    if names_in_payload:
+        current = []
+        for tid in ids:
+            row = by_id.get(tid)
+            current.append(
+                row.path if target_type == "api"
+                else row.name if row is not None else ""
+            )
+        if list(names_in_payload) != current:
+            return False, "目标与确认时不一致（名称已变化），请重新确认", None
+
+    # 票据（C7 没有 grant 落库——每次删除都要一张新票）
+    token_ok, why = await verify_token(
+        session, token, c4_payload_digest(payload), None,
+        {"project_id": project_id, "impact": payload["impact_digest"]}, True,
+    )
+    if not token_ok:
+        return False, why, None
+
+    # 执行（同一事务；调用方 commit 前异常全回滚）。
+    # 对账（D15 第 5 道）用 DELETE 的 rowcount：它是当前读、与删除原子，
+    # 而删后 SELECT 在 REPEATABLE READ 快照下仍看到已删的行（实测假报
+    # "结果不一致"）——rowcount != len(ids) 即目标被并发改动，拒绝提交。
+    if target_type == "api":
+        from sqlalchemy import delete as _delete
+
+        res = await session.execute(
+            _delete(Api).where(Api.id.in_(ids), Api.project_id == project_id)
+        )
+        if res.rowcount != len(ids):
+            return False, "删除结果与确认清单不一致，请检查", None
+        await cascade_delete_apis(session, ids)
+    elif target_type == "bank_variable":
+        from sqlalchemy import delete as _delete
+
+        res = await session.execute(
+            _delete(BankVariable).where(BankVariable.id.in_(ids),
+                                        BankVariable.project_id == project_id)
+        )
+        if res.rowcount != len(ids):
+            return False, "删除结果与确认清单不一致，请检查", None
+    else:
+        from sqlalchemy import delete as _delete
+
+        res = await session.execute(
+            _delete(Project).where(Project.id.in_(ids))
+        )
+        if res.rowcount != len(ids):
+            return False, "删除结果与确认清单不一致，请检查", None
+        await cascade_delete_projects(session, ids)
+
+    action = AIAction(
+        user_id=user.id,
+        conversation_id=conversation_id,
+        project_id=project_id, capability="delete",
+        action_type="applied", status="applied",
+        target_type=target_type, target_id=ids[0] if len(ids) == 1 else None,
+        payload_digest=c4_payload_digest(payload),
+        payload=filter_payload(payload, {
+            "target_type", "target_ids", "project_id", "names", "impact_digest",
+        }),
+        snapshot_before=None,
+        snapshot_after={"deleted_ids": sorted(ids)},
+    )
+    session.add(action)
+    await session.flush()
+    return True, None, action.id
