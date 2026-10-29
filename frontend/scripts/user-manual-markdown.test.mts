@@ -54,7 +54,9 @@ function literalAsterisks(html: string): number {
 }
 
 const manualPath = new URL('../../docs/user-manual.md', import.meta.url)
+const manualEnPath = new URL('../../docs/user-manual.en.md', import.meta.url)
 const src = readFileSync(manualPath, 'utf8')
+const enSrc = readFileSync(manualEnPath, 'utf8')
 const prose = renderProse(src)
 
 // ---- 1) 整篇：代码块外零字面 `**` ----
@@ -93,6 +95,37 @@ const broken = renderProse('外加两个按钮——**「应用」**写入变量
 eq(literalAsterisks(broken), 2, '修复前的写法渲染出 2 个字面 `**`（守卫的敏感度自证）')
 eq(broken.includes('<strong>写入变量行、</strong>'), true,
    '且 `<strong>` 落在**错的词**上（裸显只是表征，落错词才是真危害）')
+
+/* ---- 5) 标题层级不跳级（2026-10-29 typeset 审计补）----
+ *
+ * 实测修前：docs/user-manual.md 第 510 行是 `####`（H4），而它的上级是
+ * `## 6. 响应头`（H2）—— 中间缺一个 H3。两份手册同样位置同样错。
+ * 危害：手册左侧目录按标题层级缩进，跳级会让这一节缩得比同级深一级，
+ * 读者以为它从属于 6.1/6.2，实际它是 `## 6` 的导语。
+ * 修法：降成加粗引导句（`**…**`），语义是导语不是子节，同节内已有
+ * 先例（`**Stub 优先级更高**`）。**不能**降成无编号 H3 —— 实测所有 H2
+ * 下的第一个 H3 都带编号，无编号 H3 打头会破坏体例；也**不能**给它编号
+ * 6.1 再顺延 —— 那会改 slug，而别名表的键就是中文标题 slug
+ * （`'61-content-type-自动派发'`），一改就全悬空。
+ *
+ * 为什么必须跳过代码块：手册的 bash 示例里有 `# 项目配置示例（…）`，
+ * 按行首 `#` 数标题会把它误报成第二个 H1（我第一遍就这么数错）。 */
+console.log('\n== 5) 标题层级不跳级（代码块内的 # 不算标题）')
+for (const [name, text] of [['zh', src], ['en', enSrc]] as const) {
+  let inFence = false
+  let prev = 0
+  const jumps: string[] = []
+  text.split('\n').forEach((line, i) => {
+    if (/^\s*```/.test(line)) { inFence = !inFence; return }
+    if (inFence) return
+    const m = /^(#+)\s+/.exec(line)
+    if (!m) return
+    const depth = m[1].length
+    if (prev > 0 && depth > prev + 1) jumps.push(`第 ${i + 1} 行 h${prev} → h${depth}`)
+    prev = depth
+  })
+  eq(jumps.length, 0, `${name} 手册无跳级标题（${jumps.length} 处）${jumps.length ? '：' + jumps.slice(0, 5).join('; ') : ''}`)
+}
 
 if (fails) { console.error(`\nuser-manual-markdown：${checks} 条断言，${fails} 条失败`); process.exit(1) }
 console.log(`\n全部通过（user-manual-markdown：${checks} 条断言）`)

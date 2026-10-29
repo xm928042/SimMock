@@ -507,7 +507,7 @@ A stub's response headers are merged from two parts:
 
 **The stub wins**: a header of the same name overrides the project-level one.
 
-#### A single response header: checked = sent / unchecked = kept but not sent
+**A single response header: checked = sent / unchecked = kept but not sent**
 
 Each row of the response header table also has a checkbox in front of it (the same interaction as match conditions):
 
