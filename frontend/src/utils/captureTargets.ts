@@ -14,6 +14,12 @@
  * ===========================================================================
  */
 
+import { i18n } from '../locales/index.ts'
+
+/** 目录取值：调用时取，切语言后立即生效。 */
+const tr = (key: string, named?: Record<string, unknown>): string =>
+  i18n.global.t(key, named ?? {}) as string
+
 /** 一行捕获规则里与「模式」有关的两个字段（后端 `CaptureRule` 的对应子集）。 */
 export interface DragRuleLike {
   path?: string | null
@@ -142,7 +148,7 @@ export type MatchDocumentOutcome =
  */
 export function matchDocument(text: string, pattern: string): MatchDocumentOutcome {
   if (!pattern || !pattern.trim()) {
-    return { ok: false, reason: '这条推导出来的正则是空的，没法用' }
+    return { ok: false, reason: tr('captureTargets.regexEmpty') }
   }
   let rx: RegExp
   try {
@@ -152,7 +158,7 @@ export function matchDocument(text: string, pattern: string): MatchDocumentOutco
   } catch {
     return {
       ok: false,
-      reason: '这条推导出来的正则语法不对，请检查括号、方括号、量词与分组名',
+      reason: tr('captureTargets.regexSyntax'),
     }
   }
   const values: string[] = []
@@ -161,7 +167,7 @@ export function matchDocument(text: string, pattern: string): MatchDocumentOutco
   } catch {
     // 极深嵌套的分组在部分引擎上会在 exec 阶段抛 —— 与后端 RecursionError
     // 同一个成因，同样不给引擎原文。
-    return { ok: false, reason: '这条推导出来的正则嵌套层数过深，请简化后重试' }
+    return { ok: false, reason: tr('captureTargets.regexTooDeep') }
   }
   return { ok: true, values }
 }
@@ -259,7 +265,7 @@ export interface RuleTestNote {
 export function ruleTestNote(r: DerivedTestResult): RuleTestNote {
   if (r.ok) return { error: '', hint: '', values: r.values ?? [] }
   if (r.zeroHit) return { error: '', hint: r.message, values: [] }
-  return { error: r.message || '求值失败', hint: '', values: [] }
+  return { error: r.message || tr('captureTargets.evalFailed'), hint: '', values: [] }
 }
 
 /** 变量表一行当前的路径 / 正则（判「测试结论是否过期」用）。 */
@@ -320,16 +326,11 @@ export function testNoteStale(
 export function crossLineRefusal(path: string | null | undefined): string {
   const p = typeof path === 'string' ? path.trim() : ''
   if (!p) {
-    return '选区跨了多个值，无法推导。'
-      + '这一行的路径是空的（只填正则在整段正文上可以跨行框选），'
-      + '请确认路径框里没有内容，或只在一个值内部框选、或直接点那个值整值回填'
+    return tr('captureTargets.crossLineNoPath')
   }
   // 路径可能很长（用户可以手打一长串），不整段倾倒到界面上
   const shown = p.length <= 40 ? p : p.slice(0, 40) + '…'
-  return `选区跨了多个值，无法推导：这一行的路径是「${shown}」，`
-    + '正则只能作用在它取到的那个值上，所以只能在一个值内部框选。'
-    + '两条出路：① 清空路径框 → 变成「只填正则」，可在整段正文上跨行框选；'
-    + '② 保持路径，只在一个值内部框选，或直接点那个值整值回填'
+  return tr('captureTargets.crossLineWithPath', { path: shown })
 }
 
 /** 正则元字符。`\\` 单独处理（它引导一个转义序列，自己不是内容）。 */

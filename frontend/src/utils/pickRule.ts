@@ -11,6 +11,12 @@
  * 根因是「哪一段是数组下标」在字符串里**不可推断**，所以逐段携带 isArr。
  */
 
+import { i18n } from '../locales/index.ts'
+
+/** 目录取值：调用时取，切语言后立即生效。 */
+const tr = (key: string, named?: Record<string, unknown>): string =>
+  i18n.global.t(key, named ?? {}) as string
+
 /** 合法标识符：可安全写成 `.name` 的键名。其余一律 bracket-quoted。 */
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/
 
@@ -203,9 +209,9 @@ const PAIR_SEL = /^\s*("(?:[^"\\]|\\.)*")\s*:\s*(.+?)\s*[,}\]]?\s*$/
  * > 那条「猜的」标记 + 测试闸就是它的兜底 —— 测试结果会把实际抠出来的东西摆出来。
  */
 export function synthRegexFromSelection(sel: string): SynthRegex {
-  if (!sel) throw new Error('选段为空，无法推导正则')
+  if (!sel) throw new Error(tr('pickRule.selEmpty'))
   if (sel.length > MAX_CAPTURE_PATTERN_LEN) {
-    throw new Error(`选中的内容太长，正则放不下（上限 ${MAX_CAPTURE_PATTERN_LEN} 字符）`)
+    throw new Error(tr('pickRule.selTooLong', { max: MAX_CAPTURE_PATTERN_LEN }))
   }
   const m = PAIR_SEL.exec(sel)
   if (m) {
@@ -219,7 +225,7 @@ export function synthRegexFromSelection(sel: string): SynthRegex {
       : '([^\\s,}\\]]+)'
     const regex = `${escapeRegex(key)}\\s*:\\s*${tail}`
     if (regex.length > MAX_CAPTURE_PATTERN_LEN) {
-      throw new Error(`选中的内容太长，正则放不下（上限 ${MAX_CAPTURE_PATTERN_LEN} 字符）`)
+      throw new Error(tr('pickRule.selTooLong', { max: MAX_CAPTURE_PATTERN_LEN }))
     }
     let bare = key
     if (bare.length >= 2 && bare.startsWith('"') && bare.endsWith('"')) bare = bare.slice(1, -1)
@@ -227,7 +233,7 @@ export function synthRegexFromSelection(sel: string): SynthRegex {
   }
   const regex = `(${escapeRegex(sel)})`
   if (regex.length > MAX_CAPTURE_PATTERN_LEN) {
-    throw new Error(`选中的内容太长，正则放不下（上限 ${MAX_CAPTURE_PATTERN_LEN} 字符）`)
+    throw new Error(tr('pickRule.selTooLong', { max: MAX_CAPTURE_PATTERN_LEN }))
   }
   return { regex, shape: 'literal' }
 }
@@ -404,7 +410,7 @@ export function verifyDerived(value: string, d: DerivedRegex): VerifyOutcome {
   // 一条什么都没抓的规则被判成合格。推导链永远产不出空模式，所以这只能是
   // 调用方传了脏数据，而脏数据不该拿到绿灯。
   if (!d.regex.trim()) {
-    return { ok: false, reason: '这条推导出来的正则是空的，没法用；请重新框选或手写正则', actual: '' }
+    return { ok: false, reason: tr('pickRule.verifyEmpty'), actual: '' }
   }
   let rx: RegExp
   try {
@@ -412,18 +418,18 @@ export function verifyDerived(value: string, d: DerivedRegex): VerifyOutcome {
     // 「真跑」不是一回事（`captureTargets.matchDocument` 的同一条理由）。
     rx = new RegExp(d.regex)
   } catch {
-    return { ok: false, reason: '推出的正则语法不对，无法验证，已放弃推导；请手写正则', actual: '' }
+    return { ok: false, reason: tr('pickRule.verifySyntax'), actual: '' }
   }
   let m: RegExpExecArray | null
   try {
     m = rx.exec(value)
   } catch {
-    return { ok: false, reason: '推出的正则嵌套层数过深，无法验证，已放弃推导；请手写正则', actual: '' }
+    return { ok: false, reason: tr('pickRule.verifyTooDeep'), actual: '' }
   }
   if (m === null) {
     return {
       ok: false,
-      reason: '推出的正则匹配不上这个值，已放弃推导；请重新框选或手写正则',
+      reason: tr('pickRule.verifyNoMatch'),
       actual: '',
     }
   }
@@ -431,8 +437,7 @@ export function verifyDerived(value: string, d: DerivedRegex): VerifyOutcome {
   if (got !== d.expected) {
     return {
       ok: false,
-      reason: `推出的正则抠出来的不是框选的那段（实际「${got}」），已放弃推导；`
-        + '请重新框选，或改用「精确」模式',
+      reason: tr('pickRule.verifyMismatch', { got }),
       actual: got,
     }
   }

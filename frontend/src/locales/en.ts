@@ -29,6 +29,8 @@ import apiSteps from './en/apiSteps.ts'
 import assetLibrary from './en/assetLibrary.ts'
 import matchOps from './en/matchOps.ts'
 import matchCond from './en/matchCond.ts'
+import captureTargets from './en/captureTargets.ts'
+import pickRule from './en/pickRule.ts'
 
 const en: MessageSchema = {
   common,
@@ -55,6 +57,8 @@ const en: MessageSchema = {
   assetLibrary,
   matchOps,
   matchCond,
+  captureTargets,
+  pickRule,
 }
 
 export default en

@@ -243,9 +243,9 @@ eq(applyGateOpen({ tested: true, ok: true }), true, '测过且命中 → 放行'
   // ---- 存量形态不许被顺手改掉：只读/加载中/异常三条老分支仍照旧 ----
   // 只读短路在 `testDerived` 里（不是 `onTestRule`）—— 判据得落在对的函数体上，
   // 否则这条断言会因为找错地方而恒红，把真的回归淹没掉
-  has(body(dlg, 'async function testDerived', 'async function onTestRule'), '只读模式下不能测试',
+  has(body(dlg, 'async function testDerived', 'async function onTestRule'), "t('bankOp.testTipReadonly')",
      '只读模式的短路仍在（testDerived 里）')
-  has(onTest, "values: [], error: errText(e, '求值失败')", 'catch 分支仍是红色 error（真故障）')
+  has(onTest, "values: [], error: errText(e, t('bankOp.evalFailed'))", 'catch 分支仍是红色 error（真故障）')
   has(onTest, 'loading: true, shown: true, path, regex', '加载态仍只置 loading，不预判 error')
 }
 
@@ -306,7 +306,9 @@ eq(applyGateOpen({ tested: true, ok: true }), true, '测过且命中 → 放行'
   {
     const onUp = body(pbb, 'function onUp', 'function lengthWarn')
     const docAt = onUp.indexOf('if (documentMode.value)')
-    const legacyAt = onUp.indexOf('coversWholeValue(start, s, t)')
+    // ⚠️ i18n 迁移把形参 `t`（tail）改名成 `endOff`（`t` 被 useI18n 占了），
+    //   所以这里按形态匹配而不是钉死形参名 —— 钉的仍是「有 path 那条链路在 doc 分支之后」。
+    const legacyAt = onUp.search(/coversWholeValue\(start, s, \w+\)/)
     if (docAt > 0 && legacyAt > docAt) ok('⑤ document 分支在既有链路**之前** return（有 path 时仍限制在值内）')
     else bad('⑤ document 分支在既有链路**之前** return（有 path 时仍限制在值内）', `docAt=${docAt} legacyAt=${legacyAt}`)
   }
@@ -396,7 +398,7 @@ eq(applyGateOpen({ tested: true, ok: true }), true, '测过且命中 → 放行'
   has(pbb, '!isDocumentPending && canSwitchMode', '⑦ 只填正则模式不给模式切换')
   // D4：测试结论过期
   has(dlg, 'testNoteStale(', '⑧ 变量表接了 testNoteStale（判据只有一处，不在模板上现写）')
-  has(dlg, '路径或正则已改，请重新测试', '⑨ 过期时给出中文提示')
+  has(dlg, "t('bankOp.staleTest')", '⑨ 过期时给出提示（文案走目录键 bankOp.staleTest）')
   has(dlg, 'isStaleTest', '⑩ 判据经一个具名函数，模板只渲染')
 }
 

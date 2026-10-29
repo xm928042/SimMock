@@ -28,6 +28,8 @@ import apiSteps from './zh-CN/apiSteps.ts'
 import assetLibrary from './zh-CN/assetLibrary.ts'
 import matchOps from './zh-CN/matchOps.ts'
 import matchCond from './zh-CN/matchCond.ts'
+import captureTargets from './zh-CN/captureTargets.ts'
+import pickRule from './zh-CN/pickRule.ts'
 
 const zhCN = {
   common,
@@ -54,6 +56,8 @@ const zhCN = {
   assetLibrary,
   matchOps,
   matchCond,
+  captureTargets,
+  pickRule,
 }
 
 export type MessageSchema = typeof zhCN
