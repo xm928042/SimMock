@@ -78,6 +78,8 @@ function yes(cond: boolean, label: string) {
 
 const ed = readFileSync(
   new URL('../src/components/workbench/ExampleEditor.vue', import.meta.url), 'utf8')
+/** 文案已迁到 locale 目录：模板断言「用了哪个 key」，目录断言「那个 key 说的还是这句话」 */
+const edZh = readFileSync(new URL('../src/locales/zh-CN/exampleEditor.ts', import.meta.url), 'utf8')
 const api = readFileSync(new URL('../src/api/examples.ts', import.meta.url), 'utf8')
 
 /** 从某处起截一段（到 endMarker 或找不到就截到文末）。用来把断言窗口收窄到
@@ -198,11 +200,13 @@ console.log('\n== 3) 默认是「跟随」+「（当前：X）」的 X 取自资
   yes(/const libraryDeliveryText\s*=\s*computed/.test(ed)
      && /const libraryDeliveryText[\s\S]{0,200}?\.delivery/.test(ed),
      '★X 取自 referencedAsset.delivery（资源库那一级），不是硬编码字面量')
-  yes(/inheritDeliveryLabel\s*=\s*computed\(\(\)\s*=>\s*`跟随资源库（当前：\$\{libraryDeliveryText\.value\}）`/.test(ed),
+  yes(/inheritDeliveryLabel\s*=\s*computed\(\(\)\s*=>\s*t\('exampleEditor\.inheritFollow',\s*\{\s*cur: libraryDeliveryText\.value\s*\}\)\)/.test(ed)
+      && edZh.includes("inheritFollow: '跟随资源库（当前：{cur}）'"),
      '★括号里插的是 libraryDeliveryText.value（跟着资源库变）')
   // 缺陷：取不到资源时 X 若猜一个值（「预览」），用户会以为自己在继承预览。
   // 查不到就必须说「未知」。
-  yes(/if\s*\(!a\)\s*return\s*'未知'/.test(ed), "取不到资源时 X 落到「未知」而不是猜一个值")
+  yes(/if\s*\(!a\)\s*return\s*t\('exampleEditor\.unknown'\)/.test(ed)
+      && edZh.includes("unknown: '未知'"), "取不到资源时 X 落到「未知」而不是猜一个值")
   // 缺陷：X 是**按引用**取的，就得跟着引用变化重取，否则改引用后括号显示上一个资源的值。
   yes(/watch\(\s*\[referencedAssetId/.test(ed)
      && /listAssets\(props\.projectId,\s*\{\s*assetId:\s*id\s*\}\)/.test(ed),
@@ -361,15 +365,21 @@ console.log('\n== 8) 非位图 / url 型的禁用与文案（15） ==')
      "判据覆盖 kind === 'url'（外链型 delivery 不生效）")
   yes(/deliveryControlDisabled\s*=\s*computed\(\(\)\s*=>\s*!!props\.readonly\s*\|\|\s*deliveryIsUrlKind\.value/.test(ed),
      '★url 型时整组控件禁用（外链固定跳转，选了也不生效）')
-  yes(/外部链接固定跳转/.test(ed), '★url 型有说明文案「外部链接固定跳转」')
+  yes(/deliveryIsUrlKind\.value\)\s*return\s*t\('exampleEditor\.noteUrlKind'\)/.test(ed)
+      && edZh.includes("noteUrlKind: '外部链接固定跳转，不受预览/下载影响'"),
+     '★url 型有说明文案「外部链接固定跳转」')
   // 非位图的说明文案（否则「预览」段被禁用而用户不知道为什么）
-  yes(/不是位图/.test(ed) && /deliveryDisabledNote/.test(ed),
+  // ⚠️ 原判据 `/不是位图/` 曾被文件里的**注释**凑绿（注释里写着「mime 不是位图时强制下载」），
+  //    等于没断实现。改为 key + 目录文案两半，注释再怎么写也凑不绿。
+  yes(/!deliveryIsBitmap\.value\)\s*\{[\s\S]{0,120}?t\('exampleEditor\.noteNotBitmap'/.test(ed)
+      && edZh.includes("noteNotBitmap: '「{mime}」不是位图，运行时一律强制下载，预览不生效'"),
      '非位图有说明文案（说明为什么预览不生效）')
   // ⚠️ 2026-10-09 **浏览器实测发现的分支**：接口通、但返回空集（资源不存在，
   // 或它**不属于当前项目** —— listAssets 带项目 id，跨项目查不到，运行时同样取不到）。
   // 那一支下 referencedAsset 是 null 而 refState 是 ready，上面几条都不匹配，
   // 于是会给一个「点不动又不解释」的「预览」。这条钉住它必须开口说话。
-  yes(/!referencedAsset\.value\)\s*return\s*'引用的资源不存在或不属于当前项目/.test(ed),
+  yes(/!referencedAsset\.value\)\s*return\s*t\('exampleEditor\.noteRefMissing'\)/.test(ed)
+      && edZh.includes("noteRefMissing: '引用的资源不存在或不属于当前项目，预览/下载判断不可用'"),
      '★查到资源但为空集时有说明文案（跨项目/不存在的引用不是无声禁用）')
 }
 

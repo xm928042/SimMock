@@ -40,6 +40,8 @@ function yes(cond: boolean, label: string) {
 const DIALOG = readFileSync(
   new URL('../src/components/workbench/BankOpDialog.vue', import.meta.url), 'utf8')
 const strip = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/<!--[\s\S]*?-->/g, '')
+/** 文案已迁到 locale 目录：模板断言「用了哪个 key」，目录断言「那个 key 说的还是这句话」 */
+const bankOpZh = readFileSync(new URL('../src/locales/zh-CN/bankOp.ts', import.meta.url), 'utf8')
 const dlg = strip(DIALOG)
 
 /** 只看 http 分支（`<template v-else>` 到变量表注释之前）。
@@ -53,7 +55,8 @@ console.log('== 1) 三张卡没了，一张卡 + 页签条（5 条）==')
     '1.1 http 分支恰有一个 code-template-card（原来是三张）')
   yes(!/label="Headers"/.test(httpBranch), '1.2 不再有独立的 Headers 表单项')
   yes(!/label="Body"/.test(httpBranch), '1.3 不再有独立的 Body 表单项')
-  yes(/label="请求" required/.test(httpBranch),
+  yes(/:label="t\('bankOp\.requestLabel'\)" required/.test(httpBranch)
+      && bankOpZh.includes("requestLabel: '请求'"),
     '1.4 必填标记还在（label 用「请求」：这一行里有方法/URL/试运行三样）')
   yes(/op-method/.test(httpBranch) && /op-req-row/.test(httpBranch),
     '1.4b 方法与 URL 在同一行里（Postman 的 URL 行形态）')
@@ -65,11 +68,11 @@ console.log('== 2) 页签条的 ARIA 与键盘路径（5 条）==')
   yes(/role="tablist"/.test(httpBranch), '2.1 有 role="tablist"')
   yes(/role="tab"/.test(httpBranch), '2.2 有 role="tab"')
   yes(/role="tabpanel"/.test(httpBranch), '2.3 有 role="tabpanel"')
-  yes(/:aria-selected="activeTab === t.key \? 'true' : 'false'"/.test(httpBranch),
+  yes(/:aria-selected="activeTab === tab.key \? 'true' : 'false'"/.test(httpBranch),
     '2.4 aria-selected 跟着选中项走')
-  yes(/:tabindex="activeTab === t.key \? 0 : -1"/.test(httpBranch),
+  yes(/:tabindex="activeTab === tab.key \? 0 : -1"/.test(httpBranch),
     '2.5 roving tabindex（只有一个页签可聚焦）')
-  yes(/@keydown="onTabKeydown\(\$event, t.key\)"/.test(httpBranch),
+  yes(/@keydown="onTabKeydown\(\$event, tab.key\)"/.test(httpBranch),
     '2.6 页签条有键盘路径')
   yes(/ArrowRight/.test(dlg) && /ArrowLeft/.test(dlg) && /Home/.test(dlg) && /End/.test(dlg),
     '2.7 ←/→/Home/End 四键都处理了')
@@ -143,7 +146,8 @@ console.log('== 6) 五格式与资产选择接进去了（5 条）==')
   yes(/body-kv-rows/.test(httpBranch), '5.2 键值行用 BodyKvRows 组件（三处复用）')
   yes(!/asset-picker/.test(httpBranch), '5.3 binary 已移除，不再引 AssetPicker')
   yes(!/binaryAsset/.test(dlg), '5.4 binary 的选中态已移除')
-  yes(/URL 型不存字节/.test(dlg), '5.5 form-data 文件字段仍拒 URL 型资源')
+  yes(/keypath="bankOp\.formDataHint"/.test(dlg)
+      && /URL 型不存字节/.test(bankOpZh), '5.5 form-data 文件字段仍拒 URL 型资源')
 }
 
 console.log('== 7) 深色卡里不许再出现 EP 的控件（5 条）==')

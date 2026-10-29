@@ -33,6 +33,10 @@ const example = read('src', 'components', 'workbench', 'ExampleEditor.vue')
 const workbench = read('src', 'views', 'WorkbenchView.vue')
 const guard = read('src', 'utils', 'bankWriteGuard.ts')
 const stepFmt = read('src', 'utils', 'stepTestFormat.ts')
+// 文案已迁到 locale 目录：模板断言「用了哪个 key」，目录断言「那个 key 说的还是这句话」
+const bankOpZh = read('src', 'locales', 'zh-CN', 'bankOp.ts')
+const stepZh = read('src', 'locales', 'zh-CN', 'stepTestFormat.ts')
+const dataBankZh = read('src', 'locales', 'zh-CN', 'dataBank.ts')
 const stepsPane = read('src', 'components', 'workbench', 'ApiStepsPane.vue')
 
 let fails = 0
@@ -218,7 +222,8 @@ eq(
 // ---- 8) 变量行说明两版 ----
 const hint = slice(dialog, '<p class="op-var-global-hint">', '</p>')
 eq(
-  /不勾 = 写入当前接口的接口级变量（立即落库）｜勾 = 写项目级/.test(hint), true,
+  /bankOp\.globalLeadWithApi/.test(hint)
+    && /不勾 = 写入当前接口的接口级变量（立即落库）｜勾 = 写项目级/.test(bankOpZh), true,
   '★ 有 apiId 版文案点明"不勾 = 写当前接口的接口级变量（立即落库）"',
 )
 eq(
@@ -231,11 +236,13 @@ eq(
   '★ 无 apiId 版**不渲染** interface 半句（渲染了用户会以为接口变量也写进去了）',
 )
 eq(
-  /勾「全局」= 写回全局变量/.test(elseHalf), true,
+  /bankOp\.globalLeadNoApi/.test(elseHalf)
+    && /勾「全局」= 写回全局变量/.test(bankOpZh), true,
   '★ 无 apiId 版保留了 global 半句',
 )
 eq(
-  /vars\.interface/.test(hint.slice(0, hint.indexOf('<template v-else>'))), true,
+  /bankOp\.refInterface/.test(hint.slice(0, hint.indexOf('<template v-else>')))
+    && /vars\.interface/.test(bankOpZh), true,
   '★ 有 apiId 版提到了 vars.interface 的引用形态',
 )
 // 两个命名空间分别回报（合成一句用户分不清哪个变量落在哪一层）
@@ -257,7 +264,8 @@ eq(/interface_written_vars/.test(buildFn), true,
   '★ buildStepTestResult 读了 interface_written_vars（静默落库的唯一线索）')
 eq(/writeNote/.test(buildFn), true,
   '★ buildStepTestResult 产出 writeNote（否则结果面没有可渲染的东西）')
-eq(/已写入本接口的接口级变量/.test(stepFmt), true,
+eq(/stepTestFormat\.writtenVars/.test(stepFmt)
+   && /已写入本接口的接口级变量/.test(stepZh), true,
   '★ 文案点明「本接口的接口级变量」——只说「已写入变量」用户不知道该去哪个 Tab 找')
 // 单点实现：两个调用点（步骤 ▷ / 抽屉「运行」）共用 buildStepTestResult，
 // 所以守卫钉的是**唯一那个 chokepoint**，而不是两处模板各钉一遍。
@@ -279,7 +287,7 @@ eq(
 )
 // 反面：不许把它塞进 tooltip 了事（tooltip 只在 hover 时可见，而落库是已经发生的事实）
 eq(
-  /content="试运行"/.test(drawer), true,
+  /t\('dataBank\.run'\)/.test(drawer) && /run: '试运行'/.test(dataBankZh), true,
   '前置：抽屉的按钮 tooltip 仍是「试运行」（本 task 不改它，改的是结果面）',
 )
 

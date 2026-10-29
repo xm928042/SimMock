@@ -32,6 +32,11 @@ const drawer = readFileSync(
   new URL('../src/components/workbench/DataBankDrawer.vue', import.meta.url),
   'utf8',
 )
+/** 文案已迁到 locale 目录：模板断言「用了哪个 key、传了什么参数」，目录断言「文案还是那句」 */
+const drawerZh = readFileSync(
+  new URL('../src/locales/zh-CN/dataBank.ts', import.meta.url),
+  'utf8',
+)
 // 剥 HTML 注释 + 块注释，供否定式断言用。
 // ⚠️ 行注释也要剥（只剥行首的 `^[ \t]*//`，不动字符串里的 https://）：
 //    本轮删掉的 watch 防抖在**注释里**留了一句「原来这里是 watch([...])」解释
@@ -125,8 +130,9 @@ yes((code.match(/varPage\.value = 1/g) ?? []).length >= 3,
 // ---- 6) 表格绑定与计数 ----
 yes(/:data="operations"/.test(code), '★操作表绑 :data="operations"（服务端当前页）')
 yes(/:data="variables"/.test(code), '★变量表绑 :data="variables"（服务端当前页）')
-// ⚠️ 括号是**全角**（模板里 `操作（${opTotal}）`），写成半角匹配不上 —— 实测踩过
-yes(/:label="`操作（\$\{opTotal\}）`"/.test(code), '★操作 Tab 计数用 opTotal（筛选后总数）')
+// 文案已迁到目录：tabOps 的 zh 是「操作（{n}）」（全角括号），模板只传参数
+yes(/t\('dataBank\.tabOps',\s*\{\s*n: opTotal\s*\}\)/.test(code)
+  && /tabOps: '操作（\{n\}）'/.test(drawerZh), '★操作 Tab 计数用 opTotal（筛选后总数）')
 yes(!/varTotal > variables\.length/.test(code),
   '★「显示前 N 条」截断提示已删除（有分页器后翻页即可，不再需要它兜底）')
 
@@ -203,7 +209,8 @@ yes(/storage-key="simmock:db-var-value-wrap"/.test(code), '★换行状态有独
 const cexOpen = /<code-expand-dialog[\s\S]*?\/>/.exec(code)?.[0] ?? ''
 yes(cexOpen !== '', '（前提）能定位 code-expand-dialog 整个开标签')
 yes(/\breadonly\b/.test(cexOpen), '★开标签内传了 readonly（不是被 props 声明冒充）')
-yes(/expandValueTitle\.value = `变量值：\$\{row\.name\}`/.test(code), '★弹窗标题带变量名')
+yes(/expandValueTitle\.value = t\('dataBank\.expandValueTitle',\s*\{\s*name: row\.name\s*\}\)/.test(code)
+  && /expandValueTitle: '变量值：\{name\}'/.test(drawerZh), '★弹窗标题带变量名')
 // ★ 2026-10-12 二轮反转：**不再按值长度决定要不要这枚按钮**（用户明确要求
 //   "内容较短的也要加这个放大"）。上一轮只对 >60 字符的值渲染，短值行只剩两枚
 //   按钮，用户要看全/复制一个短值时按钮时有时无，反而要猜"多长才有"。
