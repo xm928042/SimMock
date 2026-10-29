@@ -28,20 +28,24 @@
     而这一格本来就窄，塞不下 tooltip 的定位层还容易挡住隔壁列。
 -->
 <template>
-  <button type="button" class="ar-ref" :title="REF_HINT" @click.stop="onCopy">
+  <button type="button" class="ar-ref" :title="refHint" @click.stop="onCopy">
     {{ refText }}
   </button>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { copyToClipboard } from '@/utils/clipboard'
 
+const { t } = useI18n()
+
 const props = defineProps<{ id: number }>()
 
-/** 与 AssetLibraryView 原口径逐字一致（那是它已上线、被用户看着用的文案） */
-const REF_HINT = '填进响应模板「资源」格式正文的引用串（asset:<资源ID>），点一下复制'
+/** 与 AssetLibraryView 原口径逐字一致（那是它已上线、被用户看着用的文案）；
+ *  用 computed 而非模块级常量：切语言时提示要跟着变 */
+const refHint = computed(() => t('assets.refHint'))
 
 /**
  * ⚠️ 必须是 `computed`，不能是 `const refText = \`asset:${props.id}\``（2026-10-09 修）
@@ -74,10 +78,10 @@ async function onCopy() {
   try {
     // 读 `.value` 取**当下**的 id：这里若写成模块级常量，复制的就是上一行的
     await copyToClipboard(refText.value)
-    ElMessage.success(`资源引用 ${refText.value} 已复制`)
+    ElMessage.success(t('assets.refCopied', { ref: refText.value }))
   } catch {
     // 非安全上下文/旧浏览器下 copyToClipboard 会抛；不提示等于点了没反应
-    ElMessage.error('复制失败，请手动复制')
+    ElMessage.error(t('common.copy.failed'))
   }
 }
 </script>

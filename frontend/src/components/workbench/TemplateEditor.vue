@@ -311,6 +311,8 @@ onMounted(async () => {
     return
   }
   if (!hostRef.value) return
+  // 下面三条 console.warn 是**开发者诊断**（带 [TemplateEditor] 前缀，进不了界面），
+  // 故意留在代码里不译：它们服务于排障，翻成英文反而不好在日志里 grep。
   try {
     monaco = await import('monaco-editor/esm/vs/editor/editor.api')
   } catch (e) {

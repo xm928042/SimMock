@@ -38,6 +38,8 @@ export default {
   nameRuleMsg: '只能含字母/数字/下划线/连字符/中文，1~100 字符',
   nameRequired: '请输入名称',
   urlSchemeError: '网址需以 http:// 或 https:// 开头',
+  refHint: '填进响应模板「资源」格式正文的引用串（asset:<资源ID>），点一下复制',
+  refCopied: '资源引用 {ref} 已复制',
   urlRequired: '请输入网址',
   urlWarnTitle: '外部链接不会被平台抓取',
   urlWarnDesc: '响应时直接 302 跳转到该地址。外部站点挂了，这个资源也会失效；浏览器可能因对方 CORS 而无法直接预览。',

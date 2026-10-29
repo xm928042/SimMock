@@ -38,6 +38,8 @@ export default {
   nameRuleMsg: 'Only letters, digits, underscore, hyphen and CJK; 1–100 characters',
   nameRequired: 'Enter a name',
   urlSchemeError: 'The URL must start with http:// or https://',
+  refHint: 'The reference string to paste into a response template with the resource format (asset:<resource ID>); click to copy',
+  refCopied: 'Resource reference {ref} copied',
   urlRequired: 'Enter a URL',
   urlWarnTitle: 'External links are not fetched by the platform',
   urlWarnDesc: 'Responses redirect (302) to this address. If the external site goes down, this asset breaks too; the browser may also be unable to preview it because of the other site’s CORS policy.',

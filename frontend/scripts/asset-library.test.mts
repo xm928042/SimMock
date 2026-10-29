@@ -1769,6 +1769,9 @@ console.log('\n== 11) 资源库列表的资源 ID 列（★「不知道用什么
   //   下面 2/3/5 组的断言都已改指向 cell —— 断言的对象跟着实现走，
   //   但**意图不变**：显示的、复制的必须是同一个串。
   const cell = readFileSync(new URL('../src/components/workbench/AssetRefCell.vue', import.meta.url), 'utf8')
+  // 文案已迁到 locale 目录：模板断言「用了哪个 key」，目录断言「那个 key 说的还是这句话」
+  const cellZh = readFileSync(new URL('../src/locales/zh-CN/assets.ts', import.meta.url), 'utf8')
+  const commonZh = readFileSync(new URL('../src/locales/zh-CN/common.ts', import.meta.url), 'utf8')
   const cellStyle = cell.slice(cell.indexOf('<style scoped>'))
   const cellSpan = (at: number, until: string): string =>
     at < 0 ? '' : cell.slice(at, cell.indexOf(until, at + 1))
@@ -1796,10 +1799,12 @@ console.log('\n== 11) 资源库列表的资源 ID 列（★「不知道用什么
   // ⚠️ 插值两侧允许 `.value`（组件里用 ref 时就是这个形态）。
   //   原正则只认 `\w+`，搬到组件里写成 `${refText.value}` 就整条变红 ——
   //   而这条红是**正则没跟上重构**，不是实现坏了。放宽到「任意标识符 + 可选 .value」。
-  yes(/ElMessage\.success\(`资源引用 \$\{\w+(?:\.value)?\} 已复制`\)/.test(copyFn),
+  yes(/ElMessage\.success\(t\('assets\.refCopied',\s*\{\s*ref: refText\.value\s*\}\)\)/.test(copyFn)
+      && cellZh.includes("refCopied: '资源引用 {ref} 已复制'"),
      '成功文案点名复制的是哪个引用串（如 asset:12）')
   // 缺陷：非安全上下文/旧浏览器下 copyToClipboard 会抛，抛了就没提示（静默失败）
-  yes(copyFn.includes("ElMessage.error('复制失败，请手动复制')"), '复制失败有兜底提示')
+  yes(copyFn.includes("ElMessage.error(t('common.copy.failed'))")
+      && commonZh.includes("failed: '复制失败，请手动复制'"), '复制失败有兜底提示')
   // 缺陷：只 import 了工具却没实际调用（写了个没人用的导入）
   yes(cell.includes("import { copyToClipboard } from '@/utils/clipboard'"), '组件确实引入了 copyToClipboard')
 
@@ -1826,8 +1831,10 @@ console.log('\n== 11) 资源库列表的资源 ID 列（★「不知道用什么
 
   // ── 5. 这串是干什么的，得写在脸上 ───────────────────────────────────────
   // 缺陷：只显示 `asset:12` 而不说往哪填，用户仍不知道该粘到哪
-  yes(/:title="REF_HINT"/.test(cell), '该格带 title 说明用途')
-  const hint = cellSpan(cell.indexOf('const REF_HINT'), '\n')
+  yes(/:title="refHint"/.test(cell) && cell.includes("t('assets.refHint')"),
+     '该格带 title 说明用途')
+  const hintAt = cellZh.indexOf('refHint:')
+  const hint = hintAt < 0 ? '' : cellZh.slice(hintAt, cellZh.indexOf('\n', hintAt + 1))
   yes(hint.includes('响应模板') && hint.includes('asset:'),
      'title 文案点明「填进响应模板」的引用串')
   // 缺陷：id 长得像一串数字，不等宽显示读不出「这是段代码」

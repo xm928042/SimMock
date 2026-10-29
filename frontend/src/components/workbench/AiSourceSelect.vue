@@ -11,7 +11,7 @@
     value-key="key"
     size="small"
     style="width: 100%"
-    placeholder="AI 源（默认自动）"
+    :placeholder="t('aiAssist.sourcePlaceholder')"
     :disabled="loading"
     :loading="loading"
     @change="$emit('update:modelValue', $event)"
@@ -23,17 +23,20 @@
       :disabled="!s.enabled"
       :label="optionLabel(s)"
     >
-      <span>{{ sourceIcon(s) }} {{ s.name }}{{ s.model ? `（${s.model}）` : '' }}</span>
-      <el-tag v-if="s.is_default" size="small" type="success" style="margin-left: 6px">默认</el-tag>
+      <span>{{ sourceIcon(s) }} {{ s.name }}{{ s.model ? t('aiAssist.modelSuffix', { model: s.model }) : '' }}</span>
+      <el-tag v-if="s.is_default" size="small" type="success" style="margin-left: 6px">{{ t('aiAssist.sourceDefaultTag') }}</el-tag>
       <span v-if="!s.enabled" class="ass-opt-sub"> — {{ s.disabled_reason }}</span>
     </el-option>
   </el-select>
-  <div v-else class="ass-empty">暂无可用 AI 源，去项目设置配置</div>
+  <div v-else class="ass-empty">{{ t('aiAssist.sourceEmpty') }}</div>
 </template>
 
 <script setup lang="ts">
 import { computed, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import type { AISourceItem } from '@/api/bank'
+
+const { t } = useI18n()
 
 export interface SourceValue {
   kind: 'default' | 'binding' | 'env'

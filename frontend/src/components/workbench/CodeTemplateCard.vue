@@ -14,7 +14,7 @@
     <div v-if="$slots.preview" class="code-card__preview">
       <div class="code-card__preview-head">
         <button type="button" class="code-card__preview-toggle" :aria-expanded="!previewCollapsed" @click="emit('toggle-preview')">
-          {{ previewCollapsed ? '▸' : '▾' }} 实时预览
+          {{ previewCollapsed ? '▸' : '▾' }} {{ t('exampleEditor.livePreview') }}
         </button>
         <!-- 预览区右上角的动作（放大等）：放在**标题行**里，不随内容滚动 -->
         <span class="code-card__preview-actions"><slot name="preview-actions" /></span>
@@ -24,6 +24,10 @@
   </section>
 </template>
 <script setup lang="ts">
+import { useI18n } from 'vue-i18n'
+
+const { t } = useI18n()
+
 withDefaults(defineProps<{ previewCollapsed?: boolean }>(), { previewCollapsed: false })
 const emit = defineEmits<{ (e: 'toggle-preview'): void }>()
 </script>

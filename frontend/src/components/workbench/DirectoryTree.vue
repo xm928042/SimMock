@@ -116,19 +116,19 @@
       @click.stop
     >
       <li v-if="ctxMenu.node?.kind === 'dir'" @click="menuCreateDir">
-        <el-icon><folder-add /></el-icon>新建子目录
+        <el-icon><folder-add /></el-icon>{{ t('workbench.ctxNewDir') }}
       </li>
       <li v-if="ctxMenu.node?.kind === 'dir'" @click="menuCreateApi">
-        <el-icon><plus /></el-icon>在此新建接口
+        <el-icon><plus /></el-icon>{{ t('workbench.ctxNewApi') }}
       </li>
       <li v-if="ctxMenu.node?.kind === 'api'" @click="menuCloneApi">
-        <el-icon><copy-document /></el-icon>克隆接口
+        <el-icon><copy-document /></el-icon>{{ t('workbench.ctxCloneApi') }}
       </li>
       <li @click="menuRename">
-        <el-icon><edit /></el-icon>重命名
+        <el-icon><edit /></el-icon>{{ t('workbench.ctxRename') }}
       </li>
       <li class="danger" @click="menuDelete">
-        <el-icon><delete /></el-icon>删除
+        <el-icon><delete /></el-icon>{{ t('workbench.ctxDelete') }}
       </li>
     </ul>
   </div>
@@ -923,7 +923,7 @@ async function onBatchDelete() {
       api_ids: apiIds,
       directory_ids: dirIds,
     })
-    ElMessage.success(`已删除 ${apiIds.length + dirIds.length} 个节点，可在审计日志中还原`)
+    ElMessage.success(t('workbench.deletedNodes', { n: apiIds.length + dirIds.length }))
     checkedNodes.value = []
     multiSelectMode.value = false
     await reload()
