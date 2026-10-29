@@ -736,8 +736,8 @@ VALUES ('admin', '$2b$12$aDkyrLgDt9MzFTQDdu2OSecl/I9Fs/4Qt4QEmSmClBP/bMtvbwXYi',
 
 -- ============================================================
 -- alembic 版本戳（P0-3）
--- 本脚本建出的结构与 alembic head（0068）等价（文件头列出的已知差异除外），
--- 故直接标记为已升级到 0068。没有这段时，用本脚本建的库跑 `alembic upgrade head`
+-- 本脚本建出的结构与 alembic head（0069）等价（文件头列出的已知差异除外），
+-- 故直接标记为已升级到 0069。没有这段时，用本脚本建的库跑 `alembic upgrade head`
 -- 会从 0001 重放，立刻因 mockplat_users 已存在报 1050，运维只能手工 stamp。
 -- ⚠️ 新增迁移时同步改这里的版本号（与 alembic head 保持一致）。
 -- ⚠️ 下面的 DELETE 只清「本应用形态」的版本戳（4 位数字 / 0007a），刻意不写成
@@ -750,4 +750,4 @@ CREATE TABLE IF NOT EXISTS alembic_version (
   PRIMARY KEY (version_num)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 DELETE FROM alembic_version WHERE version_num REGEXP '^[0-9]{4}a?$';
-INSERT INTO alembic_version (version_num) VALUES ('0068');
+INSERT INTO alembic_version (version_num) VALUES ('0069');
