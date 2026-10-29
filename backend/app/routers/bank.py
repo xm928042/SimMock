@@ -27,7 +27,7 @@ from app.deps import (
     require_member_only,
     require_member_strict,
 )
-from app.errors import AppError, ErrorCode
+from app.errors import AppError, ErrorCode, app_error_from_value_error
 from app.models.bank_operation import BankOperation
 from app.services.log_writer import redact_body
 from app.utils.redact import redact_text, redact_url
@@ -756,7 +756,7 @@ async def create_operation(
                 validate_capture_regexes, payload.capture_rules, "操作"
             )
         except ValueError as e:
-            raise AppError(ErrorCode.BAD_REQUEST, str(e))
+            raise app_error_from_value_error(e, ErrorCode.BAD_REQUEST)
     if payload.is_write is None:
         raise AppError(
             ErrorCode.BAD_REQUEST,
@@ -802,7 +802,7 @@ async def update_operation(
                 validate_capture_regexes, payload.capture_rules, "操作"
             )
         except ValueError as e:
-            raise AppError(ErrorCode.BAD_REQUEST, str(e))
+            raise app_error_from_value_error(e, ErrorCode.BAD_REQUEST)
     data = payload.model_dump(exclude_unset=True)
     if "is_write" in data and data["is_write"] is None:
         raise AppError(
@@ -1324,7 +1324,7 @@ async def preview_operation(
                     validate_capture_regexes, body.capture_rules, "操作"
                 )
         except ValueError as e:
-            raise AppError(ErrorCode.BAD_REQUEST, str(e))
+            raise app_error_from_value_error(e, ErrorCode.BAD_REQUEST)
 
     # ================= 写操作：先计数，凭票才执行 =================
     # **守卫次序（位置承重）**：数据源缺失 → 归属 404 → 授权 403 → 预设源写守卫 400

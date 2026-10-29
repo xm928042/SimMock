@@ -302,3 +302,82 @@ def test_ai_stopped_result_carries_error_key():
     assert src.count('error_key="aiAssist.stopped"') == 1, "返回值处缺 error_key"
     # 中文原文保留（知识库与中文界面都读它）
     assert '"已停止生成"' in src
+
+
+def test_validate_capture_rules_raises_keyed_errors():
+    """保存期 capture 校验必须带键（2026-10-30 审计 P1 第 5 项）。
+
+    这三个键（`errors.capture.emptyRule/badJsonPath/jsonPathTooNested`）49ce8a1
+    就建好了，但只在 `step_runner.py`（运行期）被引用；`mock_router.py`
+    （保存期）同一缺陷类另写了一份裸 ValueError，`bank.py` 三处转发又用
+    `AppError(code, str(e))` 把键吃掉 —— 英文界面在保存操作时就掉中文。
+    本轮把保存期也接到同一批键上（键共用不是双真相：两处 message 逐字相同，
+    见 mock_router.validate_capture_rules docstring）。
+    """
+    from app.services.mock_router import validate_capture_rules
+
+    def _key_of(fn) -> str:
+        try:
+            fn()
+        except I18nValueError as e:
+            return e.i18n_key
+        raise AssertionError("这条校验没抛 I18nValueError")
+
+    # 1) 路径与正则都空
+    assert _key_of(lambda: validate_capture_rules(
+        [{"path": "  ", "regex": "", "var": "v1"}])) == "errors.capture.emptyRule"
+    # 2) JSONPath 语法非法（括号不闭合）
+    assert _key_of(lambda: validate_capture_rules(
+        [{"path": "$.a[", "var": "v2"}])) == "errors.capture.badJsonPath"
+    # 3) 嵌套过深：构造真实的递归炸弹不可靠（试过 3000 层下标 / 5000 层过滤链，
+    #    jsonpath_ng 都不爆 RecursionError），而这条分支**两侧都没有测试覆盖**。
+    #    直接 monkeypatch 解析器抛 RecursionError —— 验的是「这个异常映射到哪个键」，
+    #    不是「什么输入会爆递归」（后者是引擎自己的边界，不该由 i18n 测试负责）。
+    import app.services.step_runner as _sr
+
+    def _boom(_expr):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    # monkeypatch 标准用具：退出时**无条件**还原（即使是原本不存在的属性，
+    # 也要 del 而不是留个 None 污染后续测试 —— 这里第一版就留了 None）。
+    orig = getattr(_sr, "_cached_jsonpath_parse", None)
+    _sr._cached_jsonpath_parse = _boom
+    try:
+        got = _key_of(lambda: validate_capture_rules([{"path": "$.a", "var": "v3"}]))
+    finally:
+        if orig is None:
+            if hasattr(_sr, "_cached_jsonpath_parse"):
+                del _sr._cached_jsonpath_parse
+        else:
+            _sr._cached_jsonpath_parse = orig
+    assert got == "errors.capture.jsonPathTooNested"
+
+
+def test_bank_forwards_capture_error_with_key():
+    """`bank.py` 三处 capture 校验转发必须走 app_error_from_value_error。
+
+    写成 `AppError(code, str(e))` 会把 I18nValueError 的键吃掉 —— 那正是
+    2026-10-30 之前的状态：键在 locale 里建好了却从没到达过用户。
+    """
+    src = (pathlib.Path(__file__).resolve().parents[1] / "app/routers/bank.py").read_text()
+    old = "raise AppError(ErrorCode.BAD_REQUEST, str(e))"
+    assert old not in src, (
+        "bank.py 还有裸转发（会丢 i18n 键），"
+        "请改成 app_error_from_value_error(e, ErrorCode.BAD_REQUEST)"
+    )
+    assert src.count("app_error_from_value_error(e, ErrorCode.BAD_REQUEST)") == 3
+
+
+def test_capture_keys_shared_by_runner_and_router():
+    """三个 capture 键必须**同时**被运行期与保存期引用（一个洞两个面）。
+
+    只改一边 = 英文界面在「保存操作」时报中文、在「试运行」时报英文，
+    或反过来。这个断言钉住两边都在。
+    """
+    base = pathlib.Path(__file__).resolve().parents[1]
+    runner = (base / "app/services/step_runner.py").read_text()
+    router = (base / "app/services/mock_router.py").read_text()
+    for key in ("errors.capture.emptyRule", "errors.capture.badJsonPath",
+                "errors.capture.jsonPathTooNested"):
+        assert f'key="{key}"' in runner, f"运行期 step_runner 不再引用 {key}"
+        assert f'"{key}"' in router, f"保存期 mock_router 不再引用 {key}"

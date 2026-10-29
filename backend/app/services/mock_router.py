@@ -986,7 +986,11 @@ def validate_capture_rules(rules: Any, where: str = "") -> None:
         has_path = bool(path and str(path).strip())
         has_regex = bool(regex and str(regex).strip())
         if not has_path and not has_regex:
-            raise ValueError(f"capture_rules[{var}] 的路径和正则至少要填一个")
+            raise I18nValueError(
+                "errors.capture.emptyRule",
+                f"capture_rules[{var}] 的路径和正则至少要填一个",
+                p1=str(var),
+            )
         if not has_path:
             continue
         try:
@@ -999,13 +1003,19 @@ def validate_capture_rules(rules: Any, where: str = "") -> None:
                 "capture JSONPath 解析失败（%s）var=%r path=%r: %s",
                 where or "保存", var, str(path)[:200], str(e)[:200],
             )
-            raise ValueError(
+            raise I18nValueError(
+                "errors.capture.badJsonPath",
                 f"{prefix}捕获规则 {var} 的 JSONPath 非法：{path}"
-                "（请检查括号、引号、点号与下标写法）"
+                "（请检查括号、引号、点号与下标写法）",
+                # 键模板里的 p1/p2 与 var/path 对应；prefix 不进模板（它是
+                # 调用方给的「操作」之类的定位词，中英都要，塞进键会双真相）
+                p1=str(var), p2=str(path),
             ) from None
         except RecursionError:
-            raise ValueError(
-                f"{prefix}捕获规则 {var} 的 JSONPath 嵌套过深，无法解析，请简化"
+            raise I18nValueError(
+                "errors.capture.jsonPathTooNested",
+                f"{prefix}捕获规则 {var} 的 JSONPath 嵌套过深，无法解析，请简化",
+                p1=str(var),
             ) from None
 
 
