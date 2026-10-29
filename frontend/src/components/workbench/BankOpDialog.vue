@@ -929,6 +929,7 @@ import {
   type BodyFormat, type BodyFormRow, type RawType,
 } from '@/utils/httpBodyFormat'
 import { copyToClipboard } from '@/utils/clipboard'
+import { userFacingErrorText } from '@/utils/errorText.ts'
 import { formatSql } from '@/utils/sqlFormat'
 import { loadSqlKeywordSource } from '@/utils/sqlTokens'
 
@@ -1795,16 +1796,18 @@ function clearRun() {
 }
 
 function errText(e: any, fallback: string): string {
-  const d = e?.response?.data
-  const detail = Array.isArray(d?.detail) ? d.detail[0]?.msg : d?.detail
-  // 422 的 detail 是数组，msg 形如 "Value error, 正则语法有误…" —— 去掉框架前缀
-  // 才是一句人话（api/client.ts 的响应拦截器也做了同一件事，两处都要做：
-  // 它管 ElMessage toast，这里管框内红条）。留着 "Value error, " 就是把
-  // 框架话术漏给用户（规格 §8：不出现框架文案）。
-  return String(
-    (d?.message || (typeof detail === 'string' ? detail : '') || e?.message || fallback)
-      .replace(/^Value error, /, ''),
-  )
+  // 2026-10-29 对抗审计 P0-3：这里原先自己拼取值链
+  //   `const d = e?.response?.data` → `d?.message || … || e?.message || fallback`
+  // 两个问题：(a) `e?.message` 是 axios 的英文引擎原文
+  //   （"Request failed with status code 500" / "Network Error"），
+  //   规格 §8 明令 vendor-neutral；(b) 拆成两行的写法让 error-text-usage
+  //   守卫的 RAW_RE 完全失配，输出"0 处绕过真源"—— 假绿。
+  // 现在改走真源 `userFacingErrorText`（它已经按 message_key → message →
+  // detail → 传输层 → 兜底的顺序处理，且永不透传 e.message）。
+  const fromSource = userFacingErrorText(e)
+  // 真源给不出人话时（例如 detail 是我们自己的中文字符串、它按 type 查不到），
+  // 用调用方给的中文兜底，而不是回退到 e?.message。
+  return fromSource || fallback
 }
 
 // ---- 放大编辑 ----

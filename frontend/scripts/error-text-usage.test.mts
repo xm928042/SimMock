@@ -58,21 +58,51 @@ function walk(dir: string, out: string[] = []): string[] {
 }
 
 /* 形态：`response?.data?.message` / `response.data.message` / `data?.message` / `data.message`。
-   故意**不**匹配 `data.messages`（那是正常业务字段）。 */
+   故意**不**匹配 `data.messages`（那是正常业务字段）。
+
+   ★ 中间变量形态（2026-10-29 对抗审计 P0-3）：上面这个正则只认"同一行写全"，
+   而把取值拆成两行就完全绕过：
+       const d = e?.response?.data        ← 正则不匹配（这行没有 .message）
+       d?.message || e?.message           ← 也不匹配（d 不是 data）
+   实测 `BankOpDialog.vue` 的 errText() 正是这个写法，守卫输出
+   "没有绕过真源的错误文案取值（0 处）"—— **假绿**，而那行真的有 e?.message 兜底。
+   所以除了行级正则，还要在文件内跟踪「谁被赋成了错误响应体的别名」。 */
 const RAW_RE = /(?:response\??\.data\??\.message|(?:^|[^\w.])data\??\.message)(?!\w)/g
+/** `const d = e?.response?.data` 一类：记下别名，它后面就是错误响应体。 */
+const ALIAS_RE =
+  /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*[^=]*?\b(?:response|res|err|error|e)\s*\??\.\s*data\b(?!\s*[.[])/
 
 const hits: string[] = []
 for (const abs of walk(SRC).sort()) {
   const file = relative(ROOT, abs).split(sep).join('/')
   if (file === 'src/utils/errorText.ts') continue      // 真源本体
   if (file.startsWith('src/locales/')) continue        // 目录是数据不是代码
-  readFileSync(abs, 'utf8').split('\n').forEach((line, i) => {
-    if (!RAW_RE.test(line)) return
-    RAW_RE.lastIndex = 0
+  const lines = readFileSync(abs, 'utf8').split('\n')
+  // 第一遍：收集本文件的 `X = …response.data` 别名
+  const aliases = new Set<string>()
+  for (const line of lines) {
+    const m = ALIAS_RE.exec(line)
+    if (m) aliases.add(m[1])
+  }
+  lines.forEach((line, i) => {
     const key = `${file}:${i + 1}`
     // 注释行/docstring 不算调用点（但它们若在 ALLOW 里也照样校验存在性）
     if (/^\s*(\/\/|\*|\/\*)/.test(line)) return
-    if (!(key in ALLOW)) hits.push(`${key}  ${line.trim().slice(0, 80)}`)
+    // ① 同行写全的形态
+    RAW_RE.lastIndex = 0
+    if (RAW_RE.test(line)) {
+      RAW_RE.lastIndex = 0
+      if (!(key in ALLOW)) hits.push(`${key}  ${line.trim().slice(0, 80)}`)
+      return
+    }
+    // ② 别名形态：`d?.message` / `d.message`，其中 d 是本文件收过的别名
+    for (const a of aliases) {
+      const aliasUse = new RegExp(`(?:^|[^\\w.])${a}\\s*\\??\\.\\s*message(?!\\w)`)
+      if (aliasUse.test(line)) {
+        if (!(key in ALLOW)) hits.push(`${key}（经别名 ${a}）  ${line.trim().slice(0, 80)}`)
+        return
+      }
+    }
   })
 }
 
