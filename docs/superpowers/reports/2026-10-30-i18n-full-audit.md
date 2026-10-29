@@ -86,3 +86,33 @@
 | `mp-ops` | 9 | 「交付方式拆列」「资源类型收起」「三个统计图」等未提交改造 |
 
 **这些不是 i18n 的债，刻意不动** —— 改它们等于替别人定验收标准。
+
+---
+
+## 六、P1 第 6 项的处置：schema validator 文案（defer，附方案）
+
+`schemas/*.py` 共 **85 处** `raise ValueError("中文")`（project.py 16 / example.py 6 /
+api.py 5 / bank.py 4 / user.py 3 / auth.py 2 + 其余）。它们走 FastAPI 422：
+
+```
+app/errors.py:96 剥掉 "Value error, " 前缀 → detail[i].msg = 我们的中文
+frontend/src/utils/errorText.ts:184  case 'value_error': return ownMessage(item.msg)
+                                              ↑ 原样透传，所以英文界面必掉中文
+```
+
+**为什么本轮不修**（不是懒，是风险面）：
+1. 85 处不只是 project.py，只改一处不解决类别问题（「一个样本堵不住一类」）。
+2. 正解要让 validator 带机器码，而 Pydantic 2.9 只能靠 `PydanticCustomError`
+   改 `type` 字段 —— 这会动到 `errorText.ts` 的分发逻辑与**全部既有 422 测试**
+   （`error-text.test.mts` 136 条断言里有一批钉着 `type` 与 msg 的关系）。
+3. 属架构变更，该有独立 spec + 计划，不该塞在 i18n 补漏里。
+
+**建议方案（下一轮独立做）**：
+- 后端：新增 `app/schemas/i18n.py`，提供 `raise_i18n(code, zh, **params)`，
+  内部抛 `PydanticCustomError(error_type=code, message_template=zh, ctx=params)`；
+  响应侧 `app/errors.py` 把 `type` 原样带回（已经是了）。
+- 前端：`errorText.ts` 的 `value_error` 分支改成「先查 `errors.schema.<type>`，
+  查不到再回落 `ownMessage(msg)`」—— 回落保证老接口不破。
+- 顺序：先做 2 个高频文件（project.py 透传/CORS 16 条 + example.py delay 6 条），
+  验证不回归后再铺开；每批配「zh 值 = 后端原文」的静态守卫（照本轮
+  test_ai_source_disabled_reason_keys_exist 的写法）。
