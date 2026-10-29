@@ -68,9 +68,11 @@ function collectExpressionStrings(expr: string, out: string[]): void {
 
 interface TemplateNode {
   type: number
-  content?: string
+  /** TEXT 是字符串；INTERPOLATION(type 5) 是 { content: string } 表达式节点 */
+  content?: string | { content?: string }
   value?: { content?: string }
   exp?: { content?: string }
+  props?: TemplateNode[]
   children?: TemplateNode[]
   branches?: TemplateNode[]
 }
@@ -79,15 +81,25 @@ function walkTemplate(node: TemplateNode | undefined, out: string[]): void {
   if (!node) return
   switch (node.type) {
     case 2: // TEXT
-      if (node.content && hasCJK(node.content)) out.push(node.content)
+      if (typeof node.content === 'string' && hasCJK(node.content)) out.push(node.content)
       break
+    case 5: {
+      // INTERPOLATION：`{{ ... }}` 里的 JS 表达式（如 {{ ok ? '通过' : '失败' }}）。
+      // 曾整类漏扫 —— 插值里的中文既不进文本节点也不进 DIRECTIVE。
+      const expr = typeof node.content === 'object' ? node.content?.content : undefined
+      if (expr) collectExpressionStrings(expr, out)
+      break
+    }
     case 6: // ATTRIBUTE（静态值；`:foo` 是 DIRECTIVE）
       if (node.value?.content && hasCJK(node.value.content)) out.push(node.value.content)
       break
-    case 7: // DIRECTIVE（v-if / v-for / :prop 的表达式）
+    case 7: // DIRECTIVE（v-if / v-for / :prop / 插槽绑定的表达式）
       if (node.exp?.content) collectExpressionStrings(node.exp.content, out)
       break
   }
+  // ⚠️ 属性节点挂在 props 上，不是 children：漏掉这行，静态 label="名称"
+  // 与 :title="'中文'" 全部扫不到（曾漏 298 条）。
+  node.props?.forEach((child) => walkTemplate(child, out))
   node.children?.forEach((child) => walkTemplate(child, out))
   node.branches?.forEach((child) => walkTemplate(child, out))
 }
