@@ -12,6 +12,12 @@
   -->
   <AiAssistantDock v-if="showDock" />
   <!--
+    个人 AI 配置：从助手面板的「去设置」或右上角用户菜单打开。
+    必须挂在 AppShell 之外 —— 助手面板在非 AppShell 页面也在，而 /settings
+    是 requiresAdmin 路由，非管理员跳过去会被弹回项目列表（死路）。
+  -->
+  <PersonalAiSettings v-if="showDock" v-model:visible="personalAiVisible" />
+  <!--
     手册抽屉：v-if 而非 v-show —— ManualDrawer 靠 visible 的 false→true 重新
     按 anchor 定位，常驻反而会丢定位（见 stores/manual.ts 的说明）。
   -->
@@ -23,10 +29,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, provide, watch } from 'vue'
+import { computed, provide, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
 import AiAssistantDock from '@/components/assistant/AiAssistantDock.vue'
+import PersonalAiSettings from '@/components/assistant/PersonalAiSettings.vue'
 import ManualDrawer from '@/components/workbench/ManualDrawer.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useManualStore } from '@/stores/manual'
@@ -40,6 +47,11 @@ const showDock = computed(() => route.name !== 'login' && !!authStore.token)
 // 深层组件（HelpIcon / ExampleEditor / 助手面板）统一走这个注入键；
 // 键名与三处 inject 逐字一致，守卫见 scripts/manual-provider.test.mts
 provide('openManual', manual.open)
+
+// 个人 AI 配置由 AppShell 的用户菜单与助手面板的「去设置」共用；
+// 守卫见 scripts/ai-assistant-dock.test.mts
+const personalAiVisible = ref(false)
+provide('openPersonalAiSettings', () => { personalAiVisible.value = true })
 
 // 路由变化时自动关闭手册抽屉（迁移前在 AppShell，行为保持不变）
 watch(() => route.fullPath, () => manual.close())

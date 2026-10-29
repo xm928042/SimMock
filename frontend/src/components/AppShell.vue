@@ -267,9 +267,6 @@
       <slot />
     </main>
 
-    <!-- 个人 AI 配置（全局助手用哪份模型） -->
-    <PersonalAiSettings v-model:visible="aiSettingsVisible" />
-
     <!-- 修改密码（REQ-035：被强制改密时不可关闭，必须改完） -->
     <el-dialog
       v-model="pwdVisible"
@@ -307,7 +304,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, inject, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
@@ -317,7 +314,6 @@ import { useManualStore } from '@/stores/manual'
 import { changePassword } from '@/api/auth'
 import { getProject, type Project } from '@/api/projects'
 import PasswordStrength from '@/components/PasswordStrength.vue'
-import PersonalAiSettings from '@/components/assistant/PersonalAiSettings.vue'
 import GlobalSearch from '@/components/GlobalSearch.vue'
 import LangSwitcher from '@/components/common/LangSwitcher.vue'
 import { validatePassword } from '@/utils/passwordRules'
@@ -609,13 +605,13 @@ async function handleMenuCmd(cmd: string) {
     authStore.logout()
   }
   else if (cmd === 'password') openPwdDialog()
-  else if (cmd === 'ai') aiSettingsVisible.value = true
+  else if (cmd === 'ai') openPersonalAiSettings()
   else if (cmd === 'users') router.push('/users')
   else if (cmd === 'settings') router.push('/settings')
 }
 
-/* ---------- 个人 AI 配置 dialog ---------- */
-const aiSettingsVisible = ref(false)
+/* ---------- 个人 AI 配置：对话框挂在 App.vue（助手面板也用同一个） ---------- */
+const openPersonalAiSettings = inject<() => void>('openPersonalAiSettings', () => {})
 
 /* ---------- 修改密码 dialog ---------- */
 const pwdVisible = ref(false)

@@ -47,8 +47,8 @@ console.log('\n== 组件契约 ==')
 yes(/useAssistantStore\(\)/.test(dockCode), 'dock 使用 assistant store')
 yes(/inject\b[\s\S]{0,120}['"]openManual['"]/.test(dockCode), 'dock 通过 openManual 打开手册（Task 12 的注入键）')
 yes(/t\(\s*['"]aiAssistant\.button['"]\s*\)/.test(dockCode), '悬浮球 aria-label 走 i18n 的 aiAssistant.button')
-yes(/router\.push\(\s*\{\s*name:/.test(dockCode) || /router\.push\(\s*\{\s*name:/.test(bubbleCode),
-  '跳转按钮走 router.push({ name })')
+const navigateCode = /router\.push\(\{\s*name/.test(dockCode) || /router\.push\(\{\s*name/.test(bubbleCode)
+yes(navigateCode, '跳转按钮走 router.push({ name })')
 yes(/defineProps<\{\s*message:/.test(bubbleCode), 'AssistantMessage 通过 props 接收消息')
 yes(/citations/.test(bubbleCode), 'AssistantMessage 渲染 citations')
 yes(/navigate/.test(bubbleCode), 'AssistantMessage 渲染 navigate')
@@ -75,6 +75,18 @@ yes(
   !!feLimit && feLimit === beLimit,
   `前端上限与后端 prompt.MESSAGE_LIMIT 一致（前端 ${feLimit} / 后端 ${beLimit}）`,
 )
+
+console.log('\n== 「去设置」不能是死路 ==')
+// /settings 是 requiresAdmin 路由：非管理员 router.push({name:'settings'})
+// 会被 replace 回项目列表。而这条横幅的目标人群恰恰是没有个人配置的
+// 普通用户——他们点进去只会闪一下设置页然后被弹走，页面上没有任何入口。
+yes(/inject\b[\s\S]{0,160}['"]openPersonalAiSettings['"]/.test(dockCode),
+  'dock 通过 openPersonalAiSettings 打开个人配置（非管理员可达）')
+yes(/router\.push\(\{\s*name:\s*['"]settings['"]/.test(dockCode) === false,
+  '不再跳到管理员路由 settings')
+yes(/provide\(['"]openPersonalAiSettings['"]/.test(appCode),
+  'App.vue 提供 openPersonalAiSettings')
+yes(/<PersonalAiSettings\b/.test(appCode), 'App.vue 挂载个人配置对话框')
 
 console.log('\n== 双语文案 ==')
 const zhKeys = Object.keys(zhAssistant).sort()

@@ -27,14 +27,18 @@ const codeOnly = (src: string) =>
     .join('\n')
 
 const shellCode = codeOnly(read('src/components/AppShell.vue'))
+const appCode = codeOnly(read('src/App.vue'))
 const dialog = read('src/components/assistant/PersonalAiSettings.vue')
 const dialogCode = codeOnly(dialog)
 const api = read('src/api/aiProviders.ts')
 
 console.log('\n== 用户菜单入口 ==')
 yes(/<el-dropdown-item[^>]*command="ai"/.test(shellCode), '用户菜单有 command="ai" 的项')
-yes(/PersonalAiSettings\.vue'/.test(shellCode), 'AppShell 引入 PersonalAiSettings')
-yes(/<PersonalAiSettings\b/.test(shellCode), 'AppShell 渲染 <PersonalAiSettings>')
+// 对话框挂在 App.vue（助手面板的「去设置」也用同一个）：挂在 AppShell 里
+// 的话，非 AppShell 页面上的助手面板打不开它，而且 /settings 是管理员路由。
+yes(/provide\(['"]openPersonalAiSettings['"]/.test(appCode), 'App.vue 提供 openPersonalAiSettings')
+yes(/<PersonalAiSettings\b/.test(appCode), 'App.vue 渲染 <PersonalAiSettings>')
+yes(/inject\b[\s\S]{0,160}['"]openPersonalAiSettings['"]/.test(shellCode), 'AppShell 通过注入打开对话框')
 yes(/cmd === 'ai'/.test(shellCode), 'handleMenuCmd 处理 ai 命令')
 
 console.log('\n== 对话框接线 ==')

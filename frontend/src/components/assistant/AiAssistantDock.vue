@@ -112,6 +112,9 @@ const store = useAssistantStore()
 
 // 手册抽屉由 App.vue 提供（Task 12）；默认空函数保证单独挂载时不炸
 const openManual = inject<(anchor?: string) => void>('openManual', () => {})
+// 个人 AI 配置由 App.vue 提供；不跳 /settings——那是管理员路由，非管理员
+// 会被弹回项目列表，而这条横幅的目标人群恰恰是没有个人配置的普通用户。
+const openPersonalAiSettings = inject<() => void>('openPersonalAiSettings', () => {})
 
 const draft = ref('')
 const bodyEl = ref<HTMLElement | null>(null)
@@ -168,8 +171,7 @@ function onSelectConversation(id: number) {
 }
 
 function goSettings() {
-  void router.push({ name: 'settings' })
-  store.closeAssistant()
+  openPersonalAiSettings()
 }
 
 /** 新消息 / 流式增量都滚到底，否则用户看不到正在打的字。 */
