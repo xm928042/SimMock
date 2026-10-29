@@ -918,3 +918,76 @@ async def test_c7_apply_audit_uses_server_side_ids_and_names(session):
     assert rows[0]["resource_id"] == v1.id
     assert rows[0]["resource_name"] == "i1var", (
         f"审计名称必须是执行前重读的实时名称，实际 {rows[0]['resource_name']!r}")
+
+
+async def test_undo_sql_action_dispatches_to_sql_undo(session):
+    """I-2：capability=sql 的动作撤销必须走 undo_sql_operation。
+
+    修复前 undo 端点只认 project 两分支，"sql" 落 undo_template_apply——
+    按 target_id 查 ApiExample，BankOperation.id 撞号时还会误改无辜模板；
+    多数时候报「目标模板已被删除」并把动作错误地标成 undone（状态机说
+    撤了，BankOperation 原样还在）。
+    """
+    owner, proj = await _seed_owner(session, "t7i2undo")
+    conv = await _conv(session, owner, proj.id)
+    from app.models.bank_operation import BankOperation
+    from app.models.data_source import DataSource
+    from app.services.ai_assistant.authorize import authorize_grant
+    from app.services.ai_assistant.write_actions import (
+        build_sql_operation_payload,
+        c4_payload_digest,
+        confirm_and_apply_sql_operation,
+    )
+    from app.services.confirm_token import issue as issue_token
+
+    api = await _mk_api(session, proj)
+    ex = ApiExample(api_id=api.id, name="i2ex", response_body="{}")
+    ds = DataSource(project_id=proj.id, name="ds", db_type="mysql",
+                    host="127.0.0.1", port=3306, database_name="demo",
+                    username="u", password_enc="enc")
+    session.add_all([ex, ds])
+    await session.commit()
+    await session.refresh(ex)
+    await session.refresh(ds)
+
+    await authorize_grant(session, user_id=owner.id,
+                          conversation_id=conv.id, project_id=proj.id,
+                          capability="sql", action="create")
+    payload = build_sql_operation_payload(
+        project_id=proj.id, name="i2操作", datasource_id=ds.id,
+        sql_text="SELECT 1", bind_example_id=ex.id, creating=True,
+    )
+    token = issue_token(
+        c4_payload_digest(payload), None,
+        {"project_id": proj.id, "bind_example_id": ex.id}, True,
+    )
+    ok, err, action_id = await confirm_and_apply_sql_operation(
+        session, user=owner, conversation_id=conv.id,
+        project_id=proj.id, payload=payload, token=token,
+    )
+    assert ok is True, err
+    await session.commit()
+    action_row = await session.get(_AA_model(), action_id)
+    assert action_row.capability == "sql"
+    op_id = action_row.target_id
+
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/ai/assistant/actions/{action_id}/undo",
+            json={"conversation_id": conv.id},
+            headers=_bearer("t7i2undo"),
+        )
+        assert r.status_code == 200, r.text[:300]
+    # 撤销后操作行必须真的没了（不是「状态翻转、数据原样」）
+    assert await session.get(BankOperation, op_id) is None, (
+        "sql 动作撤销必须删除 BankOperation（undo_sql_operation），"
+        "不是只翻状态")
+    # 示例 pre_steps 的挂接也必须摘掉
+    await session.refresh(ex)
+    assert all(s.get("op_id") != op_id for s in (ex.pre_steps or []))
+
+
+def _AA_model():
+    from app.models.ai_action import AIAction
+
+    return AIAction

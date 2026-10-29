@@ -46,6 +46,9 @@ from app.services.ai_assistant.write_actions import (
 from app.services.ai_assistant.write_actions import (
     undo_project_create as _undo_project_create,
 )
+from app.services.ai_assistant.write_actions import (
+    undo_sql_operation as _undo_sql_operation,
+)
 from app.services.ai_assistant.runner import run_assistant_turn
 from app.errors import AppError, ErrorCode
 from app.services.confirm_token import issue as issue_token
@@ -834,17 +837,27 @@ async def undo_action(
         project = await load_project_or_404(session, action.project_id)
         await assert_member_strict(session, project, current_user)
     # 按 capability 分派撤销实现：project 创建 → 删项目；
-    # response_template / pre_steps → 恢复 before。
+    # response_template / pre_steps → 恢复 before；sql → 删操作/恢复 SQL。
+    # 分支必须穷举 capability（审计 I-2）："sql" 落模板撤销会按 target_id
+    # 去查 ApiExample（BankOperation.id 撞号时甚至误改无辜模板）——
+    # 未知 capability 显式拒绝，绝不摸黑回落。
     if action.capability == "project":
         ok, err = await _undo_project_create(
             session, user=current_user, conversation_id=conv.id,
             action_id=action_id,
         )
-    else:
+    elif action.capability == "sql":
+        ok, err = await _undo_sql_operation(
+            session, user=current_user, conversation_id=conv.id,
+            project_id=action.project_id, action_id=action_id,
+        )
+    elif action.capability in ("response_template", "pre_steps"):
         ok, err = await undo_template_apply(
             session, user=current_user, conversation_id=conv.id,
             project_id=action.project_id, action_id=action_id,
         )
+    else:
+        return {"undone": False, "error": f"未知动作类型 {action.capability}"}
     if not ok:
         raise AppError(
             ErrorCode.CONFLICT,
