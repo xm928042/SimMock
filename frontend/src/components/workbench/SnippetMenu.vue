@@ -53,6 +53,10 @@ interface Snippet {
 /**
  * 片段集合。新增片段时把高频场景放前面；keep simple JSON，
  * 用户拿到后再按自己接口字段调整。
+ *
+ * ⚠️ snippet 正文里的中文是**示例载荷内容**（插进用户模板里的假数据），
+ * 不是界面文案，故意不进 locale 目录：翻译后用户粘进模板得到的是英文样例行，
+ * 与他在页面里看到的中文假数据对不上。标签/说明走 labelKey/descriptionKey。
  */
 const SNIPPETS: Snippet[] = [
   {

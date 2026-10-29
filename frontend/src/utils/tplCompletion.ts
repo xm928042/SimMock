@@ -201,6 +201,8 @@ export function buildInterfaceVarSeeds(caps: string[], typed: string): Completio
  * 排序**——sortText 只是给 monaco 的排序键，不排就等于没写，列表顺序会退化成
  * 后端返回顺序。
  */
+/** ⚠️ `v.source === '自动写入'` 比对的是**后端返回的 source 值**（数据哨兵），
+ *  不是界面文案；翻译它会让判定恒为假 → 排序与「自动写入」标注一起失效。 */
 export function buildGlobalVarSeeds(vars: BankVarMeta[], typed: string): CompletionSeed[] {
   const out: CompletionSeed[] = []
   for (const v of vars) {

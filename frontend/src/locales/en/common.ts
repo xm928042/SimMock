@@ -60,6 +60,9 @@ export default {
     list: ', ',
     semicolon: '; ',
   },
+  helpAria: 'View help',
+  resizeColumnTip: 'Drag to resize the column',
+  confirmTitle: 'Please confirm',
   field: {
     name: 'Name',
     notes: 'Notes',

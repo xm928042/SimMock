@@ -53,6 +53,7 @@ createApp({
       apiPath: '/ERP_WMS/ps/{fm}_{wms}',
       apiMatchType: 'template',
       exampleId: 76,
+      // 演示夹具：模拟后端返回的 risks 文本（数据），不跟界面语言走
       risks: ['含 1 个前后置步骤（查库/外呼将真实执行）'],
       projectId: 6,
     })

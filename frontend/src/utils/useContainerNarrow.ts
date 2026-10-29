@@ -1,4 +1,8 @@
 import { nextTick, onMounted, onUnmounted, ref, watch, type Ref } from 'vue'
+import { i18n } from '../locales/index.ts'
+
+/** 取译文。**调用时**取（不是模块级常量）：常量在 import 时求值一次，切语言会冻结。 */
+const tr = (key: string): string => i18n.global.t(key) as string
 
 /** `.el-table` 实例上本实现要用到的东西。
     用结构类型而不是 InstanceType<typeof ElTable>：调用方只须保证 ref 挂在
@@ -183,7 +187,7 @@ function syncResizeHandles(table: TableLike) {
     if (!col?.resizable) continue
     const handle = document.createElement('span')
     handle.className = HANDLE_CLASS
-    handle.title = '拖拽调整列宽'
+    handle.title = tr('common.resizeColumnTip')
     th.appendChild(handle)
     bindHandleDrag(handle, col, table)
   }

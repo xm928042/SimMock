@@ -17,7 +17,7 @@
     <button
       type="button"
       class="help-btn"
-      :aria-label="tip || '查看帮助'"
+      :aria-label="tip || t('common.helpAria')"
       @click.stop="onClick"
     >
       <el-icon><question-filled /></el-icon>
@@ -27,7 +27,7 @@
     v-else
     type="button"
     class="help-btn"
-    aria-label="查看帮助"
+    :aria-label="t('common.helpAria')"
     @click.stop="onClick"
   >
     <el-icon><question-filled /></el-icon>
@@ -36,7 +36,10 @@
 
 <script setup lang="ts">
 import { inject } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { QuestionFilled } from '@element-plus/icons-vue'
+
+const { t } = useI18n()
 
 const props = withDefaults(
   defineProps<{

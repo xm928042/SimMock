@@ -376,6 +376,7 @@ function buildPolyhedron(): { lines: Float32Array; points: Float32Array } {
 }
 
 // ===== 着色器 =====
+// GLSL 源码里的中文是**着色器注释**（写给读代码的人），不是界面文案，不进 locale 目录。
 const BG_VS = `#version 300 es
 layout(location = 0) in vec2 aPos;
 out vec2 vUv;

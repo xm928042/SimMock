@@ -62,6 +62,9 @@ export default {
     list: '、',
     semicolon: '；',
   },
+  helpAria: '查看帮助',
+  resizeColumnTip: '拖拽调整列宽',
+  confirmTitle: '操作确认',
   field: {
     name: '名称',
     notes: '备注',
