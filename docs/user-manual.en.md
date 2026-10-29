@@ -1,6 +1,7 @@
 # User manual
 
 > Status badges: `[Implemented]` the feature is usable; `[Partial]` the core works, details are pending; `[Planned]` not built yet.
+
 > This manual tracks each release; the actual pages are the source of truth for behavior.
 
 > Icon convention: every <kbd>?</kbd> icon in this document opens the manual in the UI and jumps to the section for the current feature.
@@ -122,6 +123,7 @@ The response template editor is a dark rounded code card that holds everything i
 >
 > **The "Try It" button sits on the right side of the tab row** (the far right of the match conditions / response / pre-steps / post-steps row),
 > and is clickable under all four tabs — while filling in match conditions you can still fire a real request to verify them (see §9.1).
+
 > It used to be an icon in the response card header, visible only under the "Response" tab, so it was unreachable while editing conditions.
 
 ### 4.4.1 How "all must match / any may match" actually works (match-all-vs-any)
@@ -2011,6 +2013,7 @@ The two buttons on an expression card behave differently:
 
 > The panel has 10 tabs in total (Random / Identifier / Time / Encode / Faker fake data / Fake-data language /
 > Context variables / Control directives / HTTP callbacks / Utilities); sections 8.1~8.9 of this chapter cover them one each:
+
 > “Fake-data language” is inside §8.5, “Context variables” and “Control directives” are §8.8 / §8.9.
 > The numbering follows the order of this chapter and does not exactly match the tab order on the panel; find them by name.
 
