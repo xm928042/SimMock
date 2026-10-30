@@ -27,7 +27,7 @@ CSS content / index.html / document.title）—— 全部 0 处，无漏扫形�
 | 文件 | 条数 | 最高频暴露面 |
 |---|---|---|
 | `WorkbenchHome.vue` | 8 | 工作台空态页**完全没用 useI18n**，新用户第一屏整屏中文 |
-| `GlobalSearch.vue` | 6+1 | 全站常驻左侧搜索，每次搜索都见中文 |
+| ~~`GlobalSearch.vue`~~ | ~~6+1~~ | **已关闭（第四批）**：实测是 9 条，不是 7 条 —— 少算的一条是 `aria-label` 模板字符串 |
 | `KvEditor.vue` | 6 | 被 ExampleEditor/TryRequestCard/BodyKvRows/VarInput 四处复用 |
 | `FunctionLibrary.vue` | 15 | 函数库抽屉整页中文，含试运行器长说明与错误提示 |
 | `ImagePreviewCard.vue` | 7 | 图片预览四种常见态全中文（117 行可直接复用已有 `logs.previewUnavailable`） |
@@ -152,11 +152,12 @@ $ python3 -c "...normalize_db_type('oracle')..."   # try: except ValueError
 
 ### 前端中文泄漏基线（`i18n-cjk-baseline.json`，真实 TS AST 扫描）
 
-15 个文件 / 85 条：`FunctionLibrary.vue` 18、`KvEditor.vue` 10、`GlobalSearch.vue` 9、
-`ImagePreviewCard.vue` 8、`ManualDrawer.vue` 8、`WorkbenchHome.vue` 8、
-`CodeExpandDialog.vue` 5、`FallbackKvList.vue` 4、`SnippetMenu.vue` 4、`api/client.ts` 3、
-`TemplateEditor.vue` 3、`LoginBg3D.vue` 2、`harness.ts` 1、`ApiDetailView.vue` 1、`LoginView.vue` 1。
-其中 **9 个**是并行会话正在改的未提交文件（`git status` 实测：`client.ts`、`GlobalSearch.vue`、`CodeExpandDialog.vue`、`ImagePreviewCard.vue`、`FallbackKvList.vue`、`FunctionLibrary.vue`、`KvEditor.vue`、`ManualDrawer.vue`、`WorkbenchHome.vue`），按约束不碰；其余 6 个见 D7。
+**当前 14 个文件 / 76 条**（原 15 / 85；`GlobalSearch.vue` 已在第四批清零并从基线消失）：
+`FunctionLibrary.vue` 18、`KvEditor.vue` 10、`ImagePreviewCard.vue` 8、`ManualDrawer.vue` 8、
+`WorkbenchHome.vue` 8、`CodeExpandDialog.vue` 5、`FallbackKvList.vue` 4、`SnippetMenu.vue` 4、
+`api/client.ts` 3、`TemplateEditor.vue` 3、`LoginBg3D.vue` 2、`harness.ts` 1、
+`ApiDetailView.vue` 1、`LoginView.vue` 1。
+其中 **8 个**是并行会话正在改的未提交文件（`git status` 实测：`client.ts`、`CodeExpandDialog.vue`、`ImagePreviewCard.vue`、`FallbackKvList.vue`、`FunctionLibrary.vue`、`KvEditor.vue`、`ManualDrawer.vue`、`WorkbenchHome.vue`），按约束不碰；其余 6 个见 D7。
 
 ### 新增 defer
 
@@ -164,3 +165,38 @@ $ python3 -c "...normalize_db_type('oracle')..."   # try: except ValueError
 |---|---|---|
 | D7 | 6 个**非脏**文件的 12 条中文泄漏（`SnippetMenu.vue` 4、`TemplateEditor.vue` 3、`LoginBg3D.vue` 2、`harness.ts` 1、`ApiDetailView.vue` 1、`LoginView.vue` 1） | 其余 9 个文件（含 `api/client.ts` 3 条）都在并行会话的未提交改动里，按约束不碰。两组是同一批**前端兜底文案**，要逐条判断有没有后端键可回落；`harness.ts` 那条还是测试桩不是用户文案。分开两轮改同一类东西不划算，等脏文件落盘后一次做完。 |
 | D8 | 手册渲染器版式（`.markdown-body` 的 measure / 段距 / 行高） | `ManualDrawer.vue` 与 `theme.css` 带并行会话未提交改动，按约束不碰。文档侧排印已完成。 |
+
+---
+
+## 第四批：全局搜索（2026-10-30 深夜）
+
+用户截图报「左上角搜索 i18n 还是没做好」。复核确认：组件**完全没接** `useI18n`，
+9 条中文字面量全裸写在模板里（上文审计表记的「6+1」少算了一条，见下）。
+
+### 已关闭
+
+| # | 面 | 证据 |
+|---|---|---|
+| G1 | 占位符 / 四组分组标题 / 空态 / 模板兜底副标题 | 浏览器实测（en）：`Search projects / APIs / templates…`、`Projects`/`APIs`/`Call Logs`、`No matches` |
+| G2 | `aria-label` 模板字符串 `` `搜索结果，${n} 条` `` | **少算的那一条**：不进视觉回归、不影响布局，只有读屏用户会遇到；实测渲染 `Search results: 8 items` |
+| G3 | `ariaResults` 单复数 | 浏览器实测 n=1 时原先渲染 `1 items`；改 `{n} item \| {n} items` 后为 `1 item` / `8 items` / `0 items` |
+
+落点：新增 `shell.search` 域（8 键 × 2 语言）、`GlobalSearch.vue` 接 `useI18n`、
+新增 `scripts/global-search-i18n.test.mts`（10 条断言，npm test 第 26 段）、
+CJK 棘轮基线 85 → 76（本文件 9 → 0 并从基线消失）、
+`chip-contrast.test.mts` 的「模板行判项目名」形状断言随字面量更换锚点。
+
+### 变异验证的记账（两条值得记住的）
+
+1. **M4 首轮假绿**：`ariaResults` 漏传 `{n}` 时守卫全绿 —— 「8 个消费点都走
+   `t(...)`」只匹配 `t('shell.search.ariaResults'` 这个**前缀**，漏参数的写法
+   照样命中；渲染层的参数又是测试自己传的，与调用点无关。补「带参键在调用点
+   必须传参」断言后复测红。仍是「自证样本比实现窄就成了洞的掩盖」那个坑。
+2. **写死的英文是 CJK 棘轮的盲区**：`{{ t('shell.search.groupLogs') }}` 换成
+   写死的 `Call Logs` 后棘轮**绿**（不是中文），新守卫红。所以这一层不能只靠棘轮。
+
+### 未覆盖（诚实记录）
+
+`Templates` 分组与 `Template #id` 兜底在本地种子数据里实测不到：examples 只被
+空格查询命中，而前端会 trim 掉空格。分别由渲染层逐字断言与源码接线断言覆盖 ——
+没跑过的就不写「已验证」。
