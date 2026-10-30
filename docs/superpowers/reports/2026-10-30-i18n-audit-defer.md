@@ -652,7 +652,7 @@ sandbox 的规模闸用 `_Reason(zh, en)` / `_BigNum(zh, en)`，分类只判一�
 
 ### 第五轮审计修复（收尾：只修已确认的洞，不新增守卫类别）
 
-第五轮审计确认生产路径无 P0/P1，但发现 1 个**真 bug**（前端收集器）与 5 个守卫完整性 P3。按元结论「停止新增守卫类别」，本轮只做收尾：
+第五轮审计确认生产路径无 P0/P1，但发现 1 个**真 bug**（前端收集器）与 5 项守卫完整性 / 覆盖缺口（4 个 P3 + 模块级单绑推广）。按元结论「停止新增守卫类别」，本轮只做收尾：
 
 | # | 问题 | 修法 |
 |---|---|---|
@@ -667,7 +667,7 @@ sandbox 的规模闸用 `_Reason(zh, en)` / `_BigNum(zh, en)`，分类只判一�
 
 | 命令 | 结果 |
 |---|---|
-| `pytest tests/test_import_locale.py --noconftest` | 59 passed（38 条绑定形态自证 + 编译自证 + 3 条模块级单绑） |
+| `pytest tests/test_import_locale.py --noconftest` | 59 passed（含 38 条绑定形态自证、每条样本的 `compile` 自证、3 条模块级单绑；其余为既有守卫） |
 | `pytest tests/test_port.py tests/test_projects.py tests/test_recycle.py`（真实 MySQL） | 58 passed |
 | `node scripts/sample-payload-i18n.test.mts` | 75/75（新增收集器自证 + `String` 自证） |
 | `npm test` | EXIT=0，83 段全绿 |
@@ -698,3 +698,23 @@ sandbox 的规模闸用 `_Reason(zh, en)` / `_BigNum(zh, en)`，分类只判一�
 | D28 | astral 区汉字（U+20000+）不在 CJK 正则范围内 | 英文文案里混入扩展 B 区汉字可逃过「无汉字」断言 |
 | D29 | 导入端点 `locale: " "` 被 schema pattern 拒绝（422），不是归一化成 zh | 前端始终发归一化值；第三方客户端需自行归一化 |
 | D30 | D16：干净检出（`git archive`）构建仍红 | 并行会话未跟踪的 `frontend/src/composables/` 与 7 个守卫脚本；非本 diff 引入，按约束不提交他人文件 |
+
+### 第六轮：`5ea3b53` 的对抗审计（2026-10-31）
+
+对 `5ea3b53` 的独立对抗审计（含 A-F 六项实测与变异）结论：**无 P0/P1/P2**，仅 4 条 P3。逐条处理：
+
+| # | 问题 | 处理 |
+|---|---|---|
+| P3-1 | `where=` 错误路径测试只验 en 含 `Untitled`，同时混入「默认响应」仍绿 | 补 `assert "默认响应" not in r_en.text`；变异「en 里塞入两个名字」由绿转红 |
+| P3-3 | 两处注释写 `'42'` 会被后端 **422**，实际是路由级 **400**（`min_length=2` 放行 '42'） | 注释更正为 400 |
+| P3-7 | 本文档两处措辞不精确（「5 个 P3」实为 4 个 P3 + 推广；59 passed 的组成相加不等于 59） | 已改 |
+| P3-2/4/5/6 | 见下方 D31-D34 | 按元结论**记录不修** |
+
+新增残留：
+
+| # | 残留 | 原因 / 影响 |
+|---|---|---|
+| D31 | 模块级单绑守卫对「同对象重复 import」误报，对「函数内 `global` 重绑并在模块级调用」漏报 | 前者是合法写法却红，后者属故意绕过；区分「同一对象」需做导入语义解析，收益低 |
+| D32 | `collectReturns` 会计入嵌套函数的 return，合法 IIFE 重构会假红「createProject 只有一个 return」 | 收集器未区分函数作用域；真实源码无嵌套 return，保留现状并记录 |
+| D33 | zh 错误模板混入英文 params：`badExampleField` 的 p1/p2、`badStub` 的 p3/p4（`port.py:890` / `966` + `zh-CN/errors.ts`） | **既有裁定**：params 必须语言中立，p3/p4 固定 `untitled example` / `import_error_reason_en`；代码处已有注释说明 |
+| D34 | 项目 `faker_locale` 单空格（`" "`/`"\t"`）先被 schema `min_length=2` 拒成 422，双空格才进路由 strip 成默认 | schema 先于路由；现有 UI 都会 trim，仅第三方客户端边界 |
