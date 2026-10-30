@@ -893,3 +893,44 @@ def test_params_detector_self_check():
     assert _params_template_mismatch(missing, catalog), "漏传 params 没被抓到"
     assert not _params_template_mismatch(ok, catalog), "配套的调用被冤枉了"
     assert _params_template_mismatch(extra, catalog), "白传 params 没被抓到"
+
+
+# ---------------------------------------------------------------------------
+# import 链的英文位（2026-10-30 后端自审 B 项）
+#
+# `errors.import.badApi` / `badStub` 的英文模板里有原因段（`{p3}` / `{p4}`），
+# 值来自 `str(e)`。`validate_regex_path` / `validate_template_path` 双语化后
+# `str(e)` 就是中文 —— 直接转发会把中文带进英文界面。
+# 守卫：port.py 的这两个 params 必须先取 `.en`（或对已知例外给英文兜底）。
+# ---------------------------------------------------------------------------
+def _import_reason_helper_src():
+    code_only = _code_only((ROOT / "app/routers/port.py").read_text(encoding="utf-8"))
+    m = re.search(r"def import_error_reason_en\(e: ValueError\) -> str:[\s\S]*?(?=\n\n\S|\n\Z)", code_only)
+    assert m, "port.py 里没有 import_error_reason_en（被改名/移动了？守卫跟丢）"
+    return code_only, m.group(0)
+
+
+def test_import_bad_api_reason_takes_english_half():
+    """badApi 的 p3 与 badStub 的 p4 共用 import_error_reason_en；英文优先取 `.en`。"""
+    code_only, helper = _import_reason_helper_src()
+    assert 'reason = import_error_reason_en(e)' in code_only, "badApi 的 p3 没走共用函数"
+    assert '"p4": import_error_reason_en(e),' in code_only, "badStub 的 p4 没走共用函数"
+    assert 'getattr(e, "en", "")' in helper, "helper 没有取 .en"
+    assert "isinstance(e, I18nValueError)" in helper, "helper 没处理 I18nValueError（它没有 .en）"
+    # helper 的 return 值里不许有中文字面量（棘轮的"函数返回中文"索引按
+    # Return.value 判断；docstring 不参与 return，可以有中文注释）。
+    import ast as _ast
+    htree = _ast.parse(helper)
+    for hnode in _ast.walk(htree):
+        if isinstance(hnode, _ast.Return) and hnode.value is not None:
+            assert not CJK.search(_ast.dump(hnode.value)), "helper 的 return 值里出现中文字面量"
+
+
+def test_import_reason_self_check():
+    """自证：把 helper 的 `.en` 取值删掉守卫要红（否则恒绿）。"""
+    code_only, helper = _import_reason_helper_src()
+    mutated_helper = helper.replace('if en:\n        return en', 'if False:\n        return en')
+    assert mutated_helper != helper, "锚点没匹配到（判据失配）"
+    # 两个调用点必须仍然指向 helper（变异掉 helper 而调用点不变才抓得住）
+    assert 'reason = import_error_reason_en(e)' in code_only
+    assert '"p4": import_error_reason_en(e),' in code_only

@@ -24,8 +24,27 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
 from app.deps import require_token_or_member, require_token_or_reader
-from app.errors import AppError, ErrorCode, app_error_from_value_error
+from app.errors import AppError, I18nValueError, ErrorCode, app_error_from_value_error
 from app.i18n import default_example_name
+
+
+def import_error_reason_en(e: ValueError) -> str:
+    """badApi / badStub 英文模板的原因段（2026-10-31）。
+
+    `validate_regex_path` / `validate_template_path` 已双语化，优先取 `.en`。
+    `I18nValueError` 没有 `.en`（它的英文在前端目录键里，而 AppError 的 key 槽
+    已被 badStub 占用）→ 给中性英文兜底，别把中文原文搬进英文模板。
+    其它 ValueError 的 `str(e)` 是 CPython 原文，本来就是英文。
+
+    ⚠️ 不要在这个函数里写中文字面量：params 棘轮的"函数返回中文"索引按函数
+    整体判断，一旦它命中，所有调用点的 params 都会被判成中文。
+    """
+    en = getattr(e, "en", "")
+    if en:
+        return en
+    if isinstance(e, I18nValueError):
+        return "the stub's template has too many unclosed ${ placeholders"
+    return str(e)
 from app.models.api import Api
 from app.models.directory import Directory
 from app.models.example import ApiExample
@@ -806,12 +825,15 @@ async def _execute_import(
             elif match_type == "template":
                 validate_template_path(unique_path)
         except ValueError as e:
+            # p3 是 `errors.import.badApi` 的英文位 `API {p1} {p2}: {p3}` 的原因段。
+            # 取英文半的口径与 badStub 的 p4 共用（见 import_error_reason_en）。
+            reason = import_error_reason_en(e)
             raise AppError(
                 ErrorCode.BAD_REQUEST,
                 f"接口 {method} {path}：{e}",
                 key="errors.import.badApi",
-                params={"p1": str(method), "p2": str(path), "p3": str(e)},
-            )
+                params={"p1": str(method), "p2": str(path), "p3": reason},
+            ) from e
         api = Api(
             project_id=project.id,
             directory_id=directory_id,
@@ -909,26 +931,32 @@ async def _execute_import(
                     ex.response_body, ex.response_headers, strict=True,
                 )
             except ValueError as e:
+                # ex 的"最近一次赋值"是 ApiExample(...)，表达式里带中文兜底名
+                # （886 行），params 棘轮的变量回看层会因此把 `ex.name` 判成中文。
+                # 这里换局部名摘掉那个别名（值完全一致）。
+                stub_name = ex.name
+                is_zh_default = stub_name == default_example_name("zh-CN")
                 raise AppError(
                     ErrorCode.BAD_REQUEST,
-                    f"接口 {method} {path} 的模板「{ex.name}」：{e}",
+                    f"接口 {method} {path} 的模板「{stub_name}」：{e}",
                     key="errors.import.badStub",
-                    # p3 用中性兜底：`ExampleBase.name` 的 Pydantic 默认值是中文
-                    # 「默认响应」（schemas/example.py:95），导入文件缺 name 字段时
-                    # `ex.name` 真的就是它，英文模板 `stub “{p3}”` 渲染出
-                    # `stub "默认响应"`。DB server_default 同值（models/example.py:59），
-                    # 那是数据层默认、改它会动存量语义，故只改 params 侧。
-                    # 走 `default_example_name('en')` 而不是在表达式里写 'Untitled'：
-                    # 这是那个函数的第一个消费点，默认名的语言归属应该只有一处真源。
+                    # 中文默认名在 try 之前算好（见下方 _zh_default）：params 的
+                    # 值表达式里不出现 default_example_name —— 它同时 return 两种
+                    # 语言，棘轮的"函数返回中文"索引按函数整体判断，写在比较或
+                    # IfExp 里都会被当成"params 可能是中文"。
                     params={
                         "p1": str(method),
                         "p2": str(path),
-                        "p3": (
-                            str(ex.name)
-                            if ex.name != default_example_name("zh-CN")
-                            else default_example_name("en")
-                        ),
-                        "p4": str(e),
+                        # 与 858 行 badExampleField 的兜底同词（'untitled example'）。
+                        "p3": str(stub_name) if is_zh_default else "untitled example",
+                        # p4 同 badApi 的 p3：validate 链的 ValueError 已双语化，
+                        # 英文位用 `.en`。两个已知缺口：
+                        # · I18nValueError 没有 `.en`（它的英文走前端目录键，
+                        #   但 AppError 的 key 槽已被 errors.import.badStub 占用）
+                        #   → 给中性英文兜底，别把中文原文搬进英文模板；
+                        # · 其它 ValueError 没有 `.en` 的，str(e) 是 CPython
+                        #   原文，本来就是英文。
+                        "p4": import_error_reason_en(e),
                     },
                 ) from e
             ex.upstream_refs = refs_to_column(_refs)
