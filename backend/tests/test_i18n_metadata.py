@@ -32,6 +32,9 @@ _FRONTEND_VARSOURCE = "frontend/src/utils/varSource.ts"
 _REPO_ROOT = __file__.rsplit("/backend/tests/", 1)[0]
 
 PAIR_FIELDS = ("label", "description", "group")
+# placeholder 是**条件字段**：只有 str 型且写了提示的项才有，不能塞进 PAIR_FIELDS
+# （会让其余 12 个没写 placeholder 的项无谓变红）。
+_CJK = re.compile(r"[㐀-䶿一-鿿豈-﫿]")
 
 
 def _bearer(username: str) -> dict:
@@ -64,6 +67,27 @@ def test_setting_en_differs_from_zh():
     assert not same, f"这些字段的英文与中文相同：{same}"
 
 
+def test_setting_placeholder_has_en():
+    """输入框空值提示也直出给用户：声明了 `placeholder` 就必须有 `placeholder_en`。
+
+    2026-10-30 审计发现：`get_effective_settings` 把 label/description/group 都做成
+    双语，唯独 placeholder 原样透传中文 —— 英文界面下 4 个输入框提示仍是中文。
+    """
+    bad = []
+    for key, meta in SETTING_DEFS.items():
+        zh = meta.get("placeholder")
+        if not zh:
+            continue
+        en = str(meta.get("placeholder_en") or "").strip()
+        if not en:
+            bad.append(f"{key}.placeholder_en 缺失")
+        elif en == zh:
+            bad.append(f"{key}.placeholder_en 与中文相同（等于没译）")
+        elif _CJK.search(en):
+            bad.append(f"{key}.placeholder_en 含中文字符")
+    assert not bad, f"placeholder 英文不全：{bad}"
+
+
 async def test_export_carries_en(session):
     await _admin(session)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
@@ -78,6 +102,14 @@ async def test_export_carries_en(session):
         if not it.get(f) or it.get(f) == it.get(f[: -len("_en")])
     ]
     assert not bad, f"出口缺英文字段或英文等于中文：{bad}"
+    # placeholder 只在声明过时要求译；判据直接比出口的两列，不看 SETTING_DEFS ——
+    # 否则序列化漏带 placeholder_en 时，两边同为缺省值会静默通过。
+    ph_bad = [
+        it["key"]
+        for it in items
+        if it.get("placeholder") and not (it.get("placeholder_en") or "").strip()
+    ]
+    assert not ph_bad, f"出口没带出 placeholder_en：{ph_bad}"
 
 
 def test_variable_source_constants_match_frontend():

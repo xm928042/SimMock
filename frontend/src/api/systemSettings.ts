@@ -12,6 +12,7 @@ export interface SystemSettingItem {
   label_en?: string
   description_en?: string
   group_en?: string
+  placeholder_en?: string
   min?: number | null
   max?: number | null
   placeholder?: string

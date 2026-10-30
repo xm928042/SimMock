@@ -77,7 +77,7 @@
                 <el-input
                   v-else-if="it.key !== 'login_rate_limit'"
                   :model-value="draftOf(it)"
-                  :placeholder="it.placeholder"
+                  :placeholder="placeholderOf(it)"
                   :disabled="switching"
                   style="width: 220px"
                   @update:modelValue="(v: string) => setDraft(it.key, v)"
@@ -536,6 +536,11 @@ const { t } = useI18n()
 /** 按当前语言取设置项文案；后端未提供英文时退回中文（`label_en` 为空串也算未提供）。 */
 function labelOf(it: SystemSettingItem): string {
   return currentLocale.value === 'en' && it.label_en ? it.label_en : it.label
+}
+
+/** 输入框提示同理。后端 `placeholder_en` 缺省时等于 `placeholder`（中文）。 */
+function placeholderOf(it: SystemSettingItem): string {
+  return currentLocale.value === 'en' && it.placeholder_en ? it.placeholder_en : (it.placeholder ?? '')
 }
 const auth = useAuthStore()
 const loading = ref(false)

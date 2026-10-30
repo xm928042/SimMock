@@ -66,6 +66,7 @@ SETTING_DEFS: dict[str, dict] = {
         "type": "str",
         "default": "",
         "placeholder": "如 http://127.0.0.1:7890（选填）",
+        "placeholder_en": "e.g. http://127.0.0.1:7890 (optional)",
         "label": "AI 全局默认出口代理",
         "label_en": "Default outbound proxy for AI",
         "description": (
@@ -108,6 +109,7 @@ SETTING_DEFS: dict[str, dict] = {
         "type": "str",
         "default": "",
         "placeholder": "如 192.168.1.50, 192.168.1.0/24（逗号分隔）",
+        "placeholder_en": "e.g. 192.168.1.50, 192.168.1.0/24 (comma-separated)",
         "label": "HTTP 回调白名单",
         "label_en": "HTTP callback allowlist",
         "description": (
@@ -137,6 +139,7 @@ SETTING_DEFS: dict[str, dict] = {
         "type": "str",
         "default": "",
         "placeholder": "如 127.0.0.1, 10.0.0.0/8（逗号分隔）",
+        "placeholder_en": "e.g. 127.0.0.1, 10.0.0.0/8 (comma-separated)",
         "label": "数据源白名单",
         "label_en": "Data-source allowlist",
         "description": (
@@ -152,6 +155,7 @@ SETTING_DEFS: dict[str, dict] = {
         "type": "str",
         "default": "",
         "placeholder": "留空=不限制（仅告警）；如 /var/lib/mockapi/sqlite",
+        "placeholder_en": "Empty = unrestricted (warn only); e.g. /var/lib/mockapi/sqlite",
         "label": "sqlite 数据目录",
         "label_en": "SQLite data directory",
         "description": (
@@ -166,6 +170,7 @@ SETTING_DEFS: dict[str, dict] = {
         "type": "str",
         "default": "10/minute",
         "placeholder": "如 10/minute、5/second、100/hour",
+        "placeholder_en": "e.g. 10/minute, 5/second, 100/hour",
         "label": "登录限流",
         "label_en": "Login rate limit",
         "description": (
@@ -445,7 +450,8 @@ async def get_effective_settings(session: AsyncSession) -> list[dict]:
     """返回全部注册项：库值 + 生效值 + 来源（db/env/default），供管理页渲染。
 
     中英双列同时返回（`label`/`label_en`、`description`/`description_en`、
-    `group`/`group_en`）：界面上 label 与 group 都是**直接渲染给用户看的文案**，
+    `group`/`group_en`、`placeholder`/`placeholder_en`）：界面上这些都
+    是**直接渲染给用户看的文案**，
     只返中文等于英文界面整页漏译（2026-10-30 实测）。为什么不走 message_key：
     这些是内容而非错误码，且新增注册项时把中英写在一处，比另维护一张键表
     更不容易漏 —— 译名与定义同文件，评审时一眼能看到缺没缺。
@@ -483,6 +489,7 @@ async def get_effective_settings(session: AsyncSession) -> list[dict]:
                 "min": meta.get("min"),
                 "max": meta.get("max"),
                 "placeholder": meta.get("placeholder", ""),
+                "placeholder_en": meta.get("placeholder_en") or meta.get("placeholder", ""),
                 "value": stored if stored is not None else meta["default"],
                 "effective": effective,
                 "source": source,
