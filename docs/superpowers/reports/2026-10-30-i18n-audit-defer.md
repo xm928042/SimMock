@@ -200,3 +200,105 @@ CJK 棘轮基线 85 → 76（本文件 9 → 0 并从基线消失）、
 `Templates` 分组与 `Template #id` 兜底在本地种子数据里实测不到：examples 只被
 空格查询命中，而前端会 trim 掉空格。分别由渲染层逐字断言与源码接线断言覆盖 ——
 没跑过的就不写「已验证」。
+
+---
+
+## 第五批：用户截图五问（2026-10-30 傍晚）
+
+用户给了 5 张截图，四条 i18n + 一条遮挡。逐条落地后，本轮还**自查出四个自身缺陷**
+（见下），三个是旧守卫的盲区。
+
+### 已关闭
+
+| # | 用户报的 | 落点 | 实测证据 |
+|---|---|---|---|
+| 1 | 模板联想弹窗的注释没 i18n（faker 说明整段中文） | 后端 408 条 `description_en` + 前端 `fnText.ts` 单一取法；顺带补了 9 条指令/上下文条目的 `name_en` / `signature_en` | 浏览器 en 模式逐分类扫 408 条：`badName=[] badSig=[]`，仅 2 条说明含汉字（`日本語` / `简体中文`，是语言自称，故意保留） |
+| 2 | 联想弹窗被「展开/折叠」竖杠遮挡 | 上一轮已修（6c6f02c，抬 monaco 浮层 z-index 并带 `!important`） | 该提交自带 `editor-float-zindex.test.mts` 14 条断言 + 变异验证 |
+| 3 | 后端异常信息没 i18n（toast「变量未定义：fak…」） | 新机制 `message_en`：`TemplateRenderError` / `ValidateIssue` / `_err_dict` / IPC 第 5 位帧 / 前端 `diagnosticText` | 71 个 `message_en=` 站点、9 个文件；`pytest tests/test_diagnostic_messages_i18n.py` 22 passed |
+| 4 | 变量/数据银行全屏展示的按钮、字符数没 i18n | `common.codeExpand.*` + `common.sep.label`，`CodeExpandDialog.vue` 接 `useI18n` | 浏览器 en 实测弹窗：`Variable value: gv_000 ⏎ 11 characters Close`，无汉字 |
+| 5 | 用户手册里部分文案没 i18n | 手册 chrome（`workbench.manual.*`）+ 正文按 `Accept-Language` 下发 `user-manual.en.md`；函数元数据双语 | 浏览器 en 实测：`User Manual / Contents / 1. Terminology…`，`<html lang="en">` |
+
+### 机制：带细节的诊断文案为什么不能进目录键
+
+`/template/validate`、`/template/try`、mock 500 的文案带本次变量名、表达式片段、
+超时秒数。按键翻译会把细节丢光，所以英文**随错误一起发**：
+
+```
+TemplateRenderError(code, message, ..., message_en="")   # 后端
+        ↓ to_dict()/_err_dict()（英文同样过 _scrub_msg）
+        ↓ 子进程 IPC 帧 ("err", code, msg, path, message_en)  ← 4 位扩到 5 位，父侧按长度兼容
+前端 utils/errorText.ts::diagnosticText
+        取法 = 目录键 → message_en（en 且 trim 非空）→ 中文 message
+```
+
+同一判据产出双语，避免「第二份解析器」：`errors.py::undefined_hint()` 返回
+`UndefinedHint(zh, en)`，旧入口 `friendly_undefined_error()` 保留为薄包装；
+sandbox 的规模闸用 `_Reason(zh, en)` / `_BigNum(zh, en)`，分类只判一次。
+
+### 守卫与变异验证（9 条，全部先 grep 确认变异落盘）
+
+| 变异 | 转红的断言 |
+|---|---|
+| M1 英文丢 `{e.lineno}` | `test_english_keeps_the_same_interpolations` |
+| M2 配对体改名（`msg_en`→`msg_other`） | 同上 |
+| M3 删掉一条 `message_en` | `test_every_chinese_message_has_english` |
+| M4 英文 f-string 里塞汉字 | `test_english_literal_is_real_translation` |
+| M5 中文 message 换成英文 | `test_chinese_message_is_retained` |
+| M6 撤掉 `friendly_json_error_en` 的导入 | `test_no_function_references_an_unbound_global` |
+| B1 删掉 `$raw` 的 `signature_en` | `test_chinese_name_or_signature_has_english` |
+| F1 卡片标题改回 `{{ fn.name }}` | `5.10 函数库卡片标题走 fnNameOf` |
+| F2 签名改回 `{{ fn.signature }}` | `5.11` 与 `5.13` 两条 |
+
+### 本轮自查出的自身缺陷（都记录了「怎么发现的」）
+
+1. **`friendly_json_error_en` 未导入** → JSON 解析错误路径 `NameError`。跨文件静态
+   守卫 `test_no_function_references_an_unbound_global` 抓到；单测全绿是因为没有
+   一条用例走到「body 不以 `{` 开头但含指令键」那个分支。
+2. **值级守卫只覆盖纯字面量**：`test_english_literal_is_real_translation` /
+   `test_chinese_message_is_retained` 用 `_const_str`，把所有 f-string 站点整类跳过。
+   变异 M4/M5 首轮**假绿**才暴露。改为 `_static_text()`（拼 f-string 常量段）；
+   语料实测：扩展后只多出 1 条例外（`internal_error` 的 `f"{type(e).__name__}: {e}"`，
+   静态段 `": "` 无字母），判据加「有字母才要求中文」。
+3. **插值一致性判据过严**：中英各用各自对应体（`_syn_zh`/`_syn_en`、`_bomb.zh`/`_bomb.en`、
+   枚举分隔符 `、`/`, `）被误判成丢字段。改为归一化后再比（去 `_zh`/`_en` 后缀、
+   去 `.zh`/`.en`、join 分隔符归一），并加 5 条自证（3 条放行 + 2 条必须拦住）。
+4. **英文里夹中文的启动原因**：`render_isolated` 的英文 message 插的是 `str(e)`，
+   而 `_WorkerStartupError` 的文案是中文（实测 `The render subprocess failed to start
+   (渲染子进程 30s 内没有 ready…)`）。给异常加 `en` 半，三处 raise 各带英文；
+   子进程自己抛的启动异常文本仍原样透传（见 defer）。
+5. **英文界面里 9 条条目名/签名仍是中文**：`vars.<自定义>.x`、`$${ 转义`、
+   `"$if": "条件表达式"` 等。浏览器 en 模式逐分类扫出来后补 `name_en`/`signature_en`，
+   并加后端 4 条 + 前端 20 条断言。补完复扫：408 条 `nameCJK=[] sigCJK=[]`。
+
+### 顺手修的既有文案瑕疵
+
+`幂运算的结果约 {约 10^N} 位数字` 会渲染成「约 约 10^N」（`_fmt_big` 的大数半自带
+「约」）。改成空格分隔，两种分支都通顺；英文同时从 `about 10^N` 拿到正确位置。
+
+### 前端中文泄漏基线
+
+14 个文件 / 76 条 → **10 个文件 / 37 条**。清零的四个：
+`FunctionLibrary.vue` 18、`ManualDrawer.vue` 8、`WorkbenchHome.vue` 8、
+`CodeExpandDialog.vue` 5。
+
+### 新增 defer
+
+| # | 项 | 为什么 |
+|---|---|---|
+| D9 | `faker.image` 需要 Pillow，但 `pyproject.toml` 没声明 | 本轮在本机 venv 装了 Pillow 让 760 条全绿；项目层面要不要把它列成测试依赖是依赖管理决定，不在 i18n 范围。 |
+| D10 | 子进程启动异常文本（`startup` 帧）可能是中文 | 那是被 import 的应用自己抛的异常文本，语言不可控；我们的两句已各带英文半。要彻底无汉字需给异常文本本身做双语，属启动链路改造。 |
+
+### 实测命令与退出码
+
+| 命令 | 结果 |
+|---|---|
+| `pytest tests/test_diagnostic_messages_i18n.py tests/test_template_functions.py tests/test_errors.py --noconftest -q` | 194 passed, exit 0 |
+| `pytest tests/test_function_description_en.py tests/test_manual_consistency.py tests/test_faker_doc.py tests/test_faker_ext.py --noconftest -q` | 884 passed / 1 skipped, exit 0（装 Pillow 后 `test_faker_doc` 单独 760 passed） |
+| `pytest tests/test_render_isolated.py tests/test_render_pool_isolation.py --noconftest -q` | 72 passed, exit 0 |
+| `pytest tests/test_template_tools.py -q`（带 conftest） | 96 passed, exit 0 |
+| `pytest tests/test_mock_template.py -q`（带 conftest） | 144 passed, exit 0 |
+| `pytest tests/test_ai_assist.py -q`（带 conftest） | 158 passed, exit 0 |
+| `npm test` | TEST_EXIT=0，0 个 ✗ |
+| `npm run build` | BUILD_EXIT=0 |
+| 浏览器 en：函数库逐分类 408 条 | `nameCJK=[] sigCJK=[]`；说明仅 2 条含语言自称 |
+| 浏览器 en：放大弹窗 / 手册 / 空态 | `11 characters Close` / `User Manual Contents…` / `Select an endpoint on the left to start editing` |
