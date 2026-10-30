@@ -473,4 +473,5 @@ sandbox 的规模闸用 `_Reason(zh, en)` / `_BigNum(zh, en)`，分类只判一�
 | `pytest tests/test_diagnostic_messages_i18n.py --noconftest -q` | 45 passed |
 | `pytest tests/test_diagnostic_messages_i18n.py tests/test_error_params_language.py --noconftest -q` | 49 passed |
 | `error-text.test.mts` / `error-text-usage` / `function-description-i18n` / `user-manual-markdown` | 166 / 10 / 52 / 25 条全过 |
-| Playwright 手册实测（英文 1024×768） | Faker 表 `clientWidth=401 / scrollWidth=640`，右列滚动前 `+239px`、滚到最右 `0`；中文 47 张表 0 溢出 |
+| Playwright 手册实测（英文 1024×768） | 语言表 `clientWidth=401 / scrollWidth=640`，右列滚动前 `+239px`、滚到最右 `0`；另一张 Aspect 表 438>401 同样可滚 |
+| ★视觉复测（修复后，两语言 × 两视口） | 英文 1024×768：2 张表溢出、`overflow-x=auto`、右列 `+239→0`；英文 768×1024：1 张 `+144→-1`；中文两视口：47 张全 0 溢出（无新增横滚）。`.table-scroll` 无 `tabindex`（D17 不变） |
