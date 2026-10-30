@@ -234,7 +234,11 @@ console.log('\n== 5) 搜索结果显示所属项目名走 project_names，不靠
      project_id 非空但项目名为空串时（DB nullable=False，但历史数据/手工 SQL
      可能写入空串；代码路径上所有写入点都有 `or code` 兜底，当前不可达），
      实测会拼出前导孤点 " · /o · 200"。 */
-  yes(/\{\{ projName\(e\.project_id\) \|\| '模板 #' \+ e\.id \}\}/.test(gs),
+  /* 2026-10-30：兜底文案改走 i18n 键 `shell.search.templateFallback`，
+     中文渲染与原先逐字一致（`模板 #7`）。字面量被替换成 `t(...)` 调用，
+     正则随之更新 —— **仍钉整行形状**，不放宽成「只要出现 projName」：
+     放宽后把判据改回 project_id 三元也照样命中（否定式/宽松判据的永真陷阱）。 */
+  yes(/\{\{ projName\(e\.project_id\) \|\| t\('shell\.search\.templateFallback', \{ id: e\.id \}\) \}\}/.test(gs),
      '模板行判的是项目名（projName(...) || 兜底），不是 project_id')
   yes(/\{\{ apiLogSub\(l\) \}\}/.test(gs), '日志行走 apiLogSub()（与 apiSub 同构）')
   yes(/const apiLogSub = \(l: \{ project_id: number \| null; path: string; status: number \}\): string/.test(gs),

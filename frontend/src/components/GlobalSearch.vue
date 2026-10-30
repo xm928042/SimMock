@@ -16,7 +16,7 @@
     <el-input
       v-model="keyword"
       size="small"
-      placeholder="搜索项目 / 接口 / 模板…"
+      :placeholder="t('shell.search.placeholder')"
       clearable
       container-role="combobox"
       aria-autocomplete="list"
@@ -40,11 +40,11 @@
       id="gs-listbox"
       class="gs-panel"
       role="listbox"
-      :aria-label="`搜索结果，${flat.length} 条`"
+      :aria-label="t('shell.search.ariaResults', { n: flat.length })"
     >
-      <div v-if="!hasAny" class="gs-empty">无匹配结果</div>
+      <div v-if="!hasAny" class="gs-empty">{{ t('shell.search.empty') }}</div>
       <template v-if="result">
-        <div v-if="result.projects.length" class="gs-group">项目</div>
+        <div v-if="result.projects.length" class="gs-group">{{ t('shell.search.groupProjects') }}</div>
         <div
           v-for="(p, i) in result.projects"
           :id="itemId(offsetOf('projects', i))"
@@ -59,7 +59,7 @@
           <span class="gs-name">{{ p.name }}</span>
           <span class="gs-sub">{{ p.code }}</span>
         </div>
-        <div v-if="result.apis.length" class="gs-group">接口</div>
+        <div v-if="result.apis.length" class="gs-group">{{ t('shell.search.groupApis') }}</div>
         <div
           v-for="(a, i) in result.apis"
           :id="itemId(offsetOf('apis', i))"
@@ -75,7 +75,7 @@
           <span class="gs-name">{{ a.name || a.path }}</span>
           <span class="gs-sub">{{ apiSub(a) }}</span>
         </div>
-        <div v-if="result.examples.length" class="gs-group">模板</div>
+        <div v-if="result.examples.length" class="gs-group">{{ t('shell.search.groupExamples') }}</div>
         <div
           v-for="(e, i) in result.examples"
           :id="itemId(offsetOf('examples', i))"
@@ -88,9 +88,9 @@
           @mouseenter="activeIdx = offsetOf('examples', i)"
         >
           <span class="gs-name">{{ e.name }}</span>
-          <span class="gs-sub">{{ projName(e.project_id) || '模板 #' + e.id }}</span>
+          <span class="gs-sub">{{ projName(e.project_id) || t('shell.search.templateFallback', { id: e.id }) }}</span>
         </div>
-        <div v-if="result.logs.length" class="gs-group">日志</div>
+        <div v-if="result.logs.length" class="gs-group">{{ t('shell.search.groupLogs') }}</div>
         <div
           v-for="(l, i) in result.logs"
           :id="itemId(offsetOf('logs', i))"
@@ -113,6 +113,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { Search } from '@element-plus/icons-vue'
 
 import { globalSearch, type GlobalSearchResult } from '@/api/search'
@@ -120,6 +121,9 @@ import { globalSearch, type GlobalSearchResult } from '@/api/search'
 defineProps<{ collapsed: boolean }>()
 
 const router = useRouter()
+/** 全站常驻控件：placeholder / 分组标题 / 空态 / 结果条数的 aria-label 都必须
+ *  按当前语言取。ARIA 尤其容易漏 —— 它不进视觉回归，只有读屏用户会遇到。 */
+const { t } = useI18n()
 const keyword = ref('')
 const result = ref<GlobalSearchResult | null>(null)
 const searched = ref(false)

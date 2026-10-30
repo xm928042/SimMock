@@ -28,6 +28,16 @@ export default {
   endpoint: {
     copyTip: '点击复制 Mock 端点：{url}',
   },
+  search: {
+    placeholder: '搜索项目 / 接口 / 模板…',
+    empty: '无匹配结果',
+    groupProjects: '项目',
+    groupApis: '接口',
+    groupExamples: '模板',
+    groupLogs: '日志',
+    ariaResults: '搜索结果，{n} 条',
+    templateFallback: '模板 #{id}',
+  },
   rail: {
     hoverOn: '悬停展开：开（点击关闭）',
     hoverOff: '悬停展开：关（点击开启）',

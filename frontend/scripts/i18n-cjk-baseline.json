@@ -1,6 +1,5 @@
 {
   "src/api/client.ts": 3,
-  "src/components/GlobalSearch.vue": 9,
   "src/components/LoginBg3D.vue": 2,
   "src/components/common/CodeExpandDialog.vue": 5,
   "src/components/common/ImagePreviewCard.vue": 8,

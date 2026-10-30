@@ -28,6 +28,18 @@ export default {
   endpoint: {
     copyTip: 'Copy mock endpoint: {url}',
   },
+  search: {
+    placeholder: 'Search projects / APIs / templates…',
+    empty: 'No matches',
+    groupProjects: 'Projects',
+    groupApis: 'APIs',
+    groupExamples: 'Templates',
+    groupLogs: 'Call Logs',
+    // `|` 是复数分隔符，选档由 `{n}` 驱动（实测 {n:1} → item）。与 `common.items`
+    // 同构；只有一条结果时说 "1 items" 是英文界面最显眼的破绽。
+    ariaResults: 'Search results: {n} item | Search results: {n} items',
+    templateFallback: 'Template #{id}',
+  },
   rail: {
     hoverOn: 'Hover to expand: on (click to turn off)',
     hoverOff: 'Hover to expand: off (click to turn on)',
