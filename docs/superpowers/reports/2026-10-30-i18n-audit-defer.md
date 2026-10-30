@@ -385,3 +385,92 @@ sandbox 的规模闸用 `_Reason(zh, en)` / `_BigNum(zh, en)`，分类只判一�
 | `pytest tests/test_template_tools.py -q` | 96 passed, exit 0 |
 | `npm test`（`> log 2>&1; echo $?`） | EXIT=0，0 个 ✗ |
 | `npm run build` | EXIT=0 |
+
+## 第七批：0347a45 的对抗审计（2026-10-30 夜 → 10-31 凌晨）
+
+前端审计跑完（401 个文件、独立 AST 扫描 + Playwright 实测）；**后端审计 agent
+被 429 打断**（额度 10-31 10:05 UTC+8 才重置），只吐了半句、不算结果。后端那几项
+我自己补做了（见本节末尾「后端自测」），并明确记为未完成一次独立对抗审计。
+
+### 已关闭（前端审计 → 修复）
+
+| # | 缺陷 | 修法 |
+|---|---|---|
+| P1 | `errors.api.notFound` 模板要 `{p1}`，6 个抛出点不给 params → `API  不存在` / `API  does not exist` | 后端补 6 处 params（`6c6f02c` 之后的独立提交）+ 前端 `appErrorText` 缺参数整条回退 |
+| P2-5 | 「请求失败：请求失败，请稍后再试」 | VarInput 改为有具体原因才加前缀 |
+| P2-6 | `userFacingErrorText(e) || t('x')` 右侧永远不可达，三处操作专用兜底从未生效 | 新增 `specificErrorText`；全仓 7 处改走它 |
+| P2-7 | 5.25 断言 `/insertText:\s*f\.signature\.includes/` 可被变异骗过 | 改钉 `${f.name}($0)` 片段 + 反面 + `INSERTABLE` 判据 |
+| P2-8 | 7 条展示型条目被补成 `${repeat(n)}($0)`；英文界面插中文占位符 | 只有裸/点分标识符才插 `f.name`，其余插当前语言名 |
+| P2-9 | 生成器方法（行首 `*`）被当注释跳过；跨行别名绕过 | `stripComments` 字符级扫描 + 两行别名形态 |
+| P2-10 | 行尾 `//` 与 `<!-- -->` 被当违规（误报） | 同上，剥注释后再匹配 |
+| P2-11 | 11.3 只认精确 `{{ x.message }}`，`message_en || message` 漏报、脚本字符串误报 | 扫全部 `.vue` 的 `<template>` 段，判据「有 .message 且没经过函数调用」 |
+| P2-12 | 6.x 只看第一个 `.table-scroll` 块，`@media` 覆盖成 hidden 仍绿；行内注释可伪造 | 收集所有块 + 剥行内块注释 |
+
+### 守卫补的四类盲区（每条都有变异或植入验证）
+
+1. **注释判定不是词法**：`^\s*(//|\*|/\*)` 把「行首 `*` 的生成器方法」当注释。
+   植入 `*gen() { return e?.response?.data?.message }` 实测：旧判据 0 处命中，
+   新判据红。
+2. **别名不跨行**：`const d =` 换行 `e?.response?.data`，`ALIAS_RE` 不跨行 → 0 处。
+   植入两行样本实测：旧判据 0，新判据红。
+3. **模板扫描的形态**：字符串里的 `'{{ w.message }}'` 误报、真实变体漏报。
+   现在只扫 `<template>` 段；自证 4 条（走真源放行 / `||` 变体抓 / 只读
+   `message_en` 抓 / 脚本字符串不抓）。
+4. **层叠与行内注释**：CSS 同名块后者胜、行内 `/* overflow-x: auto */` 可伪造。
+   变异 M18（`@media` 覆盖 hidden）→ 6.5 红；M19（auto 挪进行内注释）→ 6.6 红。
+
+### 变异验证（M13–M23，每条先 grep 确认落盘再跑，跑完还原并复核）
+
+| 变异 | 变红的断言 |
+|---|---|
+| M13 `{{ validateIssueText(w) }}` → `{{ w.message }}` | 11.2 / 11.3 |
+| M14 删掉 `.table-scroll` 包裹 | 6.2 / 6.3 / 6.8 |
+| M15 `.table-scroll` 的 `overflow-x: auto` → `hidden` | 6.6 |
+| M16 `${f.name}($0)` → `${fnNameOf(f)}($0)` | 5.25 / 5.26 |
+| M17 `INSERTABLE.test` 退回 `signature.includes('(')` | 5.25 / 5.27 / 5.28 |
+| M18 追加 `@media (max-width:800px) .table-scroll { overflow-x: hidden }` | 6.5 |
+| M19 `overflow-x: auto` 挪进行内注释 | 6.6 |
+| M20 植入 `<template>{{ item.message }}</template>` | 11.3 |
+| M21 植入生成器方法 / 跨行别名 | usage 主扫描 2 处 |
+| M22 删 `appErrorText` 缺参数分支 | 8.27 |
+| M23 删后端 `errors.api.notFound` 的 params | `test_app_error_params_match_key_template` |
+
+### 文档记账：README 计数表机械化
+
+手填表 2026-10-14 覆盖 39 段，两周后仓库有 81 段（另 2 段按文档单独跑：
+`canonical-fixed-point` 要真后端、`pick-rule-dom-roundtrip` 要真浏览器）。
+42 段从未进表。新增 `frontend/scripts/recount-assertions.mjs`：拆 `package.json`
+的 test 链、逐段真跑、解析末行（末行没数字的按 ✓ 行数），`--write` 幂等写回。
+表从 3396 → **4727** 条。顺手修正三处陈旧：`matchOps` 注释 53→55、
+`error-text` 分组 24/14/8/13 → 28/17/14/14。
+
+### 后端自测（补 429 未跑完的那份）
+
+| 检查 | 结果 |
+|---|---|
+| `en_of` 六种边界（KeyError repr / 纯中文 / 空串 / 中英混 / 纯英文 / 纯空白） | 只有纯英文与非中文 repr 通过；其余回落 fallback。**注意** `KeyError('fak')` 的 `str()` 是 `"'fak'"`（带引号），英文界面会显示引号 —— 不是中文，符合契约，但文案偏硬 |
+| `message_en` 里裸插 `{e}` / `{exc}` / `{err}` | 0 处（`grep -c`） |
+| `AppError` handler 的 `message_en` 出口 | `if exc.message_en:` —— 空串不输出，前端按「空 = 未提供」处理，一致 |
+| 新增守卫：key 模板占位符 vs params 双向 | 首跑当场抓到 `step_runner` 的**假阳性**（字面 JSON 被当占位符），收窄判据后 45 passed |
+
+### 未完成 / defer（诚实记录）
+
+| # | 项 | 为什么 |
+|---|---|---|
+| D15 | **后端双语机制没有独立的对抗审计** | agent 被 429 打断（10-31 10:05 才重置）。我只补了 A/C 两项与「params vs 模板」这一面；`FuncError` 覆盖完整性（是否还有裸 `ValueError` 被拼进英文）**没有独立复核** |
+| D16 | `git archive HEAD` 的干净检出 `npm run build` / `npm test` 会失败 | `src/api/client.ts`、`ProjectListView.vue` 的修复与整个 `src/composables/` 都在并行会话的未提交改动里（`git log --all -- frontend/src/composables` 为空 = 从未入库）。不该由我代为提交；那边落库后需重跑干净检出 |
+| D17 | `.table-scroll` 没有 `tabindex`/`role` | 审计实测 `tabIndex=-1`，键盘 Tab 到不了这个滚动容器。是否要加取决于该抽屉的键盘可达性口径，本轮没定 |
+| D18 | `upstream.api[12].body.x` 没有 `name_en` | 7 条展示型条目里唯一无法本地化的一条（后端数据缺英文字段），英文界面仍插中文占位 |
+| D19 | `KeyError('fak')` 这类 repr 进英文位 | 不违反「英文位无中文」，但 `'fak'` 的引号是 Python repr 的痕迹；要改得在 `en_of` 里剥引号，属文案口径而非缺陷 |
+
+### 实测命令与退出码
+
+| 命令 | 结果 |
+|---|---|
+| `npm test`（`> log; rc=$?`） | **EXIT=0**，`grep -c '^✗'` = 0（81 段） |
+| `npm run build` | **EXIT=0**，`✓ built in 13.77s` |
+| `node scripts/recount-assertions.mjs --write` | 81 段全绿，合计 4727，两次写回 diff 为空 |
+| `pytest tests/test_diagnostic_messages_i18n.py --noconftest -q` | 45 passed |
+| `pytest tests/test_diagnostic_messages_i18n.py tests/test_error_params_language.py --noconftest -q` | 49 passed |
+| `error-text.test.mts` / `error-text-usage` / `function-description-i18n` / `user-manual-markdown` | 166 / 10 / 52 / 25 条全过 |
+| Playwright 手册实测（英文 1024×768） | Faker 表 `clientWidth=401 / scrollWidth=640`，右列滚动前 `+239px`、滚到最右 `0`；中文 47 张表 0 溢出 |
