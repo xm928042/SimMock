@@ -38,6 +38,16 @@ def test_invalid_regex_message_is_vendor_neutral():
 
 
 def test_catastrophic_pattern_rejected():
+    # 必须冷缓存：`_TRIAL_CACHE` 是**模块级**的，命中即 ~0ms 返回。
+    # 全套件里 `test_i18n_metadata.py` 先用同一个 `(a+)+$` 预热过它，于是
+    # 这里 `dt≈0`，`1.0 < dt` 的下界红——单跑该文件却绿（顺序相关假红，
+    # 2026-10-30 实测：`pytest test_i18n_metadata.py test_match_regex_guard.py::test_catastrophic_pattern_rejected`
+    # 必红）。下界断言的用意是"真的试跑过，不是静态判据瞬间拒绝"，
+    # 清缓存才是它的前提，不是绕过。
+    from app.services import mock_router
+
+    mock_router._TRIAL_CACHE.clear()
+
     t0 = time.monotonic()
     with pytest.raises(ValueError, match="回溯"):
         validate_match_regexes({"X-Foo": {"operator": "matches", "value": "(a+)+$"}})
