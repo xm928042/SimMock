@@ -338,6 +338,13 @@ async def _check_outbound_url(url: str) -> tuple[bool, str]:
     host = parsed.hostname or ""
     if not host:
         return False, "URL 缺少主机名"
+    try:
+        parsed.port
+    except ValueError:
+        # "https://host:abc/v1" / 端口越界：不在这里拦，会在 _pinned_get
+        # 里抛 ValueError → 500（审计 P2-5）。用户填的是自由文本，必须
+        # 变成可读的测试失败。
+        return False, "端口不合法（应为 1-65535 的整数）"
     # 私网放行：环境变量显式放行，或管理员在「系统设置」页面打开开关
     from app.services.system_settings import is_ai_private_allowed
 
@@ -983,12 +990,31 @@ async def _resolve_forced_layer(
     return None
 
 
+def normalize_ui_lang(value: str | None) -> str:
+    """把任意语言标签归一成 `'zh' | 'en'`。
+
+    后端内部对 `ui_lang` 有**三种**历史判法（`== "zh"` / `== "en"` /
+    `startswith`），传 `'zh-CN'` 时会被其中一部分判成英文 —— 2026-10-30 审计
+    实测的确定性 bug。入口统一归一，内部只认两个值。
+    """
+    return "en" if (value or "").strip().lower().startswith("en") else "zh"
+
+
+#: 协议区「可运行示例」的示例文案：**示例载荷**跟界面语言走（2026-10-31）。
+#: 键名 / 指令 / 占位符不翻译，只有人类可读的示例值随语言。
+_SWITCH_SAMPLE_COPY: dict[str, tuple[str, str]] = {
+    "zh": ("欢迎贵宾", "欢迎新客"),
+    "en": ("welcome, vip", "welcome, new guest"),
+}
+
+
 def _protocol_section(scan: str, ui_lang: str) -> str:
     """提示词主体：角色 + 语言 + 回复协议 + 语法速查 + 函数目录 + 可运行示例。
 
     段落化的目的：让「变异」可以零 LLM 机械枚举（开关/压缩/尾部增删），
     而不必让模型重写整篇提示词（见 docs/superpowers/specs/2026-10-15-ai-assist-quality-loop-design.md §7.1）。
     """
+    _switch_yes, _switch_no = _SWITCH_SAMPLE_COPY["zh" if ui_lang == "zh" else "en"]
     return f"""你是 Mock API 平台的响应模板专家。用户会用自然语言描述想要的 Mock 响应，你生成平台的模板。
 
 ## 语言要求（跟随用户界面语言）
@@ -1026,7 +1052,7 @@ def _protocol_section(scan: str, ui_lang: str) -> str:
 {{"orders": ["${{repeat(default(request.json.count, 3))}}", {{"seq": "${{index1}}", "amount": "${{random_int(10, 999)}}"}}]}}
 需求：按会员等级返回不同文案（条件分支）
 输出：
-{{"msg": {{"$switch": [{{"$if": "request.json.vip == true", "$then": "欢迎贵宾"}}, {{"$else": "欢迎新客"}}]}}}}
+{{"msg": {{"$switch": [{{"$if": "request.json.vip == true", "$then": "{_switch_yes}"}}, {{"$else": "{_switch_no}"}}]}}}}
 **绝对禁止**（任一写法都会渲染失败）：`request..xxx`（双点号漏容器名）、`request.'xxx'`（点号后跟引号）、把字面文本写进 ${{}} 内部
 """
 
@@ -1052,28 +1078,53 @@ def _tail_section() -> str:
     )
 
 
-def _mode_note_section(mode: str) -> str:
+#: text 模式的登录页最小示例（示例载荷跟界面语言走，2026-10-31）。
+#: 两份**结构逐行一致**，只有人类可读文案不同 —— 改一份就要同步另一份。
+_LOGIN_PAGE_EXAMPLE_ZH = (
+    "<div class=\"login\">\n"
+    "  <h1>欢迎回来</h1>\n"
+    "  <form method=\"post\" action=\"/login\">\n"
+    "    <label>用户名\n"
+    "      <input name=\"username\" value=\"${request.json.username}\" />\n"
+    "    </label>\n"
+    "    <label>密码\n"
+    "      <input type=\"password\" name=\"password\" />\n"
+    "    </label>\n"
+    "    <p class=\"hint\">${default(request.json.hint, \"请输入账号密码\")}</p>\n"
+    "    <button type=\"submit\">登录</button>\n"
+    "  </form>\n"
+    "  <p class=\"tip\">联系 ${vars.global.support_mail}</p>\n"
+    "  <p>登录即代表同意服务条款</p>\n"
+    "</div>\n"
+)
+_LOGIN_PAGE_EXAMPLE_EN = (
+    "<div class=\"login\">\n"
+    "  <h1>Welcome back</h1>\n"
+    "  <form method=\"post\" action=\"/login\">\n"
+    "    <label>Username\n"
+    "      <input name=\"username\" value=\"${request.json.username}\" />\n"
+    "    </label>\n"
+    "    <label>Password\n"
+    "      <input type=\"password\" name=\"password\" />\n"
+    "    </label>\n"
+    "    <p class=\"hint\">${default(request.json.hint, \"Enter your account and password\")}</p>\n"
+    "    <button type=\"submit\">Sign in</button>\n"
+    "  </form>\n"
+    "  <p class=\"tip\">Contact ${vars.global.support_mail}</p>\n"
+    "  <p>By signing in you agree to the terms of service</p>\n"
+    "</div>\n"
+)
+
+
+def _mode_note_section(mode: str, ui_lang: str = "zh") -> str:
     """响应格式模式说明（text 带登录页最小示例；json 一行重申）。"""
     if mode == "text":
+        example = _LOGIN_PAGE_EXAMPLE_EN if ui_lang == "en" else _LOGIN_PAGE_EXAMPLE_ZH
         return (
             "## 响应格式模式：text\n"
             "template为纯文本/HTML、整段即页面、可含${}插值；整段直接作为响应体返回，不要包 JSON。\n"
             "登录页最小示例（15 行，整段即 template，可含插值）：\n"
-            "<div class=\"login\">\n"
-            "  <h1>欢迎回来</h1>\n"
-            "  <form method=\"post\" action=\"/login\">\n"
-            "    <label>用户名\n"
-            "      <input name=\"username\" value=\"${request.json.username}\" />\n"
-            "    </label>\n"
-            "    <label>密码\n"
-            "      <input type=\"password\" name=\"password\" />\n"
-            "    </label>\n"
-            "    <p class=\"hint\">${default(request.json.hint, \"请输入账号密码\")}</p>\n"
-            "    <button type=\"submit\">登录</button>\n"
-            "  </form>\n"
-            "  <p class=\"tip\">联系 ${vars.global.support_mail}</p>\n"
-            "  <p>登录即代表同意服务条款</p>\n"
-            "</div>\n"
+            + example
         )
     return (
         "## 响应格式模式：json\n"
@@ -1159,6 +1210,7 @@ def build_system_prompt(intent: str = "", knowledge_text: str = "",
     （开关段 / 压缩函数目录 / 尾部增删）。**输出必须与重构前逐字节一致**，
     由 `backend/benchmark/tests/golden_prompts.json` 守卫。
     """
+    ui_lang = normalize_ui_lang(ui_lang)
     scan = intent + " " + knowledge_text
     # 模式归一：仅 json/text，其它脏值回落 json（缺省保兼容）
     mode = (mode or "json").strip().lower()
@@ -1170,7 +1222,7 @@ def build_system_prompt(intent: str = "", knowledge_text: str = "",
         + _knowledge_section(scan)
         + _FEW_SHOT_SECTION
         + _tail_section()
-        + _mode_note_section(mode)
+        + _mode_note_section(mode, ui_lang)
         # 尾段追加：与实验 2 测出来的形态保持一致（位置也换了就是换了个没测过的形态）
         + _FIELD_DEFAULTS_SECTION
     )
@@ -3154,9 +3206,64 @@ def _mask_secret(text: str, secret: str | None) -> str:
     侧路漏出去。``redact_text`` 只认 ``key=value`` / JSON 结构，认不出裸的
     高熵串，所以这里按「我们刚发出去的那个 Key」做精确替换。
     """
-    if not secret or len(secret) < 8:
+    if not secret:
         return text
-    return text.replace(secret, "***")
+    import base64 as _b64
+    import json as _json
+    import re as _re
+
+    forms: set[str] = {secret}
+    try:
+        escaped = _json.dumps(secret)
+        forms.add(escaped)
+        forms.add(escaped[1:-1])
+    except (TypeError, ValueError):  # pragma: no cover - str 恒可序列化
+        pass
+    try:
+        forms.add(_b64.b64encode(secret.encode("utf-8")).decode("ascii"))
+    except Exception:  # pragma: no cover
+        pass
+    if len(secret) >= 16:
+        # 上游截断回显（前 N 位 + *** + 后 4 位）：前缀仍是密钥材料
+        forms.add(secret[:12])
+    for form in sorted((f for f in forms if f), key=len, reverse=True):
+        text = text.replace(form, "***")
+    if secret.isascii():
+        # 大小写变形（Key 本身可能被上游 uppercase 后回显）
+        text = _re.sub(_re.escape(secret), "***", text, flags=_re.IGNORECASE)
+    return text
+
+
+def _json_body(resp: "httpx.Response") -> Any:
+    """尽力解析响应体；HTML / 空 body 一律返回 None（不是 JSON）。"""
+    try:
+        return resp.json()
+    except Exception:  # noqa: BLE001 - 上游 200 也可能是登录页/错误页
+        return None
+
+
+def _completion_body_ok(api_format: str, body: Any) -> tuple[bool, str]:
+    """200 只证明 HTTP 成功：网关错误 JSON / 登录页 / 空 body 都不算连通。
+
+    2026-10-31 审计实测：``{"error": ...}``、HTML 登录页、空 body 三种
+    200 响应都被旧逻辑判成「连通成功」——探测的全部价值就是「这个模型
+    真的能回答」，只认状态码等于没测。
+    """
+    if not isinstance(body, dict):
+        return False, "响应体不是 JSON（可能是网关错误页或登录页）"
+    if body.get("error"):
+        return False, "响应体是错误信息"
+    if api_format == "anthropic":
+        if not isinstance(body.get("content"), list) or not body["content"]:
+            return False, "响应不是对话结果（缺少 content）"
+    elif api_format == "openai_responses":
+        if body.get("object") != "response" and "output" not in body:
+            return False, "响应不是 Responses 结果（缺少 output）"
+    else:
+        choices = body.get("choices")
+        if not isinstance(choices, list) or not choices:
+            return False, "响应不是对话结果（缺少 choices）"
+    return True, ""
 
 
 class AIUpstreamError(AppError):

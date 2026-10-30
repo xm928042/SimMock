@@ -58,7 +58,7 @@ def render_sections(intent: str = "", knowledge_text: str = "",
         "knowledge": _knowledge_section(scan),
         "few_shot": _few_shot_section(spec=None),
         "tail": _tail_section(),
-        "mode_note": _mode_note_section(mode),
+        "mode_note": _mode_note_section(mode, ui_lang),
         # 默认就有（2026-10-15 起是生产提示词的一部分）；要 A/B 去掉用 disable
         "field_defaults": _FIELD_DEFAULTS_SECTION,
         "__scan__": scan,

@@ -23,6 +23,8 @@ COMBOS = [
     {"intent": "用 $switch 写套餐限制", "ui_lang": "zh", "mode": "json"},
     {"intent": "做个登录页", "ui_lang": "zh", "mode": "text"},
     {"intent": "register response with username", "ui_lang": "en", "mode": "json"},
+    # en + text：英文模式的登录页示例（2026-10-31 D20），没有这条快照就锁不住
+    {"intent": "make a login page", "ui_lang": "en", "mode": "text"},
     {"intent": "", "ui_lang": "zh", "mode": "json"},
 ]
 

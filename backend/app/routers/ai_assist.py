@@ -39,6 +39,7 @@ from app.models.user import User
 from app.schemas.credentials import ApiKeyCipherFields
 from app.services.ai_assist import (
     GenerationCancelled,
+    normalize_ui_lang,
     validate_ai_base_url,
     assist,
     clear_progress,
@@ -1225,7 +1226,7 @@ async def template_assist(
             history=history,
             is_disconnected=_disconnected,
             status_key=status_key,
-            ui_lang=payload.ui_lang,
+            ui_lang=normalize_ui_lang(payload.ui_lang),
             override=override,
             user=user,
         )
