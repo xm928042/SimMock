@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -343,6 +344,10 @@ async def _write_action(
     if plan.capability == "generate_template":
         return await _template_action(
             session, user, conv, plan, text, ctx, locale)
+    # C5：前置步骤生成。模型只能从本项目已有操作里挑 id——落卡前回查真值。
+    if plan.capability == "generate_pre_steps":
+        return await _pre_steps_action(
+            session, user, conv, plan, text, ctx, locale)
     return None
 
 
@@ -434,6 +439,120 @@ async def _template_action(
         "after": template,
         "explain": result.get("explain") or "",
         "render_ok": result.get("render_ok"),
+    }
+
+
+async def _pre_steps_action(
+    session: AsyncSession, user: User, conv, plan, text: str,
+    ctx: dict[str, Any], locale: str = "zh-CN",
+) -> dict[str, Any] | None:
+    """C5 接线：从本项目已有数据银行操作里挑并排序前置步骤，出 diff 卡。
+
+    前提顺序（任一缺 → None 回落手册，不猜）：
+    1. 上下文 project_id 收敛成用户真的看得见的项目；
+    2. 当前身份有写权限（授权行不随角色降级失效，审计 I-1 同口径）；
+    3. ``api_id`` 定位到唯一示例；
+    4. **项目里有可用操作**——没有候选就不调模型（不白跑，也不给空卡）；
+    5. 未授权 → 只发 grant 卡（授权键 pre_steps/update，与
+       ``preview_template_apply`` 同口径）；
+    6. 已授权 → 生成；**落卡前再归一一次**（op_id 必须回查本项目真值）。
+
+    与 C4 的差别：这里模型不是自由生成，而是「从清单里选 id + 排序」。
+    因此生成物必须过白名单校验——模型编造的 op_id 一律不落卡。
+    """
+    from sqlalchemy import select as _select
+
+    from app.deps import can_write_project
+    from app.errors import AppError
+    from app.models.bank_operation import BankOperation
+    from app.models.project import Project
+    from app.services.ai_assist import (
+        _format_op_catalog, _normalize_pre_steps, generate_pre_steps,
+    )
+    from app.services.ai_assistant.authorize import check_grant
+
+    project_id = await resolve_visible_project(
+        session, user, ctx.get("project_id"))
+    if project_id is None:
+        return None
+    project = await session.get(Project, project_id)
+    if project is None:
+        return None
+    if not await can_write_project(session, project, user):
+        return None
+    found = await _c8_target_example(session, ctx.get("api_id"), project_id)
+    if found is None:
+        return None
+    api, ex = found
+
+    ops = (await session.execute(
+        _select(BankOperation)
+        .where(BankOperation.project_id == project_id)
+        .order_by(BankOperation.id)
+    )).scalars().all()
+    if not ops:
+        # 没有候选操作：没有可选项就不猜，也不浪费一次模型调用。
+        return None
+    allowed_ids = {op.id for op in ops}
+    catalog = _format_op_catalog(list(ops))
+
+    granted = await check_grant(
+        session, user_id=user.id, conversation_id=conv.id,
+        project_id=project_id, capability="pre_steps", action="update",
+    )
+    if not granted:
+        return {
+            "kind": "grant",
+            "capability": "pre_steps",
+            "action": "update",
+            "project_id": project_id,
+            "example_id": ex.id,
+        }
+
+    # generate_pre_steps 内部会 commit 释放连接，之后 ORM 对象可能过期——
+    # 先取成局部量（与 C4 同一个坑）。
+    before_steps = list(ex.pre_steps or [])
+    example_id, example_name = ex.id, ex.name
+    api_method, api_path = api.method, api.path
+    project_name = project.name
+
+    result = await generate_pre_steps(
+        session, project_id,
+        intent=text,
+        allowed_ids=allowed_ids,
+        catalog=catalog,
+        current_steps=before_steps,
+        target=f"{api_method} {api_path}｜示例 {example_name}",
+        ui_lang="en" if str(locale).lower().startswith("en") else "zh",
+        user=user,
+    )
+    # 落卡前最后一道门：模型输出是 untrusted 的，op_id 必须回查本项目真值。
+    # 与 generate_pre_steps 内部共用同一个纯函数（判据单一入口），
+    # 但这里不能省——测试桩/将来的新调用方都绕过第一道。
+    try:
+        steps = _normalize_pre_steps(result.get("steps") or [], allowed_ids)
+    except AppError:
+        logger.warning(
+            "C5 生成结果未通过 op_id 白名单，不落卡：project_id=%s example_id=%s",
+            project_id, ex.id,
+        )
+        return None
+    if not steps:
+        # 空清单不当作「清空前置步骤」——那是删除能力，不是生成能力。
+        return None
+    return {
+        "kind": "diff",
+        "capability": "pre_steps",
+        "action": "update",
+        "payload_kind": "pre_steps",
+        "project_id": project_id,
+        "project_name": project_name,
+        "api_path": f"{api_method} {api_path}",
+        "example_id": example_id,
+        "example_name": example_name,
+        "before": json.dumps(before_steps, ensure_ascii=False, indent=2),
+        "after": json.dumps(steps, ensure_ascii=False, indent=2),
+        "explain": result.get("explain") or "",
     }
 
 
@@ -584,7 +703,8 @@ async def run_assistant_turn(
         )
     elif plan.capability == "navigate":
         navigate = {"route": plan.args.get("route")}
-    elif plan.capability in ("create_project", "delete_targets", "generate_template"):
+    elif plan.capability in ("create_project", "delete_targets",
+                             "generate_template", "generate_pre_steps"):
         action = await _write_action(session, user, conv, plan, text, ctx, locale)
         if action is not None:
             # 写动作卡不需要模型：确认卡本身就是给用户的「回答」

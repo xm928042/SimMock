@@ -1533,6 +1533,259 @@ async def _fetch_schema_digest(session: AsyncSession, datasource: Any) -> str:
     return "\n".join(lines)[:_MAX_SCHEMA_CHARS]
 
 
+# ---------------------------------------------------------------------------
+# C5：前置步骤（pre_steps）生成
+# ---------------------------------------------------------------------------
+# 与 C4/C8 的关键差别：这里**不是自由生成**。pre_steps 的元素是
+# {"op_id": N, ...}，N 必须指向本项目真实存在的数据银行操作——模型只能
+# 「从清单里挑并排序」，不能发明操作。因此模型输出要过两道门：
+#   1. 形状校验 + op_id 白名单（本模块，失败回喂修复）；
+#   2. 落卡前再归一一次（runner，同一个纯函数）。
+# 第二道不是冗余：任何绕过 generate_pre_steps 的路径（测试桩、将来新增的
+# 调用方）都会在第一道之外，只有落卡处复核才能保证「卡上的 op_id 一定真」。
+
+_PRE_STEPS_SHAPE_EXAMPLE_ZH = (
+    '{"steps": [{"op_id": 5, "required": true}, '
+    '{"op_id": 7, "required": false, "fallback": {"order_id": 0}}], '
+    '"explain": "先查订单拿到 order_id，再查用户"}'
+)
+
+
+def build_pre_steps_system_prompt(ui_lang: str = "zh") -> str:
+    lang_note = "英文" if ui_lang == "en" else "中文"
+    return (
+        "你是 MockPlatform 的前置步骤编排助手。用户希望某个接口示例在渲染响应"
+        "之前，先按顺序执行若干「数据银行操作」把变量准备好。\n"
+        "任务：从用户给出的「可用操作清单」里挑选并排序。\n\n"
+        "## 硬性规则（违反即失败）\n"
+        "1. 只能使用清单里出现过的 op_id，**绝不编造**；清单里没有的操作就是不存在的\n"
+        "2. 同一 op_id 最多出现一次；总步数不超过 10\n"
+        "3. 顺序即执行顺序：被后续步骤依赖的产出，必须排在前面\n"
+        "4. required=false 只用于「失败也能继续」的可选步骤，可附 fallback 兜底常量\n"
+        "5. 只输出**一个** JSON 对象：第一个字符是 { ，最后一个字符是 }；"
+        "禁止 Markdown 代码块与任何解释性前后缀\n\n"
+        "## 回复结构\n"
+        f"{_PRE_STEPS_SHAPE_EXAMPLE_ZH}\n\n"
+        f"explain 用{lang_note}写一句话说明排序理由。"
+        '没有任何操作适合时输出 {"steps": [], "explain": "原因"}。'
+    )
+
+
+def _format_op_catalog(ops: list[Any]) -> str:
+    """把本项目的操作清单压成模型可读的短行（每行一个 op_id）。"""
+    lines: list[str] = []
+    for op in ops:
+        name = getattr(op, "name", "") or ""
+        op_type = getattr(op, "op_type", "") or ""
+        if op_type == "db_query":
+            detail = re.sub(r"\s+", " ", getattr(op, "sql_text", None) or "")[:200]
+        else:
+            detail = (
+                f"{getattr(op, 'http_method', None) or 'GET'} "
+                f"{getattr(op, 'http_url', None) or ''}"
+            )[:200]
+        lines.append(f"- op_id={op.id}｜{name}｜{op_type}｜{detail}")
+    return "\n".join(lines)
+
+
+def _extract_pre_steps_payload(text: str) -> dict[str, Any]:
+    """解析 {"steps": [...], "explain": ...}；形状不对抛 ReplyParseError（可回喂）。"""
+    obj = _parse_reply_object(text)
+    if "steps" not in obj:
+        raise ReplyParseError("missing_key", 'AI 回复缺少 "steps" 字段')
+    steps = obj.get("steps")
+    if not isinstance(steps, list):
+        raise ReplyParseError("bad_shape", '"steps" 必须是数组')
+    return {"steps": steps, "explain": str(obj.get("explain") or "")[:1000]}
+
+
+def _normalize_pre_steps(
+    raw: Any, allowed_ids: set[int],
+) -> list[dict[str, Any]]:
+    """把模型给的步骤归一成可落库的形状；任何越界都抛 AppError（不静默丢弃）。
+
+    为什么「编造的 op_id」要报错而不是过滤掉：过滤会让用户拿到一份
+    「看起来是模型选的、实际少了步骤」的清单，且没有任何提示——比失败更糟。
+
+    合法化只做两件幂等的事：重复 op_id 去重、非法 fallback 值丢弃。
+    """
+    from app.services.ai_assistant.write_actions import MAX_PRE_STEPS
+
+    if not isinstance(raw, list):
+        raise ReplyParseError("bad_shape", '"steps" 必须是数组')
+    out: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ReplyParseError("bad_shape", "每个前置步骤必须是 JSON 对象")
+        op_id = item.get("op_id")
+        if isinstance(op_id, str) and op_id.strip().isdigit():
+            op_id = int(op_id.strip())
+        if isinstance(op_id, bool) or not isinstance(op_id, int):
+            raise ReplyParseError("bad_shape", "前置步骤缺少整数 op_id")
+        if op_id not in allowed_ids:
+            # 不是形状问题而是「引用了一个不存在/不属于本项目的操作」：
+            # 仍然抛可回喂错误，让模型自己改正一次。
+            raise ReplyParseError(
+                "unknown_op",
+                f"op_id={op_id} 不在可用操作清单内（不得编造 id）",
+            )
+        if op_id in seen:
+            continue
+        seen.add(op_id)
+        step: dict[str, Any] = {"op_id": op_id}
+        required = item.get("required")
+        if isinstance(required, bool):
+            if not required:
+                step["required"] = False
+        elif isinstance(required, str):
+            # 模型常把布尔写成字符串。只认明确的真/假词——把 "false"
+            # 当 truthy 会让「可选步骤」静默变成必需步骤（失败即 500），
+            # 这种语义漂移比报错难查得多。
+            word = required.strip().lower()
+            if word in ("false", "0", "no"):
+                step["required"] = False
+            elif word not in ("true", "1", "yes", ""):
+                raise ReplyParseError("bad_shape", "required 必须是布尔值")
+        elif required is not None:
+            raise ReplyParseError("bad_shape", "required 必须是布尔值")
+        fallback = item.get("fallback")
+        if isinstance(fallback, dict) and fallback:
+            clean = {
+                str(k): v for k, v in fallback.items()
+                if isinstance(v, (str, int, float, bool)) or v is None
+            }
+            if clean:
+                step["fallback"] = clean
+        out.append(step)
+    if len(out) > MAX_PRE_STEPS:
+        raise ReplyParseError(
+            "too_many", f"前置步骤最多 {MAX_PRE_STEPS} 条，收到 {len(out)} 条")
+    return out
+
+
+async def generate_pre_steps(
+    session: AsyncSession,
+    project_id: int,
+    intent: str,
+    *,
+    allowed_ids: set[int],
+    catalog: str,
+    current_steps: list[dict] | None = None,
+    target: str = "",
+    max_attempts: int = _MAX_ATTEMPTS,
+    is_disconnected: Any = None,
+    attempt_logger: Any = None,
+    override: dict | None = None,
+    user: Any | None = None,
+    ui_lang: str = "zh",
+) -> dict[str, Any]:
+    """C5：从**本项目已有操作**里挑选并排序前置步骤。
+
+    返回 {"steps", "explain", "error", "attempts"}。steps 为空 = 失败
+    （空清单不当作「清空前置步骤」——那是删除能力，不是生成能力）。
+    """
+    settings = await resolve_ai_settings(session, project_id, override, user)
+    if settings is None:
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "AI 助手未启用：请在「项目设置 → AI 与数据」添加 AI 供应商配置"
+            "（或在部署环境配置 MOCKAPI_AI_* 环境变量）",
+            key="errors.ai.assistDisabledProject",
+        )
+    if not intent or not intent.strip():
+        raise AppError(
+            ErrorCode.BAD_REQUEST, "intent 不能为空",
+            key="errors.ai.intentRequired",
+        )
+    max_attempts = max(1, min(max_attempts, 5))
+
+    # 释放连接（同 assist/generate_sql：LLM 长调用不占池）
+    await session.commit()
+    messages: list[dict[str, str]] = [
+        {"role": "system", "content": build_pre_steps_system_prompt(ui_lang)}
+    ]
+    messages.append({
+        "role": "user",
+        "content": (
+            f"用户需求：{intent}\n\n"
+            f"目标接口示例：{target or '（未指定）'}\n\n"
+            "现有前置步骤（可能要在此基础上调整）："
+            f"{json.dumps(current_steps or [], ensure_ascii=False)}\n\n"
+            f"可用操作清单（只能从这里选 op_id）：\n{catalog}\n"
+        ),
+    })
+
+    attempts = 0
+    net_retries = 0
+    last_error: str | None = None
+    steps: list[dict[str, Any]] = []
+    explain = ""
+    while attempts < max_attempts:
+        if is_disconnected is not None and await is_disconnected():
+            raise GenerationCancelled()
+        try:
+            content = await _call_llm(settings, messages)
+        except AIUpstreamError as e:
+            if not e.retryable:
+                raise AppError(
+                    ErrorCode.UPSTREAM,
+                    e.message + "；该错误重试不会好转，请先在「项目设置 → AI 与数据」修正",
+                    message_en=e.message
+                    + "; retrying will not help — fix it under Project Settings → AI & Data",
+                )
+            if is_disconnected is not None and await is_disconnected():
+                raise GenerationCancelled()
+            net_retries += 1
+            if net_retries > _MAX_NET_RETRIES:
+                last_error = e.message + f"（上游网络波动，已额外重试{_MAX_NET_RETRIES}次）"
+                logger.warning(
+                    "AI 前置步骤上游网络连续失败：project_id=%s net_retries=%s err=%.200s",
+                    project_id, net_retries, e.message,
+                )
+                break
+            last_error = e.message
+            continue
+        attempts += 1
+        try:
+            parsed = _extract_pre_steps_payload(content)
+            steps = _normalize_pre_steps(parsed["steps"], allowed_ids)
+            explain = parsed["explain"]
+            if attempt_logger is not None:
+                attempt_logger(
+                    attempts, None, _last_usage.get().copy(),
+                    dict(_last_raw_output.get()))
+            return {
+                "steps": steps, "explain": explain,
+                "error": None, "attempts": attempts,
+            }
+        except ReplyParseError as e:
+            last_error = e.message
+            logger.warning(
+                "AI 前置步骤回复不可用（第 %s/%s 轮）：%.200s",
+                attempts, max_attempts, content,
+            )
+            messages.append({"role": "assistant", "content": content})
+            messages.append({
+                "role": "user",
+                "content": (
+                    f"上面的输出不可用：{e.message}\n"
+                    "请只输出符合结构的 JSON 对象："
+                    f"{_PRE_STEPS_SHAPE_EXAMPLE_ZH}\n"
+                    "op_id 只能取自给定的可用操作清单。"
+                ),
+            })
+            continue
+    logger.warning(
+        "AI 前置步骤生成最终失败：attempts=%s net_retries=%s project_id=%s err=%.500s",
+        attempts, net_retries, project_id, last_error,
+    )
+    return {
+        "steps": [], "explain": explain,
+        "error": last_error, "attempts": attempts,
+    }
+
+
 async def generate_sql(
     session: AsyncSession,
     datasource: Any,

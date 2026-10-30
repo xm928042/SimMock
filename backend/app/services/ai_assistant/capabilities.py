@@ -30,6 +30,13 @@ _DELETE_FILLERS = ("这个", "那个", "一下", "把", "的", "这个变量", "
 # 这类中间带量词/助词的常见说法全都漏掉，只有逐字对齐才命中。
 _TEMPLATE_NOUNS = ("模板", "响应体")
 _TEMPLATE_VERBS = ("生成", "写", "修复", "改", "优化", "补", "做")
+# C5 意图（前置步骤）：必须排在 C4 之前——「给模板加前置步骤」同时含
+# 「模板」与「前置步骤」，按 C4 先判会去生成响应体，那是另一件事。
+# 动词表比 C4 宽：「加/挂/配/编排」是这类需求的自然说法。
+_PRE_STEP_NOUNS = ("前置步骤", "前置操作", "前序步骤", "前置处理",
+                   "数据银行操作", "银行操作")
+_PRE_STEP_VERBS = ("生成", "写", "修复", "改", "优化", "补", "做",
+                   "加", "挂", "配", "设置", "编排", "调整")
 # C8 意图（M-3 后续）：名词 + 动词**同时**出现才算，且问句已在上面排掉。
 # 单看「SQL」会把「SQL 怎么写」也吞掉（那是问手册，不是让我改）。
 _SQL_NOUNS = ("sql", "查询语句")
@@ -68,6 +75,11 @@ def plan_capability(message: str, context: dict[str, Any] | None = None) -> Plan
     if not is_question:
         if any(verb in text for verb in _CREATE_VERBS):
             return Plan("create_project", extract_project_form(text))
+        if (any(n in text for n in _PRE_STEP_NOUNS)
+                and any(v in text for v in _PRE_STEP_VERBS)):
+            if ctx.get("api_id"):
+                return Plan("generate_pre_steps", {"api_id": ctx["api_id"]})
+            return Plan("manual_answer", {"query": text})
         if (any(n in lowered for n in _TEMPLATE_NOUNS)
                 and any(v in text for v in _TEMPLATE_VERBS)):
             if ctx.get("api_id"):

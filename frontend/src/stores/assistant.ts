@@ -34,9 +34,10 @@ import {
   type AssistantConversation,
   type AssistantMessage,
   type AssistantNavigate,
+  type TemplatePayload,
 } from '@/api/aiAssistant'
 import { currentLocaleTag } from '@/locales'
-import { buildSqlCardRequest } from '@/utils/assistantActionRoute'
+import { buildSqlCardRequest, parsePreSteps } from '@/utils/assistantActionRoute'
 
 /** 面板里的一条消息；本地乐观插入的用户消息还没有服务端 id。 */
 export interface ChatItem {
@@ -282,24 +283,35 @@ export const useAssistantStore = defineStore('assistant', () => {
    */
   async function applyTemplateCard(card: ActionCardState): Promise<'applied' | 'expired' | 'failed'> {
     if (conversationId.value === null || !card.example_id) return 'failed'
+    // 载荷通道跟着卡片走：C5 的 after 是 pre_steps 的 JSON 文本，按 C4 的
+    // response_body 发出去等于把一份 JSON 数组写进响应模板（审计 I-3 同源
+    // 的错配，只是换了方向）。解析不出合法步骤就失败，不部分采纳。
+    let payload: TemplatePayload
+    if (card.payload_kind === 'pre_steps') {
+      const steps = parsePreSteps(card.after)
+      if (steps === null) return 'failed'
+      payload = { pre_steps: steps }
+    } else {
+      payload = { response_body: card.after ?? '' }
+    }
     try {
       const prev = await previewTemplateApply({
         example_id: card.example_id,
         conversation_id: conversationId.value,
-        response_body: card.after ?? '',
+        ...payload,
       })
       if (prev.requires_grant) return 'failed'
       const tokenRes = await issueConfirmToken({
         conversation_id: conversationId.value,
         kind: 'template',
         example_id: card.example_id,
-        response_body: card.after ?? '',
+        ...payload,
         payload_digest: prev.payload_digest ?? '',
       })
       const res = await applyTemplateAction({
         example_id: card.example_id,
         conversation_id: conversationId.value,
-        response_body: card.after ?? '',
+        ...payload,
         confirm_token: tokenRes.token,
       })
       card.kind = 'applied'

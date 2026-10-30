@@ -15,6 +15,7 @@
  */
 import api, { loadStoredToken } from '@/api/client'
 import { currentLocaleTag } from '@/locales'
+import type { PreStep } from '@/utils/assistantActionRoute'
 import { createSseParser, type SseEvent } from '@/utils/sseFrames'
 
 const BASE = '/api/v1/ai/assistant'
@@ -157,24 +158,35 @@ export async function grantAssistantAction(args: {
 }
 
 /** C4 预览：未授权返回 requires_grant=true（不给摘要，授权卡在前）。 */
-export async function previewTemplateApply(args: {
-  example_id: number
-  conversation_id: number
-  response_body: string
-}): Promise<TemplatePreview> {
+export async function previewTemplateApply(
+  args: {
+    example_id: number
+    conversation_id: number
+  } & TemplatePayload,
+): Promise<TemplatePreview> {
   const res = await api.post(
     `${BASE}/actions/examples/${args.example_id}/preview`, args,
   )
   return res.data
 }
 
+/**
+ * C4/C5 模板类载荷：响应正文与前置步骤**二选一**（服务端
+ * `_template_payload_kind` 同口径，同时给/都不给都 400）。
+ * 用联合类型而不是两个可选字段，让「两条都不给」在编译期就写不出来。
+ */
+export type TemplatePayload =
+  | { response_body: string }
+  | { pre_steps: PreStep[] }
+
 /** C4/C5 apply：服务端构造载荷 + confirm_token。 */
-export async function applyTemplateAction(args: {
-  example_id: number
-  conversation_id: number
-  response_body: string
-  confirm_token: string
-}): Promise<ActionApplyResult> {
+export async function applyTemplateAction(
+  args: {
+    example_id: number
+    conversation_id: number
+    confirm_token: string
+  } & TemplatePayload,
+): Promise<ActionApplyResult> {
   const res = await api.post(
     `${BASE}/actions/examples/${args.example_id}/apply`, args,
   )
@@ -269,6 +281,8 @@ export async function issueConfirmToken(args: {
   kind: 'template' | 'project' | 'delete' | 'sql'
   example_id?: number
   response_body?: string
+  /** C5：前置步骤载荷（与 response_body 二选一，服务端同口径校验）。 */
+  pre_steps?: PreStep[]
   code?: string
   /** C8 update 时可为 null（= 不声明改名意图），后端 schema 同为 str | None。 */
   name?: string | null

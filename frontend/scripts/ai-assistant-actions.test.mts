@@ -94,6 +94,30 @@ yes(/applySqlAction\(\{ \.\.\.base, confirm_token/.test(sqlCardBody),
 // 变异锚点：把 conversation_id 从 grant 调用里删掉 → 此断言红
 yes(/grantAction[\s\S]{0,400}conversation_id/.test(storeCode), '授权签发带 conversation_id（授权按会话隔离 M5）')
 
+// ---------------------------------------------------------------------------
+// C5：前置步骤卡按 payload_kind 分流（不能复用 C4 的 response_body 字段）
+// ---------------------------------------------------------------------------
+// 同样是函数体切片：C5 的 after 是 pre_steps 的 JSON 文本，按 C4 的
+// response_body 发出去等于把 JSON 数组写进响应模板——与 I-3 同源的错配，
+// 只是方向反过来。解析失败必须整体失败（不部分采纳）。
+const templateCardBody = (() => {
+  const start = storeCode.indexOf('async function applyTemplateCard')
+  if (start < 0) return ''
+  const rest = storeCode.slice(start)
+  const next = rest.indexOf('\n  async function ', 1)
+  return next < 0 ? rest : rest.slice(0, next)
+})()
+yes(templateCardBody.length > 0, 'store 有模板卡执行方法（applyTemplateCard）')
+yes(/card\.payload_kind === 'pre_steps'/.test(templateCardBody),
+  'C5 卡按 payload_kind 分流（不把 JSON 数组写进响应模板）')
+yes(/parsePreSteps\(card\.after\)/.test(templateCardBody),
+  'C5 载荷由共享纯函数解析（解析失败整体失败）')
+const spreadCount = (templateCardBody.match(/\.\.\.payload/g) ?? []).length
+yes(spreadCount === 3,
+  `preview / 签票 / apply 三处用同一组载荷（实测 ${spreadCount} 处）`)
+yes(/kind: 'template'/.test(templateCardBody),
+  'C5 票据仍按 kind=template 签发（服务端按载荷类型路由授权键）')
+
 console.log('\n== C8 SQL 卡派发（M-3 接线）==')
 // diff 卡被三条能力共用（C4 模板 / C5 前置步骤 / C8 SQL）。SQL 必须走
 // 自己的载荷通道，否则卡片显示的是 SQL、提交的却是 response_body。
