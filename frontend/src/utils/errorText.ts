@@ -34,6 +34,8 @@ interface DetailItem {
   type?: unknown
   loc?: unknown
   msg?: unknown
+  /** 英文同义句（后端自定义校验器带 `.en` 时随 422 发，见后端 `errors.py`）。 */
+  msg_en?: unknown
   ctx?: unknown
 }
 
@@ -181,14 +183,22 @@ function mapItem(item: DetailItem): string {
     // ---- 我们自己抛的：msg 是人写的，去掉框架前缀原样留 ----
     case 'value_error':
     case 'assertion_error':
-      return ownMessage(item.msg)
+      // `msg_en`：后端自定义校验器带英文半时随 422 一起发（2026-10-30 审计 P0-3）。
+      // 目录里没有这些文案（它们是逐条手写的校验原因），所以只能由后端给。
+      return ownMessage(item)
     default:
       return '' // 未知 type → 调用方兜底，绝不把 msg 放出来
   }
 }
 
-/** 去掉 `Value error, ` 前缀；剩下的是英文引擎原文就当没这句（返回 ''）。 */
-function ownMessage(msg: unknown): string {
+/** 去掉 `Value error, ` 前缀；剩下的是英文引擎原文就当没这句（返回 ''）。
+ *
+ * ⚠️ 英文界面优先 `msg_en`（后端校验器带的同义句），没有才用中文 `msg`。
+ * 判据与 `fallbackMessage` 一致：空串 / 纯空白 = 没提供。
+ */
+function ownMessage(item: { msg?: unknown; msg_en?: unknown }): string {
+  const en = typeof item.msg_en === 'string' ? item.msg_en.trim() : ''
+  const msg = i18n.global.locale.value === 'en' && en ? en : item.msg
   if (typeof msg !== 'string') return ''
   const text = msg.replace(/^Value error, /, '').trim()
   return !text || ENGINE_TEXT_RE.test(text) ? '' : text
@@ -323,7 +333,7 @@ function fallbackMessage(obj: Record<string, unknown> | null): string {
   return typeof obj?.message === 'string' ? obj.message : ''
 }
 
-function appErrorText(obj: Record<string, unknown> | null): string {
+export function appErrorText(obj: Record<string, unknown> | null): string {
   const key = typeof obj?.message_key === 'string' ? obj.message_key : ''
   const rawParams = obj?.params
   const hasParams = rawParams != null

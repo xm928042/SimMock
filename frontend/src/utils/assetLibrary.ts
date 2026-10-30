@@ -46,6 +46,7 @@
  */
 
 import { i18n } from '../locales/index.ts'
+import { appErrorText } from './errorText.ts'
 
 /** 目录取值：调用时取，切语言后立即生效。 */
 const tr = (key: string, named?: Record<string, unknown>): string =>
@@ -1126,8 +1127,14 @@ export interface UploadResult {
  * `data.message` → 422 的 `data.detail`（数组，交给 `detailToUserText` 翻成人话）
  * → 纯字符串 body → fallback。
  *
- * `detailToText` 由调用方注入（生产传 `detailToUserText`，测试传桩）：因为本文件
- * 刻意零 import，而 `detailToUserText` 住在 `utils/errorText.ts` 里。
+ * `detailToText` 由调用方注入（生产传 `detailToUserText`，测试传桩）：本文件
+ * 不直接依赖 errorText 的 `detail` 处理。
+ *
+ * ⚠️ 2026-10-30 审计 P1-3：原来这里**只认 `message`**，`message_key` 与
+ * `message_en` 都被跳过 —— `/api/v1/assets` 的重名错误明明带
+ * `message_key: errors.asset.nameTaken`，英文界面仍显示中文原文。
+ * 现在第一跳交给 `errorText.ts::appErrorText`（与全局同一条判据），
+ * 注入的 `detailToText` 只处理它剩下的那条路。
  */
 export function errorTextOf(
   e: unknown,
@@ -1137,7 +1144,9 @@ export function errorTextOf(
   const data = (e as { response?: { data?: unknown } })?.response?.data
   const obj = data as { message?: unknown; detail?: unknown } | undefined
   if (obj !== undefined && obj !== null && typeof obj === 'object') {
-    if (typeof obj.message === 'string' && obj.message) return obj.message
+    // 目录键 → message_en（en）→ message，与 `appErrorText` 同一条判据
+    const localized = appErrorText(obj as Record<string, unknown>)
+    if (localized) return localized
     if (obj.detail !== undefined && obj.detail !== null && detailToText !== undefined) {
       const text = detailToText(obj.detail)
       if (text) return text

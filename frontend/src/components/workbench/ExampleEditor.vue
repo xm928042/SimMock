@@ -565,7 +565,8 @@
               <ul v-if="warningIssues.length" class="preview-warns" :aria-label="t('exampleEditor.warnListAria')">
                 <li v-for="(w, idx) in warningIssues" :key="`${w.code}-${idx}`">
                   <span v-if="w.line" class="warn-loc">{{ t('exampleEditor.lineNo', { n: w.line }) }}</span>
-                  <span class="warn-msg">{{ w.message }}</span>
+                  <!-- ⚠️ 走真源：同一响应里 marker 已用 validateIssueText，列表直读中文 message 会让英文界面下方列表与标记语言不一致（2026-10-30 审计 P1-2） -->
+                  <span class="warn-msg">{{ validateIssueText(w) }}</span>
                   <span v-if="w.path" class="warn-path">@ {{ w.path }}</span>
                 </li>
               </ul>
@@ -948,7 +949,13 @@ import SnippetMenu from './SnippetMenu.vue'
 import AiAssistDrawer from './AiAssistDrawer.vue'
 import DataBankDrawer from './DataBankDrawer.vue'
 import BankOpDialog from './BankOpDialog.vue'
-import { templateErrorText, validateIssueText } from '@/utils/errorText.ts'
+import {
+  appErrorText,
+  templateErrorText,
+  transportErrorText,
+  userFacingErrorText,
+  validateIssueText,
+} from '@/utils/errorText.ts'
 
 /**
  * 由 WorkbenchView provide 的手册打开器。
@@ -1364,7 +1371,8 @@ async function onTestStep(phase: 'pre' | 'post', opId: number, stepIdx: number) 
   } catch (e: any) {
     const ms = Math.round(performance.now() - t0)
     // 只取错误首句：axios 拦截器已经弹过 toast，这里不再整页倾倒
-    const msg = e?.response?.data?.message || e?.message || t('exampleEditor.stepRunFailed')
+    // 同上：`e.message` 是 axios 引擎原文，不能上屏（P2-3）。
+    const msg = userFacingErrorText(e) || t('exampleEditor.stepRunFailed')
     upsertResult(phase, buildStepTestFailure(op, stepIdx, ms, msg))
   } finally {
     testingStepIdx.value = { ...testingStepIdx.value, [phase]: null }
@@ -2612,11 +2620,14 @@ function previewRejectError(reason: any): { code: string; message: string; path?
     : typeof detail === 'string'
       ? detail
       : ''
+  // ⚠️ 走真源（2026-10-30 审计 P2-2）：`data.message` 是中文原文，
+  // `reason.message` 是 axios 的英文引擎原文（"Request failed with status code 500"），
+  // 两个都不能直接上屏。目录键 → message_en → message 由 `appErrorText` 统一判。
   const msg =
-    data?.message ||
+    appErrorText(data && typeof data === 'object' ? (data as Record<string, unknown>) : null) ||
     detailMsg ||
     (typeof data === 'string' ? data : '') ||
-    reason?.message ||
+    transportErrorText(reason) ||
     t('exampleEditor.unknownReason')
   return {
     code: 'request_failed',

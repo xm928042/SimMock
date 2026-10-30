@@ -38,13 +38,9 @@ const ALLOW: Record<string, string> = {
   // 登录页：data 来自**登录响应体**（不是 axios error.response），且这一行是
   // `userFacingErrorText(err) || data?.message` 的兜底尾 —— 真源已经先跑过了。
   'src/views/LoginView.vue:249': '真源之后的二次兜底，非绕过',
-  // 这两个是「读错误体里的字段做布尔判定」，不渲染给用户：
-  'src/api/assetImage.ts:24': '注释里解释 data.message 恒为 undefined',
-  'src/utils/assetLibrary.ts:1126': 'docstring 说明取值链',
-  // 并行会话正在改的文件（2026-10-29）：本条守卫不认领，等人落地后自行摘掉。
-  'src/components/workbench/ExampleEditor.vue:1367': '并行会话修改中',
-  'src/components/workbench/ExampleEditor.vue:2616': '并行会话修改中',
-  'src/components/workbench/DirectoryTree.vue:879': '并行会话修改中',
+  // ⚠️ 2026-10-30 审计 P2-8：原有两条豁免（assetImage / assetLibrary 的 docstring）
+  // 指向的都是**注释行** —— 主扫描跳过注释，stale 检查却照认，于是"豁免永远有效"。
+  // 两处代码里本来就没有绕过真源的取值，豁免纯属噪音，直接删掉。
 }
 
 function walk(dir: string, out: string[] = []): string[] {
@@ -78,6 +74,9 @@ const NESTED_ERR_RE = /(?:data|result|resp|response)\s*\??\.\s*error\s*\??\.\s*m
 const ALIAS_RE =
   /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*[^=]*?\b(?:response|res|err|error|e)\s*\??\.\s*data\b(?!\s*[.[])/
 
+/** 注释行不算调用点。**stale 检查也必须用它**：否则一条注释就能让豁免"永远有效"。 */
+const isCommentLine = (line: string) => /^\s*(\/\/|\*|\/\*)/.test(line)
+
 const hits: string[] = []
 for (const abs of walk(SRC).sort()) {
   const file = relative(ROOT, abs).split(sep).join('/')
@@ -93,7 +92,7 @@ for (const abs of walk(SRC).sort()) {
   lines.forEach((line, i) => {
     const key = `${file}:${i + 1}`
     // 注释行/docstring 不算调用点（但它们若在 ALLOW 里也照样校验存在性）
-    if (/^\s*(\/\/|\*|\/\*)/.test(line)) return
+    if (isCommentLine(line)) return
     // ① 同行写全的形态
     RAW_RE.lastIndex = 0
     if (RAW_RE.test(line)) {
@@ -130,12 +129,32 @@ for (const [key, why] of Object.entries(ALLOW)) {
   let ok = false
   try {
     const line = readFileSync(abs, 'utf8').split('\n')[Number(lineNo) - 1] ?? ''
-    ok = RAW_RE.test(line); RAW_RE.lastIndex = 0
+    // ⚠️ 2026-10-30 审计 P2-8 实测的假绿：条目指向的那一行已经被改成**注释**
+    // （`// 走真源…data.message…`），主扫描跳过注释、stale 检查却照认，
+    // 于是"豁免仍然有效"。两处必须同一条判据。
+    ok = !isCommentLine(line) && RAW_RE.test(line); RAW_RE.lastIndex = 0
   } catch { /* 文件没了 */ }
   if (!ok) stale.push(`${key}（${why}）`)
 }
 yes(stale.length === 0, `allowlist ${Object.keys(ALLOW).length} 条都还有效（${stale.length} 条腐烂）`,
   stale.join('\n    '))
+
+/* ★ 自证：注释不能把豁免"救活"。 */
+const commentKey = Object.keys(ALLOW).find((k) => {
+  const [file, lineNo] = k.split(':')
+  const line = readFileSync(join(ROOT, file), 'utf8').split('\n')[Number(lineNo) - 1] ?? ''
+  return isCommentLine(line)
+})
+yes(commentKey === undefined, 'allowlist 没有靠注释行成立的条目',
+  commentKey ? `${commentKey} 指向注释` : '')
+
+yes(
+  isCommentLine('// data.message 说明')
+  && isCommentLine('  * data.message')
+  && isCommentLine('  /* data.message')
+  && !isCommentLine('const m = data?.message'),
+  'self-check：注释判定认行注释/块注释，且不把代码行当注释',
+)
 
 console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)
 if (fails > 0) { console.log('有断言失败'); process.exit(1) }

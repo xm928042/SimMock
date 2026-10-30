@@ -177,6 +177,20 @@ yes(fnNameOf(CONTEXT) !== 'vars.<自定义>.x', '★5.19 en 下名称两分支�
 setLocale('zh-CN')
 yes(fnNameOf(CONTEXT) !== 'vars.<custom>.x', '★5.20 zh-CN 下名称两分支结果不同')
 
+/* ---- 2026-10-30 审计 P1-1 / P2-1：补全 hover 与列表 label ----
+   ⚠️ 原来的 3.3/3.4 只盯 `documentation`（补全详情），hover 面板是**另一条**
+   渲染路径（`contents` 数组），一直直读中文；补全 label 同理。用户截图问的
+   就是"注释"，所以这两处不覆盖等于没闭环。 */
+yes(
+  provider.includes('fnNameOf(fn)') && provider.includes('fnSignatureOf(fn)') && provider.includes('fnDescriptionOf(fn)'),
+  '★5.21 补全 hover 的名称/签名/说明都走 fnText',
+)
+yes(!/value:\s*fn\.description\b/.test(provider), '5.22 反面：hover 没有直读 `fn.description`')
+yes(!/value:\s*fn\.signature\b/.test(provider), '5.23 反面：hover 没有直读 `fn.signature`')
+yes(/label:\s*fnNameOf\(f\)/.test(provider), '★5.24 补全列表 label 走 fnNameOf')
+yes(/insertText:\s*f\.signature\.includes/.test(provider),
+    '5.25 insertText 仍用原始 `f.name`（引擎只认中文名，翻译后的名字插不进去）')
+
 if (fails > 0) {
   console.error(`\n有 ${fails} 条失败`)
   process.exit(1)

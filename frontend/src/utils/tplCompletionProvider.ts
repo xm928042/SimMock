@@ -49,7 +49,7 @@ import { loadBankVars, invalidateBankVars, getCachedBankVars } from '@/utils/ban
  * 时求值会把语言冻在那一刻，之后切语言这些补全项不会变。
  */
 import { i18n } from '@/locales/index.ts'
-import { fnDescriptionOf, fnSignatureOf } from '@/utils/fnText'
+import { fnDescriptionOf, fnNameOf, fnSignatureOf } from '@/utils/fnText'
 const tr = (key: string, named?: Record<string, unknown>): string =>
   i18n.global.t(key, named ?? {}) as string
 
@@ -369,7 +369,9 @@ export function registerTplCompletion(
       // 通用：函数 + 上下文变量
       const functions = await ensureFunctions()
       const fnItems = functions.map((f) => ({
-        label: f.name,
+        // ⚠️ label 走 `fnNameOf`（英文界面显示 `name_en`），但 `insertText`
+        // 必须保留原始 `f.name` —— 引擎只认中文名（2026-10-30 审计 P2-1）。
+        label: fnNameOf(f),
         kind: monacoRef!.languages.CompletionItemKind.Function,
         // 用 snippet 在补全后把光标放进括号内（$0 是 monaco 的占位符）
         // ⚠️ 签名里没有 `(` 的条目**不能补 `()`**：那 76 条里 20 条（context 14 +
@@ -452,12 +454,15 @@ export function registerTplCompletion(
         const fn = functions.find((f) => f.name === token)
         if (fn) {
           return {
+            // ⚠️ hover 是用户截图里「补全注释」的那条路径，三处都必须走
+            // `fnText`，否则补全列表是英文、悬浮卡片仍是中文（2026-10-30 审计 P1-1）。
+            // `find` 的键仍是原始 `f.name`：模板里写的就是中文名。
             contents: [
-              { value: `**${fn.name}** — \`${fn.category}\`` },
+              { value: `**${fnNameOf(fn)}** — \`${fn.category}\`` },
               {
-                value: '```\n' + fn.signature + ' -> ' + fn.returns + '\n```',
+                value: '```\n' + fnSignatureOf(fn) + ' -> ' + fn.returns + '\n```',
               },
-              { value: fn.description },
+              { value: fnDescriptionOf(fn) },
               { value: tr('tplProvider.examplePrefix') + fn.example + '`' },
             ],
           }

@@ -28,7 +28,7 @@ let hoverCopyCmdRegistered = false
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { templateErrorText } from '@/utils/errorText'
+import { templateErrorText, userFacingErrorText } from '@/utils/errorText'
 import { fnDescriptionOf, fnNameOf, fnSignatureOf } from '@/utils/fnText'
 import type * as MonacoType from 'monaco-editor/esm/vs/editor/editor.api'
 // editor.api 不含任何 contribution（hover/suggest 全缺），需显式引入 hover 注册，
@@ -255,7 +255,8 @@ function previewEntry(
         hoverCacheSet(key, { t: Date.now(), ttl: data.ok ? HOVER_OK_TTL : HOVER_FAIL_TTL, text, copyText })
         resolve({ text, copyText })
       } catch (e: any) {
-        const text = t('varInput.requestFailed', { msg: e?.message || e })
+        // `e.message` 是 axios 引擎英文，不能拼进提示（P2-6）
+        const text = t('varInput.requestFailed', { msg: userFacingErrorText(e) })
         hoverCacheSet(key, { t: Date.now(), ttl: HOVER_FAIL_TTL, text, copyText: text })
         resolve({ text, copyText: text })
       }

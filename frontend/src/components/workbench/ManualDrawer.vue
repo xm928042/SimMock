@@ -58,6 +58,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { marked } from 'marked'
+import { userFacingErrorText } from '@/utils/errorText'
 
 import { getManual } from '@/api/template'
 import { useI18n } from 'vue-i18n'
@@ -228,9 +229,25 @@ marked.use({
   },
 })
 
-const rendered = computed(() =>
-  content.value ? marked.parse(content.value) : '',
-)
+/**
+ * ⚠️ 表格包一层横向滚动容器（2026-10-30 审计 P1-4）。
+ *
+ * 英文手册的 Faker 表宽 640px，而 `.manual-body` 在 1024/768 只有 411/506px，
+ * 父级又是 `overflow-x: hidden` —— 右侧几列被**直接裁掉**、且无法滚动。
+ * 中文表窄，之前的四档实测全为 0 溢出，所以一直没暴露。
+ *
+ * 用字符串包裹而不是改 marked renderer：`table` 的默认渲染要递归调用 parser，
+ * 自己写一份等于把 marked 的表格实现抄下来。marked 输出的 `<table>` 是字面量
+ * 标签，代码块里的同名文本会被转义成 `&lt;table&gt;`，不会误伤。
+ */
+const rendered = computed(() => {
+  if (!content.value) return ''
+  // `async: false` 让 marked 同步返回 string（默认签名是 `string | Promise<string>`）
+  const html = marked.parse(content.value, { async: false }) as string
+  return html
+    .replaceAll('<table>', '<div class="table-scroll"><table>')
+    .replaceAll('</table>', '</table></div>')
+})
 
 
 
@@ -278,7 +295,8 @@ watch(
         }
       } catch (e: any) {
         const status = e?.response?.status
-        const msg = e?.message || t('workbench.manual.unknownError')
+        // ⚠️ `e.message` 是 axios 引擎原文（英文），不能直接拼进错误页（P2-6）
+        const msg = userFacingErrorText(e) || t('workbench.manual.unknownError')
         content.value = errorDoc(
           t('workbench.manual.requestFailed', { detail: (status ? String(status) + ' ' : '') + msg }),
         )
@@ -532,6 +550,14 @@ onBeforeUnmount(() => {
    text-wrap: pretty 专治中文末行孤字 —— 实测 284 段里 74 段末行 ≤3 字、61 段 ≤1.5 字。 */
 .markdown-body :deep(p)  { margin: 10px 0; text-wrap: pretty; }
 .markdown-body :deep(li) { text-wrap: pretty; }
+/* 表格横向滚动容器（见 rendered 的注释）：父级 overflow-x:hidden，
+   只有这里能滚，窄屏下不丢列。 */
+.markdown-body :deep(.table-scroll) {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
 .markdown-body :deep(table) {
   border-collapse: collapse;
   margin: 12px 0;

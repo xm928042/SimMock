@@ -486,6 +486,37 @@ const item = (type: string, loc: unknown, msg: string, ctx?: Record<string, unkn
   // 有键时键优先：键是**当前语言**的唯一真相，message_en 只做无键兜底。
   const BOTH = { response: { status: 404, data: { message: '接口不存在', message_en: 'API missing', message_key: 'errors.api.notFound', params: { p1: '12' } } } }
   eq(as('en', BOTH), 'API 12 does not exist', '8.23 ★有目录键时键优先，message_en 不越位')
+
+  // ---- 8.24–8.26：422 detail 里的 `msg_en`（后端自定义校验器的英文半）----
+  //  这些文案是逐条手写的校验原因（"path 必须以 '/' 开头"），目录里没有键，
+  //  只能由后端随 422 一起发（见 `errors.py` 的 `_validation_handler`）。
+  const VAL_422 = {
+    response: {
+      status: 422,
+      data: {
+        detail: [{
+          type: 'value_error',
+          loc: ['body', 'path'],
+          msg: "Value error, path 必须以 '/' 开头",
+          msg_en: "path must start with '/'",
+        }],
+      },
+    },
+  }
+  // value_error 分支**不带字段前缀**（后端文案自己已经点名了 path），
+  // 这里断言的就是原样那句，别按其它类型的拼法写。
+  eq(as('en', VAL_422), "path must start with '/'",
+    '8.24 ★value_error 的 msg_en 在英文界面生效')
+  eq(as('zh-CN', VAL_422), "path 必须以 '/' 开头",
+    '8.25 中文界面仍用中文 msg（msg_en 不抢位）')
+  const VAL_BLANK = {
+    response: {
+      status: 422,
+      data: { detail: [{ type: 'value_error', loc: ['body', 'path'], msg: "Value error, 中文原因", msg_en: '   ' }] },
+    },
+  }
+  eq(as('en', VAL_BLANK), '中文原因',
+    '8.26 msg_en 纯空白 = 没提供 → 回落中文 msg')
   i18n.global.locale.value = prev
 }
 
