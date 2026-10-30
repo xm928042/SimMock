@@ -444,7 +444,9 @@ onBeforeUnmount(() => {
 .manual-body {
   padding: 0 12px 24px 0;
   font-size: 14px;
-  line-height: 1.7;
+  /* 1.75：中文长文的常用行距（1.7 在 47 字/行的旧行宽下更显密）。
+     改这里要连带看 .markdown-body 的 font-size —— 两者共同决定每行字数。 */
+  line-height: 1.75;
   color: var(--mp-color-text-primary);
   overflow-y: auto;
   overflow-x: hidden;
@@ -453,42 +455,113 @@ onBeforeUnmount(() => {
   max-width: 100%;
 }
 
-.markdown-body { margin: 0; padding: 0; max-width: 100%; min-width: 0; overflow-wrap: break-word; }
+.markdown-body {
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  overflow-wrap: break-word;
+  /* ⚠️ 行长闸门（typeset 2026-10-30）：抽屉宽 62vw，1920 屏正文会到 966px
+     ≈ 69 个汉字/行，眼睛回行时找不到下一行开头。42em ≈ 42 汉字 ≈ 75ch，
+     落在中文长文的舒适区间内；用 em 而不是 px，字号变了闸门跟着走。
+     表格/代码块一并受闸（它们同样吃行长），不单独放行。
+     两个单位并列：汉字视作 1em（42em = 42 字），西文按 `ch`（70ch ≈ 舒适上限）。
+     手册有中英两份（user-manual[.en].md），只有 em 时英文会长到 80ch。 */
+  max-width: min(42em, 70ch);
+}
 .markdown-body :deep(> :first-child) { margin-top: 0; }
 .markdown-body :deep(blockquote) {
-  margin: 8px 0;
-  padding: 6px 10px;
-  border-left: 3px solid var(--mp-color-border-light);
+  margin: 10px 0;
+  padding: 8px 12px;
+  /* 引用块 = 手册里的「提示/约定」（32 处）。原来是 #fafafa 灰底 + 极浅左边框，
+     截图里看着像三个被禁用的输入框；改成带主色倾向的提示条，边框要看得见。 */
+  border-left: 3px solid color-mix(in srgb, var(--el-color-primary) 35%, transparent);
+  border-radius: 0 4px 4px 0;
   color: var(--mp-color-text-regular);
-  background: #fafafa;
+  background: color-mix(in srgb, var(--el-color-primary) 4%, transparent);
 }
-.markdown-body :deep(blockquote p) { margin: 2px 0; }
-.markdown-body :deep(ul), .markdown-body :deep(ol) { margin: 6px 0; padding-left: 20px; }
-.markdown-body :deep(li) { margin: 2px 0; }
+.markdown-body :deep(blockquote p) { margin: 4px 0; }
+/* 列表：手册有 568 个条目（含 58 行嵌套）。原来的 6px/2px 让相邻条目与
+   相邻段落糊成一片；条目间距要小于段距，但必须肉眼可分。 */
+.markdown-body :deep(ul), .markdown-body :deep(ol) { margin: 10px 0; padding-left: 22px; }
+.markdown-body :deep(li) { margin: 4px 0; }
 .markdown-body :deep(li > p) { margin: 2px 0; }
-.markdown-body :deep(hr) { margin: 12px 0; }
+.markdown-body :deep(li > ul), .markdown-body :deep(li > ol) { margin: 4px 0; }
+.markdown-body :deep(li::marker) { color: var(--mp-color-text-secondary); }
+.markdown-body :deep(hr) {
+  margin: 28px 0;
+  border: none;
+  border-top: 1px solid var(--mp-color-border-light);
+}
 
-.markdown-body :deep(h1) { font-size: 22px; margin: 8px 0 12px; }
-.markdown-body :deep(h2) { font-size: 18px; margin: 22px 0 8px; border-bottom: 1px solid var(--mp-color-border-light); padding-bottom: 4px; scroll-margin-top: 12px; }
-.markdown-body :deep(h3) { font-size: 15.5px; margin: 16px 0 6px; scroll-margin-top: 12px; }
-.markdown-body :deep(p)  { margin: 6px 0; }
+/* 标题：层级靠「字号 + 上方留白」两级信号，不靠换色。
+   改前 h3 15.5px 与正文 14px 只差 1.5px、段距 6px，22 个 h2 章节之间没有分隔感；
+   h4 根本没写规则，吃的是浏览器默认 14px/700 + 18.62px 双向外边距（10 处）。
+   留白比例：段距 10 → h3 前 26 → h2 前 32，越大的标题离上文越远（近上远下）。 */
+.markdown-body :deep(h1) {
+  font-size: 24px;
+  line-height: 1.35;
+  margin: 0 0 14px;
+  scroll-margin-top: 12px;
+  text-wrap: balance;
+}
+.markdown-body :deep(h2) {
+  font-size: 18px;
+  line-height: 1.4;
+  margin: 32px 0 11px;
+  border-bottom: 1px solid var(--mp-color-border-light);
+  padding-bottom: 6px;
+  scroll-margin-top: 12px;
+  text-wrap: balance;
+}
+.markdown-body :deep(h3) {
+  font-size: 16px;
+  line-height: 1.45;
+  margin: 26px 0 8px;
+  scroll-margin-top: 12px;
+  text-wrap: balance;
+}
+.markdown-body :deep(h4) {
+  font-size: 14.5px;
+  line-height: 1.5;
+  font-weight: 600;
+  margin: 20px 0 6px;
+  scroll-margin-top: 12px;
+  text-wrap: balance;
+}
+/* 段距 10px ≈ 0.7 行：段落之间要能「闭合成一块」，但又要和条目间距（4px）区分。
+   text-wrap: pretty 专治中文末行孤字 —— 实测 284 段里 74 段末行 ≤3 字、61 段 ≤1.5 字。 */
+.markdown-body :deep(p)  { margin: 10px 0; text-wrap: pretty; }
+.markdown-body :deep(li) { text-wrap: pretty; }
 .markdown-body :deep(table) {
   border-collapse: collapse;
-  margin: 8px 0;
+  margin: 12px 0;
   width: 100%;
   max-width: 100%;
   table-layout: auto;
 }
 .markdown-body :deep(th), .markdown-body :deep(td) {
   border: 1px solid var(--mp-color-border-light);
-  padding: 6px 10px;
+  padding: 7px 12px;
   font-size: 13px;
-  word-break: keep-all;
+  /* ⚠️ 原为 `word-break: keep-all`：它按规范**禁止 CJK 换行**，把整句中文当成
+     一个不可断的"词" → 该列的 min-content 被撑到 233px。768 宽下 2 张表比列宽
+     多出 54–66px，整块正文横向溢出（实测 .manual-body scrollWidth 572 > client 518）。
+     只改 `normal`，`overflow-wrap: break-word` 保持原样：`anywhere` 参与 min-content
+     计算，会让自动列宽把 `Directory` 这类单词拆成 `Directo/ry`（768 实测）；
+     `break-word` 只在整词放不下时才断，不改变列宽分配。改后 768 溢出归零。 */
+  word-break: normal;
   overflow-wrap: break-word;
   line-break: auto;
   vertical-align: top;
 }
-.markdown-body :deep(th) { background: #fafafa; white-space: normal; }
+/* 表头默认 text-align:center，正文左对齐 —— 44 张表里第一列标题都跟单元格错位。
+   表头灰底也要比 #fafafa 再深一档，否则和斑马线一样的淡。 */
+.markdown-body :deep(th) {
+  background: #f5f7fa;
+  font-weight: 600;
+  text-align: left;
+  white-space: normal;
+}
 .markdown-body :deep(td code), .markdown-body :deep(th code) { word-break: break-all; overflow-wrap: anywhere; white-space: normal; }
 .markdown-body :deep(code) {
   background: #f5f7fa;
@@ -501,8 +574,12 @@ onBeforeUnmount(() => {
   background: #1e1e1e;
   color: #d4d4d4;
   padding: 12px 14px;
-  border-radius: 4px;
-  margin: 8px 0;
+  border-radius: 6px;
+  /* pre 自身原为 14px（吃 .manual-body），里面 code 是 12.5px —— 盒子按大的算，
+     行高与内边距全跟着错。统一到行内 code 的字号，与 DESIGN.md 的代码 role 一致。 */
+  font-size: 12.5px;
+  line-height: 1.7;
+  margin: 12px 0;
   overflow: auto;
   max-width: 100%;
 }
@@ -523,5 +600,16 @@ onBeforeUnmount(() => {
   background: transparent;
   color: inherit;
   padding: 0;
+  font-size: inherit;
+  line-height: inherit;
 }
+/* 折叠块（手册里 1 处：254 个 Faker 方法全表）当控件对待，不能看着像普通粗体行。 */
+.markdown-body :deep(summary) {
+  cursor: pointer;
+  font-weight: 600;
+  padding: 4px 0;
+  color: var(--el-color-primary);
+}
+.markdown-body :deep(summary:hover) { text-decoration: underline; }
+.markdown-body :deep(details[open] > summary) { margin-bottom: 8px; }
 </style>
