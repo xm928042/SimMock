@@ -25,7 +25,8 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.log_safe import log_safe
+from app.log_safe import log_safe, redacted_excerpt as _log_excerpt
+from app.utils.redact import redact_text, redact_url
 from app.config import get_settings
 from app.errors import AppError, ErrorCode
 from app.models.ai_config import AIConfig
@@ -50,6 +51,7 @@ from app.services.ai_knowledge import (
 )
 
 logger = logging.getLogger(__name__)
+
 
 _MAX_ATTEMPTS = 3
 _MAX_TEMPLATE_CHARS = 20_000
@@ -1217,7 +1219,7 @@ def _parse_reply_object(text: str) -> dict[str, Any]:
     if "<think>" in body:
         if "</think>" not in body:
             # 思考未闭合 = 整个预算花在思考上，最终答案没生成
-            logger.warning("AI 回复被思考过程占满（<think> 未闭合）：%.200s", body)
+            logger.warning("AI 回复被思考过程占满（<think> 未闭合）：%s", _log_excerpt(body))
             raise ReplyParseError(
                 "think_truncated",
                 "模型只输出了思考过程（<think> 未闭合）没有最终答案——"
@@ -1241,12 +1243,16 @@ def _parse_reply_object(text: str) -> dict[str, Any]:
         if not isinstance(obj, dict):
             # json.loads 合法但不是对象（null/数组/标量）：.get 会炸
             logger.warning(
-                "AI 回复不是 JSON 对象（type=%s）：%.200s", type(obj).__name__, body
+                "AI 回复不是 JSON 对象（type=%s）：%s", type(obj).__name__, _log_excerpt(body)
             )
             raise ReplyParseError("not_object", "AI 返回内容不是 JSON 对象")
         return obj
-    preview = re.sub(r"\s+", " ", body)[:120]
-    logger.warning("AI 回复无法解析为 JSON 对象：%.200s", body)
+    # 预览会进异常消息 → 用户界面 / SSE / 历史消息，和日志是**两条**出口。
+    # 不脱敏的话，日志侧修好了、界面上照样是明文（审计 I-2 的另一个面）。
+    # 先截到 4KB 再脱敏：`redact_text` 对 >8KB 输入整段返回 "***"，模型回复
+    # 动辄上万字符，顺序反了预览就只剩一个 "***"。
+    preview = (redact_text(re.sub(r"\s+", " ", body)[:4096]) or "")[:120]
+    logger.warning("AI 回复无法解析为 JSON 对象：%s", _log_excerpt(body))
     raise ReplyParseError(
         "not_json",
         f"AI 返回内容无法解析为 JSON（回复预览：{preview}）",
@@ -1289,7 +1295,7 @@ def _extract_template_payload(text: str, mode: str = "json") -> dict[str, str]:
                     if not (isinstance(_maybe, dict) and (
                             not _maybe or any(
                                 k in _maybe for k in ("template", "explain", "syntax_notes")))):
-                        logger.info("AI 模板信封兜底 fallback 采用(mode=text, not_json)：%.200s", cand)
+                        logger.info("AI 模板信封兜底 fallback 采用(mode=text, not_json)：%s", _log_excerpt(cand))
                         return {"template": cand[:_MAX_TEMPLATE_CHARS],
                                 "explain": "", "syntax_notes": []}
         raise
@@ -1307,11 +1313,11 @@ def _extract_template_payload(text: str, mode: str = "json") -> dict[str, str]:
     _missing = ReplyParseError("missing_key", "AI 返回缺少 template 字段", missing="template")
     # 坏信封不兜底：空对象或含信封键（破信封）照旧 missing_key
     if not obj or any(k in obj for k in ("template", "explain", "syntax_notes")):
-        logger.warning("AI 模板回复缺少 template 字段：%.200s", text)
+        logger.warning("AI 模板回复缺少 template 字段：%s", _log_excerpt(text))
         raise _missing
     stripped = (text or "").strip()
     if not stripped or stripped == "{}":
-        logger.warning("AI 模板回复缺少 template 字段：%.200s", text)
+        logger.warning("AI 模板回复缺少 template 字段：%s", _log_excerpt(text))
         raise _missing
     if mode == "json":
         # json 模式：正文自身能解析为 JSON 对象才采用，template 取正文原文
@@ -1321,15 +1327,15 @@ def _extract_template_payload(text: str, mode: str = "json") -> dict[str, str]:
             _parsed = None
         if isinstance(_parsed, dict) and _parsed and not any(
                 k in _parsed for k in ("template", "explain", "syntax_notes")):
-            logger.info("AI 模板信封兜底 fallback 采用(mode=json)：%.200s", stripped)
+            logger.info("AI 模板信封兜底 fallback 采用(mode=json)：%s", _log_excerpt(stripped))
             return {"template": stripped[:_MAX_TEMPLATE_CHARS],
                     "explain": "", "syntax_notes": []}
         if _parsed is None:
             # 围栏或前后缀场景：已解析对象即裸模板，重序列化为规范 JSON 采用
-            logger.info("AI 模板信封兜底 fallback 采用(mode=json, 重序列化)：%.200s", stripped)
+            logger.info("AI 模板信封兜底 fallback 采用(mode=json, 重序列化)：%s", _log_excerpt(stripped))
             return {"template": json.dumps(obj, ensure_ascii=False)[:_MAX_TEMPLATE_CHARS],
                     "explain": "", "syntax_notes": []}
-        logger.warning("AI 模板回复缺少 template 字段：%.200s", text)
+        logger.warning("AI 模板回复缺少 template 字段：%s", _log_excerpt(text))
         raise _missing
     # text 模式：取 strip 后正文采用（坏信封已在上游排除）
     try:
@@ -1338,9 +1344,9 @@ def _extract_template_payload(text: str, mode: str = "json") -> dict[str, str]:
         _maybe = None
     if isinstance(_maybe, dict) and (
             not _maybe or any(k in _maybe for k in ("template", "explain", "syntax_notes"))):
-        logger.warning("AI 模板回复缺少 template 字段：%.200s", text)
+        logger.warning("AI 模板回复缺少 template 字段：%s", _log_excerpt(text))
         raise _missing
-    logger.info("AI 模板信封兜底 fallback 采用(mode=text)：%.200s", stripped)
+    logger.info("AI 模板信封兜底 fallback 采用(mode=text)：%s", _log_excerpt(stripped))
     return {"template": stripped[:_MAX_TEMPLATE_CHARS],
             "explain": "", "syntax_notes": []}
 
@@ -1436,7 +1442,7 @@ def _extract_sql_payload(text: str, mode: str = "json") -> dict[str, Any]:
             if fence and fence.group(1).strip():
                 cand = fence.group(1).strip()
             if cand and re.match(r"(?i)\s*SELECT\b", cand):
-                logger.info("AI SQL 信封兜底 fallback 采用(not_json)：%.200s", cand)
+                logger.info("AI SQL 信封兜底 fallback 采用(not_json)：%s", _log_excerpt(cand))
                 return {"sql": cand.strip()[:8000], "explain": "",
                         "capture_suggestions": []}
         raise
@@ -1451,15 +1457,15 @@ def _extract_sql_payload(text: str, mode: str = "json") -> dict[str, Any]:
     _missing = ReplyParseError("missing_key", "AI 返回缺少 sql 字段", missing="sql")
     # 坏信封不兜底：空对象或含信封键照旧 missing_key
     if not obj or any(k in obj for k in ("sql", "explain", "capture_suggestions")):
-        logger.warning("AI SQL 回复缺少 sql 字段：%.200s", text)
+        logger.warning("AI SQL 回复缺少 sql 字段：%s", _log_excerpt(text))
         raise _missing
     # 非信封 JSON 对象：仅当正文像 SELECT 才采用，否则仍 missing_key
     cand = (text or "").strip()
     if cand and re.match(r"(?i)\s*SELECT\b", cand):
-        logger.info("AI SQL 信封兜底 fallback 采用(missing_key)：%.200s", cand)
+        logger.info("AI SQL 信封兜底 fallback 采用(missing_key)：%s", _log_excerpt(cand))
         return {"sql": cand.strip()[:8000], "explain": "",
                 "capture_suggestions": []}
-    logger.warning("AI SQL 回复缺少 sql 字段：%.200s", text)
+    logger.warning("AI SQL 回复缺少 sql 字段：%s", _log_excerpt(text))
     raise _missing
 
 
@@ -1621,8 +1627,6 @@ def _format_op_catalog(ops: list[Any]) -> str:
     让 AI 生成前置步骤却能把明文送进模型，还可能被回显到 explain 里
     （审计 I-1）。
     """
-    from app.utils.redact import redact_text, redact_url
-
     lines: list[str] = []
     for op in ops:
         name = getattr(op, "name", "") or ""
@@ -1795,8 +1799,8 @@ async def generate_pre_steps(
             if net_retries > _MAX_NET_RETRIES:
                 last_error = e.message + f"（上游网络波动，已额外重试{_MAX_NET_RETRIES}次）"
                 logger.warning(
-                    "AI 前置步骤上游网络连续失败：project_id=%s net_retries=%s err=%.200s",
-                    project_id, net_retries, e.message,
+                    "AI 前置步骤上游网络连续失败：project_id=%s net_retries=%s err=%s",
+                    project_id, net_retries, _log_excerpt(e.message),
                 )
                 break
             last_error = e.message
@@ -1817,8 +1821,8 @@ async def generate_pre_steps(
         except ReplyParseError as e:
             last_error = e.message
             logger.warning(
-                "AI 前置步骤回复不可用（第 %s/%s 轮）：%.200s",
-                attempts, max_attempts, content,
+                "AI 前置步骤回复不可用（第 %s/%s 轮）：%s",
+                attempts, max_attempts, _log_excerpt(content),
             )
             messages.append({"role": "assistant", "content": content})
             messages.append({
@@ -1935,8 +1939,9 @@ async def generate_sql(
             if net_retries > _MAX_NET_RETRIES:
                 last_error = e.message + f"（上游网络波动，已额外重试{_MAX_NET_RETRIES}次）"
                 logger.warning(
-                    "AI SQL 上游网络连续失败：datasource_id=%s net_retries=%s err=%.200s",
-                    getattr(datasource, "id", None), net_retries, e.message,
+                    "AI SQL 上游网络连续失败：datasource_id=%s net_retries=%s err=%s",
+                    getattr(datasource, "id", None), net_retries,
+                    _log_excerpt(e.message),
                 )
                 break
             last_error = e.message
@@ -1946,8 +1951,8 @@ async def generate_sql(
             parsed = _extract_sql_payload(content)
         except AppError as e:
             logger.warning(
-                "AI SQL 回复无法解析（第 %s/%s 轮）：%.200s",
-                attempts, max_attempts, content,
+                "AI SQL 回复无法解析（第 %s/%s 轮）：%s",
+                attempts, max_attempts, _log_excerpt(content),
             )
             last_error = e.message
             messages.append({"role": "assistant", "content": content})
@@ -3370,8 +3375,9 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
             except httpx.HTTPError as e:
                 last_status, last_text = 0, f"{type(e).__name__}: {e}"
                 logger.warning(
-                    "AI 上游请求异常：model=%s url=%s elapsed=%.1fs err=%.200s",
-                    settings.model, url, _time.time() - t0, last_text,
+                    "AI 上游请求异常：model=%s url=%s elapsed=%.1fs err=%s",
+                    settings.model, redact_url(url), _time.time() - t0,
+                    _log_excerpt(last_text),
                 )
                 continue
             if (
@@ -3382,8 +3388,8 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
                 # 该供应商不认识 response_format=json_object：降级为纯提示词
                 # 约束重试一次（payload 已 pop，同 URL 不会再触发本分支）
                 logger.warning(
-                    "上游不支持 response_format=json_object，降级重试：url=%s detail=%.200s",
-                    url, resp.text,
+                    "上游不支持 response_format=json_object，降级重试：url=%s detail=%s",
+                    redact_url(url), _log_excerpt(resp.text),
                 )
                 payload.pop("response_format")
                 try:
@@ -3404,8 +3410,8 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
                 payload[_k] = _MAX_TOKENS_FALLBACK
                 _max_tokens_downgraded = True
                 logger.warning(
-                    "上游拒绝当前 max_tokens（%s），降级到 %s 重试：url=%s detail=%.200s",
-                    _k, _MAX_TOKENS_FALLBACK, url, resp.text,
+                    "上游拒绝当前 max_tokens（%s），降级到 %s 重试：url=%s detail=%s",
+                    _k, _MAX_TOKENS_FALLBACK, redact_url(url), _log_excerpt(resp.text),
                 )
                 try:
                     resp = await _pinned_post(client, url, json=payload, headers=headers)
@@ -3825,8 +3831,8 @@ async def assist(
             if net_retries > _MAX_NET_RETRIES:
                 last_error = e.message + f"（上游网络波动，已额外重试{_MAX_NET_RETRIES}次）"
                 logger.warning(
-                    "AI 模板上游网络连续失败：project_id=%s net_retries=%s err=%.200s",
-                    project_id, net_retries, e.message,
+                    "AI 模板上游网络连续失败：project_id=%s net_retries=%s err=%s",
+                    project_id, net_retries, _log_excerpt(e.message),
                 )
                 break
             last_error = e.message
@@ -3839,8 +3845,8 @@ async def assist(
         except AppError as e:
             # 解析失败回喂（不算致命）：按 kind 精准话术，缺 key 第二轮起附最小示例
             logger.warning(
-                "AI 模板回复无法解析（第 %s/%s 轮）：%.200s",
-                attempts, max_attempts, content,
+                "AI 模板回复无法解析（第 %s/%s 轮）：%s",
+                attempts, max_attempts, _log_excerpt(content),
             )
             last_error = e.message
             messages.append({"role": "assistant", "content": content})

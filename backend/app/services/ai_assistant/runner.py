@@ -21,6 +21,7 @@ from app.models.ai_conversation import AIConversation, AIMessage
 from app.models.api import Api
 from app.models.example import ApiExample
 from app.models.user import User
+from app.log_safe import redacted_excerpt
 from app.services.ai_assist import (
     _call_llm, get_last_usage, resolve_ai_settings,
 )
@@ -355,7 +356,7 @@ async def _sql_action(
             current_sql=before_sql or None,
         )
     except Exception as exc:  # noqa: BLE001 — 生成层的错误一律降级为手册
-        logger.warning("C8 生成失败，回落手册：%s", str(exc)[:200])
+        logger.warning("C8 生成失败，回落手册：%s", redacted_excerpt(exc))
         # 模型可能已经调过（多轮回喂）——失败也入账，并说明为什么降级。
         return ActionOutcome(None, str(exc), get_usage_total(), project_id)
     usage = get_usage_total()
@@ -576,7 +577,7 @@ async def _template_action(
         )
     except Exception as exc:  # noqa: BLE001 — 生成层异常一律降级到手册
         # 与 C8 同口径（审计 M-1）：assist 抛非 AppError 时不能把整轮打成 500。
-        logger.warning("C4 生成失败，回落手册：%s", str(exc)[:200])
+        logger.warning("C4 生成失败，回落手册：%s", redacted_excerpt(exc))
         # 模型已经调用过（可能多轮）——失败也要入账，并告诉用户为什么降级。
         return ActionOutcome(None, str(exc), get_usage_total(), project_id)
     usage = get_usage_total()
@@ -698,7 +699,7 @@ async def _pre_steps_action(
     except Exception as exc:  # noqa: BLE001 — 生成层异常一律降级到手册
         # 与 C8 同口径：模型/解析层的意外不能把整轮打成 500。C4/C5 此前
         # 都没有这层兜底（审计 M-1），一个非 AppError 就能穿透到 SSE。
-        logger.warning("C5 生成失败，回落手册：%s", str(exc)[:200])
+        logger.warning("C5 生成失败，回落手册：%s", redacted_excerpt(exc))
         # 模型可能已经调过（多轮回喂）——失败也入账，并说明为什么降级。
         return ActionOutcome(None, str(exc), get_usage_total(), project_id)
     usage = get_usage_total()

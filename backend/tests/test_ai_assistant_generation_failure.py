@@ -347,3 +347,37 @@ async def test_failed_rounds_accumulate_not_just_the_last(session, monkeypatch):
     }
     # 旧口径（只记最后一轮）仍是 15——两条口径并存，互不覆盖
     assert ai_mod.get_last_usage()["total_tokens"] == 15
+
+
+async def test_generation_failure_log_is_redacted(session, monkeypatch, caplog):
+    """回落日志同样不许带凭据（审计 I-2 的另一面）。
+
+    `notice` 已经脱敏，但 `logger.warning("C5 生成失败，回落手册：%s", str(exc))`
+    是**另一条**出口：同一个异常，一个去了用户界面，一个去了日志。只修前者
+    等于只堵了一半——日志通常比界面更容易被第三方读到。
+    """
+    import logging
+
+    u, proj, api, ex = await _seed(session, "log")
+    conv = await create_global_conversation(session, user_id=u.id, title="t")
+    await _grant(session, u, proj, conv.id, "pre_steps")
+
+    async def boom(*_a, **_kw):
+        raise RuntimeError("401 无效 key：sk-live-ABC123")
+
+    monkeypatch.setattr(ai_mod, "generate_pre_steps", boom)
+
+    async def fake_call(_settings, _messages):
+        return "手册答案"
+
+    monkeypatch.setattr(runner_mod, "_call_llm", fake_call)
+
+    with caplog.at_level(logging.WARNING, logger="app.services.ai_assistant.runner"):
+        await run_assistant_turn(
+            session, u, conversation_id=conv.id, message=C5_MSG, locale="zh-CN",
+            context=_ctx(proj, api),
+        )
+
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    assert "生成失败" in text, "回落必须留日志，否则失败无从归因"
+    assert "sk-live-ABC123" not in text, f"日志泄露凭据：{text}"

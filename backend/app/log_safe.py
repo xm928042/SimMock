@@ -25,6 +25,8 @@ import logging
 import re
 from typing import Any
 
+from app.utils.redact import redact_text
+
 #: Python `str.splitlines()` 认作行边界的字符 + ANSI 转义。
 #: 审计 M 实测：只转义 \r\n 时，\x0b/\x0c/\x1c/\x1d/\x1e/\u0085/\u2028/\u2029
 #: 仍能让 splitlines() 断成两行（下游 SIEM / 日志页会当成新日志行）。
@@ -87,6 +89,37 @@ def log_safe(value: Any, limit: int = 200) -> str:
         return repr(text[:limit])
     except Exception:  # noqa: BLE001
         return f"<{type(value).__name__} 的 repr() 不可用>"
+
+
+def redacted_excerpt(value: Any, limit: int = 200) -> str:
+    """不可信原文进日志前的出口：脱敏 → 单行 → 限长。
+
+    为什么要专门一层（审计 I-2）：AI 生成链路的日志写的是**模型回复原文**，
+    而模型回复带着用户可控的输入（问题、接口路径、样例数据）。用户让模型
+    回一段 `api_key=sk-live-...`，日志里就是明文凭据——而日志通常比数据库
+    更容易被读到（运维面板、SIEM、报障附件）。
+
+    换行伪造那一半由 `install_log_hygiene()` 全局兜住；**脱敏没有全局兜底**，
+    只能逐点收敛到这一个函数。它也必须自己成立：单测、脚本、`python -c`
+    场景都没有装全局 hygiene。
+
+    与 `log_safe` 的分工：那个只做单行化 + 限长（`repr`），这个在它之前加
+    一层 `redact_text`。
+    """
+    try:
+        text = value if isinstance(value, str) else str(value)
+    except Exception:  # noqa: BLE001 —— 兜底函数自身不许抛，否则顶掉原异常
+        return "<无法转成文本>"
+    # **先截断再脱敏**：`redact_text` 对 >8KB 的输入整段返回 "***"，而模板回复
+    # 动辄上万字符——先脱敏会让日志只剩一个 "***"，排障价值归零（等于用一个
+    # 洞换另一个洞）。截断点落在凭据中间也不会漏：键值规则掩的是 `key=` 后面
+    # 的整个值 token，半截凭据照样被遮。
+    text = text[:4096]
+    try:
+        masked = redact_text(text)
+    except Exception:  # noqa: BLE001 —— 脱敏失败宁可整段打码，也不吐原文
+        masked = "***"
+    return log_safe(masked if masked is not None else "", limit)
 
 
 def install_log_hygiene() -> None:
