@@ -62,6 +62,15 @@ def _message_arg(call: ast.Call) -> ast.expr | None:
     return None
 
 
+def _code_of(call: ast.Call) -> str | None:
+    """构造点写的 `code=`（静态字面量才返回；动态 code 返回 None）。"""
+    for kw in call.keywords:
+        if kw.arg == "code" and isinstance(kw.value, ast.Constant):
+            v = kw.value.value
+            return v if isinstance(v, str) else None
+    return None
+
+
 def _en_arg(call: ast.Call) -> ast.expr | None:
     for kw in call.keywords:
         if kw.arg == "message_en":
@@ -106,19 +115,29 @@ def _sites() -> list[tuple[str, int, ast.Call]]:
     return [(f, c.lineno, c) for f, c in _iter_calls()]
 
 
-def test_every_chinese_message_has_english():
-    """每个带中文的构造点都必须给 `message_en`。
+def test_every_message_site_has_english():
+    """每个构造点都必须给 `message_en`，**动态 message 也不例外**。
 
     这条是**棘轮**：新增一个漏译的错误文案，文件里任何测试都还是绿的 ——
     用户只有在英文界面撞上那个分支时才看得见。所以判据必须落在源码上。
+
+    ⚠️ 2026-10-30 审计 P1：旧判据是「静态文案里有汉字才要求英文」，
+    `message=str(e)` / `message=msg` 这类**动态**参数整类被跳过 ——
+    实测 `invalid_asset_body`（`str(e)`）与 validate 的 `${` JSON 解析（`msg`）
+    都因此漏了英文，而守卫 22 条全绿。动态文案恰恰最需要英文：它的中文来自
+    别处，静态扫描本来就看不出它是不是中文。改为**默认要求**：只有「静态文案
+    且一个汉字都没有」的站点（本来就是英文/符号，如 `internal_error` 的 `": "`）
+    可以没有 `message_en`。
     """
     missing: list[str] = []
     for f, line, call in _sites():
-        msg = _message_arg(call)
-        if not _has_cjk(msg):
+        if _en_arg(call) is not None:
             continue
-        if _en_arg(call) is None:
-            missing.append(f"{f}:{line}")
+        msg = _message_arg(call)
+        # 静态且无汉字 → 文案本身就是英文/符号，不需要同义体
+        if _static_text(msg) is not None and not _has_cjk(msg):
+            continue
+        missing.append(f"{f}:{line}")
     assert not missing, (
         f"{len(missing)} 处诊断文案只有中文、没有 message_en（英文界面会掉回中文）：\n  "
         + "\n  ".join(missing)
@@ -144,6 +163,12 @@ def test_english_literal_is_real_translation():
             if key not in _ALLOW_EN_CJK:
                 bad.append(f"{f}:{line} ← message_en 含汉字（未在 _ALLOW_EN_CJK 说明）")
         elif zh is not None and en == zh:
+            # 例外：`internal_error` 的兜底文案是 `{类型名}: {原异常文本}` ——
+            # 未知异常的英文原文本来就是英文（CPython 消息），中英同形是**正确**的；
+            # 若它偏偏是中文，英文界面显示中文也不比回落更糟。按 code 判而不是
+            # 按行号：行号会漂，语义不会。
+            if _code_of(call) == "internal_error":
+                continue
             bad.append(f"{f}:{line} ← message_en 与中文逐字相同（等于没翻）")
     assert not bad, "英文文案有问题：\n  " + "\n  ".join(bad)
 
@@ -211,7 +236,18 @@ def test_http_shapes_carry_message_en():
     )
     assert "message_en=e.message_en or None" in src, "validate 的 issue 没带 message_en"
     errs = (ROOT / "app/template/errors.py").read_text(encoding="utf-8")
-    assert 'out["message_en"] = self.message_en' in errs, "to_dict（mock 500 出口）没带 message_en"
+    # ⚠️ `to_dict` 只有定义、**生产零调用方**（2026-10-30 审计实测）——
+    #    它带不带英文不影响任何出口，拿它当「mock 500 已覆盖」是假保证。
+    #    这里只钉它的形状；真正的出口断言在下面两条。
+    assert 'out["message_en"] = self.message_en' in errs, "to_dict 的形状漂了（应带 message_en）"
+
+    mock_src = (ROOT / "app/routers/mock.py").read_text(encoding="utf-8")
+    assert "The render service is busy" in mock_src, (
+        "mock 500 的 template_render_failed 体没带英文（英文界面看到中文通用文案）"
+    )
+    assert '_err_en = getattr(e, "en", "")' in mock_src, (
+        "mock 500 的 invalid_asset_body 体没带英文（AssetError.en 没被用上）"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -277,6 +313,30 @@ def test_legacy_hint_has_english_verb():
 # 插值一致性：英文不能丢掉中文里的动态片段
 # ---------------------------------------------------------------------------
 
+def _str_parts(node: ast.expr) -> list[ast.expr]:
+    """把字符串拼接（`+`）展开成片段；非拼接表达式原样返回一段。"""
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _str_parts(node.left) + _str_parts(node.right)
+    return [node]
+
+
+#: 拼接里允许出现的「动态片段」形态：取字段/取名。**不含调用**（`str(e)` 这种
+#: 整句转写没法逐字段比，交给「必须给 message_en」那条规则，不在这里判）。
+_SIMPLE = (ast.Name, ast.Attribute, ast.Subscript, ast.Constant, ast.JoinedStr)
+
+
+def _is_str_expr(node: ast.expr | None) -> bool:
+    """表达式是「字面量 / f-string / 简单动态片段」拼出来的字符串。
+
+    - `f"...{x}..."`、`"a " + _bomb.en + " b"` → True
+    - `("a" if x else "b") + msg` → False：分支决定文案，静态字段集合对不上
+    - `str(e)` → False：整句转写，没有可比的结构
+    """
+    if node is None:
+        return False
+    return all(isinstance(x, _SIMPLE) for x in _str_parts(node))
+
+
 def _fields(node: ast.expr | None) -> set[str]:
     """表达式里所有 f-string 插值的源码文本集合（归一化后）。"""
     if node is None:
@@ -285,6 +345,15 @@ def _fields(node: ast.expr | None) -> set[str]:
     for sub in ast.walk(node):
         if isinstance(sub, ast.FormattedValue):
             out.add(_norm_field(ast.unparse(sub.value)))
+    # 拼接里的裸片段（`"…" + _bomb.en + "…"`）不是 FormattedValue，单独收：
+    # 不这么做，英文那半的字段集永远是空集，和中文一对就假红（或反过来假绿）。
+    for part in _str_parts(node):
+        if isinstance(part, ast.JoinedStr):
+            continue
+        if isinstance(part, ast.Constant) or isinstance(part, (ast.Name, ast.Attribute, ast.Subscript)):
+            if isinstance(part, ast.Constant):
+                continue
+            out.add(_norm_field(ast.unparse(part)))
     return out
 
 
@@ -317,8 +386,9 @@ def test_english_keeps_the_same_interpolations():
 
     ⚠️ 这条堵的是一类真实走样：英文文案手写时漏掉 `{path}` / `{_MAX_OUTPUT_CHARS}`，
     用户看到的提示就只剩半句 —— 而「无汉字」「非空」两条守卫都还是绿的。
-    只对**两边都是 f-string** 的站点判：英文若是条件拼接（`... + (...) + ...`），
-    它的动态部分由条件表达式决定，静态集合对不上，不能拿来当判据。
+    判据覆盖 f-string **与 `+` 拼接**（`"前缀 " + _bomb.en + "。"` 这种形态；
+    2026-10-30 审计实测：旧判据只认 JoinedStr，把拼接整类跳过，
+    往英文里塞一句静态话都不会红）。条件表达式仍不判（见 `_is_str_expr`）。
 
     「同名」不是字面相同：中英各用各自的对应体（`_syn_zh` / `_syn_en`、
     `_bomb.zh` / `_bomb.en`、枚举分隔符 `、` / `, `）是设计正确的，由
@@ -328,7 +398,7 @@ def test_english_keeps_the_same_interpolations():
     for f, line, call in _sites():
         zh = _message_arg(call)
         en = _en_arg(call)
-        if not isinstance(zh, ast.JoinedStr) or not isinstance(en, ast.JoinedStr):
+        if not _is_str_expr(zh) or not _is_str_expr(en):
             continue
         zh_f, en_f = _fields(zh), _fields(en)
         if zh_f != en_f:
@@ -356,3 +426,41 @@ def test_interpolation_normalizer_self_check(zh_src, en_src, paired):
     zh_f = _fields(ast.parse(zh_src, mode="eval").body)
     en_f = _fields(ast.parse(en_src, mode="eval").body)
     assert (zh_f == en_f) is paired, f"{zh_src} vs {en_src}: {zh_f} / {en_f}"
+
+
+@pytest.mark.parametrize(
+    "src,is_str",
+    [
+        ('f"路径 {path}"', True),
+        ('"静态 " + _bomb.en + " 尾巴"', True),          # 拼接：2026-10-30 新覆盖的形态
+        ('f"a" + f"b"', True),
+        ('("a" if x else "b") + msg', False),            # 条件拼接：分支决定动态部分，不判
+        ('str(e)', False),                               # 整句转写：没有可比结构
+        ('msg', True),
+    ],
+)
+def test_str_expr_detector_self_check(src: str, is_str: bool):
+    """自证：`_is_str_expr` 必须放过 f-string 与拼接，且不把条件拼接/变量算进来。
+
+    这条防的是「守卫扩了名字、判据没扩」：把 `isinstance(..., JoinedStr)` 换成
+    `_is_str_expr` 之后，如果 `_str_parts` 写错（比如把 IfExp 也当字符串），
+    条件拼接会被拖进来比静态集合，产生一堆假红或假绿。
+    """
+    node = ast.parse(src, mode="eval").body
+    assert _is_str_expr(node) is is_str, f"{src}: 判成了 {_is_str_expr(node)}"
+
+
+def test_dynamic_message_is_seen_as_unknown():
+    """自证：动态 message 的静态文字是 None —— 「默认要求 message_en」正是靠它。"""
+    call = ast.parse(
+        'ValidateIssue(level="error", code="x", message=str(e))', mode="eval"
+    ).body
+    assert isinstance(call, ast.Call)
+    assert _static_text(_message_arg(call)) is None
+    assert _en_arg(call) is None
+    # 静态英文文案不被误判成「缺英文」
+    ok = ast.parse(
+        'ValidateIssue(level="error", code="x", message="already english")', mode="eval"
+    ).body
+    assert _static_text(_message_arg(ok)) is not None
+    assert not _has_cjk(_message_arg(ok))

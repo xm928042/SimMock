@@ -44,6 +44,7 @@ from app.models.bank_variable import (
 from app.models.data_source import DataSource
 from app.models.api import Api
 from app.models.example import ApiExample
+from app.services.asset_errors import AssetError
 from app.services.asset_response import parse_redirect_body
 from app.services.asset_store import (
     content_disposition,
@@ -1831,12 +1832,20 @@ async def mock_entry(
     elif render_failed is not None:
         # 模板渲染失败：500 + 标准错误体；强制 application/json
         # 对外脱敏：message 通用化（str(e) 会暴露模板引用的命名空间/变量名）
+        _busy = render_failed.code == "render_busy"
         error_payload = {
             "error": "template_render_failed",
             "message": (
                 "渲染服务繁忙，请稍后重试"
-                if render_failed.code == "render_busy"
+                if _busy
                 else "模板渲染失败，详情见调用日志或到试一试抽屉验证"
+            ),
+            # 英文同义体（2026-10-30 i18n 第六批）：这一句不含本次细节（细节在
+            # 日志里），所以是固定翻译；正文仍原样展示 —— 它是对外响应体的一部分。
+            "message_en": (
+                "The render service is busy; try again shortly"
+                if _busy
+                else "Template rendering failed; see the call log or verify it in the Try panel"
             ),
             "code": render_failed.code,
             "path": render_failed.path,
@@ -1941,8 +1950,9 @@ async def mock_entry(
                 # `except ValueError` 接住、把 CPython 原文
                 # （「Exceeds the limit (4300 digits) … set_int_max_str_digits」）
                 # 当成用户文案回显。限长之后这条路上不存在超长串。
-                raise ValueError(
-                    f"引用的资源 #{ref.asset_id} 不存在或已被删除")
+                raise AssetError(
+                    f"引用的资源 #{ref.asset_id} 不存在或已被删除",
+                    f"Referenced asset #{ref.asset_id} does not exist or was deleted")
             # ⚠️ **不变式：不允许「看不懂的 kind 参与语义决策」。**
             # 白名单式（`== "upload"`）而不是黑名单式（`!= "url"` 就当 upload）：
             # 第三种 kind 时黑名单式会**放行**，实测给出
@@ -1976,7 +1986,9 @@ async def mock_entry(
                 if (url_header_problem(asset_row.url)
                         or any(c.isspace() for c in (asset_row.url or ""))
                         or url_unparseable(asset_row.url)):
-                    raise ValueError("资源地址已损坏，无法跳转，请重新创建该资源")
+                    raise AssetError(
+                        "资源地址已损坏，无法跳转，请重新创建该资源",
+                        "The asset URL is corrupted and cannot redirect; recreate the asset")
                 asset_early = Response(
                     status_code=302,
                     headers={
@@ -2057,7 +2069,9 @@ async def mock_entry(
                 # 走同一个 ValueError 出口 → 受控 500 + 一条可排障的日志。
                 # `/raw` 预览端点守同一条不变式：同一份损坏数据不允许在一个
                 # 端点是 200、在另一个是错误。
-                raise ValueError("资源数据已损坏，无法下发，请重新上传该资源")
+                raise AssetError(
+                    "资源数据已损坏，无法下发，请重新上传该资源",
+                    "The asset data is corrupted and cannot be served; re-upload the asset")
         except ValueError as e:
             # 解析层的全部失败都是 ValueError，全仓只注册 AppError
             # （app/errors.py），ValueError 逃出去就是未捕获异常 = 500 逃逸。
@@ -2071,6 +2085,11 @@ async def mock_entry(
                 "message": str(e),
                 "code": "invalid_asset_body",
             }
+            # 英文同义体（2026-10-30 i18n 第六批）：`str(e)` 是中文原文，只给
+            # `message_en`；未知来源的 ValueError 没有 `en` 时不加字段（形状与今天一致）。
+            _err_en = getattr(e, "en", "")
+            if _err_en:
+                err_payload["message_en"] = _err_en
             # 日志体多带 api_id/example_id/detail，与前置/后置/渲染三条失败
             # 出口同形（响应体脱敏、日志体可排障）。少了它，这次请求在调用日志里
             # 就只剩一句「500」，没有任何可定位信息。

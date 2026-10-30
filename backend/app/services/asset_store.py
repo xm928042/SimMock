@@ -27,6 +27,7 @@ from urllib.parse import quote, urlsplit
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.asset_errors import AssetError
 from app.errors import AppError, ErrorCode
 from app.models.asset import Asset
 from app.services.asset_sniff import (
@@ -311,7 +312,10 @@ def decode_asset(content_b64: str) -> bytes:
     try:
         return base64.b64decode(content_b64, validate=True)
     except Exception as e:  # noqa: BLE001 —— 任何解码异常都归一为 ValueError
-        raise ValueError("资源内容不是合法的 base64") from e
+        raise AssetError(
+            "资源内容不是合法的 base64",
+            "The asset content is not valid base64",
+        ) from e
 
 
 async def load_asset_payload(

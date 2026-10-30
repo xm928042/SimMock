@@ -1044,7 +1044,11 @@ def eval_expression(expr: str, ctx: dict[str, Any]) -> Any:
             "（这类运算会在一次 C 调用里算很久并**占住整个服务**，所以直接拒绝；"
             "确实需要大数请改用字符串/查表。）",
             # 英文用拼接而不用 f-string：中英两半取自同一个 `_Reason` 的不同语言字段
-            # （`_bomb.zh` / `_bomb.en`），f-string 同名插值守卫对孪生半没法比较。
+            # （`_bomb.zh` / `_bomb.en`）。
+            # ⚠️ 2026-10-30 更正：旧注释说「f-string 同名插值守卫对孪生半没法比较」，
+            #    是错的 —— 守卫的 `_norm_field` 本来就把 `_zh`/`_en`、`.zh`/`.en`
+            #    归一后再比（自证用例 `test_interpolation_normalizer_self_check`），
+            #    且现在连 `+` 拼接也覆盖（`_is_str_expr`）。写成拼接不再是盲区。
             message_en=(
                 "Expression rejected: " + _bomb.en + ". "
                 "(Such an operation can run for a very long time inside a single C call and "

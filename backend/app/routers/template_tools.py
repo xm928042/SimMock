@@ -59,7 +59,11 @@ from app.template.manual import (
 )
 from app.template.sandbox import eval_expression
 from app.services.project_var_writeback import coerce_var_value
-from app.template.errors import _VARS_CENSUS_KEY, friendly_json_error_detail
+from app.template.errors import (
+    _VARS_CENSUS_KEY,
+    friendly_json_error_detail,
+    friendly_json_error_en,
+)
 
 
 router = APIRouter(prefix="/template", tags=["template"])
@@ -576,9 +580,14 @@ def _err_dict(e: Exception) -> dict[str, Any]:
         if e.message_en:
             out["message_en"] = _scrub_msg(e.message_en)
         return out
+    # 兜底：未知异常。`{类型名}: {原文}` 本身就是英文形态（CPython 消息是英文，
+    # 我们自己的中文异常也会走到这里）—— 给同一个字符串当 message_en，
+    # 英文界面至少不会因为「缺 message_en」而看起来像漏译（2026-10-30 审计 P2）。
+    _text = f"{type(e).__name__}: {e}"
     return {
         "code": "internal_error",
-        "message": _scrub_msg(f"{type(e).__name__}: {e}"),
+        "message": _scrub_msg(_text),
+        "message_en": _scrub_msg(_text),
         "path": None,
     }
 
@@ -919,7 +928,16 @@ def _render_preview_sync(
         try:
             parse_asset_ref(template)
         except ValueError as e:
-            raise TemplateRenderError("invalid_asset_body", str(e)) from e
+            # 英文同义体（2026-10-30 i18n 第六批）：`str(e)` 是规格 §9 的中文原文，
+            # 不能翻；英文只走 message_en。未知来源的 ValueError 用兜底句。
+            raise TemplateRenderError(
+                "invalid_asset_body",
+                str(e),
+                message_en=(
+                    getattr(e, "en", "")
+                    or "The asset reference in this template is invalid"
+                ),
+            ) from e
         return template, "asset"
 
     # 有原始响应头时，**由后端按真跑同款规则**推算 is_json（第 89 轮审计 N7-5），
@@ -1241,6 +1259,11 @@ def _walk_validate(
         # `$switch` 各分支的条件由**分支级**递归去查（`path` 是
         # `$.$switch[i].$if`，前端能精确定位）；这里再收一遍会用 `$.$if` 这个
         # **指不到任何位置**的路径重复上报同一条。
+        # ⚠️ 2026-10-30 审计 P2 备忘：`faker_member_not_called` 这一支的英文
+        # 曾用「f-string 守卫对孪生半没法比较」当理由选择拼接写法 —— 那条理由是错的
+        # （守卫归一化后能比，且现已覆盖 `+` 拼接）。这里保持 f-string（可读性更好），
+        # 配对由 `test_english_keeps_the_same_interpolations` 实际守着。
+        #
         # ⚠️ `$raw` 在同一个对象里时，引擎**立刻返回 `$raw` 的值**、根本不会看 `$if`
         # （实测 `{"$raw": 1, "$if": "1 == == 2"}` → `1`，200）—— 扫这个死条件是误报，
         # 而且 lint 侧的 `_iter_if_conditions` 早就跳过了 `$raw` 节点（两侧口径要一致）。
@@ -1473,6 +1496,10 @@ def _validate_sync(template: str, mode: str) -> dict[str, Any]:
             )
         except json.JSONDecodeError as e:
             cn_code, msg = friendly_json_error_detail(e)
+            # `_JSON_ERR_EN` 的片段是小写开头（json_ast 那边前面还有
+            # "Line x, column y: "，小写是对的）；这里的片段**是整句开头**，补大写。
+            msg_en = friendly_json_error_en(e)
+            msg_en = msg_en[:1].upper() + msg_en[1:]
             # 用户最常踩的坑：在 JSON 值位置写裸 ${...} 表达式（非合法 JSON）。
             # 整段 "${expr}" 会被 _render_string 还原为原始类型，这里提示加引号，
             # 顺带澄清"加引号会让 int/bool 退化为字符串"的常见误解。
@@ -1481,6 +1508,15 @@ def _validate_sync(template: str, mode: str) -> dict[str, Any]:
                     "；若在值位置使用了 ${...} 模板表达式，需用引号包裹"
                     "（如 \"${random_int(1,100)}\"），整段表达式会自动"
                     "还原为原始类型（int/bool 不会变成字符串）"
+                )
+                # 英文同义体（2026-10-30 i18n 第六批）：这一支走大 code
+                # `json_parse_error`（9 种中文共用一个 code，没有目录键，
+                # 见下方 code 细分的注释），英文必须随错误一起给。
+                msg_en += (
+                    "; if a ${...} expression sits in a value position, wrap it in "
+                    "quotes (e.g. \"${random_int(1,100)}\") — a whole-expression "
+                    "string is restored to its native type (int/bool do not become "
+                    "strings)"
                 )
             # ★ code 细分（2026-10-30 i18n）：`json_parse_error` 一个 code 对应
             #   9 种中文，前端无法翻译（设计 §6.3「code 能唯一确定文案」的前提
@@ -1492,6 +1528,7 @@ def _validate_sync(template: str, mode: str) -> dict[str, Any]:
                     level="error",
                     code=code,
                     message=msg,
+                    message_en=msg_en,
                     line=e.lineno,
                     column=e.colno,
                 )
@@ -1575,6 +1612,8 @@ async def validate(
                 level="error",
                 code="internal_error",
                 message=f"{type(e).__name__}: {e}",
+                # 同 `_err_dict` 兜底的理由：类型名 + CPython 原文已是英文形态。
+                message_en=f"{type(e).__name__}: {e}",
             )],
         )
     return ValidateResponse(**res)

@@ -74,14 +74,17 @@ _DIRECTIVE_TYPOS = {
 
 #: `_DIRECTIVE_TYPOS` 的英文版，**逐键对应**（同一张表的两列，加键要两处都加）。
 _DIRECTIVE_TYPOS_EN = {
+    # ⚠️ 这些片段接在英文句号之后（见 unknown_directive 的 message_en），
+    #    首字母必须大写 —— 2026-10-30 审计 P2：原来是小写，渲染成
+    #    "Unknown directive '$then'. the spelling is `$switch`"。
     "$repeat": (
-        'to loop over an array write ["${repeat(array, as=\'x\')}", element...] '
+        'To loop over an array write ["${repeat(array, as=\'x\')}", element...] '
         '(the first array element is ${repeat(...)}, not $repeat)'
     ),
-    "$Repeat": "directive names are case-sensitive; see the user manual §7 for the correct form",
-    "$swtich": "the spelling is `$switch`",
-    "$iff": "the spelling is `$if`",
-    "$raww": "the spelling is `$raw`",
+    "$Repeat": "Directive names are case-sensitive; see the user manual §7 for the correct form",
+    "$swtich": "The spelling is `$switch`",
+    "$iff": "The spelling is `$if`",
+    "$raww": "The spelling is `$raw`",
 }
 
 
@@ -501,7 +504,7 @@ def _eval_node(
     if depth > _MAX_NEST_DEPTH:
         raise TemplateRenderError(
             "nesting_limit_exceeded",
-            f"模板嵌套超过上限 {_MAX_NEST_DEPTH} 层（防递归耗尽）", message_en=f"template nesting exceeds the limit of {_MAX_NEST_DEPTH} levels (guards against recursion exhaustion)",
+            f"模板嵌套超过上限 {_MAX_NEST_DEPTH} 层（防递归耗尽）", message_en=f"Template nesting exceeds the limit of {_MAX_NEST_DEPTH} levels (guards against recursion exhaustion)",
             path=path,
         )
     check_budget()
@@ -979,7 +982,7 @@ def render_json(template_str: str, ctx: dict[str, Any]) -> str:
         if len(out) > _MAX_OUTPUT_CHARS:
             raise TemplateRenderError(
                 "output_too_large",
-                f"渲染输出超过上限 {_MAX_OUTPUT_CHARS} 字符", message_en=f"rendered output exceeds the limit of {_MAX_OUTPUT_CHARS} characters",
+                f"渲染输出超过上限 {_MAX_OUTPUT_CHARS} 字符", message_en=f"Rendered output exceeds the limit of {_MAX_OUTPUT_CHARS} characters",
             )
         if _is_static_tree(tree):
             _STATIC_CACHE.put(template_str, out, size=max(len(template_str), len(out)))

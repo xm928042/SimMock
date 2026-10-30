@@ -96,10 +96,14 @@ from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import func, select
+from app.services.asset_errors import AssetError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # 规格 §9 逐字文案。任务 8/9 保存 asset 格式模板时直接复用这一个常量。
 ASSET_REF_ERROR_MSG = "资源格式下模板应为 asset:<资源ID>"
+#: 同一句的英文同义体（2026-10-30 i18n）。**规格只钉中文**；英文只用于
+#: `message_en` 出口（预览 500 / mock 500），`str(e)` 仍是上面那句。
+ASSET_REF_ERROR_MSG_EN = "An asset-format template must be exactly one asset:<resource id> reference"
 
 # asset: + [1-9] 开头的一串数字（**至多 10 位**，对齐 `Asset.id` 的 INT 列宽）。
 # 首个数字限定 1-9：资源 id 自增从 1 开始，`asset:0` / `asset:007` 不是合法引用。
@@ -180,7 +184,7 @@ def parse_asset_ref(body: str | None) -> int:
     """
     m = _STRICT_RE.match(body or "")
     if not m:
-        raise ValueError(ASSET_REF_ERROR_MSG)
+        raise AssetError(ASSET_REF_ERROR_MSG, ASSET_REF_ERROR_MSG_EN)
     # ⚠️ 这里的 `int()` **必须**落在正则已限长（≤10 位）的前提之下：无界输入
     # 会撞 Python 3.11+ 的 4300 位上限抛 `ValueError`，而本函数的 `ValueError`
     # 是**有契约的**（文案必须是规格 §9 逐字那句，`mock.py` 与 `assets.py`
