@@ -42,7 +42,22 @@ from dataclasses import dataclass
 
 from faker.config import AVAILABLE_LOCALES
 
+# 英文底表与这里的中文底表**逐键对应**（`faker_doc_en` 不 import 本模块，无环）。
+from app.template.faker_doc_en import (
+    BASE_LABELS_EN,
+    OVERRIDE_DEPRECATED_EN,
+    OVERRIDE_LABELS_EN,
+    REGION_LABELS_EN,
+)
+
 logger = logging.getLogger(__name__)
+
+# 每个语言标记下有几个 locale —— `_fold_redundant_en` 的判据。
+# 必须在 `_build` 跑之前算好（ALL_LOCALES 就是一行行 _build 出来的）。
+_LANG_LOCALE_COUNT: dict[str, int] = {}
+for _c in AVAILABLE_LOCALES:
+    _k = _c.split("_")[0]
+    _LANG_LOCALE_COUNT[_k] = _LANG_LOCALE_COUNT.get(_k, 0) + 1
 
 DEFAULT_LOCALE = "zh_CN"
 
@@ -63,14 +78,27 @@ class FakerLocale:
     deprecated: str = ""
     """非空时是替代建议，如 fr_QC 的「请改用 fr_CA」。仍可选。"""
 
+    label_en: str = ""
+    """英文名。**与 `label` 同一套命名规则**（有地区后缀才加括号、同义反复折叠），
+    只是底表换成 `faker_doc_en.BASE_LABELS_EN` / `REGION_LABELS_EN`。
+
+    空串等于没有英文：前端必须回落 `label`（与函数说明的 `description_en`
+    同一条约定）。实测 93 条全部非空，空串只可能出现在新 locale 刚加进
+    `AVAILABLE_LOCALES` 而上游还没给英文名的时候。
+    """
+
+    deprecated_en: str = ""
+    """`deprecated` 的英文；空串时前端回落 `deprecated`。"""
+
     @property
     def short(self) -> str:
         """语言标记（`en_US` → `en`）。`${faker_en}` 用它。"""
         return self.code.split("_")[0]
 
     def to_api(self) -> dict[str, str]:
-        return {"code": self.code, "label": self.label, "native": self.native,
-                "short": self.short, "deprecated": self.deprecated}
+        return {"code": self.code, "label": self.label, "label_en": self.label_en,
+                "native": self.native, "short": self.short,
+                "deprecated": self.deprecated, "deprecated_en": self.deprecated_en}
 
 
 # ---------------------------------------------------------------------------
@@ -231,6 +259,24 @@ def _fold_redundant(label: str, base_zh: str, region_zh: str) -> str:
     return f"{base_zh}（{region_zh}）"
 
 
+def _fold_redundant_en(base_en: str, region_en: str, lang: str) -> str:
+    """`_fold_redundant` 的英文版：单一 locale 的语言只留语言名，其余保留括号。
+
+    ⚠️ **判据不能照搬中文的子串包含**（2026-10-30 首版就错在这里）：
+    中文靠「德国 ⊄ 德语」自然避开了折叠，英文 `"german" in "germany"` 却是
+    **真** —— 于是 `de_DE` 折成 "German"，与 `de` 撞名，下拉里两条一模一样。
+    那正是 `_fold_redundant` 文档里点名要防的情形。
+
+    所以这里直接按那条规则的**原意**判：只有该语言全仓只有一个 locale 时，
+    括号里的国名才是纯噪音。这个计数在模块加载时算一次（`_LANG_LOCALE_COUNT`）。
+    """
+    if not region_en:
+        return base_en
+    if _LANG_LOCALE_COUNT.get(lang, 0) <= 1:
+        return base_en
+    return f"{base_en} ({region_en})"
+
+
 def _build(code: str) -> FakerLocale:
     parts = code.split("_")
     lang = parts[0]
@@ -238,11 +284,22 @@ def _build(code: str) -> FakerLocale:
     region = parts[1] if len(parts) > 1 else ""
     label = _fold_redundant(code, base_zh, _REGION[region] if region else "")
     rec = _OVERRIDE.get(code, {})
+
+    # 英文：与中文同一套规则，但**底表与折叠都独立算**（见 _fold_redundant_en）。
+    # OVERRIDE 优先 —— 那些是人工裁定的名字（`tw_GH` 是汤加语不是台湾）。
+    base_en = BASE_LABELS_EN.get(lang, "")
+    region_en = REGION_LABELS_EN.get(region, "") if region else ""
+    label_en = OVERRIDE_LABELS_EN.get(code) or (
+        _fold_redundant_en(base_en, region_en, lang) if base_en else ""
+    )
+    deprecated = rec.get("deprecated", "")
     return FakerLocale(
         code=code,
         label=rec.get("label", label),
         native=rec.get("native", native),
-        deprecated=rec.get("deprecated", ""),
+        deprecated=deprecated,
+        label_en=label_en,
+        deprecated_en=OVERRIDE_DEPRECATED_EN.get(code, "") if deprecated else "",
     )
 
 

@@ -30,6 +30,7 @@ import inspect
 from typing import Any
 
 from app.template import faker_locales
+from app.template.faker_doc_en import DEP_NOTE_EN, LABELS_EN, NOTES_EN
 from app.template.functions import faker_fns
 
 # ---------------------------------------------------------------------------
@@ -639,6 +640,11 @@ def _missing_label(name: str) -> str:
     return f"faker 的 {name} 方法（暂缺中文说明）"
 
 
+def _missing_label_en(name: str) -> str:
+    """`_missing_label` 的英文版。判据与它一致：上游新增方法时先降级，不抛错。"""
+    return f"faker's {name} method (no description yet)"
+
+
 def faker_method_entries() -> list[dict[str, str]]:
     """生成 faker 方法条目，供 `manual.py` 拼进函数库面板。
 
@@ -661,11 +667,22 @@ def faker_method_entries() -> list[dict[str, str]]:
                 f"{desc}**需要安装 {dep}**才能运行，未安装时调用会直接报错；"
                 "不需要图片/ XML 的话用相邻方法代替。"
             )
+        # 英文与中文**同构拼接**（label → 句号 → note → 依赖说明），只是底表不同。
+        # ⚠️ 中英的句号/空格约定不同：中文 `label` + `。` + note 直接相连，
+        # 英文要 `label` + `.` + 空格 + note —— 漏掉空格会拼成 "format.35 locales"。
+        label_en = LABELS_EN.get(name)
+        desc_en = (f"{label_en}." if label_en else _missing_label_en(name))
+        note_en = NOTES_EN.get(name)
+        if note_en:
+            desc_en = f"{desc_en} {note_en}"
+        if dep:
+            desc_en = f"{desc_en} {DEP_NOTE_EN.format(dep=dep)}"
         entries.append({
             "name": f"faker.{name}",
             "category": "faker",
             "signature": _render_signature(name, methods[name]),
             "description": desc,
+            "description_en": desc_en,
             "example": _EXAMPLES.get(name, f"${{faker.{name}()}}"),
             "returns": _RETURNS.get(name, "string"),
         })
@@ -704,6 +721,10 @@ def faker_locale_entries() -> list[dict[str, str]]:
             "当前生效的假数据语言代码。在项目设置的「假数据语言」里改，"
             f"默认 {faker_locales.DEFAULT_LOCALE}。"
         ),
+        "description_en": (
+            "Code of the fake-data locale currently in effect. Change it under "
+            f"Project Settings → Fake data locale; defaults to {faker_locales.DEFAULT_LOCALE}."
+        ),
         "example": "${faker.locale}",
         "returns": "string",
     }, {
@@ -714,6 +735,11 @@ def faker_locale_entries() -> list[dict[str, str]]:
             "临时切换语言，只影响这一处调用，不改项目设置。"
             f"可用 locale 共 {len(faker_locales.ALL_LOCALES)} 个，"
             "见用户手册的「可用假数据语言」全表。"
+        ),
+        "description_en": (
+            "Temporarily switch the locale for this call only; project settings are "
+            f"unchanged. {len(faker_locales.ALL_LOCALES)} locales are available; see the full "
+            "\"Available fake data locales\" table in the user manual."
         ),
         "example": '${faker("ja_JP").name()}',
         "returns": "namespace",
@@ -727,11 +753,21 @@ def faker_locale_entries() -> list[dict[str, str]]:
         group = by_short[short]
         picked = faker_locales.by_short(short)
         others = "、".join(f"`{g.code}`" for g in group if g.code != picked.code)
+        en_others = ", ".join(f"`{g.code}`" for g in group if g.code != picked.code)
         tail = (
             f"同一标记下还有 {others}，写 `{picked.code}` 可精确指定其中之一。"
             if others else "该标记下只有这一个语言。"
         )
         deprecated = f"（{picked.deprecated}）" if picked.deprecated else ""
+        # 英文：`label_en` 缺失时回落中文名（与前端同一条回落规则），其余逐一对应。
+        en_label = picked.label_en or picked.label
+        en_dep = f" ({picked.deprecated_en})" if picked.deprecated_en else deprecated
+        en_tail = (
+            f"Other locales under the same marker: {en_others}; "
+            f"write `{picked.code}` to select one of them exactly."
+            if others
+            else "This marker has exactly one locale."
+        )
         out.append({
             "name": f"faker_{short}",
             "category": "faker_lang",
@@ -739,6 +775,10 @@ def faker_locale_entries() -> list[dict[str, str]]:
             "description": (
                 f"{picked.label}（自称 {picked.native}，locale "
                 f"`{picked.code}`）{deprecated}。{tail}"
+            ),
+            "description_en": (
+                f"{en_label} (native {picked.native}, locale "
+                f"`{picked.code}`){en_dep}. {en_tail}"
             ),
             "example": f"${{faker_{short}.name()}}",
             "returns": "namespace",

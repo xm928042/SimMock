@@ -37,7 +37,7 @@ Get your first mock API running in three minutes:
 5. Send a request to verify:
 
    ```bash
-   curl 'http://<平台地址>/mock/demo/hello?who=alice'   # local dev is http://localhost:5173
+   curl 'http://<platform-host>/mock/demo/hello?who=alice'   # local dev is http://localhost:5173
    ```
 
    A response of `{"hello":"alice"}` means success.
@@ -374,35 +374,35 @@ Stub config: Query condition → name `version`, operator `Does not equal`, valu
 
 **Example 3: contains (contains)**
 
-Stub config: Body matching → path `user.name`, operator `Contains`, value `张`
+Stub config: Body matching → path `user.name`, operator `Contains`, value `ali`
 
 Request Body:
 ```json
-{ "user": { "name": "张三" } }
+{ "user": { "name": "alice" } }
 ```
-→ ✅ match (`张三` contains `张`)
+→ ✅ match (`alice` contains `ali`)
 
 Request Body:
 ```json
-{ "user": { "name": "李四" } }
+{ "user": { "name": "bob" } }
 ```
-→ ❌ no match (`李四` does not contain `张`)
+→ ❌ no match (`bob` does not contain `ali`)
 
 **Example 4: does not contain (notContains)**
 
-Stub config: Body matching → path `user.name`, operator `Does not contain`, value `测试`
+Stub config: Body matching → path `user.name`, operator `Does not contain`, value `admin`
 
 Request Body:
 ```json
-{ "user": { "name": "张三" } }
+{ "user": { "name": "alice" } }
 ```
-→ ✅ match (`张三` does not contain `测试`)
+→ ✅ match (`alice` does not contain `admin`)
 
 Request Body:
 ```json
-{ "user": { "name": "测试用户" } }
+{ "user": { "name": "admin-user" } }
 ```
-→ ❌ no match (`测试用户` contains `测试`)
+→ ❌ no match (`admin-user` contains `admin`)
 
 **Example 5: regex (matches)**
 
@@ -420,13 +420,13 @@ Stub config: Body matching → path `user.address.city`, operator `Exists` (the 
 
 Request Body:
 ```json
-{ "user": { "address": { "city": "武汉" } } }
+{ "user": { "address": { "city": "Wuhan" } } }
 ```
 → ✅ match (`user.address.city` exists)
 
 Request Body:
 ```json
-{ "user": { "name": "张三" } }
+{ "user": { "name": "alice" } }
 ```
 → ❌ no match (the path `user.address.city` does not exist)
 
@@ -922,12 +922,12 @@ Use it when a template value is itself a literal of the form `${xxx}` and should
 
 **Syntax**:
 ```json
-{"desc": {"$raw": "使用 ${var} 表示占位符"}}
+{"desc": {"$raw": "placeholder written as ${var}"}}
 ```
 
 **Output**:
 ```json
-{"desc": "使用 ${var} 表示占位符"}
+{"desc": "placeholder written as ${var}"}
 ```
 
 Without `$raw`, `${var}` would be evaluated as an expression and might error.
@@ -3248,7 +3248,7 @@ a read scope is enough to export and lint, import needs a write scope).
 
 ```bash
 export MOCKAPI_BASE_URL=http://localhost:8000
-export MOCKAPI_TOKEN=<项目 token>
+export MOCKAPI_TOKEN=<project token>
 python -m app.cli openapi export --project-id 1 --output openapi.json
 ```
 
