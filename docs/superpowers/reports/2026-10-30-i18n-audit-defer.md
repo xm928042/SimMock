@@ -649,3 +649,52 @@ sandbox 的规模闸用 `_Reason(zh, en)` / `_BigNum(zh, en)`，分类只判一�
 | 变异 14 条 | D1 nonlocal 重绑→只赋一次红；D2 `==`→`!=`→Eq 断言红；D3 削弱 `_func`→自证红；D4 模块级重绑→`2 == 1` 红；D5 第二处 badStub→`2 处` 红；D6 多传 strategy→关键字集合红；D8 还原不 strip→`old-space` 红；D9 更新空白→`400 == 200` 红；D10 放宽 ja→`DID NOT RAISE` 红；D11/D12 前端提前 return→唯一 return 红；D14 丢 MatchStar→自证红；D15 不处理 nonlocal→自证红；D16 推导式 lambda 误计→负向用例红。14/14 符合预期，还原 cmp 一致 |
 
 **已知残留（记录，不再加守卫）**：`sys._getframe().f_locals` 可改写快速局部（Python 3.13 实测），静态守卫看不见；`exec` / `eval` / `locals().update` 实测**不能**改写快速局部。这类反射写法属于「故意绕过」，应在 review 拦，而不是把守卫堆成解释器。
+
+### 第五轮审计修复（收尾：只修已确认的洞，不新增守卫类别）
+
+第五轮审计确认生产路径无 P0/P1，但发现 1 个**真 bug**（前端收集器）与 5 个守卫完整性 P3。按元结论「停止新增守卫类别」，本轮只做收尾：
+
+| # | 问题 | 修法 |
+|---|---|---|
+| 真 bug | `collectReturns` 的回调 `(c) => collectReturns(c, out)` 返回数组（真值），`ts.forEachChild` 把真值当「提前结束」→ 每个节点只走第一个子节点，`try { return A } finally { return B }` 只数到 1，`=== 1` 断言假绿 | 回调加花括号返回 `undefined`；新增收集器自证（喂合成 try/finally，必须数到 2） |
+| P3-2 | `scope_walruses` 遇 Lambda 整体 return，连**默认参数**也跳过；`[(lambda x=(target := 1): x) for _ in ...]` 实测绑外层（`f()` 返回 1），收集器返回 0 | Lambda 只扫默认参数（defaults + kw_defaults），不扫 body；新增正向样本 |
+| P3-6 | `String(...)` 无自证：回退成 `(payload.faker_locale \|\| '')` 时 73/73 仍绿 | 加 `faker_locale: 42 → '42'` 用例 |
+| P3-7 | nonlocal 自证样本不可编译（外层无绑定，`compile` 报 `no binding for nonlocal`），守卫在测一段不存在的代码 | 样本前置 `target = 0`（期望 2）；参数化测试对**每个**样本执行 `compile`，让「不可编译样本」本身变红 |
+| P3-8 | `where=f"导入响应「{ex_validated.name or default_stub_name}」"` 无守卫：改回写死中文时全部静态守卫仍绿 | `test_port.py` 新增错误路径行为测试：非法正则触发 400，en 消息含 `Untitled`、zh 含 `默认响应` |
+| 推广 | 模块级单绑只查 `_execute_import` | 参数化覆盖 `openapi_to_native` / `default_example_name`（后者在 port.py 是 import 绑定） |
+
+实测（工作树，2026-10-31）：
+
+| 命令 | 结果 |
+|---|---|
+| `pytest tests/test_import_locale.py --noconftest` | 59 passed（38 条绑定形态自证 + 编译自证 + 3 条模块级单绑） |
+| `pytest tests/test_port.py tests/test_projects.py tests/test_recycle.py`（真实 MySQL） | 58 passed |
+| `node scripts/sample-payload-i18n.test.mts` | 75/75（新增收集器自证 + `String` 自证） |
+| `npm test` | EXIT=0，83 段全绿 |
+| `node scripts/recount-assertions.mjs --write` | 83 段全绿，断言 4828 → 4830 |
+
+变异（7 条，逐条「变异 → 哪个断言红」，脚本备份 / grep 确认落盘 / `finally` 还原 / `cmp` 字节一致）：
+
+| 变异 | 红的断言 |
+|---|---|
+| B1 `where=` 去掉 `or default_stub_name` | `test_import_bad_regex_where_uses_locale_default_name`：`assert 'Untitled' in ...「None」` |
+| B2 恢复旧版「Lambda 一律跳过」 | `test_binding_collector_covers_python_binding_forms[[(lambda x=(target := 1): x) for _ in range(1)]-1]`：`assert 0 == 1` |
+| B3 nonlocal 样本去掉 `target = 0` | 同名参数化测试：`SyntaxError: no binding for nonlocal 'target' found` |
+| B4a port.py 末尾重绑 `openapi_to_native = None` | `test_module_level_bindings_are_unique[openapi_to_native]`（另两条行为测试也红） |
+| B4b port.py 末尾重绑 `default_example_name = None` | `test_module_level_bindings_are_unique[default_example_name]`（另两条行为测试也红） |
+| F1 收集器回调去掉花括号 | 自证断言 `✗ ★collectReturns 能数到 try/finally 里的两个 return`；**其余 74 条全绿** —— 真实源码没有双 return，证明这条自证不可省 |
+| F2 去掉 `String(...)` 包装 | 脚本非零退出：`TypeError: (payload.faker_locale ?? "").trim is not a function`（未捕获异常，不是干净断言，但门禁确实变红） |
+
+**元结论：停止新增守卫类别。** 剩余可攻破点全是「故意写怪代码 / 反射 / 结构不可判定」，继续加守卫的边际收益已低于维护成本。后续若再审计，只修**生产可达**的缺陷。
+
+**已知残留（记录，不再加守卫）**：
+
+| # | 残留 | 原因 / 影响 |
+|---|---|---|
+| D24 | 深链 nonlocal：`f` 里 `g` 里 `h` 声明 `nonlocal target`（`g` 不声明）时，收集器不下探 `h` | Python 允许跳过中间层；守卫会漏计，但属于罕见写法 |
+| D25 | 合法重构误伤：守卫钉了 AST 形状（如 `default_example_name(locale)` 必须无关键字） | 加 `lang=` 等合法参数会让守卫红，需人工同步；这是「守卫看实现」的固有代价 |
+| D26 | 装饰器包装：`@wrap` 改变函数行为但 AST 仍是被装饰的原函数 | 静态守卫看不见运行时替换；review 兜底 |
+| D27 | 反射改写：`sys._getframe().f_locals` 可改写快速局部（Python 3.13 实测） | 同第四轮记录，属故意绕过 |
+| D28 | astral 区汉字（U+20000+）不在 CJK 正则范围内 | 英文文案里混入扩展 B 区汉字可逃过「无汉字」断言 |
+| D29 | 导入端点 `locale: " "` 被 schema pattern 拒绝（422），不是归一化成 zh | 前端始终发归一化值；第三方客户端需自行归一化 |
+| D30 | D16：干净检出（`git archive`）构建仍红 | 并行会话未跟踪的 `frontend/src/composables/` 与 7 个守卫脚本；非本 diff 引入，按约束不提交他人文件 |

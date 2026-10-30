@@ -177,7 +177,15 @@ def _binding_nodes(fn: ast.AST, var: str) -> list[ast.AST]:
         found: list[ast.NamedExpr] = []
 
         def scan(n: ast.AST) -> None:
-            if isinstance(n, (ast.Lambda, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if isinstance(n, ast.Lambda):
+                # lambda 的默认参数在**外层**作用域求值（第五轮审计 P3-2）：
+                # `[(lambda x=(target := 1): x) for _ in ...]` 运行时把 target
+                # 绑到函数作用域（实测 f() 返回 1）。旧版连默认参数一起跳过，
+                # 该形态漏计成 0。body 才是 lambda 自己的作用域，不进入。
+                for d in n.args.defaults + [d for d in n.args.kw_defaults if d]:
+                    scan(d)
+                return
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 return
             if isinstance(n, ast.NamedExpr) and target_binds(n.target):
                 found.append(n)
@@ -357,9 +365,13 @@ _BIND_FORMS = [
     ("match x:\n    case {**target}:\n        pass", 1),
     ("(target := 1)", 1),
     ("[target := i for i in range(3)]", 1),
-    # 嵌套作用域声明 nonlocal 时写的是**外层**变量（第三轮审计 P2）
-    ("def g():\n    nonlocal target\n    target = 1", 1),
-    ("class C:\n    nonlocal target\n    target = 1", 1),
+    # 推导式里 lambda 的**默认参数**仍绑外层（第五轮审计 P3-2，实测 f() 返回 1）
+    ("[(lambda x=(target := 1): x) for _ in range(1)]", 1),
+    # 嵌套作用域声明 nonlocal 时写的是**外层**变量（第三轮审计 P2）。
+    # 前置 `target = 0` 让样本可编译（第五轮审计 P3-7：原样本 compile 报
+    # `no binding for nonlocal 'target' found`，守卫在测一段不存在的代码）。
+    ("target = 0\ndef g():\n    nonlocal target\n    target = 1", 2),
+    ("target = 0\nclass C:\n    nonlocal target\n    target = 1", 2),
     # 默认参数 / 装饰器 / 基类在外层作用域求值
     ("def g(x=(target := 1)):\n    pass", 1),
     ("@(target := (lambda f: f))\ndef g():\n    pass", 1),
@@ -392,6 +404,10 @@ def test_binding_collector_covers_python_binding_forms(body, count):
     默认参数与装饰器 / lambda 作用域。负向用例防止把读或别的作业域算进来。
     """
     src = "async def f():\n" + textwrap.indent(body, "    ") + "\n"
+    # 样本本身必须是**合法 Python**（第五轮审计 P3-7）：nonlocal 样本曾因
+    # 外层没有绑定而 compile 报错，守卫在测一段永远跑不了的代码 ——
+    # 收集器的「覆盖形态」就成了一张不可信的清单。
+    compile(src, "<binding-form-probe>", "exec")
     tree = ast.parse(src)
     fn = tree.body[0]
     assert isinstance(fn, ast.AsyncFunctionDef)
@@ -408,13 +424,19 @@ def test_func_guard_rejects_duplicate_top_level_defs():
     assert _func("f", nested) is nested.body[0]
 
 
-def test_execute_import_bound_once_at_module_level():
-    """模块级别再绑一次 `_execute_import`（如 `_execute_import = _v2`）也是诱饵。
+@pytest.mark.parametrize(
+    "name", ["_execute_import", "openapi_to_native", "default_example_name"]
+)
+def test_module_level_bindings_are_unique(name):
+    """模块级别再绑一次同名对象（如 `_execute_import = _v2`）也是诱饵。
 
     第四轮审计：只查同名 def 时，模块级赋值重绑仍能让守卫检查旧函数、
-    运行时调用新函数。
+    运行时调用新函数。第五轮推广到守卫依赖的其它模块级名字：
+    `openapi_to_native` / `default_example_name` 被重绑后，源码断言看的是
+    旧实现、运行时调用的是新实现（`default_example_name` 在 port.py 里是
+    import 绑定，重绑形态同理）。
     """
-    assert len(_binding_nodes(TREE, "_execute_import")) == 1
+    assert len(_binding_nodes(TREE, name)) == 1, name
 
 
 def _badstub_p3() -> ast.AST:

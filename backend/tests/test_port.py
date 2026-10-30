@@ -1062,3 +1062,43 @@ async def test_import_keeps_explicit_example_name(session):
         )
     ).scalars().first()
     assert ex is not None and ex.name == "My stub", ex
+
+
+@pytest.mark.asyncio
+async def test_import_bad_regex_where_uses_locale_default_name(session):
+    """错误文案里的「导入响应」默认名也按 locale 取（D21 错误路径）。
+
+    2026-10-31 第五轮审计：`where=f"导入响应「{ex_validated.name or
+    default_stub_name}」"` 没有守卫 —— 改回写死中文时全部静态守卫仍绿，
+    只有错误路径的行为测试抓得住。英文包报错里应是 Untitled，不是默认响应。
+    """
+    _, project = await _seed_project(session, code="badrx")
+    data = {
+        "schema_version": 2,
+        "directories": [],
+        "apis": [{
+            "method": "GET",
+            "path": "/badrx",
+            "examples": [{
+                "status_code": 200,
+                "match_query": {"q": {"operator": "matches", "value": "["}},
+            }],
+        }],
+    }
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r_en = await c.post(
+            f"/api/v1/projects/{project.id}/import",
+            headers=_bearer("alice"),
+            json={"data": data, "locale": "en"},
+        )
+        r_zh = await c.post(
+            f"/api/v1/projects/{project.id}/import",
+            headers=_bearer("alice"),
+            json={"data": data, "locale": "zh"},
+        )
+    assert r_en.status_code == 400, r_en.text
+    assert "Untitled" in r_en.text, r_en.text
+    assert r_zh.status_code == 400, r_zh.text
+    assert "默认响应" in r_zh.text, r_zh.text

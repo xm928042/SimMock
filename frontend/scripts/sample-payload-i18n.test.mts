@@ -448,8 +448,31 @@ console.log('== 7. 新建项目的 faker_locale ==')
   // return 时，`if (true) return 'en'` 这类提前短路完全隐形（第四轮审计）。
   const collectReturns = (n: ts.Node, out: ts.ReturnStatement[] = []): ts.ReturnStatement[] => {
     if (ts.isReturnStatement(n)) out.push(n)
-    ts.forEachChild(n, (c) => collectReturns(c, out))
+    // 回调必须返回 undefined：ts.forEachChild 把真值当「提前结束」，
+    // `(c) => collectReturns(c, out)` 返回数组（真值）→ 每个节点只走第一个
+    // 子节点，try/finally 里的第二个 return 静默漏计（第五轮审计实测）。
+    ts.forEachChild(n, (c) => {
+      collectReturns(c, out)
+    })
     return out
+  }
+  // ★收集器自证（第五轮审计）：喂一段 try/finally 双 return，必须数到 2。
+  // 上面那行回退成无花括号写法时这里红「实际 1 个」，而真实源码守卫仍绿 ——
+  // 自证比真实源码更早暴露收集器本身的退化。
+  {
+    const probe = ts.createSourceFile(
+      'collect-returns-probe.ts',
+      'function f() { try { return 1 } finally { return 2 } }',
+      ts.ScriptTarget.Latest,
+      true,
+    )
+    const probeFn = probe.statements.find(ts.isFunctionDeclaration)
+    const probeReturns = probeFn?.body ? collectReturns(probeFn.body) : []
+    yes(
+      probeReturns.length === 2,
+      '★collectReturns 能数到 try/finally 里的两个 return（收集器自证）',
+      `实际 ${probeReturns.length} 个`,
+    )
   }
   const langBody = fnNamed('defaultFakerLocale')?.body
   const langReturns = langBody ? collectReturns(langBody) : []
@@ -531,6 +554,13 @@ console.log('== 7. 新建项目的 faker_locale ==')
     yes(
       make(() => 'en', { name: 'x', faker_locale: '   ' }).faker_locale === 'en',
       '★纯空白回落默认值（trim）',
+    )
+    // ★运行时非字符串：42.trim() 会抛 TypeError，`String(...)` 包一层后
+    // 变成 '42' 交给后端 422（第四轮审计）。回退成 `(payload.faker_locale || '')`
+    // 时这里抛错，而其余断言全绿 —— 自证只对 `String` 这一层敏感（第五轮审计）。
+    yes(
+      make(() => 'en', { name: 'x', faker_locale: 42 }).faker_locale === '42',
+      '★非字符串 locale 转成字符串（String 兜底）',
     )
   }
 }
