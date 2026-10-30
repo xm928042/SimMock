@@ -156,11 +156,11 @@ $ python3 -c "...normalize_db_type('oracle')..."   # try: except ValueError
 `ImagePreviewCard.vue` 8、`ManualDrawer.vue` 8、`WorkbenchHome.vue` 8、
 `CodeExpandDialog.vue` 5、`FallbackKvList.vue` 4、`SnippetMenu.vue` 4、`api/client.ts` 3、
 `TemplateEditor.vue` 3、`LoginBg3D.vue` 2、`harness.ts` 1、`ApiDetailView.vue` 1、`LoginView.vue` 1。
-其中 8 个是并行会话正在改的文件（按约束不碰），其余见下方 defer。
+其中 **9 个**是并行会话正在改的未提交文件（`git status` 实测：`client.ts`、`GlobalSearch.vue`、`CodeExpandDialog.vue`、`ImagePreviewCard.vue`、`FallbackKvList.vue`、`FunctionLibrary.vue`、`KvEditor.vue`、`ManualDrawer.vue`、`WorkbenchHome.vue`），按约束不碰；其余 6 个见 D7。
 
 ### 新增 defer
 
 | # | 项 | 为什么不现在做 |
 |---|---|---|
-| D7 | 上表 7 个**非脏**文件的中文泄漏（`SnippetMenu.vue` 4、`TemplateEditor.vue` 3、`LoginBg3D.vue` 2、`harness.ts` 1、`ApiDetailView.vue` 1、`LoginView.vue` 1，另 `api/client.ts` 3） | 都是**前端兜底文案**，要逐条判断是否有后端键可回落；`harness.ts` 那条是测试桩不是用户文案。与已 defer 的 8 个脏文件同一批处理更省事，避免同一模块改两轮。 |
+| D7 | 6 个**非脏**文件的 12 条中文泄漏（`SnippetMenu.vue` 4、`TemplateEditor.vue` 3、`LoginBg3D.vue` 2、`harness.ts` 1、`ApiDetailView.vue` 1、`LoginView.vue` 1） | 其余 9 个文件（含 `api/client.ts` 3 条）都在并行会话的未提交改动里，按约束不碰。两组是同一批**前端兜底文案**，要逐条判断有没有后端键可回落；`harness.ts` 那条还是测试桩不是用户文案。分开两轮改同一类东西不划算，等脏文件落盘后一次做完。 |
 | D8 | 手册渲染器版式（`.markdown-body` 的 measure / 段距 / 行高） | `ManualDrawer.vue` 与 `theme.css` 带并行会话未提交改动，按约束不碰。文档侧排印已完成。 |
