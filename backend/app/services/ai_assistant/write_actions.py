@@ -718,11 +718,19 @@ def build_delete_payload(
     ids = sorted(set(target_ids))
     if not ids:
         raise ValueError("删除目标为空")
+    # names 与 ids 对齐（I-5 补遗）：约定 names 与 sorted(set(ids)) 逐位
+    # 并行（与执行端「按 sorted ids 重建 current 再比对」同口径）。数量
+    # 不足补空串、多余丢弃；None/空列表保持空——空列表是「未带快照」
+    # 的信号，执行端据此跳过名称比对，不能膨胀成空串列表（那会触发
+    # 比对且永远不等 → 假拒）。
+    name_list = list(names or [])
+    if name_list:
+        name_list = (name_list + [""] * len(ids))[:len(ids)]
     payload = {
         "target_type": target_type,
         "target_ids": ids,
         "project_id": project_id,
-        "names": names or [],
+        "names": name_list,
     }
     payload["impact_digest"] = _hashlib.sha256(
         _json.dumps({"t": target_type, "ids": ids, "p": project_id},

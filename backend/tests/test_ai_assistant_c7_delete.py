@@ -303,3 +303,48 @@ async def test_delete_unknown_target_type_rejected(session):
     with pytest.raises(ValueError):
         build_delete_payload(
             target_type="user", target_ids=[1], project_id=proj.id)
+
+
+# ---------------------------------------------------------------------------
+# 载荷对齐（审计 I-5 补遗）：names 必须与 sorted(set(ids)) 并行
+# ---------------------------------------------------------------------------
+
+
+def test_build_delete_payload_names_align_with_sorted_ids():
+    """names 按 sorted ids 并行：调用方传乱序/多目标时逐位对齐，不得错位。
+
+    build_delete_payload 去重排序 ids 后，payload["names"] 必须与
+    payload["target_ids"] 一一对应——digest 与「执行前重读比对」（按
+    sorted ids 重建 current）都以此为输入，错位 = 名称比对张冠李戴。
+    """
+    # 乱序多目标：调用方按 sorted(ids) 顺序给 names（preview 端点的约定）
+    payload = build_delete_payload(
+        target_type="bank_variable",
+        target_ids=[33, 11, 22],
+        project_id=7,
+        names=["alpha", "beta", "gamma"],  # id=11→alpha, 22→beta, 33→gamma
+    )
+    assert payload["target_ids"] == [11, 22, 33]
+    assert payload["names"] == ["alpha", "beta", "gamma"]
+
+
+def test_build_delete_payload_names_pad_and_truncate():
+    """names 数量不匹配时补空串/截断——数量必须等于去重后的 ids。"""
+    payload = build_delete_payload(
+        target_type="bank_variable", target_ids=[5, 3, 3], project_id=1,
+        names=["x"],  # 去重后 2 个 id，只给了 1 个名字
+    )
+    assert payload["target_ids"] == [3, 5]
+    assert payload["names"] == ["x", ""]  # 缺失补空串
+    payload2 = build_delete_payload(
+        target_type="bank_variable", target_ids=[5, 3], project_id=1,
+        names=["a", "b", "c"],  # 多余丢弃
+    )
+    assert payload2["names"] == ["a", "b"]
+
+
+def test_build_delete_payload_names_none_gives_empty_list():
+    """names=None → 空列表（沿用旧签名；执行端 names 空则跳过比对）。"""
+    payload = build_delete_payload(
+        target_type="api", target_ids=[9, 1], project_id=2)
+    assert payload["names"] == []

@@ -580,7 +580,10 @@ async def issue_confirm_token(
                     ErrorCode.NOT_FOUND, "目标不存在",
                     key="errors.aiAssistant.deleteTargetNotFound",
                 )
-            live_names = [p.name for p in owned]
+            # 名称按 id 升序（I-5 补遗）：与 build_delete_payload 内部
+            # sorted(set(ids)) 并行——SQL 行序不保证，InnoDB 主键序只是巧合。
+            live_names = [p.name for p in
+                          sorted(owned, key=lambda r: r.id)]
         elif payload.project_id is not None:
             project = await load_project_or_404(session, payload.project_id)
             await assert_member_strict(session, project, current_user)
@@ -648,7 +651,11 @@ async def preview_delete(
         target_type=payload.target_type,
         target_ids=payload.target_ids,
         project_id=payload.project_id,
-        names=[t["name"] for t in impact["targets"]],
+        # 名称按 target_id 升序对齐（I-5 补遗）：build_delete_payload 去重排序
+        # ids，names 必须与 sorted(ids) 一一对应（targets 是 SQL 行序，多目标
+        # 时不保证；按 id 排后两边 digest 输入才是同一份）。
+        names=[t["name"] for t in
+               sorted(impact["targets"], key=lambda x: x["id"])],
     )
     impact["payload_digest"] = c4_payload_digest(built)
     return impact
