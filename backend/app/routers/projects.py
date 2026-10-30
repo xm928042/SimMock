@@ -54,8 +54,6 @@ async def create_project(
     session: Annotated[AsyncSession, Depends(get_session)],
 ):
     """创建项目。当前用户自动成为 owner。"""
-    if body.faker_locale is not None:
-        _require_supported_faker_locale(body.faker_locale)
     # 校验 code 是否已被占用
     exists = (
         await session.execute(select(Project).where(Project.code == body.code))
@@ -67,6 +65,10 @@ async def create_project(
             key="errors.project.codeExists",
             params={"p1": str(body.code)},
         )
+    # 放在 code 冲突检查**之后**（2026-10-31 审计 P3）：两个字段同时非法时
+    # 保持旧的 409 优先级，不让新增字段改变老客户端看到的错误码。
+    if body.faker_locale is not None:
+        _require_supported_faker_locale(body.faker_locale)
 
     project = Project(
         code=body.code,

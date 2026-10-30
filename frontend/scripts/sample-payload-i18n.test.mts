@@ -446,6 +446,9 @@ console.log('== 7. 新建项目的 faker_locale ==')
       (f: (x: string) => string, g: () => string) => string
     yes(run(uiLangFor, () => 'en') === 'en', "★英文界面的默认 faker_locale = 'en'（中性英语，不是 en_US）")
     yes(run(uiLangFor, () => 'zh-CN') === 'zh_CN', '中文界面的默认 faker_locale = zh_CN')
+    // ★带地区的英文标签（en-US / en-GB）：直接比 `=== 'en'` 的实现会落到
+    // zh_CN，只有走 uiLangFor 前缀归一化才对（2026-10-31 审计 P3）。
+    yes(run(uiLangFor, () => 'en-US') === 'en', '★en-US 也归一到 en（必须经 uiLangFor）')
   } else {
     yes(false, 'defaultFakerLocale 里有 return 表达式')
   }
@@ -473,15 +476,27 @@ console.log('== 7. 新建项目的 faker_locale ==')
       make(() => 'en', { name: 'x', faker_locale: 'ja_JP' }).faker_locale === 'ja_JP',
       '★显式 faker_locale 覆盖默认值',
     )
-    // ★对象 spread 会连显式 undefined / null 一起覆盖进来；兜底必须用 `??`
-    // 且放在 spread 之后，否则「表单整体 spread」时默认值会被静默打掉。
+    // ★调用方字段必须原样保留：只断言 faker_locale 时，删掉 `...payload`
+    // 守卫仍绿，而 createProject 会只发 faker_locale（后端 422 缺 code）。
+    yes(
+      make(() => 'en', { code: 'c1', name: 'x' }).code === 'c1',
+      '★payload 的其它字段仍被 spread 进载荷（删掉 ...payload 要红）',
+    )
+    // ★对象 spread 会连显式 undefined / null 一起覆盖进来；兜底必须放在
+    // spread 之后，否则「表单整体 spread」时默认值会被静默打掉。
     yes(
       make(() => 'en', { name: 'x', faker_locale: undefined }).faker_locale === 'en',
-      '★显式 undefined 不打掉默认值（`??` 兜底）',
+      '★显式 undefined 不打掉默认值（`||` 兜底）',
     )
     yes(
       make(() => 'en', { name: 'x', faker_locale: null }).faker_locale === 'en',
       '显式 null 回落默认值',
+    )
+    // ★空串来自表单占位值，合法 locale 一定是非空字符串：必须回落默认，
+    // 而不是原样发给后端换 422（`??` 与 `||` 的差别，2026-10-31 审计 P3）。
+    yes(
+      make(() => 'en', { name: 'x', faker_locale: '' }).faker_locale === 'en',
+      '★空串回落默认值（`||` 而非 `??`）',
     )
   }
 }

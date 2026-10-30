@@ -277,6 +277,18 @@ async def dump_project_full(session: AsyncSession, project) -> dict[str, Any]:
     return snap
 
 
+def _restored_faker_locale(value: Any) -> str:
+    """快照里的假数据语言 → 可落库的值；非法/缺失退回默认。
+
+    快照是历史数据：可能是 null、非字符串（TypeError → 500）、或上游 Faker
+    已删掉 / 超长的 locale（MySQL 1406 → 500）。就算落进去，更新接口也会
+    拒绝这个值，用户再也改不回去 —— 一律在还原时收敛成受支持的值。
+    """
+    if isinstance(value, str) and faker_locales.is_supported(value):
+        return value
+    return faker_locales.DEFAULT_LOCALE
+
+
 async def restore_project_from_snapshot(
     session: AsyncSession, snapshot: dict[str, Any], *, fallback_owner_id: int
 ) -> Any:
@@ -312,7 +324,9 @@ async def restore_project_from_snapshot(
         is_disabled=bool(snapshot.get("is_disabled", False)),
         # 还原要带回假数据语言（D22 相邻）：不带就是「删项目顺手把语言重置成
         # 中文」。老快照没有这个键 → 退回默认 zh_CN（当年的默认值）。
-        faker_locale=snapshot.get("faker_locale") or faker_locales.DEFAULT_LOCALE,
+        # 快照是历史数据，值可能不是字符串（TypeError）或已下线/超长
+        # （MySQL 1406 → 500）；非法一律退回默认，不让还原被一份脏快照卡死。
+        faker_locale=_restored_faker_locale(snapshot.get("faker_locale")),
         # 还原要**带回**保留期，不带就是「删项目顺手把保留策略清了」。
         # 老快照（没有这个键）退回当年默认 90，不能退回今天的新建默认 30；
         # 键存在但为 null 则是当年就是「永久保留」，照原样保留。

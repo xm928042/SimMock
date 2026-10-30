@@ -217,3 +217,72 @@ async def test_project_delete_then_admin_restore(session):
             mems = (await s3.execute(
                 select(ProjectMember).where(ProjectMember.project_id == back[0].id))).scalars().all()
             assert [m.user_id for m in mems] == [u.id]
+
+
+async def test_restore_old_snapshot_without_faker_locale_falls_back(session):
+    """老快照缺 faker_locale / 值是脏数据 → 还原落默认 zh_CN，不能 500。
+
+    2026-10-31 审计 P3：`snapshot.get("faker_locale")` 原样落库时，非字符串
+    触发 TypeError（500），超长或已下线的 locale 触发 MySQL 1406（500）。
+    快照是历史数据，还原路径必须自己收敛，不能假设它永远干净。
+    """
+    from app.db import SessionLocal as _SL
+    from app.models.audit_log import AuditLog
+    from app.template import faker_locales
+
+    admin = User(username="admin", password_hash=hash_password("p"), is_admin=True)
+    session.add(admin)
+    await session.commit()
+    await session.refresh(admin)
+
+    async def _delete_and_get_log(code: str) -> int:
+        p = Project(code=code, name=code, owner_id=admin.id, faker_locale="en")
+        session.add(p)
+        await session.commit()
+        await session.refresh(p)
+        pid = p.id
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+            r = await c.delete(f"/api/v1/projects/{pid}", headers=_bearer("admin"))
+            assert r.status_code == 204, r.text
+            logs = await c.get(
+                "/api/v1/audit-logs?action=delete&resource_type=project&page_size=50",
+                headers=_bearer("admin"),
+            )
+            assert logs.status_code == 200, logs.text
+        items = [i for i in logs.json()["items"] if (i.get("resource_name") or "") == code]
+        assert items, logs.text[:300]
+        return items[0]["id"]
+
+    async def _rewrite_snapshot(lid: int, mutate) -> None:
+        async with _SL() as s:
+            log = (
+                await s.execute(select(AuditLog).where(AuditLog.id == lid))
+            ).scalar_one()
+            snap = dict(log.snapshot_before or {})
+            mutate(snap)
+            log.snapshot_before = snap
+            await s.commit()
+
+    async def _restore(lid: int, code: str) -> Project:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+            r = await c.post(f"/api/v1/audit-logs/{lid}/restore", headers=_bearer("admin"))
+            assert r.status_code == 200, r.text
+        async with _SL() as s:
+            rows = (
+                await s.execute(select(Project).where(Project.code == code))
+            ).scalars().all()
+            assert len(rows) == 1, [x.code for x in rows]
+            return rows[0]
+
+    cases = [
+        ("old-nokey", lambda s: s.pop("faker_locale", None)),
+        ("old-null", lambda s: s.__setitem__("faker_locale", None)),
+        ("old-bogus", lambda s: s.__setitem__("faker_locale", "xx_YY")),
+        ("old-long", lambda s: s.__setitem__("faker_locale", "x" * 40)),
+        ("old-int", lambda s: s.__setitem__("faker_locale", 42)),
+    ]
+    for code, mutate in cases:
+        lid = await _delete_and_get_log(code)
+        await _rewrite_snapshot(lid, mutate)
+        row = await _restore(lid, code)
+        assert row.faker_locale == faker_locales.DEFAULT_LOCALE, (code, row.faker_locale)

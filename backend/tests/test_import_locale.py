@@ -129,19 +129,47 @@ def _eval_expr(node: ast.AST, names: dict) -> object:
     return eval(compile(expr, str(PORT), "eval"), {"__builtins__": __builtins__}, names)
 
 
-def _assignments(fn_name: str, var: str) -> list[ast.Assign]:
-    return [
-        node for node in ast.walk(_func(fn_name))
-        if isinstance(node, ast.Assign)
-        and any(isinstance(t, ast.Name) and t.id == var for t in node.targets)
-    ]
+def _assignments(fn_name: str, var: str) -> list[ast.AST]:
+    """所有把 `var` **重新绑定**的语句节点，不只 `x = …`。
+
+    2026-10-31 审计 P3：旧版只认 `ast.Assign` + `Name` 目标 —— 分支里写
+    `default_stub_name: str = "默认响应"`（AnnAssign）、`a = default_stub_name = …`
+    （多目标）或 `for default_stub_name in …` 都能绕过「只允许一处赋值」。
+    只认 `Store` 上下文的 Name：`d[default_stub_name] = x` 是读不是绑定。
+    """
+
+    def binds(node: ast.AST) -> bool:
+        return any(
+            isinstance(n, ast.Name) and n.id == var and isinstance(n.ctx, ast.Store)
+            for n in ast.walk(node)
+        )
+
+    out: list[ast.AST] = []
+    for node in ast.walk(_func(fn_name)):
+        if isinstance(node, ast.Assign):
+            if any(binds(t) for t in node.targets):
+                out.append(node)
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+            if binds(node.target):
+                out.append(node)
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            if binds(node.target):
+                out.append(node)
+        elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            if any(binds(g.target) for g in node.generators):
+                out.append(node)
+    return out
 
 
 def _assignment_value(fn_name: str, var: str) -> ast.AST:
     nodes = _assignments(fn_name, var)
     if not nodes:
         raise AssertionError(f"{fn_name} 里找不到对 {var} 的赋值")
-    return nodes[0].value
+    value = getattr(nodes[0], "value", None)
+    assert value is not None, (
+        f"{fn_name} 里 {var} 的绑定不是赋值语句：{ast.dump(nodes[0])[:200]}"
+    )
+    return value
 
 
 def test_default_stub_name_assignment_is_locale_driven():
@@ -211,6 +239,19 @@ def test_is_default_stub_compares_against_locale_default():
     assert isinstance(value.left, ast.Name) and value.left.id == "stub_name"
     comp = value.comparators[0]
     assert isinstance(comp, ast.Name) and comp.id == "default_stub_name", ast.dump(comp)
+
+
+def test_is_default_stub_assigned_once():
+    """is_default_stub 也只允许一处绑定。
+
+    2026-10-31 审计 P3：分支里再写一次 `is_default_stub = False` 时，
+    「和默认名比」的守卫仍绿，而该分支下自动名会被当成用户自定义名 ——
+    英文模板里冒出中文「默认响应」。
+    """
+    nodes = _assignments("_execute_import", "is_default_stub")
+    assert len(nodes) == 1, (
+        f"is_default_stub 被绑定 {len(nodes)} 次（行号 {[n.lineno for n in nodes]}）"
+    )
 
 
 # ---------- 接线：源码结构 ----------

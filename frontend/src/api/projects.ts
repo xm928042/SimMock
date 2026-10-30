@@ -88,12 +88,15 @@ function defaultFakerLocale(): string {
 
 /** 创建项目 */
 export function createProject(payload: Partial<Project>) {
-  // 兜底放在 spread **之后**并用 `??`：调用方显式传了值就赢，但显式 `undefined`
-  // 不能把默认值打掉（对象 spread 会连 undefined 一起覆盖进来）。
+  // 兜底放在 spread **之后**：对象 spread 会把显式 `undefined` / `null` 一起
+  // 覆盖进来，放在前面等于没兜底。
+  // 用 `||` 而不是 `??`（2026-10-31 审计 P3）：合法的 locale 一定是非空字符串，
+  // 空串只可能来自表单占位值 —— 用 `??` 会把它原样发给后端换来 422，
+  // 而用户的本意是「没选，用默认」。
   // 后端 ProjectCreate 已接收该字段；缺省（老客户端）落 zh_CN。
   return api.post<Project>('/api/v1/projects', {
     ...payload,
-    faker_locale: payload.faker_locale ?? defaultFakerLocale(),
+    faker_locale: payload.faker_locale || defaultFakerLocale(),
   })
 }
 

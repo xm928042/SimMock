@@ -563,3 +563,12 @@ async def test_create_project_faker_locale_follows_ui_language(session):
             json={"code": "loc-bad", "name": "BAD", "faker_locale": "xx_YY"},
         )
         assert r_bad.status_code == 400, r_bad.text
+
+        # 两个字段同时非法时保持旧的 409 优先级（2026-10-31 审计 P3）：
+        # 新增字段的校验不能改变老客户端看到的错误码。
+        r_dup = await c.post(
+            "/api/v1/projects",
+            headers=_bearer("alice"),
+            json={"code": "loc-en", "name": "DUP", "faker_locale": "xx_YY"},
+        )
+        assert r_dup.status_code == 409, r_dup.text
