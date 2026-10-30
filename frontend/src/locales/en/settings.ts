@@ -76,6 +76,7 @@ export default {
   useStoredKey: 'Use the stored key',
   useInputKey: 'Enter a key for this test',
   testKeyPlaceholder: 'For this test only, never stored',
+  testCostHint: 'Checks the model list, then sends one minimal chat probe (about 1 token) — only a model that can answer counts as reachable',
   noHostedKeyAlert: 'No hosted key — fill one in the editor or enter one here',
   dialogNewPreset: 'New Preset',
   dialogEditPreset: 'Edit Preset',

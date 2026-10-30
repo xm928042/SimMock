@@ -3145,6 +3145,20 @@ def _summarize_upstream_body(resp: "httpx.Response", limit: int = 300) -> str:
     return re.sub(r"\s+", " ", text)[:limit]
 
 
+def _mask_secret(text: str, secret: str | None) -> str:
+    """把上游回显的凭据从摘要里抹掉。
+
+    上游常把请求里的 Key 原样回显（"Incorrect API key provided: sk-..."），
+    而这段摘要会经 ``detail`` 直接展示给**项目成员**（连通测试只要求成员
+    身份，不要求管理员）。Key 在配置接口里是 write-only 的，不该从这条
+    侧路漏出去。``redact_text`` 只认 ``key=value`` / JSON 结构，认不出裸的
+    高熵串，所以这里按「我们刚发出去的那个 Key」做精确替换。
+    """
+    if not secret or len(secret) < 8:
+        return text
+    return text.replace(secret, "***")
+
+
 class AIUpstreamError(AppError):
     """上游 AI 供应商返回非 200。
 
@@ -3532,11 +3546,17 @@ async def test_connectivity(
     只测用户填写的地址本身，不盲猜其它版本段。探测方式由 probe_mode 开关控制
     （AI 配置页"连通测试"下拉框，默认 auto）：
 
-    - auto  ：GET /models（免费，无 token 消耗）→ 200 直接可用并返回模型列表；
-              部分供应商无此端点 → 再 POST chat/completions 探测
+    - auto  ：GET /models（免费）→ 200 **再补一次** POST chat/completions
+              （max_tokens=1，约 1 token）确认这个模型真的能回答；
+              部分供应商无 /models 端点 → 直接走对话探测
     - models ：只 GET /models，一分钱 token 不花；非 200 即判失败
     - chat   ：只 POST chat/completions（max_tokens=1，约 1 token），跳过 /models，
               适合明确没有 /models 的供应商
+
+    **auto 为什么不能止步于 /models**：`/models` 200 只证明「地址通、Key 对」，
+    不证明「这个模型能用」。2026-10-31 实测：DeepSeek V4.1 Flash 的 `/models`
+    恒 200，chat 恒 429 `insufficient_quota`——旧逻辑据此判可用，管理员看到
+    绿色，用户每次提问都失败。想零成本只验地址与 Key，选 `models`。
 
     为何必须拼接后缀：base_url 存的是"前缀"而非完整接口（OpenAI 兼容协议规定
     /models、/chat/completions 两个端点路径），光测裸前缀一定是 404/HTML，
@@ -3546,6 +3566,10 @@ async def test_connectivity(
     api_format = _normalize_api_format(api_format)
     headers = _protocol_headers(api_format, api_key)
     tried: list[str] = []
+
+    def _summary(r: "httpx.Response") -> str:
+        """上游错误摘要：统一出口，顺手把回显的 Key 打码（见 _mask_secret）。"""
+        return _mask_secret(_summarize_upstream_body(r), api_key)
     if api_format in ("anthropic", "openai_responses"):
         # 原生协议无 /models：单发最小 POST 探测（约 1~2 token），忽略 probe_mode
         endpoint = _protocol_endpoint(base_url, api_format)
@@ -3588,8 +3612,18 @@ async def test_connectivity(
                     "detail": f"路径可达但鉴权失败（{resp.status_code}）："
                     "请检查 API Key 是否正确/有效",
                 }
+            if resp.status_code == 429:
+                # 与 openai_chat 分支同口径：429 是额度/限流，不是「地址填错了」。
+                summary429 = _summary(resp)
+                return {
+                    "ok": False, "url": endpoint, "models": [], "tried": tried,
+                    "detail": (
+                        f"上游限流或额度耗尽（429）：{summary429}。"
+                        "请检查该模型的额度/频率限制；若上游给了重置时间，等它过去再测。"
+                    ),
+                }
             if resp.status_code == 400:
-                summary400 = _summarize_upstream_body(resp)
+                summary400 = _summary(resp)
                 if _looks_like_auth_rejection(summary400):
                     return {
                         "ok": False, "url": endpoint, "models": [], "tried": tried,
@@ -3606,7 +3640,7 @@ async def test_connectivity(
                         f"上游提示：{summary400}"
                     ),
                 }
-            summary = _summarize_upstream_body(resp)
+            summary = _summary(resp)
             return {
                 "ok": False, "url": "", "models": [], "tried": tried,
                 "detail": f"连通失败：{endpoint} 返回 {resp.status_code}（{summary}）。"
@@ -3624,6 +3658,11 @@ async def test_connectivity(
                 "detail": f"API 地址不可用：{reason}",
             }
     models_note = ""
+    models_list: list[str] = []
+    #: `/models` 是否真的过了。auto 模式下它**只是前提**，不是结论——
+    #: 2026-10-31 实测：DeepSeek V4.1 Flash 的 `/models` 恒 200，chat 恒 429
+    #: `insufficient_quota`，旧逻辑据此判「可用」，管理员看到绿色、用户每次提问都失败。
+    models_ok = False
     if want_models:
         async with _client_for(proxy_url, 20) as client:
             try:
@@ -3637,7 +3676,6 @@ async def test_connectivity(
             tried.append(models_url)
             if resp is not None:
                 if resp.status_code == 200:
-                    models: list[str] = []
                     try:
                         data = resp.json()
                         items = data.get("data") or data.get("models") or []
@@ -3648,16 +3686,22 @@ async def test_connectivity(
                                 if isinstance(m, dict):
                                     name = m.get("id") or m.get("name") or m.get("slug")
                                     if name:
-                                        models.append(str(name))
+                                        models_list.append(str(name))
                                 elif isinstance(m, str) and m.strip():
-                                    models.append(m.strip())
-                            models = models[:20]
+                                    models_list.append(m.strip())
+                            models_list = models_list[:20]
                     except Exception:  # noqa: BLE001
-                        models = []
-                    return {"ok": True, "url": models_url, "models": models, "tried": tried, "detail": ""}
-                models_note = f"{models_url} 返回 {resp.status_code}：{_summarize_upstream_body(resp)}"
+                        models_list = []
+                    models_ok = True
+                else:
+                    models_note = f"{models_url} 返回 {resp.status_code}：{_summary(resp)}"
         if mode == "models":
             # 仅模型列表模式：不花 token 做 chat 探测，非 200 即判失败
+            if models_ok:
+                return {
+                    "ok": True, "url": models_url, "models": models_list,
+                    "tried": tried, "detail": "",
+                }
             return {
                 "ok": False, "url": "", "models": [], "tried": tried,
                 "detail": (
@@ -3665,7 +3709,7 @@ async def test_connectivity(
                     "若该供应商本就没有 /models，请把探测方式切回「自动」或「仅对话探测」再测"
                 ),
             }
-    # auto（/models 不可用）或 chat 模式 → chat/completions 探测
+    # auto（/models 不可用，或过了但要验模型能不能回答）或 chat 模式 → chat/completions 探测
     if want_chat:
         payload = {
             "model": model or "gpt-4o-mini",
@@ -3673,15 +3717,29 @@ async def test_connectivity(
             "max_tokens": 1,
         }
         tried.append(chat_url)
+        # /models 已经过了时，先说清哪一步过的，否则管理员会被引去改地址
+        # （额度耗尽曾被说成"填成了控制台地址"）。前缀只陈述事实、不下结论：
+        # 早先写死「地址与 Key 可达，问题出在该模型上」，可 401/403（Key 不对）、
+        # 404（对话端点路径不对）、网络错误（根本不可达）都会撞上这句，
+        # 于是同一条消息前半句说"可达"、后半句叫你"检查地址是否可达"。
+        passed = "/models 通过，但对话探测失败：" if models_ok else ""
         async with _client_for(proxy_url, 20) as client:
             try:
                 resp = await _pinned_post(client, chat_url, json=payload, headers=headers)
             except httpx.HTTPError as e:
                 return {
                     "ok": False, "url": "", "models": [], "tried": tried,
-                    "detail": f"网络错误：请求 {chat_url} 失败（{type(e).__name__}: {e}），请检查地址是否可达/有无拼写错误",
+                    "detail": passed + f"网络错误：请求 {chat_url} 失败（{type(e).__name__}: {e}），请检查地址是否可达/有无拼写错误",
                 }
             if resp.status_code == 200:
+                if models_ok:
+                    # 不写「模型列表…通过」：/models 200 但响应体不是 JSON 时
+                    # models_list 是空的，那句话就名不副实（列表本身走 models 字段）。
+                    return {
+                        "ok": True, "url": chat_url, "models": models_list,
+                        "tried": tried,
+                        "detail": "连通成功（地址与 Key 可达，该模型可正常回答）",
+                    }
                 return {
                     "ok": True, "url": chat_url, "models": [], "tried": tried,
                     "detail": "连通成功（该供应商不提供 /models，已用最小对话探测验证）",
@@ -3689,25 +3747,44 @@ async def test_connectivity(
             if resp.status_code in (401, 403):
                 return {
                     "ok": False, "url": chat_url, "models": [], "tried": tried,
-                    "detail": f"路径可达但鉴权失败（{resp.status_code}）：请检查 API Key 是否正确/有效",
+                    "detail": passed + f"路径可达但鉴权失败（{resp.status_code}）：请检查 API Key 是否正确/有效",
+                }
+            if resp.status_code == 429:
+                # 429 与地址无关：旧逻辑落到下面的通用分支，文案指向"控制台地址"。
+                summary429 = _summary(resp)
+                detail429 = passed + (
+                    f"上游限流或额度耗尽（429）：{summary429}。"
+                    "请检查该模型的额度/频率限制；若上游给了重置时间，等它过去再测。"
+                )
+                if models_note:
+                    # 通用分支会追加这一行；提前 return 不能把它弄丢
+                    # （/models 也失败时，那一步的原因同样要能看见）。
+                    detail429 += f"\n/models 探测：{models_note}"
+                return {
+                    "ok": False, "url": chat_url, "models": [], "tried": tried,
+                    "detail": detail429,
                 }
             if resp.status_code == 400:
                 return {
                     "ok": False, "url": chat_url, "models": [], "tried": tried,
-                    "detail": (
+                    "detail": passed + (
                         f"路径可达但请求被拒（400）：请检查模型名「{model}」是否正确。"
-                        f"上游提示：{_summarize_upstream_body(resp)}"
+                        f"上游提示：{_summary(resp)}"
                     ),
                 }
-            summary = _summarize_upstream_body(resp)
+            summary = _summary(resp)
             if resp.status_code == 404:
                 hint = (
+                    # /models 过了就说明版本段是对的（同一前缀），别再叫用户改它
+                    "同一前缀下 /models 已通过，版本段是对的；请确认该供应商的"
+                    "对话端点是否就是 /chat/completions（有的网关只代理 /models）"
+                    if models_ok else
                     "地址路径不存在：请核对 API 地址的版本段/后缀是否正确"
                     "（应与供应商文档中的 API Base URL 完全一致），注意不要多拼 /chat/completions"
                 )
             else:
                 hint = "请核对 API 地址是否填成了官网/控制台地址，或联系供应商确认接入地址"
-            detail = f"连通失败：{chat_url} 返回 {resp.status_code}（{summary}）。{hint}"
+            detail = passed + f"连通失败：{chat_url} 返回 {resp.status_code}（{summary}）。{hint}"
             if models_note:
                 detail += f"\n/models 探测：{models_note}"
             return {

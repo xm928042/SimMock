@@ -295,6 +295,7 @@
           </el-form-item>
           <el-alert v-else-if="!provTestHasKey" type="warning" :closable="false" show-icon
             :title="t('settings.noHostedKeyAlert')" />
+          <div class="ss-row-desc">{{ t('settings.testCostHint') }}</div>
         </el-form>
         <template #footer>
           <el-button size="small" @click="provTestVisible = false">{{ t('common.action.cancel') }}</el-button>

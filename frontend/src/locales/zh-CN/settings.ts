@@ -75,6 +75,7 @@ export default {
   useStoredKey: '用已存 Key 测试',
   useInputKey: '本次输入 Key',
   testKeyPlaceholder: '仅本次测试用，不存库',
+  testCostHint: '会先查模型列表，再发一次最小对话探测（约 1 token）：只有真的能回答才算连通',
   noHostedKeyAlert: '未托管 Key，去编辑页填写或本次输入',
   dialogNewPreset: '新建预设',
   dialogEditPreset: '编辑预设',

@@ -629,6 +629,11 @@ async def test_provider_test_stored_or_supplied_key(session, monkeypatch):
     async def _fake_pinned_get(client, url, **kwargs):
         return await client.get(url, **kwargs)
     monkeypatch.setattr(ai_mod, "_pinned_get", _fake_pinned_get)
+    # auto 模式在 /models 通过后还会补一次最小对话探测（POST）；
+    # 本用例只验 Key 二选一，钉 IP 交给 _pinned_get 的同类桩即可。
+    async def _fake_pinned_post(client, url, **kwargs):
+        return await client.post(url, **kwargs)
+    monkeypatch.setattr(ai_mod, "_pinned_post", _fake_pinned_post)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         H = _bearer("root")
         hosted = await _mk_hosted_system(c, key="stored-k")
