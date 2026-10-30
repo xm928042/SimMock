@@ -135,7 +135,7 @@ node --experimental-strip-types scripts/json-tree-pickable.test.mts
 | 28 | bank-op-http-tabs | 36 | 70 | glossary-bans | 20 |
 | 29 | page-style | 136 | 71 | i18n-key-usage | 3 |
 | 30 | chip-contrast | 133 | 72 | no-hardcoded-cjk | 3 |
-| 31 | header-grid-overflow | 17 | 73 | sample-payload-i18n | 49 |
+| 31 | header-grid-overflow | 17 | 73 | sample-payload-i18n | 63 |
 | 32 | mock-endpoint-button | 23 | 74 | assistant-intents | 10 |
 | 33 | guards-registered | 5 | 75 | ai-assistant-sse | 23 |
 | 34 | alert-contrast | 47 | 76 | manual-provider | 16 |
@@ -147,7 +147,7 @@ node --experimental-strip-types scripts/json-tree-pickable.test.mts
 | 40 | login-reflow | 18 | 82 | assistant-route | 32 |
 | 41 | project-vars | 144 | 83 | ai-personal-flag | 10 |
 | 42 | function-library-snippet | 116 |  |  |  |
-| | | | | **合计** | **4804** |
+| | | | | **合计** | **4818** |
 <!-- recount:end -->
 
 > 2026-10-30 这次是**脚本重数**（`scripts/recount-assertions.mjs`：把 `package.json`

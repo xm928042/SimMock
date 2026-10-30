@@ -27,6 +27,26 @@ from app.utils.pagination import MAX_PAGE, page_offset
 router = APIRouter()
 
 
+def _require_supported_faker_locale(loc: str) -> None:
+    """假数据语言必须是 Faker 当前支持的 locale（创建/更新同口径）。
+
+    必须在写库前校验：合法值来自 Faker 的可用 locale，而那是个**会变的**
+    集合（上游 Faker 升降级可能增删）。放进 DB 层 CHECK/ENUM 的话，
+    「上游删了一个 locale」会变成「想改都得先改约束」。
+    """
+    if not faker_locales.is_supported(loc):
+        # 出路信息拼进 message（而不是另开参数）：中文 message 是 AI 修复
+        # 链路与日志的输入，必须自洽可读；可翻译的机器可读部分走 key+params。
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"不支持的假数据语言 {loc!r}；"
+            f"可用值见 GET /api/v1/template/faker/locales"
+            f"（共 {len(faker_locales.ALL_LOCALES)} 个）",
+            key="errors.project.unsupportedFakerLocale",
+            params={"p1": repr(loc), "p2": str(len(faker_locales.ALL_LOCALES))},
+        )
+
+
 @router.post("/projects", response_model=ProjectRead, status_code=201)
 async def create_project(
     body: ProjectCreate,
@@ -34,6 +54,8 @@ async def create_project(
     session: Annotated[AsyncSession, Depends(get_session)],
 ):
     """创建项目。当前用户自动成为 owner。"""
+    if body.faker_locale is not None:
+        _require_supported_faker_locale(body.faker_locale)
     # 校验 code 是否已被占用
     exists = (
         await session.execute(select(Project).where(Project.code == body.code))
@@ -56,6 +78,8 @@ async def create_project(
         fallback_upstream=body.fallback_upstream,
         record_misses=body.record_misses,
         is_public=body.is_public,
+        # 前端按界面语言传（D22）；缺省落中文，老客户端不变。
+        faker_locale=body.faker_locale or faker_locales.DEFAULT_LOCALE,
         # schema 里已 default=30；这里仍显式传，避免「漏传字段 → NULL=永久保留」
         # 与「新建默认 30」两条语义在 create 上打架（用户新建即永久保留，违背预期）
         log_retention_days=body.log_retention_days,
@@ -261,21 +285,7 @@ async def update_project(
     snapshot_before = ProjectRead.model_validate(project).model_dump(mode="json")
     update_data = body.model_dump(exclude_unset=True)
     if "faker_locale" in update_data:
-        # 必须在写库前校验：合法值来自 Faker 的可用 locale，而那是个**会变的**
-        # 集合（上游 Faker 升降级可能增删）。放进 DB 层 CHECK/ENUM 的话，
-        # 「上游删了一个 locale」会变成「想改都得先改约束」。
-        loc = update_data["faker_locale"]
-        if not faker_locales.is_supported(loc):
-            # 出路信息拼进 message（而不是另开参数）：中文 message 是 AI 修复
-            # 链路与日志的输入，必须自洽可读；可翻译的机器可读部分走 key+params。
-            raise AppError(
-                ErrorCode.BAD_REQUEST,
-                f"不支持的假数据语言 {loc!r}；"
-                f"可用值见 GET /api/v1/template/faker/locales"
-                f"（共 {len(faker_locales.ALL_LOCALES)} 个）",
-                key="errors.project.unsupportedFakerLocale",
-                params={"p1": repr(loc), "p2": str(len(faker_locales.ALL_LOCALES))},
-            )
+        _require_supported_faker_locale(update_data["faker_locale"])
     if "default_ai_binding_id" in update_data:
         bid = update_data["default_ai_binding_id"]
         if bid is not None:

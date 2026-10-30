@@ -2,6 +2,8 @@
  * 项目相关接口封装
  */
 import api from './client'
+import { currentLocaleTag } from '@/locales'
+import { uiLangFor } from '@/utils/uiLang'
 
 export interface Project {
   id: number
@@ -73,9 +75,26 @@ export function getProject(id: number) {
   return api.get<Project>(`/api/v1/projects/${id}`)
 }
 
+/**
+ * 新建项目的默认假数据语言（D22）：跟随**界面语言**，不是浏览器语言。
+ *
+ * ⚠️ 英文给 `en` 而不是 `en_US`：`faker_locales.py` 已裁定 `${faker_en}`
+ * 取中性的 `en`，落到 en_US 会让用户在不知情时拿到美国格式的地址/电话。
+ * 后端 ProjectCreate 的默认值仍是 zh_CN（老客户端不变），这里只覆盖新建入口。
+ */
+function defaultFakerLocale(): string {
+  return uiLangFor(currentLocaleTag()) === 'en' ? 'en' : 'zh_CN'
+}
+
 /** 创建项目 */
 export function createProject(payload: Partial<Project>) {
-  return api.post<Project>('/api/v1/projects', payload)
+  // 兜底放在 spread **之后**并用 `??`：调用方显式传了值就赢，但显式 `undefined`
+  // 不能把默认值打掉（对象 spread 会连 undefined 一起覆盖进来）。
+  // 后端 ProjectCreate 已接收该字段；缺省（老客户端）落 zh_CN。
+  return api.post<Project>('/api/v1/projects', {
+    ...payload,
+    faker_locale: payload.faker_locale ?? defaultFakerLocale(),
+  })
 }
 
 /** 更新项目 */

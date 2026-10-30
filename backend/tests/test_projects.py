@@ -527,3 +527,39 @@ async def test_fallback_headers_hidden_from_readonly_viewer(session):
         assert listed.status_code == 200
         row = next(p for p in listed.json()["items"] if p["id"] == pid)
         assert row["fallback_upstream"]["headers"] == {}
+
+
+@pytest.mark.asyncio
+async def test_create_project_faker_locale_follows_ui_language(session):
+    """D22：前端按界面语言传 faker_locale；后端必须接收、校验并落库。
+
+    2026-10-31 审计 P1：`ProjectCreate` 原先没有这个字段，Pydantic 的
+    `extra=ignore` 把前端传的值静默丢掉 —— 英文界面新建项目仍是 zh_CN，
+    整个 D22 功能实际没生效。纯前端守卫只验证"载荷长什么样"，看不到这一层。
+    """
+    await _seed_user(session, "alice")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r_en = await c.post(
+            "/api/v1/projects",
+            headers=_bearer("alice"),
+            json={"code": "loc-en", "name": "EN", "faker_locale": "en"},
+        )
+        assert r_en.status_code == 201, r_en.text
+        assert r_en.json()["faker_locale"] == "en"
+
+        # 缺省（老客户端 / 中文界面）→ zh_CN
+        r_old = await c.post(
+            "/api/v1/projects",
+            headers=_bearer("alice"),
+            json={"code": "loc-old", "name": "OLD"},
+        )
+        assert r_old.status_code == 201, r_old.text
+        assert r_old.json()["faker_locale"] == "zh_CN"
+
+        # 非法值必须 400（与更新接口同口径），不能静默落默认
+        r_bad = await c.post(
+            "/api/v1/projects",
+            headers=_bearer("alice"),
+            json={"code": "loc-bad", "name": "BAD", "faker_locale": "xx_YY"},
+        )
+        assert r_bad.status_code == 400, r_bad.text

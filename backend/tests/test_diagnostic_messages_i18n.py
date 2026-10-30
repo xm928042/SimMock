@@ -914,7 +914,10 @@ def test_import_bad_api_reason_takes_english_half():
     """badApi 的 p3 与 badStub 的 p4 共用 import_error_reason_en；英文优先取 `.en`。"""
     code_only, helper = _import_reason_helper_src()
     assert 'reason = import_error_reason_en(e)' in code_only, "badApi 的 p3 没走共用函数"
-    assert '"p4": import_error_reason_en(e),' in code_only, "badStub 的 p4 没走共用函数"
+    # 2026-10-31 D21：p4 外面补了 str(...) —— test_error_contract 要求 params 的
+    # 每个值都包 str/repr（防对象塞进 json.dumps 处 500）。断言跟着改成新形状，
+    # 仍然钉住「p4 走共用函数」这个不变量。
+    assert '"p4": str(import_error_reason_en(e)),' in code_only, "badStub 的 p4 没走共用函数"
     assert 'getattr(e, "en", "")' in helper, "helper 没有取 .en"
     assert "isinstance(e, I18nValueError)" in helper, "helper 没处理 I18nValueError（它没有 .en）"
     # helper 的 return 值里不许有中文字面量（棘轮的"函数返回中文"索引按
@@ -933,4 +936,4 @@ def test_import_reason_self_check():
     assert mutated_helper != helper, "锚点没匹配到（判据失配）"
     # 两个调用点必须仍然指向 helper（变异掉 helper 而调用点不变才抓得住）
     assert 'reason = import_error_reason_en(e)' in code_only
-    assert '"p4": import_error_reason_en(e),' in code_only
+    assert '"p4": str(import_error_reason_en(e)),' in code_only

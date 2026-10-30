@@ -3,9 +3,11 @@
  *
  * 后端约定见 backend/app/routers/port.py：
  * - export 返回 schema_version=1 的整项目快照
- * - import 接 {data, conflict_strategy='rename'}，返回汇总数字
+ * - import 接 {data, conflict_strategy='rename', locale='zh'}，返回汇总数字
  */
 import api from './client'
+import { currentLocaleTag } from '@/locales'
+import { uiLangFor } from '@/utils/uiLang'
 
 export interface PortExport {
   schema_version: number
@@ -67,7 +69,10 @@ export function importProject(
 ) {
   return api.post<PortImportSummary>(
     `/api/v1/projects/${projectId}/import`,
-    { data, conflict_strategy: conflictStrategy },
+    // locale 决定「包里没写名字的响应模板」落库时的默认名（D21）。
+    // 必须发**界面语言**而不是 navigator.language：两者可以不同，
+    // 后端也只认 'zh' | 'en'（'zh-CN' 会被判成英文，见 utils/uiLang.ts）。
+    { data, conflict_strategy: conflictStrategy, locale: uiLangFor(currentLocaleTag()) },
   )
 }
 
@@ -79,6 +84,7 @@ export function importOpenApi(
 ) {
   return api.post<PortImportSummary>(
     `/api/v1/projects/${projectId}/import-openapi`,
-    { spec, conflict_strategy: conflictStrategy },
+    // 同 importProject：OpenAPI 转换出的默认模板名按界面语言取（D21）
+    { spec, conflict_strategy: conflictStrategy, locale: uiLangFor(currentLocaleTag()) },
   )
 }

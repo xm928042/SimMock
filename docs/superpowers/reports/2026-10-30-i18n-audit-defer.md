@@ -527,3 +527,34 @@ sandbox 的规模闸用 `_Reason(zh, en)` / `_BigNum(zh, en)`，分类只判一�
 | 变异 6 条（M1 / M2 / S1 结构漂移 / S2 注释伪装 / S5 空白变体 / A1 语言源） | 全部按预期红，还原 cmp 一致 |
 | Playwright 英文界面 | 新建 Error body → `"Invalid parameters"`；插入 error 片段 → `"Missing required parameter"` |
 | Playwright 中文界面 | 插入 error 片段 → `"缺少必填参数"`（英文变体没有顶掉中文） |
+
+---
+
+## 2026-10-31 收尾：D20 / D21 / D22 / D23 状态
+
+> 上表是 10-30 的原始记录，**不改写**；本节只记「后来做了什么、证据在哪」。
+
+| # | 状态 | 落点与判据 |
+|---|---|---|
+| D20 | **已完成**（`5f6e825`） | `ai_assist.py` 的 `_SWITCH_SAMPLE_COPY` / `_LOGIN_PAGE_EXAMPLE_EN` 按 `ui_lang` 取示例载荷；新增 `normalize_ui_lang()`，路由层与 `build_system_prompt()` 各归一化一次（`'zh-CN'` 不再被判成英文）。`golden_prompts.json` 增加 en+text 条目并重生成。守卫 `backend/benchmark/tests/test_prompt_payload_language.py`（17 条）：英文提示词不含 `ZH_PAYLOAD_TOKENS`、中文提示词**仍有**这些词（正样本）、两语言登录示例结构一致且都能过 `lint_template` |
+| D21 | **已完成** | `port.py`：`ImportRequest` / `OpenApiImportRequest` 新增 `locale: 'zh'\|'en'`（默认 zh，老客户端不变），透传到 `_execute_import(..., locale)` 与 `openapi_to_native(spec, locale)`；`ApiExample(name=…)`、`where=` 的中文兜底名全部改为 `default_stub_name = default_example_name(locale)`。前端 `api/port.ts` 两个导入入口发 `uiLangFor(currentLocaleTag())`（界面语言，不是 navigator.language）。**另修一处死代码**：`ExampleImportBase` 继承了 `ExampleBase.name` 的中文默认值，Pydantic 在校验阶段就填上「默认响应」，导入内核的 `or default_stub_name` 永远不生效 —— 改为 `name: str | None = Field(default=None, …)`（创建入口的基类默认值不动）。两个端点用**关键字** `locale=body.locale` 传（审计 P2：位置传参时与 strategy 互换，守卫仍绿）。守卫 `backend/tests/test_import_locale.py`（15 条，表达式从源码 AST 取出后求值；另钉「`default_stub_name` 只赋值一次」「`stub_name = ex.name`」）+ `tests/test_port.py` 三条 API 级测试（locale / OpenAPI locale / 显式名保留，真实 MySQL）+ 前端 `sample-payload-i18n.test.mts` 第 6 节 |
+| D21 附带修复 | **已修** | HEAD 的 `badStub` p3 条件写反（`str(stub_name) if is_zh_default else "untitled example"`）：**自动名**「默认响应」反而被塞进英文模板，用户起的名字被替换成 `untitled example`。改为 `str("untitled example" if is_default_stub else stub_name)`；同时 p3/p4 补 `str(...)` 包裹，修掉 `test_error_contract.py::test_params_values_are_always_str_or_repr_wrapped` 里 port.py 的两处存量违规（该测试另 6 处违规在 `routers/ai_assistant.py`，属并行会话脏文件，未动） |
+| D22 | **已完成（新建入口）** | 前端 `createProject()` 发 `faker_locale: payload.faker_locale ?? defaultFakerLocale()`（英文 `'en'`、中文 `'zh_CN'`；兜底在 spread **之后**且用 `??`，显式 `undefined` 不打掉默认值 —— 审计 P2）。**后端补接收**：审计 P1 发现 `ProjectCreate` 原本没有该字段，Pydantic `extra=ignore` 把前端值静默丢掉（纯前端守卫只验证载荷形状，看不见）—— 已加 `faker_locale: str \| None`，创建时走 `_require_supported_faker_locale`（与更新同口径，非法 400），落库 `body.faker_locale or DEFAULT_LOCALE`。删项目还原也带回该字段（`recycle.py`；否则英文项目删了再还原变中文）。⚠️ 英文用 `en` 不是 `en_US`（`faker_locales.py` 裁定 `${faker_en}` 取中性英语）。存量项目不改（用户数据） |
+| D23 | **随 D22 收敛，不另改引擎** | 新建项目按界面语言生成 faker 数据；存量项目仍是项目设置里的 `faker_locale`（用户数据，需用户自行切换）。给 `faker.name()` 加语言参数会动引擎契约，不做 |
+| D22 已知缺口 | **defer** | ① AI 助手「新建项目」动作（`app/services/ai_assistant/write_actions.py` 建 `Project` 时不带 `faker_locale`）—— 该文件是并行会话脏文件，未动；② 第三方客户端发 `locale: "zh-CN"` 会 422（字段 pattern 只收 `zh\|en`；旧版无此字段、会被忽略）—— 前端已归一化，影响面小，记此备查 |
+| D21 已知文案退化 | **接受（记录）** | zh 导入自动名（「默认响应」）且模板非法时，`badStub` 的 p3 现在显示中性英文 `untitled example`（旧版显示「默认响应」）。这是 params 必须语言中立的代价：旧客户端不传 locale 时，locale 与渲染语言可能不一致。守卫已钉住该行为；要两全需 params 按语言分两套（`params_en`），非本轮范围 |
+
+### 本轮实测（2026-10-31）
+
+| 命令 | 结果 |
+|---|---|
+| `pytest tests/test_import_locale.py --noconftest` | 15 passed |
+| `pytest tests/test_import_locale.py tests/test_error_params_language.py tests/test_diagnostic_messages_i18n.py --noconftest` | 66 passed |
+| `pytest tests/test_error_contract.py --noconftest` | 1 failed —— `test_params_values_are_always_str_or_repr_wrapped` 仅剩 `routers/ai_assistant.py` 6 处（HEAD 即红，并行会话脏文件，未动） |
+| `pytest tests/test_port.py tests/test_upstream_snapshots.py tests/test_projects.py tests/test_recycle.py`（真实 MySQL） | 154 passed（含 locale / OpenAPI locale / 显式名 / 创建 faker_locale / 还原 faker_locale 共 5 条 API 级测试） |
+| `npm run build` | EXIT=0 |
+| `npm test` | EXIT=0，67 组「全部通过」，0 个 ✗ |
+| `node scripts/sample-payload-i18n.test.mts` | 63/63 |
+| `node scripts/recount-assertions.mjs --write` | 83 段全绿，断言合计 4816 → 4818 |
+| 后端变异 17 条（p3 反转 / 默认名写死 / 漏传 locale / 位置传参 ×2 / ApiExample 写死 / stub_name 来源 / 二次赋值 / 导入 schema name 回退 / p4 未包裹 / p4 不走 helper / p3 不走 helper / 创建字段缺失 ×3 / 还原不带 locale） | 全部按预期红，还原 cmp 一致 |
+| 前端变异 13 条（导入 locale 接线 F1-F4；faker_locale 默认值 / 显式覆盖 / 无兜底 / 兜底写死 / `undefined` 兜底 / spread 顺序 G1-G7；早期 2 条结构变体） | 全部按预期红，还原 cmp 一致 |

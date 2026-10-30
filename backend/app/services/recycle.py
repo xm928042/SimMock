@@ -23,6 +23,7 @@ from app.models.example import ApiExample
 from app.schemas.api import ApiRead
 from app.schemas.directory import DirectoryRead
 from app.schemas.example import ExampleRead
+from app.template import faker_locales
 
 
 def example_kwargs(snapshot: dict[str, Any], *, api_id: int, force_non_default: bool) -> dict[str, Any]:
@@ -309,6 +310,9 @@ async def restore_project_from_snapshot(
         owner_id=owner_id,
         is_public=bool(snapshot.get("is_public")),
         is_disabled=bool(snapshot.get("is_disabled", False)),
+        # 还原要带回假数据语言（D22 相邻）：不带就是「删项目顺手把语言重置成
+        # 中文」。老快照没有这个键 → 退回默认 zh_CN（当年的默认值）。
+        faker_locale=snapshot.get("faker_locale") or faker_locales.DEFAULT_LOCALE,
         # 还原要**带回**保留期，不带就是「删项目顺手把保留策略清了」。
         # 老快照（没有这个键）退回当年默认 90，不能退回今天的新建默认 30；
         # 键存在但为 null 则是当年就是「永久保留」，照原样保留。

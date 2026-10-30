@@ -66,6 +66,15 @@ function scriptOf(vuePath: string): { sf: ts.SourceFile; text: string } {
 /** 比较表达式时先把空白压平：`locale.value  ===  'en'` 与单空格视为同一形状 */
 const norm = (s: string) => s.replace(/\s+/g, ' ').trim()
 
+/** 读普通 .ts 源文件（非 SFC） */
+function tsSource(path: string): { sf: ts.SourceFile; text: string } {
+  const text = read(path)
+  return {
+    sf: ts.createSourceFile(`${path}.ts`, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS),
+    text,
+  }
+}
+
 function calls(sf: ts.SourceFile, callee: string): ts.CallExpression[] {
   const out: ts.CallExpression[] = []
   const walk = (n: ts.Node): void => {
@@ -360,6 +369,121 @@ if (drawer) {
     (s) => ts.isImportDeclaration(s) && s.moduleSpecifier.getText(drawer.sf).includes('@/utils/uiLang'),
   )
   yes(importedLang, '显式 import uiLangFor')
+}
+
+// ---- 6) 导入请求的语言（D21）----
+// 英文界面导入项目 / OpenAPI 时，包里没写名字的响应模板会落库成「默认响应」。
+// 后端已收 locale（ImportRequest.locale），前端必须按**界面语言**填 ——
+// navigator.language 可以 ≠ 界面语言（用户手动切过语言）。
+console.log('== 6. 导入请求的 locale ==')
+{
+  const { sf } = tsSource('api/port.ts')
+
+  /** 某个导入函数里 `api.post(url, {...})` 的载荷对象 */
+  function payloadOf(fnName: string): ts.ObjectLiteralExpression | null {
+    const fn = sf.statements.find(
+      (s): s is ts.FunctionDeclaration => ts.isFunctionDeclaration(s) && s.name?.text === fnName,
+    )
+    if (!fn?.body) return null
+    const objs: ts.ObjectLiteralExpression[] = []
+    const walk = (n: ts.Node): void => {
+      if (ts.isCallExpression(n) && norm(n.expression.getText(sf)) === 'api.post') {
+        const a = n.arguments[1]
+        if (a && ts.isObjectLiteralExpression(a)) objs.push(a)
+      }
+      ts.forEachChild(n, walk)
+    }
+    walk(fn.body)
+    return objs.length === 1 ? objs[0] : null
+  }
+
+  /** 载荷里 locale 属性的值表达式（压平后）；没有则 null */
+  function localeValue(fnName: string): string | null {
+    const obj = payloadOf(fnName)
+    if (!obj) return null
+    const prop = obj.properties.find(
+      (p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && norm(p.name.getText(sf)) === 'locale',
+    )
+    return prop ? norm(prop.initializer.getText(sf)) : null
+  }
+
+  const expect = 'uiLangFor(currentLocaleTag())'
+  for (const fnName of ['importProject', 'importOpenApi']) {
+    const v = localeValue(fnName)
+    yes(v === expect, `★${fnName} 的载荷带界面语言 locale`, `实际：${v ?? '（没有）'}`)
+    yes(v !== null && !v.includes('navigator'), `${fnName} 不取自浏览器语言`, `实际：${v ?? ''}`)
+  }
+  // 正/反样本：全文件恰好两处 locale 属性（预览是只读、不产生默认名，不该带）
+  const localeProps = propsNamed(sf, 'locale').length
+  yes(localeProps === 2, 'locale 属性恰好两处（两个导入入口；预览不带）', `实际 ${localeProps} 处`)
+  const imports = sf.statements
+    .filter((s): s is ts.ImportDeclaration => ts.isImportDeclaration(s))
+    .map((s) => s.moduleSpecifier.getText(sf))
+  yes(imports.includes("'@/locales'"), '从 @/locales 取 currentLocaleTag')
+  yes(imports.includes("'@/utils/uiLang'"), '从 @/utils/uiLang 取 uiLangFor（归一化，不发 zh-CN）')
+}
+
+// ---- 7) 新建项目的默认假数据语言（D22）----
+// 英文界面新建项目后 faker.name() 仍产中文姓名。修法是新建入口按**界面语言**
+// 注入 faker_locale。两段表达式都从源码取出后真跑（不是抄一份逻辑再断言）：
+//   1) defaultFakerLocale() 的 return 表达式；
+//   2) createProject 的请求载荷对象（顺带验证 spread 顺序：显式值优先）。
+console.log('== 7. 新建项目的 faker_locale ==')
+{
+  const { sf } = tsSource('api/projects.ts')
+  const fnNamed = (name: string) =>
+    sf.statements.find(
+      (s): s is ts.FunctionDeclaration => ts.isFunctionDeclaration(s) && s.name?.text === name,
+    )
+
+  const ret = fnNamed('defaultFakerLocale')?.body?.statements.find(
+    (s): s is ts.ReturnStatement => ts.isReturnStatement(s),
+  )
+  const retExpr = ret?.expression ? norm(ret.expression.getText(sf)) : null
+  if (retExpr) {
+    // eslint-disable-next-line no-new-func -- 求值的是本仓库源码里的纯表达式
+    const run = new Function('uiLangFor', 'currentLocaleTag', `return (${retExpr})`) as
+      (f: (x: string) => string, g: () => string) => string
+    yes(run(uiLangFor, () => 'en') === 'en', "★英文界面的默认 faker_locale = 'en'（中性英语，不是 en_US）")
+    yes(run(uiLangFor, () => 'zh-CN') === 'zh_CN', '中文界面的默认 faker_locale = zh_CN')
+  } else {
+    yes(false, 'defaultFakerLocale 里有 return 表达式')
+  }
+
+  const objs: ts.ObjectLiteralExpression[] = []
+  const createFn = fnNamed('createProject')
+  if (createFn?.body) {
+    const walk = (n: ts.Node): void => {
+      if (ts.isCallExpression(n) && norm(n.expression.getText(sf)) === 'api.post') {
+        const a = n.arguments[1]
+        if (a && ts.isObjectLiteralExpression(a)) objs.push(a)
+      }
+      ts.forEachChild(n, walk)
+    }
+    walk(createFn.body)
+  }
+  yes(objs.length === 1, 'createProject 只有一处 api.post 载荷', `实际 ${objs.length} 处`)
+  if (objs.length === 1) {
+    const objText = norm(objs[0].getText(sf))
+    // eslint-disable-next-line no-new-func
+    const make = new Function('defaultFakerLocale', 'payload', `return (${objText})`) as
+      (d: () => string, p: Record<string, unknown>) => Record<string, unknown>
+    yes(make(() => 'en', { name: 'x' }).faker_locale === 'en', '创建载荷带 faker_locale 默认值')
+    yes(
+      make(() => 'en', { name: 'x', faker_locale: 'ja_JP' }).faker_locale === 'ja_JP',
+      '★显式 faker_locale 覆盖默认值',
+    )
+    // ★对象 spread 会连显式 undefined / null 一起覆盖进来；兜底必须用 `??`
+    // 且放在 spread 之后，否则「表单整体 spread」时默认值会被静默打掉。
+    yes(
+      make(() => 'en', { name: 'x', faker_locale: undefined }).faker_locale === 'en',
+      '★显式 undefined 不打掉默认值（`??` 兜底）',
+    )
+    yes(
+      make(() => 'en', { name: 'x', faker_locale: null }).faker_locale === 'en',
+      '显式 null 回落默认值',
+    )
+  }
 }
 
 console.log(`\n${fails === 0 ? '全部通过' : '有失败'}（sample-payload-i18n：${pass + fails} 条断言，${pass} 通过 / ${fails} 失败）`)

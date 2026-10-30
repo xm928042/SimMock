@@ -941,3 +941,124 @@ def test_import_size_limit_counts_utf8_bytes():
     with pytest.raises(AppError) as ei:
         _validate_payload(too_big)
     assert "10MB" in str(ei.value)
+
+
+@pytest.mark.asyncio
+async def test_import_default_example_name_follows_locale(session):
+    """D21：包里没写名字的响应模板，默认名跟导入请求的 locale 走（不是 Accept-Language）。
+
+    英文界面导入 → Untitled；不带 locale 的老客户端 → 仍是「默认响应」。
+    """
+    _, project = await _seed_project(session, code="loc")
+
+    def payload(path: str) -> dict:
+        return {
+            "schema_version": 2,
+            "directories": [],
+            "apis": [{
+                "method": "GET",
+                "path": path,
+                "examples": [{"status_code": 200, "response_body": "{}"}],
+            }],
+        }
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r_en = await c.post(
+            f"/api/v1/projects/{project.id}/import",
+            headers=_bearer("alice"),
+            json={"data": payload("/en"), "locale": "en"},
+        )
+        assert r_en.status_code == 200, r_en.text
+        r_old = await c.post(
+            f"/api/v1/projects/{project.id}/import",
+            headers=_bearer("alice"),
+            json={"data": payload("/legacy")},
+        )
+        assert r_old.status_code == 200, r_old.text
+
+    names = {
+        e.name
+        for e in (
+            await session.execute(
+                select(ApiExample)
+                .join(Api, Api.id == ApiExample.api_id)
+                .where(Api.project_id == project.id)
+            )
+        ).scalars()
+    }
+    assert names == {"Untitled", "默认响应"}, names
+
+
+@pytest.mark.asyncio
+async def test_import_openapi_default_example_name_follows_locale(session):
+    """D21：OpenAPI 转换出的默认模板名同样按 locale 取。"""
+    _, project = await _seed_project(session, code="locoa")
+    spec = {
+        "openapi": "3.0.0",
+        "info": {"title": "t", "version": "1"},
+        "paths": {"/ping": {"get": {"responses": {"200": {
+            "description": "ok",
+            "content": {"application/json": {"example": {"ok": True}}},
+        }}}}},
+    }
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/projects/{project.id}/import-openapi",
+            headers=_bearer("alice"),
+            json={"spec": spec, "locale": "en"},
+        )
+        assert r.status_code == 200, r.text
+
+    ex = (
+        await session.execute(
+            select(ApiExample)
+            .join(Api, Api.id == ApiExample.api_id)
+            .where(Api.project_id == project.id)
+        )
+    ).scalars().first()
+    assert ex is not None and ex.name == "Untitled", ex
+
+
+@pytest.mark.asyncio
+async def test_import_keeps_explicit_example_name(session):
+    """D21：导入包里显式写的模板名必须原样保留。
+
+    2026-10-31 审计 P3：把 `name=ex_validated.name or default_stub_name` 改成
+    `name=default_stub_name`，所有显式名都会被替换成默认名，而纯源码守卫看不见。
+    """
+    _, project = await _seed_project(session, code="keepname")
+    data = {
+        "schema_version": 2,
+        "directories": [],
+        "apis": [{
+            "method": "GET",
+            "path": "/named",
+            "examples": [{
+                "name": "My stub",
+                "status_code": 200,
+                "response_body": "{}",
+            }],
+        }],
+    }
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/projects/{project.id}/import",
+            headers=_bearer("alice"),
+            json={"data": data, "locale": "en"},
+        )
+        assert r.status_code == 200, r.text
+
+    ex = (
+        await session.execute(
+            select(ApiExample)
+            .join(Api, Api.id == ApiExample.api_id)
+            .where(Api.project_id == project.id)
+        )
+    ).scalars().first()
+    assert ex is not None and ex.name == "My stub", ex

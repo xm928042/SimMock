@@ -302,6 +302,9 @@ class ImportRequest(BaseModel):
 
     data: dict[str, Any]
     conflict_strategy: str = Field(default="rename", pattern="^(rename|skip|overwrite)$")
+    # 新建示例的默认名跟**界面语言**走（2026-10-31 D21）。默认 zh 保持旧客户端行为；
+    # 不能取 Accept-Language —— 浏览器语言 ≠ 界面语言（同类 bug 见 ai_assist 的 ui_lang）。
+    locale: str = Field(default="zh", pattern="^(zh|en)$")
 
 
 class ImportPreviewConflict(BaseModel):
@@ -631,7 +634,10 @@ async def import_project(
         )
     _validate_payload(body.data)
     return await _execute_import(
-        session, project, actor, body.data, body.conflict_strategy or "rename"
+        session, project, actor, body.data, body.conflict_strategy or "rename",
+        # 关键字传参：位置参数一旦与 strategy 互换，守卫的"实参里有 body.locale"
+        # 仍会绿，但运行时 strategy='en'、locale='rename'（2026-10-31 审计 P2）。
+        locale=body.locale,
     )
 
 
@@ -641,6 +647,7 @@ async def _execute_import(
     current_user: User | str,
     data: dict[str, Any],
     strategy: str,
+    locale: str = "zh",
 ) -> ImportSummary:
     """导入执行内核（原生载荷）：OpenAPI 导入转换后复用同一条链路。
 
@@ -648,6 +655,9 @@ async def _execute_import(
     （10MB 包每次 dumps+encode 约 2× 成本，2026-10-22 P3-5）。
     """
     strategy = strategy or "rename"
+    # 导入包里没写名字的示例，默认名按**创建时的界面语言**落库（之后是用户数据）。
+    # 只在这里算一次：params 棘轮要求值表达式里不出现 default_example_name。
+    default_stub_name = default_example_name(locale)
 
     directories: list[str] = data.get("directories") or []
     apis: list[dict[str, Any]] = data.get("apis") or []
@@ -832,7 +842,7 @@ async def _execute_import(
                 ErrorCode.BAD_REQUEST,
                 f"接口 {method} {path}：{e}",
                 key="errors.import.badApi",
-                params={"p1": str(method), "p2": str(path), "p3": reason},
+                params={"p1": str(method), "p2": str(path), "p3": str(reason)},
             ) from e
         api = Api(
             project_id=project.id,
@@ -885,7 +895,7 @@ async def _execute_import(
                     validate_match_regexes,
                     ex_validated.match_headers, ex_validated.match_query,
                     ex_validated.match_body, ex_validated.match_path_params,
-                    where=f"导入响应「{ex_validated.name or '默认响应'}」",
+                    where=f"导入响应「{ex_validated.name or default_stub_name}」",
                 )
             except ValueError as e:
                 raise app_error_from_value_error(e, ErrorCode.BAD_REQUEST) from e
@@ -899,7 +909,7 @@ async def _execute_import(
                 )
             ex = ApiExample(
                 api_id=api.id,
-                name=ex_validated.name or "默认响应",
+                name=ex_validated.name or default_stub_name,
                 match_headers=ex_validated.match_headers,
                 match_query=ex_validated.match_query,
                 match_body=ex_validated.match_body,
@@ -931,24 +941,29 @@ async def _execute_import(
                     ex.response_body, ex.response_headers, strict=True,
                 )
             except ValueError as e:
-                # ex 的"最近一次赋值"是 ApiExample(...)，表达式里带中文兜底名
-                # （886 行），params 棘轮的变量回看层会因此把 `ex.name` 判成中文。
-                # 这里换局部名摘掉那个别名（值完全一致）。
+                # ex 的"最近一次赋值"是 ApiExample(...)，params 棘轮的变量
+                # 回看层只回看一层；这里换局部名，语义也更清楚（值完全一致）。
                 stub_name = ex.name
-                is_zh_default = stub_name == default_example_name("zh-CN")
+                # 「是不是自动名」按导入语言判断（D21）；英文位统一给中性词，
+                # 不把两种语言的默认名搬进英文模板。
+                is_default_stub = stub_name == default_stub_name
                 raise AppError(
                     ErrorCode.BAD_REQUEST,
                     f"接口 {method} {path} 的模板「{stub_name}」：{e}",
                     key="errors.import.badStub",
-                    # 中文默认名在 try 之前算好（见下方 _zh_default）：params 的
-                    # 值表达式里不出现 default_example_name —— 它同时 return 两种
-                    # 语言，棘轮的"函数返回中文"索引按函数整体判断，写在比较或
-                    # IfExp 里都会被当成"params 可能是中文"。
+                    # 默认名在函数开头算好（default_stub_name）：params 的值表达式
+                    # 里不出现 default_example_name —— 它同时 return 两种语言，
+                    # 棘轮的"函数返回中文"索引按函数整体判断，写在比较或 IfExp 里
+                    # 都会被当成"params 可能是中文"。
                     params={
                         "p1": str(method),
                         "p2": str(path),
-                        # 与 858 行 badExampleField 的兜底同词（'untitled example'）。
-                        "p3": str(stub_name) if is_zh_default else "untitled example",
+                        # 与 badExampleField 的兜底同词（'untitled example'）。
+                        # 自动名换中性英文；用户自己起的名字原样展示（旧版把条件
+                        # 写反了：默认名反而是中文进了英文模板）。
+                        # 外层 str(...) 是 test_error_contract 的硬性要求（params 值
+                        # 必须包 str/repr，防对象塞进去在 json.dumps 处 500）。
+                        "p3": str("untitled example" if is_default_stub else stub_name),
                         # p4 同 badApi 的 p3：validate 链的 ValueError 已双语化，
                         # 英文位用 `.en`。两个已知缺口：
                         # · I18nValueError 没有 `.en`（它的英文走前端目录键，
@@ -956,7 +971,7 @@ async def _execute_import(
                         #   → 给中性英文兜底，别把中文原文搬进英文模板；
                         # · 其它 ValueError 没有 `.en` 的，str(e) 是 CPython
                         #   原文，本来就是英文。
-                        "p4": import_error_reason_en(e),
+                        "p4": str(import_error_reason_en(e)),
                     },
                 ) from e
             ex.upstream_refs = refs_to_column(_refs)
@@ -1033,7 +1048,7 @@ def _sample_from_schema(schema: Any, depth: int = 0) -> Any:
     return None
 
 
-def openapi_to_native(spec: dict[str, Any]) -> dict[str, Any]:
+def openapi_to_native(spec: dict[str, Any], locale: str = "zh") -> dict[str, Any]:
     """OpenAPI 3 → 原生导入载荷（REQ-043）。
 
     - paths × method 展开为接口；含 {param} 即 template
@@ -1098,10 +1113,11 @@ def openapi_to_native(spec: dict[str, Any]) -> dict[str, Any]:
                     "examples": [
                         {
                             # 走 default_example_name() 而不是裸字面量：默认名的
-                            # 语言归属只有一处真源（i18n.py）。OpenAPI 导入是
-                            # API 调用、没有 locale 上下文，按建库时的中文口径；
-                            # 写入后即用户数据，之后改名不再受此影响。
-                            "name": default_example_name("zh-CN"),
+                            # 语言归属只有一处真源（i18n.py）。locale 由前端按
+                            # **界面语言**传入（2026-10-31 D21；不能用 Accept-Language，
+                            # 浏览器语言 ≠ 界面语言）。写入后即用户数据，之后改名不再
+                            # 受此影响。
+                            "name": default_example_name(locale),
                             "status_code": 200,
                             "is_default": True,
                             "response_body": body_sample
@@ -1124,6 +1140,8 @@ def openapi_to_native(spec: dict[str, Any]) -> dict[str, Any]:
 class OpenApiImportRequest(BaseModel):
     spec: dict[str, Any]
     conflict_strategy: str = Field(default="rename", pattern="^(rename|skip|overwrite)$")
+    # 同 ImportRequest.locale：默认示例名按界面语言取（2026-10-31 D21）
+    locale: str = Field(default="zh", pattern="^(zh|en)$")
 
 
 @router.post(
@@ -1143,8 +1161,9 @@ async def import_openapi(
             "该 Token 为只读，不可导入",
             key="errors.import.readOnlyToken",
         )
-    data = openapi_to_native(body.spec)
+    data = openapi_to_native(body.spec, locale=body.locale)
     _validate_payload(data)
     return await _execute_import(
-        session, project, actor, data, body.conflict_strategy or "rename"
+        session, project, actor, data, body.conflict_strategy or "rename",
+        locale=body.locale,
     )

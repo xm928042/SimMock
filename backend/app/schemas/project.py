@@ -132,6 +132,10 @@ class ProjectCreate(BaseModel):
     )
     record_misses: bool = Field(default=False, description="透传成功时自动录成 Stub")
     is_public: bool = Field(default=False, description="是否公开给所有登录用户")
+    # 假数据语言（D22）：前端按**界面语言**传（英文界面 'en'）。缺省 None →
+    # 路由层落 faker_locales.DEFAULT_LOCALE（zh_CN），老客户端行为不变。
+    # 合法值由 `faker_locales.is_supported` 在路由层校验（与更新接口同口径）。
+    faker_locale: str | None = Field(default=None, min_length=2, max_length=10)
 
     @field_validator("cors_origins")
     @classmethod

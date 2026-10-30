@@ -169,6 +169,12 @@ class ExampleImportBase(ExampleBase):
     create/update 的“新保存”，不能挡住旧包。字段重声明即可去掉 max_length。
     """
 
+    # ⚠️ name 必须可缺省为 None（2026-10-31 D21）：基类默认值是中文「默认响应」，
+    # Pydantic 会在校验阶段把它填上，导入内核的 `or default_stub_name` 就永远
+    # 不生效 —— 英文界面导入仍落中文名（实测 API 级测试抓到的死代码）。
+    # 真正的默认名在 `_execute_import` 里按 locale 取。
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+
     response_body: str | None = None
 
     @model_validator(mode="after")
