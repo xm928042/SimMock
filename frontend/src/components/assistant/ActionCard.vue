@@ -20,6 +20,7 @@
         <el-icon><Key /></el-icon>{{ t('aiAssistant.actionGrantTitle') }}
       </p>
       <p class="ai-card-body">{{ t('aiAssistant.actionGrantBody') }}</p>
+      <p v-if="grantScopeText" class="ai-card-meta">{{ grantScopeText }}</p>
       <div class="ai-card-acts">
         <button type="button" class="ai-btn ai-btn--primary" @click="emit('grant')">
           {{ t('aiAssistant.actionGrantAllow') }}
@@ -37,6 +38,24 @@
       </p>
       <template v-if="isSqlCard">
         <p class="ai-card-body">{{ t('aiAssistant.actionSqlSaveHint') }}</p>
+        <!-- 目标披露（审计 I-5）：用户必须能核对「确认的清单」=「要执行的清单」，
+             只给 id 等于没披露。名称全部来自服务端解析结果。 -->
+        <p v-if="card.project_name" class="ai-card-meta">
+          <span class="ai-diff-label">{{ t('aiAssistant.actionSqlTargetProject') }}</span>
+          <span>{{ card.project_name }}</span>
+        </p>
+        <p v-if="card.api_path" class="ai-card-meta">
+          <span class="ai-diff-label">{{ t('aiAssistant.actionSqlTargetApi') }}</span>
+          <span>{{ card.api_path }}</span>
+        </p>
+        <p v-if="card.example_name" class="ai-card-meta">
+          <span class="ai-diff-label">{{ t('aiAssistant.actionSqlTargetExample') }}</span>
+          <span>{{ card.example_name }}</span>
+        </p>
+        <p v-if="card.datasource_name" class="ai-card-meta">
+          <span class="ai-diff-label">{{ t('aiAssistant.actionSqlTargetDatasource') }}</span>
+          <span>{{ card.datasource_name }}</span>
+        </p>
         <p v-if="card.name" class="ai-card-meta">
           <span class="ai-diff-label">{{ t('aiAssistant.actionSqlName') }}</span>
           <span>{{ card.name }}</span>
@@ -47,6 +66,9 @@
         <p v-else-if="card.run_ok === false" class="ai-card-warning">
           {{ t('aiAssistant.actionSqlRunFailed') }}
         </p>
+        <!-- 副作用披露（审计 I-5）：新建的操作会被追加为**必需**前置步骤，
+             失败会连带该接口的公开 mock 一起失败。 -->
+        <p class="ai-card-warning">{{ t('aiAssistant.actionSqlRequiredStep') }}</p>
       </template>
       <div class="ai-diff">
         <div class="ai-diff-pane">
@@ -142,38 +164,21 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { CircleCheck, Document, Key, WarningFilled } from '@element-plus/icons-vue'
 
+import type { ActionCardState } from '@/api/aiAssistant'
+import { routeDiffCard } from '@/utils/assistantActionRoute'
+
 /**
  * 确认卡的三种形态 + 已执行态。字段与后端 preview 响应同形：
- * - grant：签发授权所需五元组（前端展示用不到 capability/action，但 emit('grant')
- *   时上层要从 card 上取）。
- * - diff：before/after 原文（模板 JSON，等宽展示）。
+ * - grant：签发授权所需五元组（前端展示用不到 capability/action 的完整语义，
+ *   但 emit('grant') 时上层要从 card 上取）。
+ * - diff：before/after 原文（模板 JSON 或 SQL，等宽展示）。
  * - delete：目标清单 + 计数 + 可恢复性。
  * - applied：apply 成功后的收尾卡（带撤销）。
+ *
+ * 类型直接用 api 层的 ActionCardState（审计 M-8：两处手写接口会漂移，
+ * 组件真正需要的只是它的一个子集）。
  */
-export interface ActionCardModel {
-  kind: 'grant' | 'diff' | 'delete' | 'project' | 'applied'
-  capability?: string
-  /** diff 卡的载荷通道：sql = C8，其余按模板（C4/C5）。 */
-  payload_kind?: 'response_body' | 'pre_steps' | 'sql'
-  action?: string
-  example_id?: number
-  operation_id?: number | null
-  datasource_id?: number | null
-  /** C8 只读展示：生成说明与试运行结果（不进载荷）。 */
-  explain?: string | null
-  run_ok?: boolean | null
-  code?: string
-  name?: string
-  description?: string | null
-  before?: string | null
-  after?: string | null
-  project_id?: number | null
-  targets?: { id: number; type: string; name: string; example_count?: number; variable_count?: number; api_count?: number }[]
-  recoverable?: boolean
-  action_id?: number
-}
-
-const props = defineProps<{ card: ActionCardModel }>()
+const props = defineProps<{ card: ActionCardState }>()
 const emit = defineEmits<{
   (e: 'confirm'): void
   (e: 'cancel'): void
@@ -183,13 +188,37 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-/** C8 的 diff 卡（SQL 操作）：标题、说明与试运行结果按能力切换。 */
-const isSqlCard = computed(() =>
-  props.card.capability === 'sql' || props.card.payload_kind === 'sql',
-)
+/**
+ * C8 的 diff 卡（SQL 操作）。判定走与 dock 完全相同的纯函数——
+ * 两边各写一份条件时，一旦漂移就会出现「卡片按 SQL 渲染、执行走模板通道」
+ * 这种最危险的错配（审计 I-3）。
+ */
+const isSqlCard = computed(() => routeDiffCard(props.card) === 'sql')
+
+/** 授权卡披露能力与动作（审计 M-6）：只写「以你的身份执行」等于没说。 */
+const GRANT_CAPABILITY_KEYS: Record<string, string> = {
+  sql: 'aiAssistant.capabilitySql',
+  project: 'aiAssistant.capabilityProject',
+  delete: 'aiAssistant.capabilityDelete',
+  response_template: 'aiAssistant.capabilityResponseTemplate',
+  pre_steps: 'aiAssistant.capabilityPreSteps',
+}
+const GRANT_ACTION_KEYS: Record<string, string> = {
+  create: 'aiAssistant.capabilityActionCreate',
+  update: 'aiAssistant.capabilityActionUpdate',
+  delete: 'aiAssistant.capabilityActionDelete',
+}
+const grantScopeText = computed(() => {
+  const capKey = GRANT_CAPABILITY_KEYS[props.card.capability ?? '']
+  const actKey = GRANT_ACTION_KEYS[props.card.action ?? '']
+  if (!capKey || !actKey) return ''
+  return t('aiAssistant.actionGrantScope', {
+    capability: t(capKey), action: t(actKey),
+  })
+})
 
 /** 删除卡单行影响摘要：示例数 / 变量数 / 接口数（有多少报多少）。 */
-function impactLine(tg: NonNullable<ActionCardModel['targets']>[number]): string {
+function impactLine(tg: NonNullable<ActionCardState['targets']>[number]): string {
   const parts: string[] = []
   if (tg.example_count) parts.push(t('aiAssistant.actionExamples', { n: tg.example_count }))
   if (tg.variable_count) parts.push(t('aiAssistant.actionVariables', { n: tg.variable_count }))

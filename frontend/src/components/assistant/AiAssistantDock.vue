@@ -108,6 +108,7 @@ import { ChatDotRound, Clock, Close, Plus } from '@element-plus/icons-vue'
 import AssistantMessage from '@/components/assistant/AssistantMessage.vue'
 import { useAssistantStore } from '@/stores/assistant'
 import { isNavigationIntent } from '@/utils/assistantIntents'
+import { routeDiffCard } from '@/utils/assistantActionRoute'
 import type { ActionCardState, AssistantContext } from '@/api/aiAssistant'
 
 const { t } = useI18n()
@@ -208,12 +209,11 @@ function onSelectConversation(id: number) {
 async function onActionConfirm(card: ActionCardState, msg: { action: ActionCardState | null }): Promise<void> {
   const kind = card.kind
   if (kind === 'diff') {
-    // diff 卡被三条能力共用：C8 走 SQL 载荷通道，其余（C4/C5）走模板。
-    if (card.capability === 'sql' || card.payload_kind === 'sql') {
-      await store.applySqlCard(card)
-    } else {
-      await store.applyTemplateCard(card)
-    }
+    // diff 卡被三条能力共用：按载荷通道分派，认不出来的一律**不执行**
+    // ——猜错会把一份 SQL 写进响应模板（审计 I-3），宁可让用户重问。
+    const route = routeDiffCard(card)
+    if (route === 'sql') await store.applySqlCard(card)
+    else if (route === 'template') await store.applyTemplateCard(card)
   } else if (kind === 'delete') {
     await store.applyDeleteCard(card)
   } else if (kind === 'project') {

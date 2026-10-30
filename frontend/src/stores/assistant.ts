@@ -36,6 +36,7 @@ import {
   type AssistantNavigate,
 } from '@/api/aiAssistant'
 import { currentLocaleTag } from '@/locales'
+import { buildSqlCardRequest } from '@/utils/assistantActionRoute'
 
 /** 面板里的一条消息；本地乐观插入的用户消息还没有服务端 id。 */
 export interface ChatItem {
@@ -87,12 +88,14 @@ export const useAssistantStore = defineStore('assistant', () => {
   }
 
   async function ensureConfig(): Promise<void> {
-    if (config.value === null) config.value = await getAssistantConfig()
+    if (config.value === null) {
+      config.value = await getAssistantConfig(context.value?.project_id ?? undefined)
+    }
   }
 
   /** 个人配置改过之后强制重取（面板头部的模型名不能停在旧值）。 */
   async function refreshConfig(): Promise<void> {
-    config.value = await getAssistantConfig()
+    config.value = await getAssistantConfig(context.value?.project_id ?? undefined)
   }
 
   async function loadConversation(id: number): Promise<void> {
@@ -130,7 +133,13 @@ export const useAssistantStore = defineStore('assistant', () => {
    * 面板全局唯一，只在打开时取一次上下文会让后续提问还打在上一页的项目上。
    */
   function updateContext(next: AssistantContext): void {
+    const prevProject = context.value?.project_id ?? null
     context.value = next
+    // 项目变了 → 生效配置可能不同（项目级 AI 配置）。不重取的话面板会拿
+    // 上一个项目（或全局）的可用性判断能不能发送（审计 I-6）。失败不阻塞。
+    if ((next.project_id ?? null) !== prevProject && config.value !== null) {
+      void refreshConfig().catch(() => { /* 配置拉取失败：保持旧值，发送时自有报错 */ })
+    }
   }
 
   /** 用户主动断开：清空当前会话，下一次发送由后端新建（标题取首条消息）。 */
@@ -306,27 +315,11 @@ export const useAssistantStore = defineStore('assistant', () => {
    *
    * 卡片上的 after 是模型生成的 SQL，但载荷三处（preview/签票/apply）用
    * **同一组入参**由服务端重建，摘要对不上就拒签——卡片只负责展示与
-   * 发起，不承担「载荷真相」。
+   * 发起，不承担「载荷真相」。前置条件不满足（缺项目/SQL/名称）直接失败。
    */
   async function applySqlCard(card: ActionCardState): Promise<'applied' | 'expired' | 'failed'> {
-    const convId = conversationId.value
-    const projectId = card.project_id
-    const sqlText = card.after ?? ''
-    const operationId = card.operation_id ?? null
-    if (convId === null || !projectId || !sqlText) return 'failed'
-    // create 必须带非空名称（人类 schema 1..100）；update 不带 name 表示
-    // 「不声明改名的意图」，服务端跳过一致性比对。
-    const name = operationId === null ? (card.name ?? '').trim() : null
-    if (operationId === null && !name) return 'failed'
-    const base = {
-      conversation_id: convId,
-      project_id: projectId,
-      sql_text: sqlText,
-      name,
-      datasource_id: card.datasource_id ?? null,
-      bind_example_id: operationId === null ? (card.example_id ?? null) : null,
-      operation_id: operationId,
-    }
+    const base = buildSqlCardRequest(card, conversationId.value)
+    if (base === null) return 'failed'
     try {
       const prev = await previewSqlOperation(base)
       if (prev.requires_grant) return 'failed'

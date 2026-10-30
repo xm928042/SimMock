@@ -249,7 +249,11 @@ async def test_c5_ten_steps_is_allowed(session):
 
 
 async def test_c8_create_refuses_when_pre_steps_at_limit(session):
-    """I5：示例已有 10 步时再挂接 → 400（公开 mock 的串行放大上限被绕过）。"""
+    """I5：示例已有 10 步时再挂接 → 400（公开 mock 的串行放大上限被绕过）。
+
+    M-2 之后 preview 也拦：只回显 id 的话用户会先看到「预览通过」，到 apply
+    才 400——确认清单与执行清单在那之前是不一致的。
+    """
     owner, proj, api, ex, ds = await _seed(session, "h8c8max")
     ex.pre_steps = [{"op_id": 900 + i, "order": i, "continue_on_error": False}
                     for i in range(10)]
@@ -263,18 +267,12 @@ async def test_c8_create_refuses_when_pre_steps_at_limit(session):
             json={"conversation_id": conv.id, **body},
             headers=_bearer("h8c8max"),
         )
-        assert r_prev.status_code == 200, r_prev.text[:300]
-        r_tok = await c.post(
-            "/api/v1/ai/assistant/actions/confirm-token",
-            json={"conversation_id": conv.id, "kind": "sql",
-                  "payload_digest": r_prev.json()["payload_digest"], **body},
-            headers=_bearer("h8c8max"),
-        )
-        assert r_tok.status_code == 200, r_tok.text[:300]
+        assert r_prev.status_code == 400, r_prev.text[:300]
+        assert "上限" in r_prev.text
+        # 即使跳过 preview 直接签票去 apply，也必须在写之前拒（零写入）
         r_app = await c.post(
             "/api/v1/ai/assistant/actions/sql/apply",
-            json={"conversation_id": conv.id, "confirm_token":
-                  r_tok.json()["token"], **body},
+            json={"conversation_id": conv.id, "confirm_token": "x", **body},
             headers=_bearer("h8c8max"),
         )
         assert r_app.status_code == 400, r_app.text[:300]
@@ -818,3 +816,104 @@ async def test_c8_create_requires_name_field(session):
             headers=_bearer("h8noname"),
         )
         assert r.status_code == 400, r.text[:300]
+
+
+# ---------------------------------------------------------------------------
+# 第四轮审计（27d8408）：M-2 挂接目标预检 / I-6 面板配置按项目解析
+# ---------------------------------------------------------------------------
+
+
+async def test_c8_preview_rejects_foreign_bind_example(session):
+    """M-2：跨项目的 bind_example_id 在 preview 就 400。
+
+    修复前 preview 只回显 id（200），用户看到「预览通过」，到 apply 才 400
+    ——确认清单与执行清单在那之前是不一致的。变异锚点：把 preview 的
+    else 分支整段删掉 → 本用例红（200）。
+    """
+    owner, proj, api, ex, ds = await _seed(session, "h8m2a")
+    other, proj2, api2, ex2, ds2 = await _seed(session, "h8m2b")
+    conv = await _conv(session, owner, proj.id)
+    body = _sql_body(proj, ds, ex)
+    body["bind_example_id"] = ex2.id  # 别人的示例
+    async with _client() as c:
+        await _grant(c, "h8m2a", conv.id, proj.id, "sql", "create")
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/sql/preview",
+            json={"conversation_id": conv.id, **body},
+            headers=_bearer("h8m2a"),
+        )
+        assert r.status_code == 400, r.text[:300]
+        assert "不属于当前项目" in r.text
+
+
+async def test_c8_preview_rejects_unknown_bind_example(session):
+    """M-2 反向：不存在的示例 id 同样在 preview 拦下（不是只拦跨项目）。"""
+    owner, proj, api, ex, ds = await _seed(session, "h8m2c")
+    conv = await _conv(session, owner, proj.id)
+    body = _sql_body(proj, ds, ex)
+    body["bind_example_id"] = 999_999
+    async with _client() as c:
+        await _grant(c, "h8m2c", conv.id, proj.id, "sql", "create")
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/sql/preview",
+            json={"conversation_id": conv.id, **body},
+            headers=_bearer("h8m2c"),
+        )
+        assert r.status_code == 400, r.text[:300]
+        assert "不存在" in r.text
+
+
+async def test_assistant_config_reads_project_scope_when_asked(session):
+    """I-6：面板配置要能按项目解析。
+
+    只有项目级配置时，不带 project_id 的 /config 必然 configured=false，
+    面板据此禁用发送；但同一用户同一项目的 C8 生成其实能工作（项目作用域）。
+    变异锚点：把 project_id 参数丢掉、恒传 None → 第二条断言红。
+    """
+    from app.models.ai_config import AIConfig
+    from app.services.secret_box import encrypt_secret
+
+    owner, proj, api, ex, ds = await _seed(session, "h8i6")
+    session.add(AIConfig(
+        name="proj-ai", scope="project", project_id=proj.id,
+        base_url="http://ai.local/v1", model="pm1",
+        api_key_enc=encrypt_secret("sk"), is_enabled=True, priority=1,
+    ))
+    await session.commit()
+    async with _client() as c:
+        r0 = await c.get(
+            "/api/v1/ai/assistant/config", headers=_bearer("h8i6"),
+        )
+        assert r0.status_code == 200, r0.text[:300]
+        assert r0.json()["configured"] is False, r0.text[:200]
+        r1 = await c.get(
+            "/api/v1/ai/assistant/config", params={"project_id": proj.id},
+            headers=_bearer("h8i6"),
+        )
+        assert r1.status_code == 200, r1.text[:300]
+        assert r1.json()["configured"] is True, r1.text[:200]
+        assert r1.json()["model"] == "pm1"
+
+
+async def test_assistant_config_ignores_invisible_project(session):
+    """I-6 反向：传别人的 project_id 不得解析出那个项目的配置（不泄露存在性）。"""
+    from app.models.ai_config import AIConfig
+    from app.services.secret_box import encrypt_secret
+
+    owner, proj, api, ex, ds = await _seed(session, "h8i6d")
+    outsider, proj2, api2, ex2, ds2 = await _seed(session, "h8i6e")
+    session.add(AIConfig(
+        name="secret-ai", scope="project", project_id=proj2.id,
+        base_url="http://ai.local/v1", model="secret-model",
+        api_key_enc=encrypt_secret("sk"), is_enabled=True, priority=1,
+    ))
+    await session.commit()
+    async with _client() as c:
+        r = await c.get(
+            "/api/v1/ai/assistant/config", params={"project_id": proj2.id},
+            headers=_bearer("h8i6d"),
+        )
+        assert r.status_code == 200, r.text[:300]
+        body = r.json()
+        assert body["configured"] is False, body
+        assert body.get("model") != "secret-model", body

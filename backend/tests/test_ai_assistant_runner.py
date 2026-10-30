@@ -350,3 +350,231 @@ async def test_sql_intent_without_example_falls_back_to_manual(session, _mock_ll
         context={"route": "/api", "project_id": proj.id, "api_id": api.id},
     )
     assert turn.action is None
+
+
+# ---------------------------------------------------------------------------
+# 第四轮审计（27d8408）修复的回归保护：I-1 / I-2 / I-5 / I-7
+# ---------------------------------------------------------------------------
+
+_SQL_MSG = "生成一条查询订单的 SQL"
+
+
+def _fake_generate(monkeypatch, sql="SELECT * FROM orders"):
+    """替换真生成链路并计数：用来断言「有没有白跑模型」。"""
+    import app.services.ai_assist as ai_assist_mod
+
+    calls = {"n": 0, "datasource_id": None}
+
+    async def fake(session_, datasource, intent, **kw):
+        calls["n"] += 1
+        calls["datasource_id"] = datasource.id
+        return {"sql": sql, "explain": "查订单", "run_ok": True,
+                "sample_rows": [], "error": None, "capture_suggestions": []}
+
+    monkeypatch.setattr(ai_assist_mod, "generate_sql", fake)
+    return calls
+
+
+async def _grant_create(session, user, proj, conv_id):
+    from app.models.ai_capability_grant import AICapabilityGrant
+
+    session.add(AICapabilityGrant(
+        user_id=user.id, conversation_id=conv_id, project_id=proj.id,
+        capability="sql", action="create",
+    ))
+    await session.commit()
+
+
+async def _seed_member_c8(session, tag):
+    """项目 owner 是别人、被测用户是 editor 成员（可以被降级成 viewer）。"""
+    from app.models.data_source import DataSource
+    from app.models.example import ApiExample
+    from app.models.project import ProjectMember
+
+    owner = User(username=f"{tag}o", password_hash="x")
+    member = User(username=f"{tag}m", password_hash="x")
+    session.add_all([owner, member])
+    await session.commit()
+    await session.refresh(owner)
+    await session.refresh(member)
+    proj = Project(code=f"r4{tag}", name=tag, owner_id=owner.id)
+    session.add(proj)
+    await session.commit()
+    await session.refresh(proj)
+    session.add(ProjectMember(project_id=proj.id, user_id=member.id, role="editor"))
+    await session.commit()
+    api = Api(project_id=proj.id, directory_id=0, method="GET", path=f"/{tag}")
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    ex = ApiExample(api_id=api.id, name="示例A", response_body="{}")
+    session.add(ex)
+    await session.commit()
+    await session.refresh(ex)
+    ds = DataSource(project_id=proj.id, name="主库", db_type="mysql",
+                    host="127.0.0.1", port=3306, database_name="demo",
+                    username="u", password_enc="enc")
+    session.add(ds)
+    await session.commit()
+    await session.refresh(ds)
+    return owner, member, proj, api, ex, ds
+
+
+async def test_c8_demoted_viewer_no_longer_triggers_generation(
+    session, _mock_llm, monkeypatch,
+):
+    """I-1：授权行不随角色降级失效，生成前必须按**当前**角色复核写身份。
+
+    变异验证：把 _sql_action 里的 can_write_project 判断删掉 → 第二条断言红
+    （calls["n"] 从 1 变 2）。
+    """
+    from app.models.project import ProjectMember
+    from app.services.ai_assistant.conversations import create_global_conversation
+
+    owner, member, proj, api, ex, ds = await _seed_member_c8(session, "r4a")
+    conv = await create_global_conversation(session, user_id=member.id, title="t")
+    await _grant_create(session, member, proj, conv.id)
+    calls = _fake_generate(monkeypatch)
+    ctx = {"route": "/api", "project_id": proj.id, "api_id": api.id}
+
+    turn = await run_assistant_turn(
+        session, member, conversation_id=conv.id, message=_SQL_MSG,
+        locale="zh-CN", context=ctx,
+    )
+    assert turn.action is not None and turn.action["kind"] == "diff", "editor 应能生成"
+    assert calls["n"] == 1
+
+    row = (await session.execute(select(ProjectMember).where(
+        ProjectMember.project_id == proj.id,
+        ProjectMember.user_id == member.id,
+    ))).scalar_one()
+    row.role = "viewer"
+    await session.commit()
+
+    turn2 = await run_assistant_turn(
+        session, member, conversation_id=conv.id, message=_SQL_MSG,
+        locale="zh-CN", context=ctx,
+    )
+    assert turn2.action is None, "降级为 viewer 后不生成（回落手册）"
+    assert calls["n"] == 1, "生成前就该停下，不能白跑模型与连库"
+
+
+async def test_c8_generation_respects_project_datasource_gate(
+    session, _mock_llm, monkeypatch,
+):
+    """I-2：项目级未授权的预设源不得被 C8 拿去生成 + 试跑。
+
+    双向：未授权 → 不生成；补上项目级授权 → 同一路径正常出卡。
+    变异验证：把 _c8_datasource 里的 check_datasource_project_access 删掉 →
+    前半段红（会直接拿被禁的源生成）。
+    """
+    from sqlalchemy import delete
+    from app.models.data_source import DataSource
+    from app.models.datasource_preset import DataSourcePreset
+    from app.models.preset_grant import DataSourcePresetGrant
+    from app.services.ai_assistant.conversations import create_global_conversation
+
+    u, proj, api, ex, ds = await _seed_c8(session, "r4b")
+    # 只留一个「项目级未授权」的预设跟随源：普通源先删掉，否则它会通过闸
+    await session.execute(delete(DataSource).where(DataSource.id == ds.id))
+    await session.commit()
+    preset = DataSourcePreset(
+        name="未授权库", db_type="mysql", host="127.0.0.1", port=3306,
+        database_name="demo", username="ro", is_enabled=True, last_test_ok=True,
+    )
+    session.add(preset)
+    await session.commit()
+    await session.refresh(preset)
+    blocked = DataSource(
+        project_id=proj.id, name="跟随源", db_type="mysql", host="127.0.0.1",
+        port=3306, database_name="demo", username="ro", password_enc="enc",
+        preset_id=preset.id, follow_preset=True,
+    )
+    session.add(blocked)
+    await session.commit()
+    await session.refresh(blocked)
+
+    conv = await create_global_conversation(session, user_id=u.id, title="t")
+    await _grant_create(session, u, proj, conv.id)
+    calls = _fake_generate(monkeypatch)
+    ctx = {"route": "/api", "project_id": proj.id, "api_id": api.id}
+
+    turn = await run_assistant_turn(
+        session, u, conversation_id=conv.id, message=_SQL_MSG,
+        locale="zh-CN", context=ctx,
+    )
+    assert turn.action is None, "项目级未授权的源不得参与生成"
+    assert calls["n"] == 0
+
+    # 补上项目级授权后同一路径恢复（证明上一段拒的是「未授权」，不是坏夹具）
+    session.add(DataSourcePresetGrant(
+        preset_id=preset.id, project_id=proj.id, is_enabled=True,
+    ))
+    await session.commit()
+    turn2 = await run_assistant_turn(
+        session, u, conversation_id=conv.id, message=_SQL_MSG,
+        locale="zh-CN", context=ctx,
+    )
+    assert turn2.action is not None and turn2.action["kind"] == "diff"
+    assert calls["n"] == 1
+    assert calls["datasource_id"] == blocked.id
+
+
+async def test_c8_card_discloses_binding_targets(session, _mock_llm, monkeypatch):
+    """I-5：卡片必须能让用户核对「挂到哪、用哪个库」。
+
+    变异验证：删掉 _sql_action 里的 project_name/api_path/example_name/
+    datasource_name 任一项 → 对应断言红。
+    """
+    from app.services.ai_assistant.conversations import create_global_conversation
+
+    u, proj, api, ex, ds = await _seed_c8(session, "r4c")
+    conv = await create_global_conversation(session, user_id=u.id, title="t")
+    await _grant_create(session, u, proj, conv.id)
+    _fake_generate(monkeypatch)
+
+    turn = await run_assistant_turn(
+        session, u, conversation_id=conv.id, message=_SQL_MSG, locale="zh-CN",
+        context={"route": "/api", "project_id": proj.id, "api_id": api.id},
+    )
+    card = turn.action
+    assert card["project_name"] == proj.name
+    assert card["api_path"] == api.path
+    assert card["example_name"] == ex.name
+    assert card["datasource_name"] == ds.name
+
+
+async def test_c8_generation_records_usage(session, _mock_llm, monkeypatch):
+    """I-7：SQL 生成也是模型调用，必须入账（此前先 return，token 不入账）。
+
+    变异验证：删掉 run_assistant_turn 里 generate_sql 分支的
+    _record_action_usage 调用 → AIUsage 行数 0 → 红。
+    """
+    import app.services.ai_assist as ai_assist_mod
+    from app.models.ai_usage import AIUsage
+    from app.services.ai_assistant.conversations import create_global_conversation
+
+    u, proj, api, ex, ds = await _seed_c8(session, "r4d")
+    conv = await create_global_conversation(session, user_id=u.id, title="t")
+    await _grant_create(session, u, proj, conv.id)
+    _fake_generate(monkeypatch)
+    monkeypatch.setattr(
+        runner_mod, "get_last_usage",
+        lambda: {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+    )
+    monkeypatch.setattr(ai_assist_mod, "get_last_model", lambda: "m1")
+
+    turn = await run_assistant_turn(
+        session, u, conversation_id=conv.id, message=_SQL_MSG, locale="zh-CN",
+        context={"route": "/api", "project_id": proj.id, "api_id": api.id},
+    )
+    assert turn.action is not None and turn.action["kind"] == "diff"
+    # record_usage 用独立 session 提交；先结束本 session 的事务快照
+    # （MySQL REPEATABLE READ），否则查不到那一条。
+    await session.commit()
+    rows = (await session.execute(select(AIUsage).where(
+        AIUsage.project_id == proj.id,
+    ))).scalars().all()
+    assert len(rows) == 1, "SQL 生成必须记一条用量"
+    assert rows[0].total_tokens == 15
+    assert rows[0].model == "m1"

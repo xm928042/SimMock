@@ -121,8 +121,17 @@ export async function fetchAssistantMessages(id: number): Promise<AssistantMessa
   return res.data
 }
 
-export async function getAssistantConfig(): Promise<AssistantConfig> {
-  const res = await api.get<AssistantConfig>(`${BASE}/config`)
+/**
+ * 面板顶部的配置（能否发送、当前模型）。
+ *
+ * projectId 可选：带上时按项目作用域解析——C8 生成走项目级配置，只查
+ * 个人/全局会让「只配了项目级」的用户看到发送被禁用（审计 I-6）。
+ * 服务端会把传入的 id 收敛成「用户真的看得见的项目」，不可见按无项目处理。
+ */
+export async function getAssistantConfig(projectId?: number): Promise<AssistantConfig> {
+  const res = await api.get<AssistantConfig>(`${BASE}/config`, {
+    params: projectId != null ? { project_id: projectId } : {},
+  })
   return res.data
 }
 
@@ -366,6 +375,11 @@ export interface ActionCardState {
   /** C8 生成说明与试运行结果（只读展示，不参与载荷）。 */
   explain?: string | null
   run_ok?: boolean | null
+  /** C8 目标披露：服务端查出的名称真值，让用户核对「挂到哪、用哪个库」。 */
+  project_name?: string | null
+  api_path?: string | null
+  example_name?: string | null
+  datasource_name?: string | null
   code?: string
   name?: string
   description?: string | null

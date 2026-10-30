@@ -120,11 +120,12 @@ async def _recent_history(
 
 async def _c8_target_example(
     session: AsyncSession, api_id: Any, project_id: int,
-) -> ApiExample | None:
-    """上下文 api_id → 该接口的示例（按 id 升序取第一个）。
+) -> tuple[Api, ApiExample] | None:
+    """上下文 api_id → (接口, 该接口的示例)。
 
     不猜多个：C8 的写入必须挂到**一个确定**的示例上（孤儿操作是禁的），
     接口下有多个示例时取最早的那个，其余留给后续交互选择。
+    返回接口对象是为了卡片能披露「挂到哪个接口的哪个示例」（审计 I-5）。
     """
     if not isinstance(api_id, int):
         return None
@@ -133,27 +134,43 @@ async def _c8_target_example(
     )).scalars().first()
     if api is None:
         return None
-    return (await session.execute(
+    ex = (await session.execute(
         select(ApiExample).where(ApiExample.api_id == api.id)
         .order_by(ApiExample.id).limit(1)
     )).scalars().first()
+    if ex is None:
+        return None
+    return api, ex
 
 
-async def _c8_datasource(session: AsyncSession, project_id: int):
-    """项目内可用数据源：**唯一**才用。
+async def _c8_datasource(session: AsyncSession, project):
+    """项目内**可用**数据源：唯一才用。
 
     多个不猜（用户没说是哪个库）→ 返回 None 让上层回落手册引导。
     C8 生成要真连库试运行，选错源的代价是用户拿到一份跑不通的 SQL。
+
+    「可用」必须包含**项目级**准入（审计 I-2）：只按 project_id + is_enabled
+    选源时，项目管理员在项目级禁掉的预设仍会被 C8 拿去生成并试跑——
+    人类路径（run/test/预览）走的是 check_datasource_project_access，
+    C8 不能绕过同一道闸。过滤后再判唯一：被拒的源不参与「多源」计数。
     """
     from app.models.data_source import DataSource
+    from app.services.step_runner import check_datasource_project_access
 
     rows = (await session.execute(
         select(DataSource).where(
-            DataSource.project_id == project_id,
+            DataSource.project_id == project.id,
             DataSource.is_enabled.is_(True),
-        ).limit(2)
+        )
     )).scalars().all()
-    return rows[0] if len(rows) == 1 else None
+    usable = []
+    for ds in rows:
+        try:
+            await check_datasource_project_access(session, project, ds)
+        except Exception:  # noqa: BLE001 — 未准入的项目级预设直接排除
+            continue
+        usable.append(ds)
+    return usable[0] if len(usable) == 1 else None
 
 
 async def _sql_action(
@@ -168,6 +185,8 @@ async def _sql_action(
     （C4/C5 走 /actions/examples/{id}/preview|apply），三条能力不共用一条
     载荷通道——审计 Minor「确认 A 执行 B」的结构性前提。
     """
+    from app.deps import can_write_project
+    from app.models.project import Project
     from app.services.ai_assistant.authorize import check_grant
 
     # 可见性闸返回的是「用户真的看得见的 project_id」（不是 ORM 对象）
@@ -176,10 +195,19 @@ async def _sql_action(
     )
     if project_id is None:
         return None
-    ex = await _c8_target_example(session, ctx.get("api_id"), project_id)
-    if ex is None:
+    project = await session.get(Project, project_id)
+    if project is None:
         return None
-    datasource = await _c8_datasource(session, project_id)
+    # 写成员闸（审计 I-1）：授权行不会随角色降级失效，生成前必须按**当前**
+    # 角色复核。否则被降为 viewer 的人仍能让助手调模型、连库读表结构并试跑
+    # （写路径虽然被 apply 拦下，模型成本与数据面已经暴露）。
+    if not await can_write_project(session, project, user):
+        return None
+    found = await _c8_target_example(session, ctx.get("api_id"), project_id)
+    if found is None:
+        return None
+    api, ex = found
+    datasource = await _c8_datasource(session, project)
     if datasource is None:
         return None
 
@@ -209,6 +237,12 @@ async def _sql_action(
         "payload_kind": "sql",
         "action": "create",
         "project_id": project_id,
+        # 目标披露（审计 I-5）：卡片必须能让用户核对「确认的清单」=「要执行
+        # 的清单」。只给 id 用户看不懂，这里给服务端查出的名称真值。
+        "project_name": project.name,
+        "api_path": api.path,
+        "example_name": ex.name,
+        "datasource_name": datasource.name,
         "example_id": ex.id,
         "operation_id": None,
         "datasource_id": datasource.id,
@@ -219,6 +253,33 @@ async def _sql_action(
         "explain": (result or {}).get("explain"),
         "run_ok": (result or {}).get("run_ok"),
     }
+
+
+async def _record_action_usage(
+    session: AsyncSession, user: User, project_id: int | None,
+) -> None:
+    """写动作卡的模型用量记账（审计 I-7）。
+
+    与人类模板助手同一套旁路记账（get_last_model + resolve_config_for_model）；
+    记账失败不影响动作本身——卡片已经落库，用户不该因为账本问题失败。
+    """
+    from app.services.ai_assist import get_last_model
+    from app.services.ai_usage import record_usage, resolve_config_for_model
+
+    try:
+        model_used = get_last_model() or ""
+        cfg = (
+            await resolve_config_for_model(session, project_id, model_used)
+            if project_id is not None and model_used else None
+        )
+        await record_usage(
+            session, project_id=project_id, user_id=user.id,
+            model=model_used, usage=get_last_usage(), cfg=cfg,
+        )
+    except Exception:  # noqa: BLE001 — 账本是旁路，失败只告警
+        logger.warning(
+            "AI 助手动作卡用量记账异常 project=%s", project_id, exc_info=True,
+        )
 
 
 async def _write_action(
@@ -431,6 +492,12 @@ async def run_assistant_turn(
         action = await _sql_action(session, user, conv, plan, text, ctx)
         if action is not None:
             await _persist(session, conv, answer="", meta={"action": action})
+            # 用量记账（审计 I-7）：SQL 生成也是模型调用，此前先 return
+            # 导致 token 不入账，成本报表与基于用量的配额都会少算。
+            if action.get("kind") == "diff":
+                await _record_action_usage(
+                    session, user, action.get("project_id"),
+                )
             return AssistantTurn(conversation_id=conv.id, action=action)
         sections = await _manual_sections(text, locale)
 

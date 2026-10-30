@@ -39,6 +39,10 @@ from app.services.ai_assistant.write_actions import (
     confirm_and_apply_template,
     undo_template_apply,
 )
+from app.services.ai_assistant.write_actions import MAX_PRE_STEPS
+from app.services.ai_assistant.write_actions import (
+    load_example_target as _load_example_target,
+)
 from app.services.ai_assistant.write_actions import (
     deletion_impact_preview as _deletion_impact_preview,
 )
@@ -55,6 +59,7 @@ from app.services.ai_assistant.write_actions import (
     undo_sql_operation as _undo_sql_operation,
 )
 from app.services.ai_assistant.runner import run_assistant_turn
+from app.services.ai_assistant.query import resolve_visible_project
 from app.errors import AppError, ErrorCode
 from app.services.confirm_token import issue as issue_token
 from app.services.confirm_token import TTL_SECONDS as _TTL_SECONDS
@@ -160,9 +165,18 @@ async def list_messages(
 async def get_assistant_config(
     session: Annotated[AsyncSession, Depends(get_session)],
     current_user: Annotated[User, Depends(get_current_user)],
+    project_id: int | None = None,
 ):
-    """当前用户做「无项目动作」时会用到的配置（面板顶部展示）。"""
-    settings = await resolve_ai_settings(session, None, user=current_user)
+    """当前用户做某类动作时会用到的配置（面板顶部展示）。
+
+    project_id 可选（审计 I-6）：带项目上下文时按项目作用域解析——C8 生成
+    走项目级配置，而面板只看个人/全局配置的话，「只配了项目级」的用户会
+    看到发送被禁用，同一项目里的助手其实能工作（功能不可达）。
+    传入值先收敛成「用户真的看得见的项目」，不可见一律按无项目处理，
+    免得拿别人的 project_id 探测其配置是否存在。
+    """
+    target = await resolve_visible_project(session, current_user, project_id)
+    settings = await resolve_ai_settings(session, target, user=current_user)
     if settings is None:
         return AssistantConfigRead(configured=False)
     name = None
@@ -947,6 +961,32 @@ async def preview_sql_operation(
         target["name"] = op.name
         target["datasource_id"] = op.datasource_id
         effective_ds_id = built.get("datasource_id") or op.datasource_id
+    else:
+        # 挂接目标预检（审计 M-2）：preview 只回显 id 时，跨项目/已删除的
+        # 目标也会显示「预览通过」，到 apply 才 400。这里与 apply 同源校验
+        # 存在性 + 归属 + 10 步上限，并把服务端解析出的示例名下发。
+        bind_example_id = built.get("bind_example_id")
+        if not isinstance(bind_example_id, int):
+            raise AppError(
+                ErrorCode.BAD_REQUEST, "缺少挂接目标（bind_example_id）",
+                key="errors.aiAssistant.invalidForm",
+            )
+        ex_row, why = await _load_example_target(
+            session, bind_example_id, project.id,
+        )
+        if ex_row is None:
+            raise AppError(
+                ErrorCode.BAD_REQUEST, why or "挂接目标不可用",
+                key="errors.aiAssistant.invalidForm",
+            )
+        if len(list(ex_row.pre_steps or [])) >= MAX_PRE_STEPS:
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"该示例的前置步骤已达上限（{MAX_PRE_STEPS} 条），无法再挂接",
+                key="errors.aiAssistant.invalidForm",
+                params={"p1": str(MAX_PRE_STEPS)},
+            )
+        target["example_name"] = ex_row.name
     # 数据源编辑闸（审计 Critical 1）：人类建/改操作走的正是这一段
     if effective_ds_id is not None:
         await assert_c8_datasource(session, project, effective_ds_id, current_user)

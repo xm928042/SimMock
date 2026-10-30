@@ -75,7 +75,7 @@ def _token_context(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def _load_target(
+async def load_example_target(
     session: AsyncSession, example_id: int, project_id: int,
 ) -> tuple[ApiExample | None, str | None]:
     """执行前回查（D15 第 3 道）：存在性 + 归属。
@@ -96,6 +96,11 @@ async def _load_target(
     if api is None or api.project_id != project_id:
         return None, "目标模板不属于当前项目，已拒绝执行"
     return ex, None
+
+
+# 旧名保留：模块内既有调用与注释都按 `_load_target` 引用过，改一次名容易
+# 漏改某处（审计 M-2 之后 router 也要用，所以把真名提成公共的）。
+_load_target = load_example_target
 
 
 async def confirm_and_apply_template(

@@ -382,6 +382,19 @@ async def assert_owner(
     return project
 
 
+async def can_write_project(
+    session: AsyncSession, project: Project, user: User
+) -> bool:
+    """公共判据：当前用户对该项目是否有写成员身份（viewer 只读、admin 放行）。
+
+    与 ``assert_member_strict`` 共用 ``_can_write``，不另写一份判据
+    （审计 I-1：AI 助手在生成前复核角色，判据必须与写入口同源）。
+    """
+    if getattr(user, "is_admin", False):
+        return True
+    return await _can_write(session, project, user.id)
+
+
 async def assert_member_strict(
     session: AsyncSession, project: Project, user: User
 ) -> Project:

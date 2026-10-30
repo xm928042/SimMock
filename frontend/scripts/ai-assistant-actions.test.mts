@@ -68,25 +68,45 @@ yes(/attachAction/.test(storeCode), 'store 有卡片挂载方法（attachAction�
 // C8 载荷通道（M-3 接线）：三处调用缺一不可 —— preview 拿摘要 / 票据按
 // kind='sql' 签 / apply 带 token。少任何一处，SQL 卡要么永远失败，要么
 // 悄悄回落到模板通道（把 SQL 当 response_body 提交）。
-// 变异锚点：删任一处调用 → 对应断言红。
-yes(/async function applySqlCard/.test(storeCode), 'store 有 SQL 卡执行方法（applySqlCard）')
-yes(/applySqlCard[\s\S]{0,1200}previewSqlOperation\(/.test(storeCode),
+//
+// 第四轮审计 I-8：原来的 `applySqlCard[\s\S]{0,1200}…` 窗口会跨函数误匹配，
+// 5 类真实退化（交换分支/丢 ...base/before↔after/删空名拦截/摘要传空串）
+// 全绿。这里改成**函数体切片**，只在本函数范围内断言；参数与取值的完整性
+// 由 scripts/assistant-route.test.mts 的行为断言兜底。
+const sqlCardBody = (() => {
+  const start = storeCode.indexOf('async function applySqlCard')
+  if (start < 0) return ''
+  const rest = storeCode.slice(start)
+  const next = rest.indexOf('\n  async function ', 1)
+  return next < 0 ? rest : rest.slice(0, next)
+})()
+yes(sqlCardBody.length > 0, 'store 有 SQL 卡执行方法（applySqlCard）')
+yes(/buildSqlCardRequest\(card, conversationId\.value\)/.test(sqlCardBody),
+  'SQL 卡载荷由共享纯函数构造（三处同一个对象）')
+yes(/previewSqlOperation\(base\)/.test(sqlCardBody),
   'SQL 卡执行先调 previewSqlOperation（摘要来自服务端）')
-yes(/applySqlCard[\s\S]{0,1600}kind: 'sql'/.test(storeCode),
+yes(/kind: 'sql'/.test(sqlCardBody),
   'SQL 卡票据按 kind=sql 签发（授权键不串到模板）')
-yes(/applySqlCard[\s\S]{0,2000}applySqlAction\(/.test(storeCode),
-  'SQL 卡执行调 applySqlAction（不回落到模板 apply）')
+yes(/payload_digest: prev\.payload_digest/.test(sqlCardBody),
+  '签票带上 preview 的摘要（传空串 = 票据与载荷脱钩）')
+yes(/applySqlAction\(\{ \.\.\.base, confirm_token/.test(sqlCardBody),
+  'SQL 卡执行把同一组载荷原样交给 applySqlAction')
 // 变异锚点：把 conversation_id 从 grant 调用里删掉 → 此断言红
 yes(/grantAction[\s\S]{0,400}conversation_id/.test(storeCode), '授权签发带 conversation_id（授权按会话隔离 M5）')
 
 console.log('\n== C8 SQL 卡派发（M-3 接线）==')
 // diff 卡被三条能力共用（C4 模板 / C5 前置步骤 / C8 SQL）。SQL 必须走
 // 自己的载荷通道，否则卡片显示的是 SQL、提交的却是 response_body。
-// 变异锚点：删掉 dock 里的 applySqlCard 调用 → 第一条红；把条件改成
-// 恒假（如 === 'sqlx'）→ 第二条红。
-yes(/applySqlCard/.test(dockCode), 'dock 把 SQL diff 卡派发到 applySqlCard')
-yes(/capability === 'sql'|payload_kind === 'sql'/.test(dockCode),
-  'dock 按能力/载荷通道分流（SQL 与模板不共用一条）')
+// 判定收敛在 utils/assistantActionRoute 的纯函数里（第四轮审计 I-3/I-8），
+// 这里只验「接线接上了」；真值表与默认拒绝在 assistant-route.test.mts 里跑。
+// 变异锚点：交换两个分支 → 第 2/3 条红；把 routeDiffCard 换成内联条件 → 第 1 条红。
+yes(/routeDiffCard\(card\)/.test(dockCode), 'dock 用共享纯函数判定通道')
+yes(/route === 'sql'[\s\S]{0,80}applySqlCard/.test(dockCode),
+  'SQL 分支调 applySqlCard')
+yes(/route === 'template'[\s\S]{0,80}applyTemplateCard/.test(dockCode),
+  '模板分支调 applyTemplateCard（不误落到 SQL 通道）')
+// 审计 D 面：卡片字段全部走插值，一旦有人加 v-html 就是 XSS 面
+yes(!/v-html/.test(cardRaw + bubbleCode), '助手卡片不使用 v-html')
 
 console.log('\n== ActionCard 组件契约 ==')
 yes(cardCode.includes("defineProps"), 'ActionCard 接收 props')
@@ -126,6 +146,11 @@ const required = [
   // C8 SQL 卡（M-3 接线）：标题、保存说明、名称、试运行两态、生成说明
   'actionSqlDiffTitle', 'actionSqlSaveHint', 'actionSqlName',
   'actionSqlRunOk', 'actionSqlRunFailed', 'actionSqlExplain',
+  // 第四轮审计 I-5/M-6：目标披露与授权范围（只给 id 等于没披露）
+  'actionSqlTargetProject', 'actionSqlTargetApi', 'actionSqlTargetExample',
+  'actionSqlTargetDatasource', 'actionSqlRequiredStep', 'actionGrantScope',
+  'capabilitySql', 'capabilityProject', 'capabilityDelete',
+  'capabilityActionCreate', 'capabilityActionUpdate', 'capabilityActionDelete',
 ]
 const missing = required.filter((k) => !zhKeys.includes(k))
 yes(missing.length === 0, missing.length === 0 ? '确认卡必备键齐全' : `缺键：${missing.join(', ')}`)
