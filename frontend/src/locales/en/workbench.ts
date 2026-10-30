@@ -117,4 +117,43 @@ export default {
   warningNotice: 'Note: {first}',
   warningMore: ' (and {n} more)',
 
+  /** User manual drawer chrome (components/workbench/ManualDrawer.vue). */
+  manual: {
+    toc: 'Contents',
+    filterPlaceholder: 'Filter contents',
+    noMatch: 'No matches',
+    loadFailed: 'Failed to load the manual',
+    emptyBody: 'The server returned an empty manual. Contact your administrator.',
+    requestFailed: 'Request failed: {detail}',
+    unknownError: 'Unknown error',
+  },
+
+  /** Built-in function library panel (components/workbench/FunctionLibrary.vue). */
+  fnLib: {
+    title: 'Built-in function library',
+    searchPlaceholder: 'Search by name or description, e.g. zipcode / iban',
+    count: '{shown} / {total}',
+    snippet: 'Snippet',
+    tryRun: 'Try',
+    insert: 'Insert',
+    runTitle: 'Run expression',
+    runHint: 'Run a bare expression such as {bare} or {query}; you can also paste a {tpl} template fragment directly (the wrapper is stripped automatically when it runs). Inside a JSON response template an expression value must be wrapped in quotes (e.g. {wrapped}); the whole expression is then restored to its raw type.',
+    runPlaceholder: 'e.g. random_int(1, 100) or request.query.x',
+    run: 'Run',
+    typeLabel: 'Type: ',
+    runFailed: 'Try-it run failed: {msg}',
+    runFailedHttp: 'Try-it run failed (HTTP {status}): {msg}',
+  },
+
+  /** Workbench empty state (views/WorkbenchHome.vue): the very first screen a new user sees. */
+  home: {
+    title: 'Select an endpoint on the left to start editing',
+    // 术语表禁令：本产品用 directory，不用 folder（docs/i18n/glossary.md）。
+    hint: 'No endpoints yet? Right-click the directory tree on the left to add a directory or an endpoint; an empty directory can take new endpoints directly.',
+    guideTitle: 'Create your first endpoint in under a minute',
+    step1: 'Click "New endpoint" at the top, then fill in the method and path (e.g. {code})',
+    step2: 'Edit the response template on the right, e.g. {code}, then save',
+    step3: 'Click "Try" then "Send test" in the template toolbar; a 200 response means it works',
+    guideNote: 'Guests (non-members) can only view endpoints and try them. To create endpoints, ask an owner to add you to the project.',
+  },
 }

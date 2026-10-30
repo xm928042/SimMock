@@ -53,6 +53,12 @@ export default {
     items: '{n} item | {n} items',
     total: '{n} total',
   },
+
+  /* Code expand dialog (components/common/CodeExpandDialog.vue). */
+  codeExpand: {
+    wrapTip: 'Word wrap: on/off (remembered)',
+    chars: '{n} character | {n} characters',
+  },
   // 英文 "unsaved" 无单复数变化，所以不能写成复数管道 —— 那会让 vue-i18n 把
   // `|` 当分隔符、按 n 选分支，而两分支相同等于空转（且掩盖了"这里不需要管道"）。
   unsavedCount: '{n} unsaved',
@@ -61,6 +67,8 @@ export default {
   sep: {
     list: ', ',
     semicolon: '; ',
+    /* Colon between a label and its value (English needs half-width + space). */
+    label: ': ',
   },
   helpAria: 'View help',
   resizeColumnTip: 'Drag to resize the column',

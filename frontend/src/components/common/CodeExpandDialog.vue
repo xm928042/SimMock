@@ -49,7 +49,7 @@
               </el-button>
             </span>
           </el-tooltip>
-          <el-tooltip content="自动换行：开/关（状态自动记忆）" placement="top">
+          <el-tooltip :content="t('common.codeExpand.wrapTip')" placement="top">
             <span class="cex-wrap">
               <el-button size="small" link class="ee-code-action" :class="{ 'is-wrap-on': wrapOn }"
                 data-testid="cex-wrap-btn" :aria-pressed="wrapOn ? 'true' : 'false'" @click="toggleWrap">
@@ -58,7 +58,7 @@
             </span>
           </el-tooltip>
         </span>
-        <span class="cex-meta">{{ text.length }} 字符</span>
+        <span class="cex-meta">{{ t('common.codeExpand.chars', { n: text.length }) }}</span>
       </header>
       <textarea
         v-model="inner"
@@ -72,13 +72,14 @@
       />
     </section>
     <template #footer>
-      <el-button size="small" @click="$emit('update:modelValue', false)">关闭</el-button>
+      <el-button size="small" @click="$emit('update:modelValue', false)">{{ t('common.action.close') }}</el-button>
     </template>
   </el-dialog>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, type CSSProperties } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { Brush } from '@element-plus/icons-vue'
 import { formatCodeText, type CodeFormatKind } from '@/utils/codeFormat'
@@ -122,6 +123,11 @@ const emit = defineEmits<{
   (e: 'update:modelValue', v: boolean): void
   (e: 'update:text', v: string): void
 }>()
+
+/* 四处界面文案（换行提示 / 字符数 / 格式化按钮 / 关闭）+ 一条空内容提示。
+ * ⚠️ 字符数是**唯一带数**的一条：英文按 `{n}` 走单复数档，`1 character` 与
+ * `11 characters` 都要对 —— 这是用户截图里「11 字符」那一处。 */
+const { t } = useI18n()
 
 /**
  * v-model 的本地副本。
@@ -188,11 +194,13 @@ const showFormat = computed(() => props.canFormat && props.format !== 'text')
  * prop 决定（见 onFormat），UI 不把它说出来：用户点的是「格式化」这个动作，
  * 不是某一种格式。
  */
-const formatTip = computed(() => '格式化')
+const formatTip = computed(() => t('common.action.format'))
 async function onFormat() {
   const src = props.text
   if (!src.trim()) {
-    ElMessage.warning('内容为空')
+    // 与 utils/codeFormat.ts 的 `codeFormat.empty` 同一条文案 —— 两边都是「点什么都没
+    // 发生」的同一个原因，各写一句会让同一件事在界面上有两种说法。
+    ElMessage.warning(t('codeFormat.empty'))
     return
   }
   // SQL 那条路要先拿关键字判定器（Monaco tokenizer，动态 import）—— 所以整个函数是
@@ -236,7 +244,7 @@ async function onFormat() {
 }
 .cex-meta {
   font-size: 12px;
-  /* 深色底上的次级文字：#909399 是给白底选的，落在这儿偏亮 */
+  /* 深色底上的次级文字：var(--mp-color-text-secondary) 是给白底选的，落在这儿偏亮 */
   color: #9ca3af;
   white-space: nowrap;
 }

@@ -44,7 +44,6 @@ const ALLOW: Record<string, string> = {
   // 并行会话正在改的文件（2026-10-29）：本条守卫不认领，等人落地后自行摘掉。
   'src/components/workbench/ExampleEditor.vue:1367': '并行会话修改中',
   'src/components/workbench/ExampleEditor.vue:2616': '并行会话修改中',
-  'src/components/workbench/FunctionLibrary.vue:339': '并行会话修改中',
   'src/components/workbench/DirectoryTree.vue:879': '并行会话修改中',
 }
 

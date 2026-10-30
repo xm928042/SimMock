@@ -11,19 +11,19 @@
 <template>
   <el-drawer
     v-model="open"
-    title="内置函数库"
+    :title="t('workbench.fnLib.title')"
     direction="rtl"
-    size="40%"
+    :size="drawerSize"
     @closed="emit('closed')"
   >
     <div class="fn-search">
       <el-input
         v-model="keyword"
-        placeholder="搜索函数名或说明，如 zipcode / 身份证 / iban"
+        :placeholder="t('workbench.fnLib.searchPlaceholder')"
         clearable
       />
       <div class="fn-search-count">
-        {{ functionsOf(activeCat).length }} / {{ totalOf(activeCat) }} 条
+        {{ t('workbench.fnLib.count', { shown: functionsOf(activeCat).length, total: totalOf(activeCat) }) }}
       </div>
     </div>
 
@@ -31,7 +31,7 @@
       <el-tab-pane
         v-for="cat in categories"
         :key="cat.key"
-        :label="cat.label"
+        :label="catLabel(cat)"
         :name="cat.key"
       >
         <div class="fn-list">
@@ -41,7 +41,7 @@
             class="fn-card"
           >
             <div class="fn-head">
-              <span class="fn-name">{{ fn.name }}</span>
+              <span class="fn-name">{{ fnNameOf(fn) }}</span>
               <!--
                 刻意写得很短：完整理由只保留脚本里 `isSnippet` 上方那**一份**。
                 同一段声明散落在模板、脚本、后端注释多处，正是本系列上一次
@@ -51,21 +51,21 @@
                 v-if="isSnippet(fn)"
                 class="fn-badge"
               >
-                片段
+                {{ t('workbench.fnLib.snippet') }}
               </div>
               <div
                 v-else
                 class="fn-head-actions"
               >
                 <!-- 运行中禁用：连点会晚发先至（见 onRun 的 resultSeq 注释） -->
-                <el-button size="small" plain :disabled="running" @click="onTry(fn.example)">试运行</el-button>
-                <el-button size="small" type="primary" plain @click="onInsert(fn.example)">插入</el-button>
+                <el-button size="small" plain :disabled="running" @click="onTry(fn.example)">{{ t('workbench.fnLib.tryRun') }}</el-button>
+                <el-button size="small" type="primary" plain @click="onInsert(fn.example)">{{ t('workbench.fnLib.insert') }}</el-button>
               </div>
             </div>
-            <div class="fn-sig">{{ fn.signature }}</div>
+            <div class="fn-sig">{{ fnSignatureOf(fn) }}</div>
             <!-- description 是 markdown（后端 manual.py 里 102 条带 `**`/反引号，
                  同一份文本也是 LLM 的副本，故只能前端渲染、不能剥后端） -->
-            <div class="fn-desc" v-html="renderInlineMarkdown(fn.description)" />
+            <div class="fn-desc" v-html="renderInlineMarkdown(fnDescriptionOf(fn))" />
             <component
               :is="isSnippet(fn) ? 'pre' : 'code'"
               class="fn-eg"
@@ -84,30 +84,33 @@
     -->
     <template #footer>
       <section class="expr-runner">
-        <div class="expr-title">运行表达式</div>
+        <div class="expr-title">{{ t('workbench.fnLib.runTitle') }}</div>
+        <!-- 一句完整文案 + 四处行内代码插槽：不拆句拼接（i18n 设计 §5.3）。 -->
         <div class="expr-hint">
-          运行裸表达式，例如 <code>random_int(1,100)</code> 或
-          <code>request.query.x</code>；也支持直接粘 <code>${'$'}{...}</code>
-          模板片段（运行时会自动剥外壳）。在 JSON 响应模板里，表达式值需用引号
-          包裹（如 <code>"${'$'}{random_int(1,100)}"</code>），整段表达式会自动还原为原始类型。
+          <i18n-t keypath="workbench.fnLib.runHint" tag="span">
+            <template #bare><code>random_int(1,100)</code></template>
+            <template #query><code>request.query.x</code></template>
+            <template #tpl><code>${'$'}{...}</code></template>
+            <template #wrapped><code>"${'$'}{random_int(1,100)}"</code></template>
+          </i18n-t>
         </div>
         <el-input
           v-model="expr"
           type="textarea"
           :rows="2"
-          placeholder="例如 random_int(1, 100) 或 request.query.x"
+          :placeholder="t('workbench.fnLib.runPlaceholder')"
         />
         <div class="expr-actions">
-          <el-button type="primary" plain :loading="running" @click="onRun">运行</el-button>
+          <el-button type="primary" plain :loading="running" @click="onRun">{{ t('workbench.fnLib.run') }}</el-button>
         </div>
         <template v-if="result">
           <el-divider class="expr-divider" />
           <div v-if="result.ok" class="expr-ok">
-            <span class="expr-type">类型：<el-tag size="small">{{ result.type }}</el-tag></span>
+            <span class="expr-type">{{ t('workbench.fnLib.typeLabel') }}<el-tag size="small">{{ result.type }}</el-tag></span>
             <body-preview-box :text="formatResult(result.value)" format="auto" max-height="180px" />
           </div>
           <el-alert v-else type="error" show-icon :closable="false">
-            <template #title>{{ result.error?.code }}：{{ result.error?.message }}</template>
+            <template #title>{{ result.error?.code }}{{ t('common.sep.label') }}{{ result.error?.message }}</template>
           </el-alert>
         </template>
       </section>
@@ -117,6 +120,8 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { useDrawerSize } from '@/composables/useDrawerSize'
 
 import {
   listFunctions,
@@ -127,6 +132,15 @@ import {
 } from '@/api/template'
 import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
 import { renderInlineMarkdown } from '@/utils/markdown'
+import { fnDescriptionOf, fnNameOf, fnSignatureOf, localizedText } from '@/utils/fnText'
+import { userFacingErrorText } from '@/utils/errorText'
+
+const { t } = useI18n()
+
+/** 分类 tab 的名字按当前语言取；后端没给 `label_en` 时回落中文。 */
+function catLabel(cat: { label: string; label_en?: string }): string {
+  return localizedText(cat.label, cat.label_en)
+}
 
 const props = defineProps<{
   visible: boolean
@@ -168,6 +182,14 @@ const open = computed({
     emit('update:visible', v)
   },
 })
+
+/**
+ * 抽屉宽度：桌面 40%，窄屏（<900px）95%。
+ * 2026-10-28 从写死 size="40%" 改为 useDrawerSize —— 40% 在 390px 视口下
+ * 只有 156px，而这是函数库（函数名 + 签名 + 说明 + 示例），156px 连函数名
+ * 都显示不全。
+ */
+const drawerSize = useDrawerSize('40%', '95%')
 
 const categories = ref<{ key: string; label: string }[]>([])
 const functions = ref<FunctionMeta[]>([])
@@ -232,10 +254,15 @@ function functionsOf(cat: string) {
   const list = functions.value.filter((f) => f.category === cat)
   const kw = keyword.value.trim().toLowerCase()
   if (!kw) return list
+  /* 两种语言的说明**都**参与匹配：英文界面里用户可能按中文关键词找
+     （「身份证」），也可能按英文（"id card"）。只匹配当前语言会让另一半搜不到。 */
   return list.filter(
     (f) =>
       f.name.toLowerCase().includes(kw) ||
-      f.description.toLowerCase().includes(kw),
+      (f.name_en ?? '').toLowerCase().includes(kw) ||
+      f.description.toLowerCase().includes(kw) ||
+      (f.description_en ?? '').toLowerCase().includes(kw) ||
+      (f.signature_en ?? '').toLowerCase().includes(kw),
   )
 }
 
@@ -327,13 +354,20 @@ async function onRun() {
     // `result.value` 还留着上一次的旧值 —— 用户点「试运行」看到的是旧结果，
     // 以为新的表达式算出来了。清成错误态，让文案说清是哪一轮失败的。
     const status = e?.response?.status
-    const msg = e?.response?.data?.message || e?.message || '未知原因'
+    /* 走错误文案真源（utils/errorText.ts）：`message_key` → `message` → detail →
+       传输层 → 兜底。原来这里自己直读响应体的 message 字段，英文界面会显示
+       中文原文（守卫 error-text-usage 就是拦这个的）。 */
+    const msg = userFacingErrorText(e)
     if (mySeq === resultSeq) {
       result.value = {
         ok: false,
         error: {
           code: status ? `http_${status}` : 'request_failed',
-          message: status ? `试运行失败（HTTP ${status}）：${msg}` : `试运行失败：${msg}`,
+          /* `msg` 多半是后端 `message`（中文原文）；它的翻译由后端另发
+             `message_key` 解决，这里只负责把外层句式本地化。 */
+          message: status
+            ? t('workbench.fnLib.runFailedHttp', { status, msg })
+            : t('workbench.fnLib.runFailed', { msg }),
         },
       }
     }
@@ -369,7 +403,7 @@ function formatResult(v: unknown): string {
 }
 .fn-list { display: flex; flex-direction: column; gap: 10px; }
 .fn-card {
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--mp-color-border-light);
   border-radius: 4px;
   padding: 8px 10px;
   background: #fff;
@@ -380,12 +414,12 @@ function formatResult(v: unknown): string {
   gap: 8px;
 }
 .fn-head-actions { display: flex; gap: 6px; }
-.fn-name { font-weight: 600; color: #303133; }
+.fn-name { font-weight: 600; color: var(--mp-color-text-primary); }
 .fn-sig {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12.5px; color: #606266; margin-bottom: 2px;
+  font-size: 12.5px; color: var(--mp-color-text-regular); margin-bottom: 2px;
 }
-.fn-desc { font-size: 12.5px; color: #606266; margin-bottom: 4px; }
+.fn-desc { font-size: 12.5px; color: var(--mp-color-text-regular); margin-bottom: 4px; }
 /* v-html 渲染出的行内标记：不铺样式的话 `<code>` 与正文同色，等于白渲染 */
 .fn-desc :deep(code) {
   background: #f5f7fa;
@@ -394,7 +428,7 @@ function formatResult(v: unknown): string {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
 }
-.fn-desc :deep(strong) { color: #303133; font-weight: 600; }
+.fn-desc :deep(strong) { color: var(--mp-color-text-primary); font-weight: 600; }
 .fn-eg {
   display: block;
   background: #f5f7fa;
@@ -406,8 +440,8 @@ function formatResult(v: unknown): string {
 .fn-badge {
   flex: none;
   font-size: 11.5px;
-  color: #909399;
-  border: 1px dashed #dcdfe6;
+  color: var(--mp-color-text-secondary);
+  border: 1px dashed var(--mp-color-border);
   border-radius: 3px;
   padding: 1px 6px;
   white-space: nowrap;
@@ -429,18 +463,18 @@ function formatResult(v: unknown): string {
 }
 .expr-title {
   font-weight: 600;
-  color: #303133;
+  color: var(--mp-color-text-primary);
   margin-bottom: 4px;
 }
 .expr-hint {
   font-size: 12px;
-  color: #909399;
+  color: var(--mp-color-text-secondary);
   margin-bottom: 6px;
   line-height: 1.5;
 }
 .expr-hint code {
   background: #ecf5ff;
-  color: #409eff;
+  color: var(--mp-color-primary);
   padding: 0 4px;
   border-radius: 3px;
   font-size: 11.5px;
@@ -452,5 +486,5 @@ function formatResult(v: unknown): string {
 }
 .expr-divider { margin: 12px 0 10px; }
 .expr-ok { display: flex; flex-direction: column; gap: 6px; }
-.expr-type { font-size: 12.5px; color: #606266; }
+.expr-type { font-size: 12.5px; color: var(--mp-color-text-regular); }
 </style>

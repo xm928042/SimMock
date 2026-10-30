@@ -49,6 +49,7 @@ import { loadBankVars, invalidateBankVars, getCachedBankVars } from '@/utils/ban
  * 时求值会把语言冻在那一刻，之后切语言这些补全项不会变。
  */
 import { i18n } from '@/locales/index.ts'
+import { fnDescriptionOf, fnSignatureOf } from '@/utils/fnText'
 const tr = (key: string, named?: Record<string, unknown>): string =>
   i18n.global.t(key, named ?? {}) as string
 
@@ -382,9 +383,9 @@ export function registerTplCompletion(
           : `${f.name}`,
         insertTextRules:
           monacoRef!.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-        detail: `${f.signature} -> ${f.returns}`,
+        detail: `${fnSignatureOf(f)} -> ${f.returns}`,
         documentation: {
-          value: f.description + '\n\n' + tr('tplProvider.examplePrefix') + f.example + '`',
+          value: fnDescriptionOf(f) + '\n\n' + tr('tplProvider.examplePrefix') + f.example + '`',
         },
         range,
       }))

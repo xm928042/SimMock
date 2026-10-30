@@ -28,6 +28,7 @@ let hoverCopyCmdRegistered = false
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { fnDescriptionOf, fnNameOf, fnSignatureOf } from '@/utils/fnText'
 import type * as MonacoType from 'monaco-editor/esm/vs/editor/editor.api'
 // editor.api 不含任何 contribution（hover/suggest 全缺），需显式引入 hover 注册，
 // 否则 registerHoverProvider 永不被调用（F9 实证：getSupportedActions() 为空）。
@@ -318,9 +319,9 @@ function registerVarHover() {
         const fnName = /^[a-zA-Z_][a-zA-Z0-9_]*/.exec(inner)?.[0] ?? ''
         const meta = fnMetas.value.find((f) => f.name === fnName)
         if (meta) {
-          head.push({ value: t('varInput.fnHeader', { name: meta.name }) })
-          head.push({ value: '```\n' + meta.signature + ' -> ' + meta.returns + '\n```' })
-          head.push({ value: meta.description })
+          head.push({ value: t('varInput.fnHeader', { name: fnNameOf(meta) }) })
+          head.push({ value: '```\n' + fnSignatureOf(meta) + ' -> ' + meta.returns + '\n```' })
+          head.push({ value: fnDescriptionOf(meta) })
           head.push({ value: t('varInput.examplePrefix') + meta.example + '`' })
         } else {
           head.push({ value: t('varInput.fnHeader', { name: fnName }) })

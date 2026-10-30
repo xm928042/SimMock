@@ -113,4 +113,54 @@ export default {
   warningNotice: '注意：{first}',
   warningMore: '（等 {n} 项）',
 
+  /**
+   * 用户手册抽屉（components/workbench/ManualDrawer.vue）的 chrome。
+   * 手册**正文**是后端按语言下发的 markdown（docs/user-manual*.md），不在这里。
+   *
+   * `loadFailed` 同时当空态文案与错误页的 `#` 标题 —— 一处改两条路都变。
+   */
+  manual: {
+    toc: '目录',
+    filterPlaceholder: '过滤目录',
+    noMatch: '无匹配',
+    loadFailed: '手册加载失败',
+    emptyBody: '后端返回数据为空，请联系管理员。',
+    requestFailed: '请求错误：{detail}',
+    unknownError: '未知错误',
+  },
+
+  /**
+   * 内置函数库面板（components/workbench/FunctionLibrary.vue）。
+   * 条目**说明**不在这里 —— 它由后端 `/template/functions` 按语言下发
+   * （`description` / `description_en`，走 utils/fnText.ts 取）。
+   */
+  fnLib: {
+    title: '内置函数库',
+    searchPlaceholder: '搜索函数名或说明，如 zipcode / 身份证 / iban',
+    count: '{shown} / {total} 条',
+    snippet: '片段',
+    tryRun: '试运行',
+    insert: '插入',
+    runTitle: '运行表达式',
+    runHint: '运行裸表达式，例如 {bare} 或 {query}；也支持直接粘 {tpl} 模板片段（运行时会自动剥外壳）。在 JSON 响应模板里，表达式值需用引号包裹（如 {wrapped}），整段表达式会自动还原为原始类型。',
+    runPlaceholder: '例如 random_int(1, 100) 或 request.query.x',
+    run: '运行',
+    typeLabel: '类型：',
+    runFailed: '试运行失败：{msg}',
+    runFailedHttp: '试运行失败（HTTP {status}）：{msg}',
+  },
+
+  /**
+   * 工作台空态（views/WorkbenchHome.vue）：未选接口时的第一屏。
+   * 新用户最先看到的就是这七条，漏翻等于首屏整屏中文。
+   */
+  home: {
+    title: '选择左侧接口开始编辑',
+    hint: '还没有接口？右键左侧目录可新建子目录或接口；空目录可以直接接入根节点。',
+    guideTitle: '一分钟建首个接口',
+    step1: '顶部点「新建接口」，填方法 + 路径（如 {code}）',
+    step2: '右侧编辑响应模板，如 {code}，点保存',
+    step3: '点模板工具条「试一试」→「测试发送」，看到 200 即成功',
+    guideNote: '访客（非成员）只能查看与试调用，建接口需联系负责人加入项目。',
+  },
 }

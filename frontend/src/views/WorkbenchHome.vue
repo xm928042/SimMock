@@ -1,26 +1,36 @@
 <!-- 空态占位：用户在树上还没选接口时出现 -->
 <template>
   <div class="placeholder">
-    <el-icon :size="48" color="#c0c4cc"><DataLine /></el-icon>
-    <p class="title">选择左侧接口开始编辑</p>
-    <p class="hint">
-      还没有接口？右键左侧目录可新建子目录或接口；空目录可以直接接入根节点。
-    </p>
+    <el-icon :size="48" color="var(--mp-color-text-placeholder)"><DataLine /></el-icon>
+    <p class="title">{{ t('workbench.home.title') }}</p>
+    <p class="hint">{{ t('workbench.home.hint') }}</p>
     <!-- REQ-062：新用户三步引导 -->
     <div class="guide">
-      <div class="guide-title">一分钟建首个接口</div>
+      <div class="guide-title">{{ t('workbench.home.guideTitle') }}</div>
+      <!-- 三条步骤里的示例代码走插槽：i18n 设计 §5.3 禁止把一句话拆成几段拼接。 -->
       <ol>
-        <li>顶部点「新建接口」，填方法 + 路径（如 <code>GET /hello</code>）</li>
-        <li>右侧编辑响应模板，如 <code>{"hello": "world"}</code>，点保存</li>
-        <li>点模板工具条「试一试」→「测试发送」，看到 200 即成功</li>
+        <li>
+          <i18n-t keypath="workbench.home.step1" tag="span">
+            <template #code><code>GET /hello</code></template>
+          </i18n-t>
+        </li>
+        <li>
+          <i18n-t keypath="workbench.home.step2" tag="span">
+            <template #code><code>{"hello": "world"}</code></template>
+          </i18n-t>
+        </li>
+        <li>{{ t('workbench.home.step3') }}</li>
       </ol>
-      <p class="guide-note">访客（非成员）只能查看与试调用，建接口需联系负责人加入项目。</p>
+      <p class="guide-note">{{ t('workbench.home.guideNote') }}</p>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { DataLine } from '@element-plus/icons-vue'
+import { useI18n } from 'vue-i18n'
+
+const { t } = useI18n()
 </script>
 
 <style scoped>
@@ -31,13 +41,13 @@ import { DataLine } from '@element-plus/icons-vue'
   align-items: center;
   justify-content: center;
   gap: 8px;
-  color: #909399;
+  color: var(--mp-color-text-secondary);
   padding: 24px;
 }
 .title {
   font-size: 16px;
   font-weight: 500;
-  color: #606266;
+  color: var(--mp-color-text-regular);
   margin: 0;
 }
 .hint {
@@ -49,7 +59,7 @@ import { DataLine } from '@element-plus/icons-vue'
   margin-top: 12px;
   max-width: 460px;
   background: #f8fafc;
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--mp-color-border-light);
   border-radius: 8px;
   padding: 12px 18px;
   font-size: 13px;
@@ -57,7 +67,7 @@ import { DataLine } from '@element-plus/icons-vue'
 }
 .guide-title {
   font-weight: 700;
-  color: #303133;
+  color: var(--mp-color-text-primary);
   margin-bottom: 6px;
 }
 .guide ol {

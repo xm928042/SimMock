@@ -55,12 +55,21 @@ export default {
     items: '{n} 条',
     total: '共 {n} 个',
   },
+
+  /* 代码放大弹窗（components/common/CodeExpandDialog.vue）：换行提示与字符计数。
+     `chars` 是唯一带数的一条 —— 英文必须走复数档，`1 character` / `11 characters`。 */
+  codeExpand: {
+    wrapTip: '自动换行：开/关（状态自动记忆）',
+    chars: '{n} 字符',
+  },
   unsavedCount: '{n} 项未保存',
   noChanges: '暂无改动',
   actions: '操作',
   sep: {
     list: '、',
     semicolon: '；',
+    /* 标签与值之间的冒号（`类型：int`、`40001：参数错误`）。英文要半角+空格。 */
+    label: '：',
   },
   helpAria: '查看帮助',
   resizeColumnTip: '拖拽调整列宽',

@@ -60,9 +60,16 @@ import { stripTypeScriptTypes } from 'node:module'
 import { compileTemplate, parse } from 'vue/compiler-sfc'
 
 import { renderInlineMarkdown } from '../src/utils/markdown.ts'
+import { fnDescriptionOf, fnNameOf, fnSignatureOf, localizedText } from '../src/utils/fnText.ts'
 import * as Vue from 'vue'
 import { createSSRApp, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
+/* ⚠️ 2026-10-30（i18n 迁移）：FunctionLibrary.vue 现在走 `useI18n()` 与 `<i18n-t>`，
+ * 没装插件的 SSR app 会 `_ctx.t is not a function`，`<i18n-t>` 也解析不出来 ——
+ * 组 6 的标题/渲染断言会先在模板期抛错。语言**钉死 zh-CN**：本节断言的基准文本
+ * （「时间」「函数」与中文 description）就是按中文目录写的。 */
+import { i18n } from '../src/locales/index.ts'
+i18n.global.locale.value = 'zh-CN'
 
 let fails = 0
 let pass = 0
@@ -291,6 +298,26 @@ const ctx = {
   functionsOf: (cat: string) => ALL_FNS.filter((f) => f.category === cat),
   totalOf: (cat: string) => ALL_FNS.filter((f) => f.category === cat).length,
   isSnippet,
+  /* i18n 迁移（2026-10-30）后模板读 `t(...)` 与 `catLabel(...)`。真组件里它们来自
+   * `useI18n()` / 同文件函数；这里 ctx 是脚本绑定的人造替身，必须补上同名项，
+   * 否则模板期就抛 `_ctx.t is not a function`，整组断言以「空卡片集」假绿。
+   *
+   * `t` 用**真全局 composer**而不是手写桩：文案键打错 / 复数档选错时，渲染结果
+   * 会是键名或错误档位，判据就红 —— 假桩会让这类错误静默通过。语言已在文件头
+   * 钉死 zh-CN，本节的基准文本（「控制指令」「函数」等）都按中文目录写。
+   * `catLabel` 复用**真** `localizedText`（与组件同一条回落判据）。 */
+  t: (key: string, named?: Record<string, unknown>) =>
+    (i18n.global as unknown as { t: (k: string, n?: unknown) => string }).t(key, named ?? {}),
+  catLabel: (cat: { label: string; label_en?: string }) => localizedText(cat.label, cat.label_en),
+  /* 说明行现在走 `fnDescriptionOf`（按语言二选一，真实现）。语料里的
+   * `description` 都是中文，zh-CN 下原样返回 —— 组 6 的 markdown 断言不变。 */
+  fnDescriptionOf,
+  /* 名称/签名同理（2026-10-30 截图 #18）：模板读 `fnNameOf(fn)` / `fnSignatureOf(fn)`，
+   * 也用**真实现** —— 语料里中文条目与英文半都要能取到。 */
+  fnNameOf,
+  fnSignatureOf,
+  // `:size="drawerSize"` 在真组件里是 useDrawerSize 的 ref；模板期只需要一个值。
+  drawerSize: '62%',
   // 模板的 `.fn-desc` 是 `v-html="renderInlineMarkdown(fn.description)"`；
   // 这里喂**真实现**，组 6 断的才是产品行为而不是测试里的副本。
   renderInlineMarkdown,
@@ -339,6 +366,7 @@ if (render) {
   //   第一处 v-model（el-input 上的 `open`）就抛 `Cannot read properties of
   //   undefined`。挂成 render 选项后 Vue 会按 `(ctx, cache)` 正规调用。
   const app = createSSRApp({ setup: () => ctx, render: render as never })
+  app.use(i18n)
   for (const [name, c] of Object.entries(STUBS)) app.component(name, c as never)
   // `v-loading` 是 element-plus 的指令，这里没有 element-plus。必须注册一个同名
   // 空指令，否则 `resolveDirective('loading')` 返回 undefined，
@@ -631,6 +659,7 @@ console.log('\n== 6) description 的 markdown 渲染 ==')
     }),
     render: render as never,
   })
+  app2.use(i18n)
   for (const [name, c] of Object.entries(STUBS)) app2.component(name, c as never)
   app2.directive('loading', {})
   const html2 = await renderToString(app2)

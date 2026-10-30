@@ -7,7 +7,7 @@
 <template>
   <el-drawer
     v-model="open"
-    title="用户手册"
+    :title="t('shell.nav.manual')"
     direction="rtl"
     :size="drawerSize"
     :destroy-on-close="true"
@@ -16,8 +16,8 @@
   >
     <div class="manual-wrap">
       <aside class="manual-nav">
-        <div class="nav-header">目录</div>
-        <el-input v-model="navFilter" placeholder="过滤目录" clearable size="small" style="margin-bottom:8px" />
+        <div class="nav-header">{{ t('workbench.manual.toc') }}</div>
+        <el-input v-model="navFilter" :placeholder="t('workbench.manual.filterPlaceholder')" clearable size="small" style="margin-bottom:8px" />
         <div v-if="navFilter.trim()" class="search-results">
           <ul v-if="searchResults.length" class="nav-list">
             <li
@@ -30,7 +30,7 @@
               <div v-if="item.snippetHtml" class="search-snippet" v-html="item.snippetHtml"></div>
             </li>
           </ul>
-          <el-empty v-else description="无匹配" :image-size="60" />
+          <el-empty v-else :description="t('workbench.manual.noMatch')" :image-size="60" />
         </div>
         <ul v-else class="nav-list">
           <li
@@ -49,7 +49,7 @@
       </aside>
       <div class="manual-body" ref="bodyRef" v-loading="loading">
         <div v-if="content" class="markdown-body" v-html="rendered" />
-        <el-empty v-else description="手册加载失败" />
+        <el-empty v-else :description="t('workbench.manual.loadFailed')" />
       </div>
     </div>
   </el-drawer>
@@ -60,6 +60,18 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { marked } from 'marked'
 
 import { getManual } from '@/api/template'
+import { useI18n } from 'vue-i18n'
+import { useDrawerSize } from '@/composables/useDrawerSize'
+
+/* 抽屉的 chrome（标题 / 目录 / 过滤框 / 两个空态）全走目录键。
+ *
+ * ⚠️ 两条加载失败分支是**直接喂给 marked 的 markdown 正文**（不是 el-empty），
+ *    所以标题与正文分开建键、在这里拼：`#` 标题用同一个 `loadFailed`，
+ *    保证「空态文案」与「错误页标题」不会一处改了另一处没改。 */
+const { t } = useI18n()
+function errorDoc(body: string): string {
+  return `# ${t('workbench.manual.loadFailed')}\n\n${body}`
+}
 
 const props = defineProps<{
   visible: boolean
@@ -92,11 +104,12 @@ const activeId = ref<string>('')
 /**
  * 宽度自适应：太窄容易把代码块横向撑爆，太宽又占屏。
  * 500 px 以下屏走 95%，其它情况给 62%。
+ *
+ * 2026-10-28：改为走 useDrawerSize 唯一真源。这里原来自己写了一个
+ * `computed(() => window.innerWidth < 900 ? '95%' : '62%')` —— 它**不挂
+ * resize 监听**，用户拖动窗口后宽度不更新（TryRunner 的注释里记着同一个坑）。
  */
-const drawerSize = computed(() => {
-  if (typeof window === 'undefined') return '62%'
-  return window.innerWidth < 900 ? '95%' : '62%'
-})
+const drawerSize = useDrawerSize('62%', '95%')
 
 /**
  * 把 heading 文本转 slug：
@@ -261,12 +274,14 @@ watch(
         if (raw && raw.content) {
           content.value = raw.content
         } else {
-          content.value = '# 加载失败\n\n后端返回数据为空，请联系管理员。'
+          content.value = errorDoc(t('workbench.manual.emptyBody'))
         }
       } catch (e: any) {
         const status = e?.response?.status
-        const msg = e?.message || '未知错误'
-        content.value = '# 加载失败\n\n请求错误：' + (status ? String(status) + ' ' : '') + msg
+        const msg = e?.message || t('workbench.manual.unknownError')
+        content.value = errorDoc(
+          t('workbench.manual.requestFailed', { detail: (status ? String(status) + ' ' : '') + msg }),
+        )
       } finally {
         loading.value = false
       }
@@ -359,7 +374,7 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 .manual-nav {
-  border-right: 1px solid #ebeef5;
+  border-right: 1px solid var(--mp-color-border-light);
   padding: 0 8px 12px 0;
   overflow-y: auto;
   overflow-x: hidden;
@@ -372,7 +387,7 @@ onBeforeUnmount(() => {
 }
 .nav-header {
   font-size: 12px;
-  color: #909399;
+  color: var(--mp-color-text-secondary);
   padding: 4px 6px 6px;
   letter-spacing: 0.05em;
 }
@@ -385,7 +400,7 @@ onBeforeUnmount(() => {
   cursor: pointer;
   padding: 4px 8px;
   border-radius: 4px;
-  color: #303133;
+  color: var(--mp-color-text-primary);
   font-size: 13px;
   line-height: 1.5;
   white-space: nowrap;
@@ -397,7 +412,7 @@ onBeforeUnmount(() => {
 .nav-item.nav-level-3 {
   padding-left: 20px;
   font-size: 12.5px;
-  color: #606266;
+  color: var(--mp-color-text-regular);
 }
 .nav-item:hover {
   background: #f5f7fa;
@@ -410,12 +425,12 @@ onBeforeUnmount(() => {
 }
 .search-item .search-title {
   font-size: 13px;
-  color: #303133;
+  color: var(--mp-color-text-primary);
   line-height: 1.5;
 }
 .search-item .search-snippet {
   font-size: 12px;
-  color: #909399;
+  color: var(--mp-color-text-secondary);
   line-height: 1.5;
   margin-top: 2px;
   word-break: break-all;
@@ -430,7 +445,7 @@ onBeforeUnmount(() => {
   padding: 0 12px 24px 0;
   font-size: 14px;
   line-height: 1.7;
-  color: #303133;
+  color: var(--mp-color-text-primary);
   overflow-y: auto;
   overflow-x: hidden;
   min-width: 0;
@@ -443,8 +458,8 @@ onBeforeUnmount(() => {
 .markdown-body :deep(blockquote) {
   margin: 8px 0;
   padding: 6px 10px;
-  border-left: 3px solid #ebeef5;
-  color: #606266;
+  border-left: 3px solid var(--mp-color-border-light);
+  color: var(--mp-color-text-regular);
   background: #fafafa;
 }
 .markdown-body :deep(blockquote p) { margin: 2px 0; }
@@ -454,7 +469,7 @@ onBeforeUnmount(() => {
 .markdown-body :deep(hr) { margin: 12px 0; }
 
 .markdown-body :deep(h1) { font-size: 22px; margin: 8px 0 12px; }
-.markdown-body :deep(h2) { font-size: 18px; margin: 22px 0 8px; border-bottom: 1px solid #ebeef5; padding-bottom: 4px; scroll-margin-top: 12px; }
+.markdown-body :deep(h2) { font-size: 18px; margin: 22px 0 8px; border-bottom: 1px solid var(--mp-color-border-light); padding-bottom: 4px; scroll-margin-top: 12px; }
 .markdown-body :deep(h3) { font-size: 15.5px; margin: 16px 0 6px; scroll-margin-top: 12px; }
 .markdown-body :deep(p)  { margin: 6px 0; }
 .markdown-body :deep(table) {
@@ -465,7 +480,7 @@ onBeforeUnmount(() => {
   table-layout: auto;
 }
 .markdown-body :deep(th), .markdown-body :deep(td) {
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--mp-color-border-light);
   padding: 6px 10px;
   font-size: 13px;
   word-break: keep-all;
@@ -495,7 +510,7 @@ onBeforeUnmount(() => {
 .markdown-body :deep(kbd) {
   display: inline-block;
   background: #f5f7fa;
-  border: 1px solid #dcdfe6;
+  border: 1px solid var(--mp-color-border);
   border-radius: 3px;
   padding: 0 0.4em;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
