@@ -439,6 +439,34 @@ async def _is_project_member(
     )).scalar_one_or_none() is not None
 
 
+async def _may_use_project_scope(
+    session: AsyncSession, project_id: int, user: Any | None,
+) -> bool:
+    """当前身份能否使用该项目的项目级 Key（owner / 成员 / admin；无身份放行）。
+
+    判据**只此一处**：``resolve_ai_settings`` 的第 0.5 层与
+    ``resolve_with_source`` 的 binding 分支都调它。两处各写一道必然漂移
+    ——binding 分支此前只判「scope=project + project_id 归属 + Key 非空」，
+    非成员能借源切换器拿到公开项目的 Key（审计 IMP-1 续，实测
+    ``ai_config_id`` 指向该项目行）。
+
+    ``user is None`` 放行：内部调用（快照/后台）没有身份上下文，
+    不能因为加了这道闸就突然「AI 未配置」。
+    """
+    if user is None:
+        return True
+    from app.models.project import Project
+
+    proj = (await session.execute(
+        select(Project).where(Project.id == project_id)
+    )).scalar_one_or_none()
+    if proj is None:
+        return True  # 项目不存在：保持既有行为，由各调用方自行处理
+    if _resolve_privileged(user, proj):
+        return True
+    return await _is_project_member(session, project_id, user.id)
+
+
 async def _system_row_usable(
     session: AsyncSession, row: "AIConfig", project_id: int,
     user: Any | None = None,
@@ -543,20 +571,13 @@ async def resolve_ai_settings(
     # 记到项目账上（审计 IMP-1 实测：出站 Authorization 即项目 Key）。
     # 非成员按「没有项目目标」处理 → 落到个人系统行 / 环境变量层，拿不到项目 Key。
     # 注意 user=None（无身份上下文）保持既有行为：内部调用照旧解析项目行。
-    if project_id is not None and user is not None:
-        from app.models.project import Project as _Project
-
-        _proj = (await session.execute(
-            select(_Project).where(_Project.id == project_id)
-        )).scalar_one_or_none()
-        if (_proj is not None
-                and not _resolve_privileged(user, _proj)
-                and not await _is_project_member(session, project_id, user.id)):
-            logger.info(
-                "用户 %s 不是项目 %s 的成员，跳过项目作用域 AI 配置",
-                user.id, project_id,
-            )
-            project_id = None
+    if project_id is not None and not await _may_use_project_scope(
+            session, project_id, user):
+        logger.info(
+            "用户 %s 无权使用项目 %s 的项目作用域 AI 配置，已跳过",
+            getattr(user, "id", None), project_id,
+        )
+        project_id = None
 
     # ---- 第一层：项目默认源 > 本项目队列 > 被授系统行 ----
     # 默认源失效（被删/禁用/授权失效）→ 回落队列 + warning，不抛错（可用性优先）
@@ -849,7 +870,11 @@ async def resolve_with_source(
         if row is not None and row.is_enabled:
             if getattr(row, "scope", None) == "project" \
                     and row.project_id == project_id:
-                usable = _row_key(row) is not None
+                # 成员口径与第 0.5 层同源（审计 IMP-1 续）：只判 project_id
+                # 归属的话，非成员能借源切换器拿到公开项目的项目级 Key。
+                usable = (_row_key(row) is not None
+                          and await _may_use_project_scope(
+                              session, project_id, user))
             elif getattr(row, "scope", None) == "system":
                 from app.models.project import Project
 

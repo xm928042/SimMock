@@ -165,6 +165,135 @@ async def test_outsider_does_not_resolve_public_project_key(session):
 
 
 # ---------------------------------------------------------------------------
+# IMP-1 续：源切换器不得成为后门（判据必须同源）
+# ---------------------------------------------------------------------------
+
+
+async def test_source_switch_cannot_bypass_member_gate(session):
+    """非成员不得通过 source=binding 拿到公开项目的项目级 Key。
+
+    第 0.5 层只管默认链路；``resolve_with_source`` 的 binding 分支自己判
+    「scope=project + project_id 归属 + Key 非空」，不同步成员口径的话，
+    任何能传 source 的入口都能绕过。当前两个 source 入口（模板助手 /
+    SQL 助手）都有 ProjectWriteDep 成员闸，属于纵深防御——但判据分散
+    迟早漂移，所以这里与第 0.5 层共用同一个判据。
+    """
+    from app.services.ai_assist import resolve_with_source
+
+    owner, proj, api, ex, cfg = await _seed_public_project(
+        session, "ps7", model="switch-leak")
+    outsider = User(username="ps7o", password_hash=hash_password("p"))
+    session.add(outsider)
+    await session.commit()
+    await session.refresh(outsider)
+
+    settings, _warn = await resolve_with_source(
+        session, proj.id, {"kind": "binding", "binding_id": cfg.id},
+        user=outsider,
+    )
+    assert getattr(settings, "ai_config_id", None) != cfg.id, (
+        "非成员不得通过源切换拿到公开项目的项目级 Key"
+    )
+    assert getattr(settings, "model", None) != "switch-leak"
+
+
+async def test_source_switch_still_works_for_member(session):
+    """反向：成员用同一个 source 必须仍拿到那条配置（不连坐）。"""
+    from app.services.ai_assist import resolve_with_source
+
+    owner, proj, api, ex, cfg = await _seed_public_project(
+        session, "ps8", model="switch-ok")
+    member = User(username="ps8m", password_hash=hash_password("p"))
+    session.add(member)
+    await session.commit()
+    await session.refresh(member)
+    await _add_member(session, proj, member.id)
+
+    settings, _warn = await resolve_with_source(
+        session, proj.id, {"kind": "binding", "binding_id": cfg.id},
+        user=member,
+    )
+    assert settings is not None
+    assert settings.ai_config_id == cfg.id
+    assert settings.model == "switch-ok"
+
+
+async def test_internal_call_without_user_keeps_project_scope(session):
+    """user=None（无身份上下文）保持既有行为：项目行照旧解析。
+
+    内部调用没有用户身份，第 0.5 层不能把它们一并拒掉——否则快照/后台
+    路径会突然「AI 未配置」。
+    """
+    from app.services.ai_assist import resolve_ai_settings
+
+    owner, proj, api, ex, cfg = await _seed_public_project(
+        session, "ps9", model="internal-ok")
+    settings = await resolve_ai_settings(session, proj.id)  # 不传 user
+    assert settings is not None
+    assert settings.ai_config_id == cfg.id
+    assert settings.model == "internal-ok"
+
+
+async def test_outsider_stream_does_not_use_public_project_key(session, monkeypatch):
+    """非成员带公开项目上下文走 /stream：不得用该项目 Key 出站。
+
+    这是 IMP-1 的用户可见面——``/config`` 只是泄露配置名，``/stream`` 才是
+    真的消耗项目配额、把用量记进项目账。双向：成员走同一路径必须真的用到
+    该项目配置，否则「谁都没调模型」也能让本用例通过。
+    """
+    import app.services.ai_assistant.runner as runner_mod
+
+    owner, proj, api, ex, cfg = await _seed_public_project(
+        session, "ps10", model="stream-key")
+    member = User(username="ps10m", password_hash=hash_password("p"))
+    session.add(member)
+    await session.commit()
+    await session.refresh(member)
+    await _add_member(session, proj, member.id)
+    outsider = User(username="ps10o", password_hash=hash_password("p"))
+    session.add(outsider)
+    await session.commit()
+    await session.refresh(outsider)
+
+    seen: list = []
+
+    async def fake_call(settings, messages):
+        seen.append(settings)
+        return "答案"
+
+    monkeypatch.setattr(runner_mod, "_call_llm", fake_call)
+
+    # 消息必须走 query_apis 分支：target_project_id 只在那里赋值
+    # （spec D19「配置跟着动作目标走」），手册问答用的是个人/全局配置，
+    # 不涉及项目 Key，测不到本用例要测的东西。
+    body = {
+        "message": "这个项目有哪些接口",
+        "locale": "zh-CN",
+        "context": {"route": "/api", "project_id": proj.id, "api_id": api.id},
+    }
+
+    async with _client() as c:
+        # 成员：证明这条路径确实会调模型并用该项目配置
+        seen.clear()
+        r = await c.post(
+            "/api/v1/ai/assistant/stream", json=body, headers=_bearer("ps10m"),
+        )
+        assert r.status_code == 200, r.text[:300]
+        assert seen, "成员走该路径应真的调用模型（否则本用例无意义）"
+        assert seen[0].ai_config_id == cfg.id
+
+        # 非成员：不得用该项目 Key（没配模型就不调，也算通过）
+        seen.clear()
+        r2 = await c.post(
+            "/api/v1/ai/assistant/stream", json=body, headers=_bearer("ps10o"),
+        )
+        assert r2.status_code == 200, r2.text[:300]
+        assert all(
+            getattr(s, "ai_config_id", None) != cfg.id for s in seen
+        ), "非成员不得用公开项目的 Key 出站"
+
+
+# ---------------------------------------------------------------------------
 # 守卫补齐（审计 MIN-6 变异 A）：多源不猜
 # ---------------------------------------------------------------------------
 
