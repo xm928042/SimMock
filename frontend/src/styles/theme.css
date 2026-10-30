@@ -1875,3 +1875,32 @@ a:not([class]),
 .el-tag.el-tag--info {
   --el-tag-text-color: var(--mp-on-soft-info);
 }
+
+/* =========================================================================
+   编辑器浮层（补全 / 详情 / hover）必须压过左侧感应条
+   ---------------------------------------------------------------------------
+   2026-10-30 用户截图实测：响应模板里打 `faker.` 弹补全，弹窗被那条
+   「展开/折叠」竖线穿过、被中央胶囊盖住。
+
+   数值关系（都在根层叠上下文里，没有中间 z-index 祖先）：
+     · monaco 出厂 `.suggest-widget` 40 / `.suggest-details-container` 41，
+       hover 是 JS 内联的 50；
+     · 感应条的细线 `.mp-peek-rail--3seg::before` 是 60、悬浮胶囊
+       `.mp-peek-pill.mp-sysicons` 是 61 —— 这是**刻意**的：它要当分界线
+       浮在面板之上，所以不能反过来把它调低（否则面板会盖住分界线）。
+
+   于是唯一正确的改法是抬编辑器浮层。只动这三条：它们是 monaco 的全部
+   溢出浮层，不涉及 EP 弹层（EP 基数 2000+，仍在其上）。
+
+   ⚠️ 三条都必须带 !important，别当成冗余删掉（2026-10-30 实测踩过）：
+     · hover 的 z-index 是 monaco 内联写的（contentHoverWidget.js: 50），
+       非 !important 压不住；
+     · `.suggest-widget` / `.suggest-details-container` 在 monaco 自己的
+       样式表里是 `.monaco-editor .suggest-widget{z-index:40}` —— 与下面
+       第一版写法**特异度完全相同**（都是 0,2,0），而 monaco 的 <style>
+       是运行时注入、排在 theme.css **之后**，于是源码顺序让 40 赢：页面里
+       确实有 `z-index: 70` 这条规则，computed 仍是 40。首版就这么假修了一轮。
+   ========================================================================= */
+.monaco-editor .suggest-widget { z-index: 70 !important; }
+.monaco-editor .suggest-details-container { z-index: 71 !important; }
+.monaco-editor .monaco-hover { z-index: 70 !important; }
