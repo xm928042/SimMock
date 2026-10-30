@@ -513,6 +513,9 @@ async def confirm_and_apply_sql_operation(
                 # resource_name 从这里取——create 撤销时操作行已被删，
                 # 只有这一份快照还记得它叫什么。
                 "name": op.name,
+                # 人改判据要覆盖的字段（第三轮审计 Important 1）：
+                # 只比 sql_text 时，人改名/换源后撤销会静默删掉整行。
+                "datasource_id": op.datasource_id,
                 "bound_example_id": ex.id,
                 "bound_steps": steps,
             },
@@ -573,7 +576,8 @@ async def confirm_and_apply_sql_operation(
         payload_digest=c4_payload_digest(payload),
         payload=filter_payload(payload, set(_C8_CREATE_FIELDS)),
         snapshot_before={"sql_text": before_sql},
-        snapshot_after={"sql_text": payload["sql_text"], "name": op.name},
+        snapshot_after={"sql_text": payload["sql_text"], "name": op.name,
+                        "datasource_id": op.datasource_id},
     )
     session.add(action)
     await session.flush()
@@ -609,11 +613,23 @@ async def undo_sql_operation(
         # 即第三只手碰过，此时删行会把人的改动一并抹掉。判据是内容不是
         # 时间戳——时间戳会被任何写操作刷新，内容相等才真的没人动过。
         if op is not None:
-            after_sql = (action.snapshot_after or {}).get("sql_text")
-            if op.sql_text != after_sql:
+            after = action.snapshot_after or {}
+            # 判据覆盖所有 AI 写过的列（第三轮审计 Important 1）：只比
+            # sql_text 时，人改名/换源后撤销会 200 删掉整行，人的改动被
+            # 静默销毁。键存在才比——旧版本 action 的快照没有 name/
+            # datasource_id，缺失当作「当时没记录」而不是「被改成 None」。
+            drift = [
+                label for label, key, cur in (
+                    ("SQL", "sql_text", op.sql_text),
+                    ("名称", "name", op.name),
+                    ("数据源", "datasource_id", op.datasource_id),
+                )
+                if key in after and cur != after[key]
+            ]
+            if drift:
                 return False, (
-                    "该操作在应用后已被手动修改，撤销会连同你的改动一起删除；"
-                    "请手动处理"
+                    f"该操作在应用后已被手动修改（{'、'.join(drift)}），"
+                    "撤销会连同你的改动一起删除；请手动处理"
                 )
             await session.delete(op)
         bound = (action.snapshot_after or {}).get("bound_example_id")

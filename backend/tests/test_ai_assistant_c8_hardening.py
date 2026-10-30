@@ -572,3 +572,249 @@ async def test_c8_update_rejects_non_sql_operation(session):
         assert r.status_code == 400, r.text[:300]
     await session.refresh(op)
     assert op.sql_text is None, "被拒的 update 不得写入 sql_text"
+
+
+# ---------------------------------------------------------------------------
+# 第三轮审计 Important 1：create 撤销的「人改」判据不能只看 SQL
+# ---------------------------------------------------------------------------
+
+
+async def test_c8_undo_create_refuses_after_rename(session):
+    """Important 1：create 后人只改名（SQL 未动），undo 必须拒。
+
+    此前 create 分支只比 sql_text，改名后 undo 返回 200 并把整行删掉，
+    人的改名被静默销毁——与「与 C4/C5 同口径」的自述不符。
+    """
+    owner, proj, api, ex, ds = await _seed(session, "h8ren")
+    conv = await _conv(session, owner, proj.id)
+    async with _client() as c:
+        out = await _run_create(session, c, "h8ren", conv, proj, ds, ex)
+    op = await session.get(BankOperation, out["operation_id"])
+    op.name = "人工改名"
+    await session.commit()
+
+    async with _client() as c:
+        r_undo = await c.post(
+            f"/api/v1/ai/assistant/actions/{out['action_id']}/undo",
+            json={"conversation_id": conv.id},
+            headers=_bearer("h8ren"),
+        )
+        assert r_undo.status_code == 409, r_undo.text[:300]
+    session.expire_all()
+    assert await session.get(BankOperation, out["operation_id"]) is not None, (
+        "撤销被拒时不得删除操作行"
+    )
+
+
+async def test_c8_undo_create_still_works_when_untouched(session):
+    """Important 1 反向穷举：没人碰过时 create 撤销照常成功（不能做成一律拒）。"""
+    owner, proj, api, ex, ds = await _seed(session, "h8renok")
+    conv = await _conv(session, owner, proj.id)
+    async with _client() as c:
+        out = await _run_create(session, c, "h8renok", conv, proj, ds, ex)
+        r_undo = await c.post(
+            f"/api/v1/ai/assistant/actions/{out['action_id']}/undo",
+            json={"conversation_id": conv.id},
+            headers=_bearer("h8renok"),
+        )
+        assert r_undo.status_code == 200, r_undo.text[:300]
+    session.expire_all()
+    assert await session.get(BankOperation, out["operation_id"]) is None
+
+
+# ---------------------------------------------------------------------------
+# 第三轮审计 Important 2：apply 层安全闸必须有能杀死它的用例
+# ---------------------------------------------------------------------------
+
+
+def _payload_and_token(proj, ds, ex, sql=SQL):
+    from app.services.ai_assistant.write_actions import (
+        build_sql_operation_payload,
+        c4_payload_digest,
+    )
+    from app.services.confirm_token import issue as issue_token
+
+    payload = build_sql_operation_payload(
+        project_id=proj.id, name="查订单", datasource_id=ds.id, sql_text=sql,
+        bind_example_id=ex.id, operation_id=None, creating=True,
+    )
+    token = issue_token(
+        c4_payload_digest(payload), None,
+        {"project_id": proj.id, "bind_example_id": ex.id}, True,
+    )
+    return payload, token
+
+
+async def _member_with_grant(session, proj, username):
+    """普通成员 + sql:create 授权（个人数据源授权由调用方决定给不给）。"""
+    from app.models.ai_capability_grant import AICapabilityGrant
+
+    member = User(username=username, password_hash=hash_password("p"))
+    session.add(member)
+    await session.commit()
+    await session.refresh(member)
+    session.add(ProjectMember(project_id=proj.id, user_id=member.id))
+    await session.commit()
+    conv = await _conv(session, member, proj.id)
+    session.add(AICapabilityGrant(
+        user_id=member.id, conversation_id=conv.id, project_id=proj.id,
+        capability="sql", action="create",
+    ))
+    await session.commit()
+    return member, conv
+
+
+async def test_c8_service_layer_rejects_preset_source_without_grant(session):
+    """Important 2：绕过 preview 直接调服务层，闸仍生效（杀死服务层闸的用例）。
+
+    删掉 write_actions 里的 assert_c8_datasource 调用 → 本用例必须红。
+    """
+    import pytest
+
+    from app.errors import AppError
+    from app.services.ai_assistant.write_actions import (
+        confirm_and_apply_sql_operation,
+    )
+
+    owner, proj, api, ex, _ds = await _seed(session, "h8svc")
+    preset, pds = await _preset_source(session, proj)
+    member, conv = await _member_with_grant(session, proj, "h8svcm")
+    payload, token = _payload_and_token(proj, pds, ex)
+    with pytest.raises(AppError) as ei:
+        await confirm_and_apply_sql_operation(
+            session, user=member, conversation_id=conv.id,
+            project_id=proj.id, payload=payload, token=token,
+        )
+    assert ei.value.status == 403, f"期望 403，实际 {ei.value.status}: {ei.value.message}"
+    # 零写入：被拒的 apply 不得建出操作行
+    rows = (await session.execute(
+        select(BankOperation).where(BankOperation.project_id == proj.id)
+    )).scalars().all()
+    assert not rows, f"被拒的 apply 不得建操作，实际建了 {len(rows)} 条"
+
+
+async def test_c8_service_layer_allows_member_with_user_grant(session):
+    """Important 2 反向穷举：有个人授权的普通成员必须放行。
+
+    把闸做成「非 owner 一律拒」→ 本用例必须红。
+    """
+    from app.models.datasource_user_grant import DataSourceUserGrant
+    from app.services.ai_assistant.write_actions import (
+        confirm_and_apply_sql_operation,
+    )
+
+    owner, proj, api, ex, _ds = await _seed(session, "h8svcok")
+    preset, pds = await _preset_source(session, proj)
+    member, conv = await _member_with_grant(session, proj, "h8svcokm")
+    session.add(DataSourceUserGrant(
+        preset_id=preset.id, project_id=proj.id, user_id=member.id,
+    ))
+    await session.commit()
+    payload, token = _payload_and_token(proj, pds, ex)
+    ok, err, _aid = await confirm_and_apply_sql_operation(
+        session, user=member, conversation_id=conv.id,
+        project_id=proj.id, payload=payload, token=token,
+    )
+    assert ok is True, err
+
+
+async def test_c8_create_allows_ninth_step_then_reaches_limit(session):
+    """Important 2 反向穷举：9 步可挂（变 10），边界不是「9 就拒」。"""
+    owner, proj, api, ex, ds = await _seed(session, "h8nine")
+    ex.pre_steps = [{"op_id": 800 + i, "order": i, "continue_on_error": False}
+                    for i in range(9)]
+    await session.commit()
+    conv = await _conv(session, owner, proj.id)
+    async with _client() as c:
+        await _run_create(session, c, "h8nine", conv, proj, ds, ex)
+    await session.refresh(ex)
+    assert len(ex.pre_steps or []) == 10
+
+
+async def test_c8_update_rejects_datasource_change(session):
+    """Important 2 补充：update 声明与库中不同的 datasource 必须 400。"""
+    owner, proj, api, ex, ds = await _seed(session, "h8dschg")
+    other = DataSource(project_id=proj.id, name="ds2", db_type="mysql",
+                       host="127.0.0.1", port=3306, database_name="demo",
+                       username="u", password_enc="enc")
+    session.add(other)
+    await session.commit()
+    await session.refresh(other)
+    op = BankOperation(project_id=proj.id, name="旧名", op_type="db_query",
+                       datasource_id=ds.id, sql_text="SELECT id FROM old_t")
+    session.add(op)
+    await session.commit()
+    await session.refresh(op)
+    conv = await _conv(session, owner, proj.id)
+    async with _client() as c:
+        await _grant(c, "h8dschg", conv.id, proj.id, "sql", "update")
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/sql/preview",
+            json={"conversation_id": conv.id, "project_id": proj.id,
+                  "operation_id": op.id, "name": op.name,
+                  "datasource_id": other.id, "sql_text": "SELECT id FROM old_t"},
+            headers=_bearer("h8dschg"),
+        )
+        assert r.status_code == 400, r.text[:300]
+
+
+async def test_c8_apply_update_audit_row(session):
+    """Important 2 补充：update 的 apply 审计必须记 update + 库中真名。"""
+    owner, proj, api, ex, ds = await _seed(session, "h8audup")
+    op = BankOperation(project_id=proj.id, name="库中名", op_type="db_query",
+                       datasource_id=ds.id, sql_text="SELECT id FROM old_t")
+    session.add(op)
+    await session.commit()
+    await session.refresh(op)
+    conv = await _conv(session, owner, proj.id)
+    body = {"project_id": proj.id, "name": op.name, "datasource_id": ds.id,
+            "sql_text": "SELECT id, x FROM old_t", "operation_id": op.id}
+    async with _client() as c:
+        await _grant(c, "h8audup", conv.id, proj.id, "sql", "update")
+        r_prev = await c.post(
+            "/api/v1/ai/assistant/actions/sql/preview",
+            json={"conversation_id": conv.id, **body},
+            headers=_bearer("h8audup"),
+        )
+        assert r_prev.status_code == 200, r_prev.text[:300]
+        r_tok = await c.post(
+            "/api/v1/ai/assistant/actions/confirm-token",
+            json={"conversation_id": conv.id, "kind": "sql",
+                  "payload_digest": r_prev.json()["payload_digest"], **body},
+            headers=_bearer("h8audup"),
+        )
+        r_app = await c.post(
+            "/api/v1/ai/assistant/actions/sql/apply",
+            json={"conversation_id": conv.id,
+                  "confirm_token": r_tok.json()["token"], **body},
+            headers=_bearer("h8audup"),
+        )
+        assert r_app.status_code == 200, r_app.text[:300]
+    rows = (await session.execute(
+        select(AuditLog).where(
+            AuditLog.resource_type == "bank_operation",
+            AuditLog.resource_id == op.id,
+        )
+    )).scalars().all()
+    assert len(rows) == 1, f"apply 应留一条审计，实际 {len(rows)}"
+    assert rows[0].action == "update"
+    assert rows[0].resource_name == "库中名", (
+        f"名称必须取库中真值，实际 {rows[0].resource_name!r}"
+    )
+    assert (rows[0].snapshot_before or {}).get("sql_text") == "SELECT id FROM old_t"
+
+
+async def test_c8_create_requires_name_field(session):
+    """Important 2 补充：create 缺 name 字段 → 400（不是 500/静默）。"""
+    owner, proj, api, ex, ds = await _seed(session, "h8noname")
+    conv = await _conv(session, owner, proj.id)
+    async with _client() as c:
+        await _grant(c, "h8noname", conv.id, proj.id, "sql", "create")
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/sql/preview",
+            json={"conversation_id": conv.id, "project_id": proj.id,
+                  "datasource_id": ds.id, "sql_text": SQL,
+                  "bind_example_id": ex.id},
+            headers=_bearer("h8noname"),
+        )
+        assert r.status_code == 400, r.text[:300]
