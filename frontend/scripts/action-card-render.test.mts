@@ -64,6 +64,70 @@ yes(render.includes("actionSqlRequiredStep"),
   '模板渲染「必需前置步骤」副作用警告')
 
 // ---------------------------------------------------------------------------
+// C4/C8 共用 vs SQL 专属（走模板 AST，不靠文本顺序猜）
+// ---------------------------------------------------------------------------
+// diff 卡被 C4（模板）与 C8（SQL）共用。目标披露是**两者都需要**的——
+// 只写在 `v-if="isSqlCard"` 里，模板卡就看不到自己改的是哪个示例。
+// 反过来，试运行两态 / 前置步骤警告是 SQL 专属，不该在模板卡上出现。
+
+interface AstNode {
+  type: number
+  tag?: string
+  props?: Array<{ type: number; name?: string; exp?: { content?: string } }>
+  children?: AstNode[]
+  content?: { content?: string } | string
+}
+
+const ast = descriptor.template.ast as unknown as AstNode | undefined
+
+function walk(node: AstNode | undefined, visit: (n: AstNode) => void) {
+  if (!node) return
+  visit(node)
+  for (const c of node.children ?? []) walk(c, visit)
+}
+
+function gatedByIsSqlCard(node: AstNode): boolean {
+  return (node.props ?? []).some(
+    (p) => p.type === 7 && p.name === 'if'
+      && String(p.exp?.content ?? '').includes('isSqlCard'),
+  )
+}
+
+/** 子树里所有插值/文本内容拼起来（用于判断某字段是否被这个条件挡住）。 */
+function subtreeText(node: AstNode): string {
+  const parts: string[] = []
+  walk(node, (n) => {
+    if (n.type === 5 && typeof n.content === 'object') {
+      parts.push(String(n.content?.content ?? ''))
+    } else if (n.type === 2) {
+      parts.push(String(n.content ?? ''))
+    }
+  })
+  return parts.join(' ')
+}
+
+const DISCLOSURE = ['project_name', 'api_path', 'example_name', 'datasource_name']
+const gatedFields: string[] = []
+const gatedSqlOnly: string[] = []
+walk(ast, (n) => {
+  if (n.type !== 1 || !gatedByIsSqlCard(n)) return
+  const text = subtreeText(n)
+  for (const f of DISCLOSURE) {
+    if (text.includes(`card.${f}`)) gatedFields.push(f)
+  }
+  if (text.includes('card.run_ok') || text.includes('actionSqlRequiredStep')) {
+    gatedSqlOnly.push(n.tag ?? '?')
+  }
+})
+
+yes(gatedFields.length === 0,
+  gatedFields.length === 0
+    ? '目标披露不在 isSqlCard 条件内（C4 模板卡也看得到）'
+    : `目标披露被 SQL 专属条件挡住：${gatedFields.join(', ')}`)
+yes(gatedSqlOnly.length > 0,
+  '试运行两态 / 前置步骤警告仍限定在 SQL 卡（C4 不跑 SQL、不挂前置步骤）')
+
+// ---------------------------------------------------------------------------
 // 通道判定与 dock 同源（审计 I-3 / 变异 B）
 // ---------------------------------------------------------------------------
 yes(/routeDiffCard\(\s*props\.card\s*\)/.test(setup),

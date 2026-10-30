@@ -36,30 +36,34 @@
       <p class="ai-card-title">
         <el-icon><Document /></el-icon>{{ isSqlCard ? t('aiAssistant.actionSqlDiffTitle') : t('aiAssistant.actionDiffTitle') }}
       </p>
+      <p v-if="isSqlCard" class="ai-card-body">
+        {{ t('aiAssistant.actionSqlSaveHint') }}
+      </p>
+      <!-- 目标披露（审计 I-5）：用户必须能核对「确认的清单」=「要执行的清单」，
+           只给 id 等于没披露。名称全部来自服务端解析结果。
+           C4/C8 共用——模板卡同样要让用户知道改的是哪个项目的哪个示例。 -->
+      <p v-if="card.project_name" class="ai-card-meta">
+        <span class="ai-diff-label">{{ t('aiAssistant.actionSqlTargetProject') }}</span>
+        <span>{{ card.project_name }}</span>
+      </p>
+      <p v-if="card.api_path" class="ai-card-meta">
+        <span class="ai-diff-label">{{ t('aiAssistant.actionSqlTargetApi') }}</span>
+        <span>{{ card.api_path }}</span>
+      </p>
+      <p v-if="card.example_name" class="ai-card-meta">
+        <span class="ai-diff-label">{{ t('aiAssistant.actionSqlTargetExample') }}</span>
+        <span>{{ card.example_name }}</span>
+      </p>
+      <p v-if="card.datasource_name" class="ai-card-meta">
+        <span class="ai-diff-label">{{ t('aiAssistant.actionSqlTargetDatasource') }}</span>
+        <span>{{ card.datasource_name }}</span>
+      </p>
+      <p v-if="card.name" class="ai-card-meta">
+        <span class="ai-diff-label">{{ t('aiAssistant.actionSqlName') }}</span>
+        <span>{{ card.name }}</span>
+      </p>
+      <!-- 试运行两态与「必需前置步骤」是 C8 专属：C4 不跑 SQL、也不挂前置步骤 -->
       <template v-if="isSqlCard">
-        <p class="ai-card-body">{{ t('aiAssistant.actionSqlSaveHint') }}</p>
-        <!-- 目标披露（审计 I-5）：用户必须能核对「确认的清单」=「要执行的清单」，
-             只给 id 等于没披露。名称全部来自服务端解析结果。 -->
-        <p v-if="card.project_name" class="ai-card-meta">
-          <span class="ai-diff-label">{{ t('aiAssistant.actionSqlTargetProject') }}</span>
-          <span>{{ card.project_name }}</span>
-        </p>
-        <p v-if="card.api_path" class="ai-card-meta">
-          <span class="ai-diff-label">{{ t('aiAssistant.actionSqlTargetApi') }}</span>
-          <span>{{ card.api_path }}</span>
-        </p>
-        <p v-if="card.example_name" class="ai-card-meta">
-          <span class="ai-diff-label">{{ t('aiAssistant.actionSqlTargetExample') }}</span>
-          <span>{{ card.example_name }}</span>
-        </p>
-        <p v-if="card.datasource_name" class="ai-card-meta">
-          <span class="ai-diff-label">{{ t('aiAssistant.actionSqlTargetDatasource') }}</span>
-          <span>{{ card.datasource_name }}</span>
-        </p>
-        <p v-if="card.name" class="ai-card-meta">
-          <span class="ai-diff-label">{{ t('aiAssistant.actionSqlName') }}</span>
-          <span>{{ card.name }}</span>
-        </p>
         <p v-if="card.run_ok === true" class="ai-card-meta ai-card-meta--ok">
           {{ t('aiAssistant.actionSqlRunOk') }}
         </p>

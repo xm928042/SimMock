@@ -25,8 +25,11 @@ _CREATE_VERBS = ("创建项目", "新建项目", "建个项目", "建项目", "�
 _DELETE_VERBS = ("删除", "删掉", "删了", "移除")
 _DELETE_OBJECTS = ("项目", "接口", "变量", "api", "示例")
 _DELETE_FILLERS = ("这个", "那个", "一下", "把", "的", "这个变量", "个")
-_TEMPLATE_VERBS = ("生成响应模板", "生成模板", "修复响应模板", "修复模板",
-                   "写个模板", "改模板")
+# C4 意图：与 C8 同口径——名词 + 动词**同时**出现才算，问句已在上面排掉。
+# 旧表是整串匹配（"生成响应模板"），「生成一个响应模板」「帮我写个响应模板」
+# 这类中间带量词/助词的常见说法全都漏掉，只有逐字对齐才命中。
+_TEMPLATE_NOUNS = ("模板", "响应体")
+_TEMPLATE_VERBS = ("生成", "写", "修复", "改", "优化", "补", "做")
 # C8 意图（M-3 后续）：名词 + 动词**同时**出现才算，且问句已在上面排掉。
 # 单看「SQL」会把「SQL 怎么写」也吞掉（那是问手册，不是让我改）。
 _SQL_NOUNS = ("sql", "查询语句")
@@ -65,7 +68,8 @@ def plan_capability(message: str, context: dict[str, Any] | None = None) -> Plan
     if not is_question:
         if any(verb in text for verb in _CREATE_VERBS):
             return Plan("create_project", extract_project_form(text))
-        if any(verb in text for verb in _TEMPLATE_VERBS):
+        if (any(n in lowered for n in _TEMPLATE_NOUNS)
+                and any(v in text for v in _TEMPLATE_VERBS)):
             if ctx.get("api_id"):
                 return Plan("generate_template", {"api_id": ctx["api_id"]})
             # 缺目标：回落手册（给候选/引导到接口页，不猜——Task 3 口径）

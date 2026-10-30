@@ -299,6 +299,7 @@ async def _write_action(
     plan,
     text: str,
     ctx: dict[str, Any],
+    locale: str = "zh-CN",
 ) -> dict[str, Any] | None:
     """确定性构造写能力动作卡（不调模型）。
 
@@ -337,9 +338,103 @@ async def _write_action(
     # 定位只认唯一匹配（D15 不猜）：零个或多个匹配 → None 回手册让用户点名。
     if plan.capability == "delete_targets":
         return await _delete_action(session, user, conv, plan, ctx)
-    # C4 的卡片化在后续任务接线（模板生成走 preview）；
-    # 本任务只把确定性提取与 C6/C7 打通。None → 手册回落。
+    # C4：模板生成（审计后接线）。与 C8 同一套前提顺序：可见项目 → 写身份
+    # → 目标示例 → 授权 → 生成。任一前提缺 → None 回落手册（不猜）。
+    if plan.capability == "generate_template":
+        return await _template_action(
+            session, user, conv, plan, text, ctx, locale)
     return None
+
+
+async def _template_action(
+    session: AsyncSession, user: User, conv, plan, text: str,
+    ctx: dict[str, Any], locale: str = "zh-CN",
+) -> dict[str, Any] | None:
+    """C4 接线：生成响应模板并给出可确认的 diff 卡。
+
+    前提顺序（任一缺 → None 回落手册，不猜）：
+    1. 上下文 project_id 收敛成「用户真的看得见的项目」；
+    2. 当前身份对该项目有写权限——授权行不随角色降级失效（审计 I-1 同口径）；
+    3. ``api_id`` 定位到唯一示例（多示例取最早，其余留给后续交互）；
+    4. 未授权 → **只发 grant 卡**，不白跑模型（授权键 response_template/update，
+       与 ``preview_template_apply`` 同口径——C4 一律 update）；
+    5. 已授权 → 调 service 层 ``assist()`` 生成。
+
+    不复用 ``/ai/template-assist`` 路由：那条路径会新建 ``kind="template"``
+    的 AIConversation，把助手会话与模板助手会话搅在一起。
+    """
+    from app.deps import can_write_project
+    from app.models.project import Project
+    from app.services.ai_assistant.authorize import check_grant
+
+    project_id = await resolve_visible_project(
+        session, user, ctx.get("project_id"))
+    if project_id is None:
+        return None
+    project = await session.get(Project, project_id)
+    if project is None:
+        return None
+    if not await can_write_project(session, project, user):
+        return None
+    found = await _c8_target_example(session, ctx.get("api_id"), project_id)
+    if found is None:
+        return None
+    api, ex = found
+
+    granted = await check_grant(
+        session, user_id=user.id, conversation_id=conv.id,
+        project_id=project_id, capability="response_template", action="update",
+    )
+    if not granted:
+        return {
+            "kind": "grant",
+            "capability": "response_template",
+            "action": "update",
+            "project_id": project_id,
+            "example_id": ex.id,
+        }
+
+    # assist() 内部会 commit 释放连接（LLM 长调用不占池），之后 ORM 对象
+    # 可能过期——先把卡片要用的值取成局部量，避免 commit 后 lazy load。
+    before_body = ex.response_body
+    example_id, example_name = ex.id, ex.name
+    api_method, api_path = api.method, api.path
+    project_name = project.name
+
+    from app.services.ai_assist import assist
+
+    result = await assist(
+        session, project_id,
+        intent=text,
+        mode="json",
+        context={
+            "method": api_method, "path": api_path,
+            "query": {}, "headers": {}, "body": None, "path_params": {},
+        },
+        current_template=before_body,
+        ui_lang="en" if str(locale).lower().startswith("en") else "zh",
+        user=user,
+    )
+    template = result.get("template") or ""
+    if not template:
+        # 生成失败（模型 / 解析 / 试运行全挂）：不造一张空 diff 卡让用户
+        # 确认，回手册让 assist 的可读错误自己浮上来。
+        return None
+    return {
+        "kind": "diff",
+        "capability": "response_template",
+        "action": "update",
+        "payload_kind": "response_body",
+        "project_id": project_id,
+        "project_name": project_name,
+        "api_path": f"{api_method} {api_path}",
+        "example_id": example_id,
+        "example_name": example_name,
+        "before": before_body,
+        "after": template,
+        "explain": result.get("explain") or "",
+        "render_ok": result.get("render_ok"),
+    }
 
 
 async def _delete_action(
@@ -490,10 +585,15 @@ async def run_assistant_turn(
     elif plan.capability == "navigate":
         navigate = {"route": plan.args.get("route")}
     elif plan.capability in ("create_project", "delete_targets", "generate_template"):
-        action = await _write_action(session, user, conv, plan, text, ctx)
+        action = await _write_action(session, user, conv, plan, text, ctx, locale)
         if action is not None:
             # 写动作卡不需要模型：确认卡本身就是给用户的「回答」
             await _persist(session, conv, answer="", meta={"action": action})
+            # C4 的 diff 卡是模型产物，用量同样要入账（审计 I-7 同口径）
+            if action.get("kind") == "diff":
+                await _record_action_usage(
+                    session, user, action.get("project_id"),
+                )
             return AssistantTurn(conversation_id=conv.id, action=action)
         # action 为 None：意图命中但目标不可用 → 回落手册问答引导
         sections = await _manual_sections(plan.args.get("query", text), locale)
