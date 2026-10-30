@@ -91,6 +91,47 @@ def get_last_usage() -> dict:
 
 def get_last_model() -> str:
     return _last_model.get()
+
+
+# 本轮生成**累计**的上游用量（审计 I-5）。
+#
+# 为什么不是复用 _last_usage：生成函数失败回喂会调模型最多 3 轮，而
+# _last_usage 只保留最后一轮——失败落库账本会把前两轮的 token 丢掉，
+# 成功路径也只记最后一轮（第五轮审计 MIN-5）。账本少算 = 成本报表与
+# 基于用量的配额都失真，而且失真方向只会是少算，用户看不出来。
+# 因此：每次成功拿到上游响应就累加一份，调用方在生成前 reset、生成后读。
+_usage_total: ContextVar[dict] = ContextVar("ai_usage_total", default={})
+
+
+def reset_usage_total() -> None:
+    """清空本轮累计用量（生成动作开始前调用）。"""
+    _usage_total.set({})
+
+
+def get_usage_total() -> dict:
+    """返回本轮累计上游用量的副本（prompt/completion/total 三键同口径）。"""
+    return dict(_usage_total.get())
+
+
+def _accumulate_usage(usage: Any) -> None:
+    """把一次上游响应的 usage 累加进 _usage_total。
+
+    先用 ``normalize_usage`` 归一（OpenAI 的 prompt/completion 与
+    Anthropic 的 input/output 两种键名），否则混用时 ``record_usage``
+    会按「prompt_tokens or input_tokens」二选一，把另一族的累计值丢掉。
+    """
+    from app.services.ai_usage import normalize_usage
+
+    prompt, completion, total = normalize_usage(usage)
+    if prompt <= 0 and completion <= 0 and total <= 0:
+        return
+    acc = dict(_usage_total.get())
+    acc["prompt_tokens"] = int(acc.get("prompt_tokens", 0)) + prompt
+    acc["completion_tokens"] = int(acc.get("completion_tokens", 0)) + completion
+    acc["total_tokens"] = int(acc.get("total_tokens", 0)) + (total or prompt + completion)
+    _usage_total.set(acc)
+
+
 # 最近一次上游调用的完整原始输出（content 全文 + 思考 reasoning）——
 # 进度节点"思考过程"展示用
 _last_raw_output: ContextVar[dict] = ContextVar("ai_last_raw_output", default={})
@@ -3404,6 +3445,10 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
                         params={"p1": str(_cur)},
                     )
                 _last_usage.set(data.get("usage") or {})
+                # 累计口径（审计 I-5）：这里是**唯一**拿到上游用量的地方，
+                # 累加必须挂在这，才能覆盖到「解析失败 → 回喂重试」的那些轮次——
+                # attempt_logger 只在成功/试运行失败时回调，解析失败那几轮不回调。
+                _accumulate_usage(data.get("usage"))
                 _last_model.set(str(data.get("model") or settings.model or ""))
                 try:
                     content = _extract_content_for(api_format, data)

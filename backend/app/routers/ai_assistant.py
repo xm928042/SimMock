@@ -230,6 +230,8 @@ async def assistant_stream(
             "model": turn.model,
             "error": turn.error,
             "action": turn.action,
+            # 生成降级说明（审计 I-5）：前端作为「提示行」渲染，不是错误态
+            "notice": turn.notice,
         }
         yield "event: done\ndata: " + json.dumps(done, ensure_ascii=False) + "\n\n"
 

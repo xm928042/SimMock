@@ -52,6 +52,8 @@ export interface ChatItem {
    * 其它   = 错误码（ai_not_configured / llm_failed）或后端已本地化的文案。
    */
   error: string | null
+  /** 生成降级说明（后端已本地化）：与 error 分开，不触发草稿回填。 */
+  notice: string | null
   pending: boolean
   /** 非空 = 这条消息上挂着确认卡（授权/diff/删除影响），渲染层按 kind 出卡。 */
   action: ActionCardState | null
@@ -66,6 +68,7 @@ function toChatItem(m: AssistantMessage): ChatItem {
     citations: meta.citations ?? [],
     navigate: meta.navigate ?? null,
     error: meta.error ?? null,
+    notice: typeof meta.notice === 'string' ? meta.notice : null,
     pending: false,
     action: null,
   }
@@ -179,6 +182,7 @@ export const useAssistantStore = defineStore('assistant', () => {
       citations: [],
       navigate: null,
       error: null,
+      notice: null,
       pending: false,
       action: null,
     })
@@ -190,6 +194,7 @@ export const useAssistantStore = defineStore('assistant', () => {
       citations: [],
       navigate: null,
       error: null,
+      notice: null,
       pending: true,
       action: null,
     })
@@ -217,6 +222,7 @@ export const useAssistantStore = defineStore('assistant', () => {
             reply.citations = done.citations ?? []
             reply.navigate = done.navigate
             reply.error = done.error
+            reply.notice = done.notice ?? null
             // 写能力动作卡（后端确定性构造）挂到本条回复上——消息正文里的
             // JSON 不当指令（Task 7 brief 第 1 条），卡片是唯一动作来源。
             // C7 delete 卡：后端 targets（{id,type,name}[]）→ 前端 apply 流程

@@ -60,6 +60,52 @@ class AssistantTurn:
     # 写能力动作卡（Task 7）：非空时前端渲染确认卡。确定性构造——
     # 模型不参与动作数据的生产（消息正文 JSON 不当指令）。
     action: dict[str, Any] | None = None
+    # 降级说明（审计 I-5）：生成类动作"已经开始调模型但没成"时给用户一句
+    # 可读的说明，再落到手册指引。与 error 分开：error 会让输入框把草稿退回
+    # （send() 返回 false），而这里答案已经送达，不需要用户重发。
+    notice: str | None = None
+
+
+@dataclass
+class ActionOutcome:
+    """生成类动作的结果：卡片 + 失败原因 + 本轮累计用量。
+
+    三者的分工（审计 I-5）：
+    - ``action`` 非空 = 能出卡；空 = 回落手册。
+    - ``failure`` 只在**模型已经被调用过**时非空——前提不满足（无项目/
+      无示例/无数据源/未授权）不算失败，那是正常的"不猜"，不该打扰用户。
+    - ``usage`` 是失败那几轮也要入账的 token（账本失真只会少算）。
+    - ``project_id`` 是失败时用量要记到哪个项目（账本按项目归属）。
+    """
+    action: dict[str, Any] | None
+    failure: str | None = None
+    usage: dict[str, Any] = field(default_factory=dict)
+    project_id: int | None = None
+
+
+def _generation_failed_notice(reason: str, locale: str) -> str:
+    """把生成失败的原始原因收成一句可展示的说明。
+
+    原因来自模型/引擎层，可能带连接串、密钥或换行；展示前统一脱敏 +
+    压成单行 + 截断。用户需要看到"为什么没成"，但不能因此看到配置密钥。
+
+    脱敏两层：``redact_text`` 处理键值对/JSON 形态的凭据，``redact_url``
+    逐个处理 URL（剥 userinfo、遮敏感 query）。**host 保留**——"连不上哪个
+    地址"是用户唯一能行动的信息；代价是系统级配置的主机名会随失败原因
+    暴露给使用者（模型名与配置名本来就随 /config 下发，这是同一档信息）。
+    """
+    import re as _re
+
+    from app.utils.redact import redact_text, redact_url
+
+    detail = redact_text(str(reason or "")) or ""
+    detail = _re.sub(r"https?://\S+", lambda m: redact_url(m.group(0)) or "", detail)
+    detail = " ".join(detail.split())[:200]
+    if str(locale or "").lower().startswith("en"):
+        base = "Generation did not complete — here is the manual guide instead"
+    else:
+        base = "生成未完成，已改为手册指引"
+    return f"{base}：{detail}" if detail else base
 
 
 async def _persist(
@@ -224,11 +270,13 @@ async def _c8_datasource(session: AsyncSession, project):
 
 async def _sql_action(
     session: AsyncSession, user: User, conv, plan, text: str, ctx: dict[str, Any],
-) -> dict[str, Any] | None:
+) -> ActionOutcome:
     """C8 接线：解析目标 → 授权 → 生成 SQL → diff 卡。
 
-    返回 None = 前提不满足（无项目/无接口/无示例/无唯一数据源）→ 上层回落
-    手册，与 C4/C5 的「缺目标不猜」同口径。生成失败同样回落：不写库。
+    返回 action=None 且 failure=None = 前提不满足（无项目/无接口/无示例/
+    无唯一数据源）→ 上层回落手册，与 C4/C5 的「缺目标不猜」同口径。
+    action=None 且 failure 非空 = 模型已经调过但没成——同样回落手册，
+    但要入账 + 告诉用户为什么降级（审计 I-5）。
 
     卡片带 payload_kind="sql"：前端据此走 /actions/sql/preview|apply
     （C4/C5 走 /actions/examples/{id}/preview|apply），三条能力不共用一条
@@ -243,18 +291,18 @@ async def _sql_action(
         session, user, ctx.get("project_id"),
     )
     if project_id is None:
-        return None
+        return ActionOutcome(None)
     project = await session.get(Project, project_id)
     if project is None:
-        return None
+        return ActionOutcome(None)
     # 写成员闸（审计 I-1）：授权行不会随角色降级失效，生成前必须按**当前**
     # 角色复核。否则被降为 viewer 的人仍能让助手调模型、连库读表结构并试跑
     # （写路径虽然被 apply 拦下，模型成本与数据面已经暴露）。
     if not await can_write_project(session, project, user):
-        return None
+        return ActionOutcome(None)
     found = await _c8_target_example(session, ctx.get("api_id"), project_id)
     if found is None:
-        return None
+        return ActionOutcome(None)
     api, ex = found
     # create / update 之分（2026-10-30）：改已有操作时目标不是「新建一条」，
     # 而是某个已存在的 BankOperation。授权键、载荷字段、before 全都跟着变。
@@ -267,7 +315,7 @@ async def _sql_action(
         )
         if target_op is None:
             # 指不到「唯一那个操作」就不猜：改错对象的代价比失败大。
-            return None
+            return ActionOutcome(None)
     datasource = None
     if target_op is not None and target_op.datasource_id:
         from app.models.data_source import DataSource as _DS
@@ -279,7 +327,7 @@ async def _sql_action(
     if datasource is None:
         datasource = await _c8_datasource(session, project)
     if datasource is None:
-        return None
+        return ActionOutcome(None)
 
     grant_action = "update" if sql_mode == "update" else "create"
     if not await check_grant(
@@ -287,18 +335,20 @@ async def _sql_action(
         project_id=project_id, capability="sql", action=grant_action,
     ):
         # 先问授权再生成：生成要真连库试运行，没授权就跑是白烧 token 与连接。
-        return {
+        return ActionOutcome({
             "kind": "grant", "capability": "sql", "action": grant_action,
             "example_id": ex.id, "project_id": project_id,
-        }
+        })
 
-    from app.services.ai_assist import generate_sql
+    from app.services.ai_assist import generate_sql, get_usage_total, reset_usage_total
 
     # generate_sql 内部会 commit 释放连接，之后 ORM 可能过期——先取局部量。
     before_sql = (target_op.sql_text or "") if target_op is not None else None
     op_id = target_op.id if target_op is not None else None
     op_name = (target_op.name or "") if target_op is not None else ""
 
+    # 累计口径只覆盖本次生成（审计 I-5）
+    reset_usage_total()
     try:
         result = await generate_sql(
             session, datasource, intent=text, user=user,
@@ -306,11 +356,15 @@ async def _sql_action(
         )
     except Exception as exc:  # noqa: BLE001 — 生成层的错误一律降级为手册
         logger.warning("C8 生成失败，回落手册：%s", str(exc)[:200])
-        return None
+        # 模型可能已经调过（多轮回喂）——失败也入账，并说明为什么降级。
+        return ActionOutcome(None, str(exc), get_usage_total(), project_id)
+    usage = get_usage_total()
     sql = str((result or {}).get("sql") or "").strip()
     if not sql:
-        return None
-    return {
+        return ActionOutcome(
+            None, str((result or {}).get("error") or "模型未产出可用 SQL"), usage,
+            project_id)
+    return ActionOutcome({
         "kind": "diff",
         "capability": "sql",
         "payload_kind": "sql",
@@ -332,16 +386,20 @@ async def _sql_action(
         "after": sql,
         "explain": (result or {}).get("explain"),
         "run_ok": (result or {}).get("run_ok"),
-    }
+    }, usage=usage, project_id=project_id)
 
 
 async def _record_action_usage(
     session: AsyncSession, user: User, project_id: int | None,
+    usage: dict[str, Any] | None = None,
 ) -> None:
-    """写动作卡的模型用量记账（审计 I-7）。
+    """写动作卡的模型用量记账（审计 I-7 / I-5）。
 
     与人类模板助手同一套旁路记账（get_last_model + resolve_config_for_model）；
     记账失败不影响动作本身——卡片已经落库，用户不该因为账本问题失败。
+
+    ``usage`` 缺省回落到 ``get_last_usage()``：生成类动作传**本轮累计**
+    （多轮回喂把每轮都算上），确定性卡片（grant/form）没有模型调用，不传。
     """
     from app.services.ai_assist import get_last_model
     from app.services.ai_usage import record_usage, resolve_config_for_model
@@ -354,12 +412,35 @@ async def _record_action_usage(
         )
         await record_usage(
             session, project_id=project_id, user_id=user.id,
-            model=model_used, usage=get_last_usage(), cfg=cfg,
+            model=model_used,
+            usage=get_last_usage() if usage is None else usage,
+            cfg=cfg,
         )
     except Exception:  # noqa: BLE001 — 账本是旁路，失败只告警
         logger.warning(
             "AI 助手动作卡用量记账异常 project=%s", project_id, exc_info=True,
         )
+
+
+async def _account_generation_failure(
+    session: AsyncSession, user: User, outcome: ActionOutcome,
+    notice: str | None, locale: str,
+) -> str | None:
+    """生成失败回落手册时的两件事：入账 + 给用户一句说明（审计 I-5）。
+
+    ``failure`` 为空表示前提不满足（无项目/无示例/无数据源/未授权）——
+    那是正常的「不猜」，模型根本没被调用，不该给用户弹降级说明。
+
+    此前这两件事都没做：模型被调用最多 3 轮、token 一条不记，用户只看到
+    一段手册问答，以为助手"答非所问"（spec §10 / Review Focus 5 要求
+    「生成失败 → 给手动路径，不假装已生成」）。
+    """
+    if not outcome.failure:
+        return notice
+    await _record_action_usage(
+        session, user, outcome.project_id, usage=outcome.usage or None,
+    )
+    return _generation_failed_notice(outcome.failure, locale)
 
 
 async def _write_action(
@@ -370,15 +451,15 @@ async def _write_action(
     text: str,
     ctx: dict[str, Any],
     locale: str = "zh-CN",
-) -> dict[str, Any] | None:
-    """确定性构造写能力动作卡（不调模型）。
+) -> ActionOutcome:
+    """确定性构造写能力动作卡（不调模型；C4/C5 例外，见下）。
 
-    返回 None = 意图命中但目标/授权状态无法给出卡片 → 回落手册问答。
+    返回 action=None = 意图命中但目标/授权状态无法给出卡片 → 回落手册问答。
     C6：查 create 授权 → 未授权给 grant 卡；已授权给表单确认卡
     （code/name 提取自消息，缺什么上层知道是 None——卡片展示表单状态）。
     C7：本版本先引导手册（目标定位需要展开清单交互，P3 后续任务）。
-    C4：上下文带 api_id 时给 diff 卡——模板内容由前端调 preview 生成，
-    这里只发「开始生成」信号（生成流程复用 ai_assist 的模型链路）。
+    C4/C5：走 _template_action / _pre_steps_action，它们**调模型**，
+    因此还会带回 failure 与 usage（审计 I-5）。
     """
     from app.services.ai_assistant.authorize import check_grant
 
@@ -388,26 +469,26 @@ async def _write_action(
             project_id=None, capability="project", action="create",
         )
         if not granted:
-            return {
+            return ActionOutcome({
                 "kind": "grant",
                 "capability": "project",
                 "action": "create",
                 "code": plan.args.get("code"),
                 "name": plan.args.get("name"),
-            }
-        return {
+            })
+        return ActionOutcome({
             "kind": "project",
             "capability": "project",
             "action": "create",
             "code": plan.args.get("code"),
             "name": plan.args.get("name"),
-        }
+        })
     # C7（Task 8 接线）：按对象类型 + 关键词定位目标，唯一匹配才给 delete 卡。
     # C7 无授权落库（D8 每次现问）——卡上不带 grant 五元组，前端 apply 流程
     # 走 preview→issueConfirmToken→apply，每次都重新确认。
     # 定位只认唯一匹配（D15 不猜）：零个或多个匹配 → None 回手册让用户点名。
     if plan.capability == "delete_targets":
-        return await _delete_action(session, user, conv, plan, ctx)
+        return ActionOutcome(await _delete_action(session, user, conv, plan, ctx))
     # C4：模板生成（审计后接线）。与 C8 同一套前提顺序：可见项目 → 写身份
     # → 目标示例 → 授权 → 生成。任一前提缺 → None 回落手册（不猜）。
     if plan.capability == "generate_template":
@@ -417,13 +498,13 @@ async def _write_action(
     if plan.capability == "generate_pre_steps":
         return await _pre_steps_action(
             session, user, conv, plan, text, ctx, locale)
-    return None
+    return ActionOutcome(None)
 
 
 async def _template_action(
     session: AsyncSession, user: User, conv, plan, text: str,
     ctx: dict[str, Any], locale: str = "zh-CN",
-) -> dict[str, Any] | None:
+) -> ActionOutcome:
     """C4 接线：生成响应模板并给出可确认的 diff 卡。
 
     前提顺序（任一缺 → None 回落手册，不猜）：
@@ -444,15 +525,15 @@ async def _template_action(
     project_id = await resolve_visible_project(
         session, user, ctx.get("project_id"))
     if project_id is None:
-        return None
+        return ActionOutcome(None)
     project = await session.get(Project, project_id)
     if project is None:
-        return None
+        return ActionOutcome(None)
     if not await can_write_project(session, project, user):
-        return None
+        return ActionOutcome(None)
     found = await _c8_target_example(session, ctx.get("api_id"), project_id)
     if found is None:
-        return None
+        return ActionOutcome(None)
     api, ex = found
 
     granted = await check_grant(
@@ -460,13 +541,13 @@ async def _template_action(
         project_id=project_id, capability="response_template", action="update",
     )
     if not granted:
-        return {
+        return ActionOutcome({
             "kind": "grant",
             "capability": "response_template",
             "action": "update",
             "project_id": project_id,
             "example_id": ex.id,
-        }
+        })
 
     # assist() 内部会 commit 释放连接（LLM 长调用不占池），之后 ORM 对象
     # 可能过期——先把卡片要用的值取成局部量，避免 commit 后 lazy load。
@@ -475,8 +556,11 @@ async def _template_action(
     api_method, api_path = api.method, api.path
     project_name = project.name
 
-    from app.services.ai_assist import assist
+    from app.services.ai_assist import assist, get_usage_total, reset_usage_total
 
+    # 累计口径只覆盖「本次生成」（审计 I-5）：先清零，避免把上一轮/上一条
+    # 对话的 token 算进这张卡。
+    reset_usage_total()
     try:
         result = await assist(
             session, project_id,
@@ -493,13 +577,16 @@ async def _template_action(
     except Exception as exc:  # noqa: BLE001 — 生成层异常一律降级到手册
         # 与 C8 同口径（审计 M-1）：assist 抛非 AppError 时不能把整轮打成 500。
         logger.warning("C4 生成失败，回落手册：%s", str(exc)[:200])
-        return None
+        # 模型已经调用过（可能多轮）——失败也要入账，并告诉用户为什么降级。
+        return ActionOutcome(None, str(exc), get_usage_total(), project_id)
+    usage = get_usage_total()
     template = result.get("template") or ""
     if not template:
         # 生成失败（模型 / 解析 / 试运行全挂）：不造一张空 diff 卡让用户
         # 确认，回手册让 assist 的可读错误自己浮上来。
-        return None
-    return {
+        reason = str(result.get("error") or "模型未产出可用模板")
+        return ActionOutcome(None, reason, usage, project_id)
+    return ActionOutcome({
         "kind": "diff",
         "capability": "response_template",
         "action": "update",
@@ -513,13 +600,13 @@ async def _template_action(
         "after": template,
         "explain": result.get("explain") or "",
         "render_ok": result.get("render_ok"),
-    }
+    }, usage=usage, project_id=project_id)
 
 
 async def _pre_steps_action(
     session: AsyncSession, user: User, conv, plan, text: str,
     ctx: dict[str, Any], locale: str = "zh-CN",
-) -> dict[str, Any] | None:
+) -> ActionOutcome:
     """C5 接线：从本项目已有数据银行操作里挑并排序前置步骤，出 diff 卡。
 
     前提顺序（任一缺 → None 回落手册，不猜）：
@@ -542,21 +629,22 @@ async def _pre_steps_action(
     from app.models.project import Project
     from app.services.ai_assist import (
         _format_op_catalog, _normalize_pre_steps, generate_pre_steps,
+        get_usage_total, reset_usage_total,
     )
     from app.services.ai_assistant.authorize import check_grant
 
     project_id = await resolve_visible_project(
         session, user, ctx.get("project_id"))
     if project_id is None:
-        return None
+        return ActionOutcome(None)
     project = await session.get(Project, project_id)
     if project is None:
-        return None
+        return ActionOutcome(None)
     if not await can_write_project(session, project, user):
-        return None
+        return ActionOutcome(None)
     found = await _c8_target_example(session, ctx.get("api_id"), project_id)
     if found is None:
-        return None
+        return ActionOutcome(None)
     api, ex = found
 
     ops = (await session.execute(
@@ -566,7 +654,7 @@ async def _pre_steps_action(
     )).scalars().all()
     if not ops:
         # 没有候选操作：没有可选项就不猜，也不浪费一次模型调用。
-        return None
+        return ActionOutcome(None)
     allowed_ids = {op.id for op in ops}
     catalog = _format_op_catalog(list(ops))
     # 披露用：op_id → 名字。卡片上只给裸数字等于没披露（C4/C8 同口径，
@@ -579,13 +667,13 @@ async def _pre_steps_action(
         project_id=project_id, capability="pre_steps", action="update",
     )
     if not granted:
-        return {
+        return ActionOutcome({
             "kind": "grant",
             "capability": "pre_steps",
             "action": "update",
             "project_id": project_id,
             "example_id": ex.id,
-        }
+        })
 
     # generate_pre_steps 内部会 commit 释放连接，之后 ORM 对象可能过期——
     # 先取成局部量（与 C4 同一个坑）。
@@ -594,6 +682,8 @@ async def _pre_steps_action(
     api_method, api_path = api.method, api.path
     project_name = project.name
 
+    # 累计口径只覆盖本次生成（审计 I-5）
+    reset_usage_total()
     try:
         result = await generate_pre_steps(
             session, project_id,
@@ -609,7 +699,9 @@ async def _pre_steps_action(
         # 与 C8 同口径：模型/解析层的意外不能把整轮打成 500。C4/C5 此前
         # 都没有这层兜底（审计 M-1），一个非 AppError 就能穿透到 SSE。
         logger.warning("C5 生成失败，回落手册：%s", str(exc)[:200])
-        return None
+        # 模型可能已经调过（多轮回喂）——失败也入账，并说明为什么降级。
+        return ActionOutcome(None, str(exc), get_usage_total(), project_id)
+    usage = get_usage_total()
     # 落卡前最后一道门：模型输出是 untrusted 的，op_id 必须回查本项目真值。
     # 与 generate_pre_steps 内部共用同一个纯函数（判据单一入口），
     # 但这里不能省——测试桩/将来的新调用方都绕过第一道。
@@ -620,11 +712,15 @@ async def _pre_steps_action(
             "C5 生成结果未通过 op_id 白名单，不落卡：project_id=%s example_id=%s",
             project_id, ex.id,
         )
-        return None
+        return ActionOutcome(
+            None, "模型给出的操作不在本项目可用清单里，未生成卡片", usage,
+            project_id)
     if not steps:
         # 空清单不当作「清空前置步骤」——那是删除能力，不是生成能力。
-        return None
-    return {
+        return ActionOutcome(
+            None, str(result.get("error") or "模型未产出可用的前置步骤"), usage,
+            project_id)
+    return ActionOutcome({
         "kind": "diff",
         "capability": "pre_steps",
         "action": "update",
@@ -643,7 +739,7 @@ async def _pre_steps_action(
             for s in steps
         ],
         "explain": result.get("explain") or "",
-    }
+    }, usage=usage, project_id=project_id)
 
 
 async def _delete_action(
@@ -759,6 +855,8 @@ async def run_assistant_turn(
     query_result: list[dict[str, Any]] | None = None
     navigate: dict[str, Any] | None = None
     target_project_id: int | None = None
+    # 生成类动作降级时给用户的说明（审计 I-5）。默认 None = 没有降级。
+    notice: str | None = None
 
     if plan.capability == "manual_answer":
         sections = await _manual_sections(plan.args.get("query", text), locale)
@@ -795,33 +893,42 @@ async def run_assistant_turn(
         navigate = {"route": plan.args.get("route")}
     elif plan.capability in ("create_project", "delete_targets",
                              "generate_template", "generate_pre_steps"):
-        action = await _write_action(session, user, conv, plan, text, ctx, locale)
-        if action is not None:
+        outcome = await _write_action(session, user, conv, plan, text, ctx, locale)
+        if outcome.action is not None:
             # 写动作卡不需要模型：确认卡本身就是给用户的「回答」
-            await _persist(session, conv, answer="", meta={"action": action})
-            # C4 的 diff 卡是模型产物，用量同样要入账（审计 I-7 同口径）
-            if action.get("kind") == "diff":
+            await _persist(session, conv, answer="", meta={"action": outcome.action})
+            # C4/C5 的 diff 卡是模型产物，用量同样要入账（审计 I-7 同口径）；
+            # 传**本轮累计**而不是最后一轮（审计 I-5 / MIN-5）。
+            if outcome.action.get("kind") == "diff":
                 await _record_action_usage(
-                    session, user, action.get("project_id"),
+                    session, user, outcome.project_id or outcome.action.get("project_id"),
+                    usage=outcome.usage or None,
                 )
-            return AssistantTurn(conversation_id=conv.id, action=action)
+            return AssistantTurn(conversation_id=conv.id, action=outcome.action)
         # action 为 None：意图命中但目标不可用 → 回落手册问答引导
+        notice = await _account_generation_failure(
+            session, user, outcome, notice, locale)
         sections = await _manual_sections(plan.args.get("query", text), locale)
     elif plan.capability == "generate_sql":
         # C8 与上面三个不同：生成要调模型（并真连库试运行），所以单独一条。
-        action = await _sql_action(session, user, conv, plan, text, ctx)
-        if action is not None:
-            await _persist(session, conv, answer="", meta={"action": action})
+        outcome = await _sql_action(session, user, conv, plan, text, ctx)
+        if outcome.action is not None:
+            await _persist(session, conv, answer="", meta={"action": outcome.action})
             # 用量记账（审计 I-7）：SQL 生成也是模型调用，此前先 return
             # 导致 token 不入账，成本报表与基于用量的配额都会少算。
-            if action.get("kind") == "diff":
+            if outcome.action.get("kind") == "diff":
                 await _record_action_usage(
-                    session, user, action.get("project_id"),
+                    session, user, outcome.project_id or outcome.action.get("project_id"),
+                    usage=outcome.usage or None,
                 )
-            return AssistantTurn(conversation_id=conv.id, action=action)
+            return AssistantTurn(conversation_id=conv.id, action=outcome.action)
+        notice = await _account_generation_failure(
+            session, user, outcome, notice, locale)
         sections = await _manual_sections(text, locale)
 
     turn = AssistantTurn(conversation_id=conv.id, navigate=navigate)
+    # 生成失败降级说明（审计 I-5）：答案照常给，但用户得知道"为什么没生成"。
+    turn.notice = notice
 
     if navigate is not None:
         # 导航不需要模型：前端按 route 直接跳，文案走 i18n
@@ -831,7 +938,9 @@ async def run_assistant_turn(
     settings = await resolve_ai_settings(session, target_project_id, user=user)
     if settings is None:
         turn.error = ERROR_NOT_CONFIGURED
-        await _persist(session, conv, answer="", meta={"error": turn.error})
+        await _persist(session, conv, answer="", meta={
+            "error": turn.error, **({"notice": turn.notice} if turn.notice else {}),
+        })
         return turn
 
     turn.ai_config_id = settings.ai_config_id
@@ -851,7 +960,9 @@ async def run_assistant_turn(
     except Exception:  # noqa: BLE001 - 上游/网络异常都要转成可展示的错误码
         logger.exception("助手回合调用模型失败 conv=%s", conv.id)
         turn.error = ERROR_LLM_FAILED
-        await _persist(session, conv, answer="", meta={"error": turn.error})
+        await _persist(session, conv, answer="", meta={
+            "error": turn.error, **({"notice": turn.notice} if turn.notice else {}),
+        })
         return turn
 
     turn.answer = answer
@@ -860,6 +971,9 @@ async def run_assistant_turn(
         "ai_config_id": turn.ai_config_id,
         "model": turn.model,
     }
+    # 降级说明要跟着落库：刷新后重新拉历史仍得看到"为什么没生成"。
+    if turn.notice:
+        meta["notice"] = turn.notice
     await _persist(session, conv, answer=answer, meta=meta)
 
     cfg: AIConfig | None = None

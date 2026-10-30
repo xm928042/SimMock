@@ -53,6 +53,8 @@ export interface AssistantMessage {
     citations?: AssistantCitation[]
     navigate?: AssistantNavigate | null
     error?: string | null
+    /** 生成降级说明（后端已本地化）：刷新历史后仍要能还原。 */
+    notice?: string | null
     ai_config_id?: number | null
     model?: string | null
   } | null
@@ -75,6 +77,12 @@ export interface AssistantDone {
   ai_config_id: number | null
   model: string | null
   error: string | null
+  /**
+   * 生成降级说明（后端已本地化、已脱敏）：生成类动作"已经调过模型但没成"
+   * 时给的一句话，此时 answer 是手册兜底内容。与 error 分开——error 会让
+   * 输入框把草稿退回（send() 返回 false），而这里答案已经送达。
+   */
+  notice?: string | null
   /** 写能力动作卡（后端确定性构造）；null = 本轮没有动作。 */
   action: ActionCardState | null
 }

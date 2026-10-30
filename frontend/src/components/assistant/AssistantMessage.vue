@@ -34,6 +34,10 @@
         <el-icon><Right /></el-icon>{{ t('aiAssistant.navigate') }}
       </button>
 
+      <!-- 生成降级说明：答案照常给，但要说明"为什么没生成"（审计 I-5）。
+           与 error 分开渲染：error 是"这轮失败了"，notice 是"降级了但仍有答案"。 -->
+      <p v-if="message.notice" class="ai-notice">{{ message.notice }}</p>
+
       <p v-if="message.error !== null" class="ai-error">{{ errorText }}</p>
 
       <ActionCard
@@ -151,6 +155,19 @@ const errorText = computed(() => {
 .ai-nav:hover {
   background: var(--mp-color-primary-soft);
 }
+.ai-notice {
+  margin: 8px 0 0;
+  padding: 6px 8px;
+  border-left: 3px solid var(--mp-color-warning);
+  border-radius: 4px;
+  /* 系统既有口径：浅底 + 同色系深一档文字（与 .el-alert--warning 同源，
+     直接吃 --mp-chip-template，浅黄底上约 4.7:1，达 WCAG AA） */
+  background: var(--mp-color-warning-soft);
+  color: var(--mp-chip-template);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .ai-error {
   margin: 6px 0 0;
   color: var(--mp-color-danger);
