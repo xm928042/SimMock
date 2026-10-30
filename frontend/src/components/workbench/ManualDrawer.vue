@@ -433,7 +433,7 @@ onBeforeUnmount(() => {
   color: var(--mp-color-text-regular);
 }
 .nav-item:hover {
-  background: #f5f7fa;
+  background: var(--mp-color-bg-soft);
   color: var(--el-color-primary);
 }
 .nav-item.is-active {
@@ -526,7 +526,9 @@ onBeforeUnmount(() => {
   font-size: 18px;
   line-height: 1.4;
   margin: 32px 0 11px;
-  border-bottom: 1px solid var(--mp-color-border-light);
+  /* border-light(#f1f5f9) 在白底上不可见，层级分隔全靠留白 —— 换 border
+     (#e2e8f0) 让 23 个章节的分隔线真的出现，但仍弱于表格边框。 */
+  border-bottom: 1px solid var(--mp-color-border);
   padding-bottom: 6px;
   scroll-margin-top: 12px;
   text-wrap: balance;
@@ -583,14 +585,23 @@ onBeforeUnmount(() => {
 /* 表头默认 text-align:center，正文左对齐 —— 44 张表里第一列标题都跟单元格错位。
    表头灰底也要比 #fafafa 再深一档，否则和斑马线一样的淡。 */
 .markdown-body :deep(th) {
-  background: #f5f7fa;
+  background: var(--mp-color-bg-soft);
   font-weight: 600;
   text-align: left;
   white-space: normal;
 }
+/* 斑马纹（typeset 2026-10-30）：668 行表格此前只靠 1px 边框做行跟踪，语言表
+   10 列跨行读容易串行。偶数行给 bg-soft（与 th 同一 token，主题换色一起动）；
+   悬停提亮一档让「这一行」在宽表里可追。 */
+.markdown-body :deep(tbody tr:nth-child(even)) {
+  background: color-mix(in srgb, var(--mp-color-bg-soft) 55%, transparent);
+}
+.markdown-body :deep(tbody tr:hover) {
+  background: color-mix(in srgb, var(--mp-color-primary-soft) 60%, transparent);
+}
 .markdown-body :deep(td code), .markdown-body :deep(th code) { word-break: break-all; overflow-wrap: anywhere; white-space: normal; }
 .markdown-body :deep(code) {
-  background: #f5f7fa;
+  background: var(--mp-color-bg-soft);
   padding: 2px 4px;
   border-radius: 3px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -612,7 +623,7 @@ onBeforeUnmount(() => {
 .markdown-body :deep(img) { max-width: 100%; }
 .markdown-body :deep(kbd) {
   display: inline-block;
-  background: #f5f7fa;
+  background: var(--mp-color-bg-soft);
   border: 1px solid var(--mp-color-border);
   border-radius: 3px;
   padding: 0 0.4em;
