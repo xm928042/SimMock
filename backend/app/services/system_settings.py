@@ -43,6 +43,7 @@ from sqlalchemy.exc import DBAPIError, OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
+from app.errors import I18nValueError
 from app.models.system_setting import SystemSetting
 
 logger = logging.getLogger(__name__)
@@ -313,7 +314,11 @@ def parse_bool(raw: str | None, default: bool = False) -> bool:
         return True
     if v in _FALSE:
         return False
-    raise ValueError(f"非法的布尔值：{raw!r}（应为 true/false）")
+    raise I18nValueError(
+        "errors.setting.boolInvalid",
+        f"非法的布尔值：{raw!r}（应为 true/false）",
+        p1=repr(raw),
+    )
 
 
 def parse_int(raw: str, key: str) -> int:
@@ -321,10 +326,22 @@ def parse_int(raw: str, key: str) -> int:
     try:
         v = int(str(raw).strip())
     except (TypeError, ValueError):
-        raise ValueError(f"「{meta['label']}」应为整数，当前值：{raw!r}")
+        raise I18nValueError(
+            "errors.setting.notInteger",
+            f"「{meta['label']}」应为整数，当前值：{raw!r}",
+            p1=meta.get("label_en") or meta["label"],
+            p2=repr(raw),
+        )
     lo, hi = meta.get("min"), meta.get("max")
     if (lo is not None and v < lo) or (hi is not None and v > hi):
-        raise ValueError(f"「{meta['label']}」应在 {lo}~{hi} 之间，当前值：{v}")
+        raise I18nValueError(
+            "errors.setting.outOfRange",
+            f"「{meta['label']}」应在 {lo}~{hi} 之间，当前值：{v}",
+            p1=meta.get("label_en") or meta["label"],
+            p2=lo,
+            p3=hi,
+            p4=v,
+        )
     return v
 
 
@@ -333,28 +350,47 @@ def parse_rate_limit(raw: str) -> str:
     spec = (raw or "").strip().lower()
     parts = spec.split("/")
     if len(parts) != 2:
-        raise ValueError(f"「登录限流」格式应为 次数/单位，如 10/minute，当前值：{raw!r}")
+        raise I18nValueError(
+            "errors.setting.rateFormat",
+            f"「登录限流」格式应为 次数/单位，如 10/minute，当前值：{raw!r}",
+            p1=repr(raw),
+        )
     try:
         limit = int(parts[0])
     except ValueError:
-        raise ValueError(f"「登录限流」次数应为整数，当前值：{raw!r}")
+        raise I18nValueError(
+            "errors.setting.rateCount",
+            f"「登录限流」次数应为整数，当前值：{raw!r}",
+            p1=repr(raw),
+        )
     unit = parts[1]
     if limit < 1 or unit not in ("second", "minute", "hour"):
-        raise ValueError(
-            f"「登录限流」格式应为 次数/second|minute|hour（次数>=1），当前值：{raw!r}"
+        raise I18nValueError(
+            "errors.setting.rateUnit",
+            f"「登录限流」格式应为 次数/second|minute|hour（次数>=1），当前值：{raw!r}",
+            p1=repr(raw),
         )
     return f"{limit}/{unit}"
 
 
-def parse_proxy_url(raw: str | None, label: str = "出口代理") -> str:
+def parse_proxy_url(raw: str | None, label: str = "出口代理", label_en: str | None = None) -> str:
     """校验出口代理地址：空视为未填（返回 ""）；非空必须 http(s):// 开头。非法抛 ValueError。"""
     v = (raw or "").strip()
     if not v:
         return ""
     if not (v.startswith("http://") or v.startswith("https://")):
-        raise ValueError(f"「{label}」须以 http:// 或 https:// 开头，当前值：{raw!r}")
+        raise I18nValueError(
+            "errors.setting.proxyScheme",
+            f"「{label}」须以 http:// 或 https:// 开头，当前值：{raw!r}",
+            p1=label_en or label,
+            p2=repr(raw),
+        )
     if len(v) > 500:
-        raise ValueError(f"「{label}」过长（最多 500 字符）")
+        raise I18nValueError(
+            "errors.setting.proxyTooLong",
+            f"「{label}」过长（最多 500 字符）",
+            p1=label_en or label,
+        )
     return v
 
 
@@ -374,24 +410,40 @@ def parse_allowlist_entry(raw: str) -> str:
     """
     v = (raw or "").strip().rstrip(".")
     if not v:
-        raise ValueError("白名单条目不能为空")
+        raise I18nValueError("errors.setting.allowlistEmpty", "白名单条目不能为空")
     if len(v) > 253:
-        raise ValueError(f"白名单条目过长（最多 253 字符）：{v!r}")
+        raise I18nValueError(
+            "errors.setting.allowlistTooLong",
+            f"白名单条目过长（最多 253 字符）：{v!r}",
+            p1=repr(v),
+        )
     if "/" in v:
         try:
             return str(ipaddress.ip_network(v, strict=False))
         except ValueError:
-            raise ValueError(f"非法的网段：{v!r}（如 192.168.1.0/24）")
+            raise I18nValueError(
+                "errors.setting.allowlistBadCidr",
+                f"非法的网段：{v!r}（如 192.168.1.0/24）",
+                p1=repr(v),
+            )
     try:
         return str(ipaddress.ip_address(v))
     except ValueError:
         pass
     if re.fullmatch(r"[0-9.]+", v):
         # 纯数字点分却不是合法 IP（如 999.1.1.1）：多为笔误，拒绝而非当域名存成死条目
-        raise ValueError(f"非法的 IP 地址：{v!r}")
+        raise I18nValueError(
+            "errors.setting.allowlistBadIp",
+            f"非法的 IP 地址：{v!r}",
+            p1=repr(v),
+        )
     if _DOMAIN_RE.match(v):
         return v.lower()
-    raise ValueError(f"非法的白名单条目：{v!r}（应为 IP/域名/CIDR，不含端口）")
+    raise I18nValueError(
+        "errors.setting.allowlistBadEntry",
+        f"非法的白名单条目：{v!r}（应为 IP/域名/CIDR，不含端口）",
+        p1=repr(v),
+    )
 
 
 def _is_missing_table(exc: Exception) -> bool:
@@ -502,7 +554,11 @@ async def set_setting(session: AsyncSession, key: str, value: str, user_id: int 
     """校验 + 落库（upsert）。key 未注册或值非法直接抛 ValueError（路由层转 400）。"""
     meta = SETTING_DEFS.get(key)
     if meta is None:
-        raise ValueError(f"未知的配置项：{key}")
+        raise I18nValueError(
+            "errors.setting.unknownKey",
+            f"未知的配置项：{key}",
+            p1=str(key),
+        )
     raw = value.strip() if isinstance(value, str) else value
     if meta["type"] == "bool":
         parsed = parse_bool(raw if isinstance(raw, str) else str(raw), False)  # 非法直接抛
@@ -515,7 +571,11 @@ async def set_setting(session: AsyncSession, key: str, value: str, user_id: int 
         norm = parse_rate_limit(raw)  # 非法直接抛
         effective = norm
     elif key == "ai_default_proxy":
-        norm = parse_proxy_url(raw if isinstance(raw, str) else str(raw), "AI 全局默认出口代理")
+        norm = parse_proxy_url(
+            raw if isinstance(raw, str) else str(raw),
+            "AI 全局默认出口代理",
+            meta.get("label_en") or None,
+        )
         effective = norm
     elif key in ("http_allowlist", "db_allowlist"):
         # 逗号分隔存库：逐条严格校验（非法整单 400），空串视为清空。
@@ -542,7 +602,10 @@ async def set_setting(session: AsyncSession, key: str, value: str, user_id: int 
         try:
             row = (await session.execute(select(SystemSetting).where(SystemSetting.key == key))).scalar_one_or_none()
         except (OperationalError, ProgrammingError, DBAPIError):
-            raise ValueError("系统设置表不可用（缺少建表权限？请先执行 alembic upgrade head）")
+            raise I18nValueError(
+                "errors.setting.tableUnavailable",
+                "系统设置表不可用（缺少建表权限？请先执行 alembic upgrade head）",
+            )
     if row is None:
         row = SystemSetting(key=key, value=norm, updated_by=user_id)
         session.add(row)

@@ -34,7 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
 from app.deps import get_current_user, require_admin, require_member
-from app.errors import AppError, ErrorCode
+from app.errors import AppError, ErrorCode, app_error_from_value_error
 from app.models.ai_config import AIConfig
 from app.models.ai_usage import AIUsage
 from app.models.project import Project
@@ -144,9 +144,9 @@ def _check_proxy(proxy_url: str | None) -> str | None:
     from app.services.system_settings import parse_proxy_url
 
     try:
-        return parse_proxy_url(proxy_url, "默认出口代理") or None
+        return parse_proxy_url(proxy_url, "默认出口代理", "Default outbound proxy") or None
     except ValueError as e:
-        raise AppError(ErrorCode.BAD_REQUEST, str(e))
+        raise app_error_from_value_error(e, ErrorCode.BAD_REQUEST) from e
 
 
 async def _get_system_config(session: AsyncSession, config_id: int) -> AIConfig:

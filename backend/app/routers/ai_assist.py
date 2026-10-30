@@ -31,7 +31,7 @@ from app.deps import (
 
 if TYPE_CHECKING:  # 仅供注解；运行时各函数内按需局部导入（避循环导入）
     from app.models.ai_conversation import AIConversation
-from app.errors import AppError, ErrorCode
+from app.errors import AppError, ErrorCode, app_error_from_value_error
 from app.models.ai_config import AIConfig
 from app.models.ai_usage import AIUsage
 from app.models.project import Project, ProjectMember
@@ -488,9 +488,9 @@ async def create_ai_binding(session: SessionDep, project: ProjectWriteDep,
 
     base_url = validate_ai_base_url(payload.base_url, "AI 服务地址")
     try:
-        proxy = parse_proxy_url(payload.proxy_url, "出口代理") or None
+        proxy = parse_proxy_url(payload.proxy_url, "出口代理", "Outbound proxy") or None
     except ValueError as e:
-        raise AppError(ErrorCode.BAD_REQUEST, str(e))
+        raise app_error_from_value_error(e, ErrorCode.BAD_REQUEST) from e
     await _assert_proxy_outbound(proxy)
     api_key = (payload.api_key or "").strip()
     if not api_key:
@@ -593,9 +593,9 @@ async def update_ai_binding(session: SessionDep, project: ProjectWriteDep,
         from app.services.system_settings import parse_proxy_url
 
         try:
-            data["proxy_url"] = parse_proxy_url(data["proxy_url"], "出口代理") or None
+            data["proxy_url"] = parse_proxy_url(data["proxy_url"], "出口代理", "Outbound proxy") or None
         except ValueError as e:
-            raise AppError(ErrorCode.BAD_REQUEST, str(e))
+            raise app_error_from_value_error(e, ErrorCode.BAD_REQUEST) from e
         await _assert_proxy_outbound(data["proxy_url"])
     for k, v in data.items():
         setattr(cfg, k, v)

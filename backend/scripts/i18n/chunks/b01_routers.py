@@ -91,6 +91,39 @@ ENTRIES = [
     # ---- token / settings ----
     ("Token {} 不存在", "errors.token.notFound", "Token {p1} does not exist"),
     ("未知的配置项：{}", "errors.setting.unknownKey", "Unknown setting: {p1}"),
+    # ---- setting：保存期校验（system_settings 的解析器，2026-10-30 起带键）----
+    # 这些原来都是裸 ValueError，路由层 `str(e)` 转 400 —— 键丢失，英文界面出中文。
+    ("非法的布尔值：{}（应为 true/false）", "errors.setting.boolInvalid",
+     "Invalid boolean: {p1} (expected true/false)"),
+    ("「{}」应为整数，当前值：{}", "errors.setting.notInteger",
+     "“{p1}” must be an integer; current value: {p2}"),
+    ("「{}」应在 {}~{} 之间，当前值：{}", "errors.setting.outOfRange",
+     "“{p1}” must be between {p2} and {p3}; current value: {p4}"),
+    ("「登录限流」格式应为 次数/单位，如 10/minute，当前值：{}", "errors.setting.rateFormat",
+     "“Login rate limit” must be written as count/unit, e.g. 10/minute; current value: {p1}"),
+    ("「登录限流」次数应为整数，当前值：{}", "errors.setting.rateCount",
+     "The “Login rate limit” count must be an integer; current value: {p1}"),
+    ("「登录限流」格式应为 次数/second|minute|hour（次数>=1），当前值：{}",
+     "errors.setting.rateUnit",
+     "“Login rate limit” must be a count followed by one of second/minute/hour (count >= 1); current value: {p1}"),
+    ("「{}」须以 http:// 或 https:// 开头，当前值：{}", "errors.setting.proxyScheme",
+     "“{p1}” must start with http:// or https://; current value: {p2}"),
+    ("「{}」过长（最多 500 字符）", "errors.setting.proxyTooLong",
+     "“{p1}” is too long (500 characters max)"),
+    ("白名单条目不能为空", "errors.setting.allowlistEmpty",
+     "An allowlist entry cannot be empty"),
+    ("白名单条目过长（最多 253 字符）：{}", "errors.setting.allowlistTooLong",
+     "The allowlist entry is too long (253 characters max): {p1}"),
+    ("非法的网段：{}（如 192.168.1.0/24）", "errors.setting.allowlistBadCidr",
+     "Invalid network: {p1} (e.g. 192.168.1.0/24)"),
+    ("非法的 IP 地址：{}", "errors.setting.allowlistBadIp", "Invalid IP address: {p1}"),
+    ("非法的白名单条目：{}（应为 IP/域名/CIDR，不含端口）",
+     "errors.setting.allowlistBadEntry",
+     "Invalid allowlist entry: {p1} (expected IP / domain / CIDR, without a port)"),
+    ("系统设置表不可用（缺少建表权限？请先执行 alembic upgrade head）",
+     "errors.setting.tableUnavailable",
+     "The system settings table is unavailable — run `alembic upgrade head` "
+     "(and check the database user’s DDL permission)"),
 
     # ---- internal（500 兜底，见 app/errors.py 的 _catch_unhandled）----
     # 这条**不在** AppError 调用点里，`iter_sites()` 扫不到它，所以必须手写。

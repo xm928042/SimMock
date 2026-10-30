@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
 from app.deps import require_admin
-from app.errors import AppError, ErrorCode
+from app.errors import AppError, ErrorCode, app_error_from_value_error
 from app.models.user import User
 from app.services.system_settings import (
     SETTING_DEFS,
@@ -62,7 +62,7 @@ async def update_setting(key: str, payload: SystemSettingUpdate, session: Sessio
     try:
         item = await set_setting(session, key, raw, admin.id)
     except ValueError as e:
-        raise AppError(ErrorCode.BAD_REQUEST, str(e))
+        raise app_error_from_value_error(e, ErrorCode.BAD_REQUEST) from e
     # 安全类配置变更记审计（best-effort：审计写库失败不挡主流程，参照 REQ-038）
     try:
         from app.services.audit_writer import write_audit

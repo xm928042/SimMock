@@ -460,3 +460,152 @@ def test_validate_capture_regexes_raises_keyed_errors():
             raise AssertionError("回溯风险时没抛 I18nValueError")
     finally:
         _mr._regex_trial_safe = orig_trial
+
+
+# ---------------------------------------------------------------------------
+# I18nValueError：键与插值的通用守卫
+# ---------------------------------------------------------------------------
+
+def _i18n_value_error_sites() -> list[tuple[str, int, str, set[str]]]:
+    """扫 app/ 下所有 `I18nValueError("key", msg, **params)` 调用点。
+
+    只认**键是字符串常量**的形态（当前 25 处全是；出现动态键时本函数抛
+    AssertionError —— 动态键没法在这一层对账，必须显式处理而不是静默跳过）。
+    """
+    import ast
+
+    out: list[tuple[str, int, str, set[str]]] = []
+    for p in sorted(pathlib.Path("app").rglob("*.py")):
+        tree = ast.parse(p.read_text(encoding="utf-8"))
+        for n in ast.walk(tree):
+            if not (
+                isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Name)
+                and n.func.id == "I18nValueError"
+            ):
+                continue
+            assert n.args, f"{p}:{n.lineno} I18nValueError 没有键参数"
+            a0 = n.args[0]
+            assert isinstance(a0, ast.Constant) and isinstance(a0.value, str), (
+                f"{p}:{n.lineno} I18nValueError 的键不是字符串常量（动态键无法对账）"
+            )
+            names = {k.arg for k in n.keywords}
+            assert None not in names, f"{p}:{n.lineno} 用了 **kwargs，无法静态对账"
+            out.append((str(p), n.lineno, a0.value, names))
+    return out
+
+
+def _catalog(locale: str) -> dict[str, str]:
+    """读前端 errors 目录的生成区，返回 `errors.<域>.<键>` → 文案。
+
+    ⚠️ 这是**行式读取**而不是通用 TS 解析器：`_write_catalog` 的输出格式固定
+    （两空格缩进的 `域: {` / 四空格缩进的 `键: "..."`），且紧跟着的
+    `test_catalog_reader_sees_every_map_key` 会用「map ⊆ 目录」自证它没漏读 ——
+    解析器一旦静默丢条目，那条断言立刻红（2026-10-30：手写词法器静默吃掉整类内容
+    踩过，所以必须留这个哨兵）。
+    """
+    import json
+
+    root = pathlib.Path(_REPO_ROOT)
+    text = (root / f"frontend/src/locales/{locale}/errors.ts").read_text(encoding="utf-8")
+    begin = text.index("// ---- BEGIN GENERATED")
+    end = text.index("// ---- END GENERATED ----")
+    out: dict[str, str] = {}
+    dom: str | None = None
+    for line in text[begin:end].split("\n"):
+        if line.lstrip().startswith("//"):
+            continue
+        m = re.match(r"^  ([A-Za-z_]\w*): \{$", line)
+        if m:
+            dom = m.group(1)
+            continue
+        if line.startswith("  }"):
+            dom = None
+            continue
+        m = re.match(r'^    ([A-Za-z_]\w*): (".*"),$', line)
+        if m and dom:
+            try:
+                out[f"errors.{dom}.{m.group(1)}"] = json.loads(m.group(2))
+            except json.JSONDecodeError:  # pragma: no cover - 目录格式变了就吵
+                raise AssertionError(f"目录里这行不是合法 JSON 字符串：{line!r}")
+    return out
+
+
+def _errors_map_keys() -> set[str]:
+    import json
+
+    root = pathlib.Path(_REPO_ROOT)
+    data = json.loads((root / "backend/scripts/i18n/errors_map.json").read_text(encoding="utf-8"))
+    return {e["key"] for e in data["entries"]}
+
+
+def test_catalog_reader_sees_every_map_key():
+    """哨兵：`_catalog` 必须读全 —— map 里的每条键都要在目录里读到。
+
+    map 是 344 条人工维护的表；行式读取器若漏读（缩进变了、值里含逗号、
+    有人加了嵌套），这条会先红，而不是让上一条「键不存在」的断言变成假绿。
+    """
+    for locale in ("zh-CN", "en"):
+        seen = set(_catalog(locale))
+        lost = sorted(_errors_map_keys() - seen)
+        assert not lost, f"{locale} 目录里读不到这些 map 键（读取器漏读或目录真缺）：{lost[:20]}"
+
+
+def test_i18n_value_error_keys_exist():
+    """键必须在**前端目录**里 —— 那才是用户实际看到的那份。
+
+    为什么不用 errors_map 当口径：`scripts/i18n_errors.py check` 只扫
+    `AppError(...)`，`I18nValueError` 的键它看不见；而且 map 本身不完整
+    （4 个 `validate.matchRegex*` 用 `{field}` 具名占位符，`_named()` 会把
+    花括号当语法字符转义，结构上进不了 map）。
+    ⚠️ 键名拼错时前端 `hasKeyInCurrentLocale` 返回 false、回落中文 message ——
+    英文界面照旧出中文，且没有任何测试会红。这条补的就是这个静默类。
+    """
+    cat = set(_catalog("zh-CN")) & set(_catalog("en"))
+    missing = [
+        f"{f}:{ln} {key}"
+        for f, ln, key, _ in _i18n_value_error_sites()
+        if key not in cat
+    ]
+    assert not missing, f"这些 I18nValueError 的键在中英目录里缺：{missing}"
+
+
+def test_i18n_value_error_params_cover_placeholders():
+    """英文模板里的每个 `{pN}` / `{field}` 都必须在调用点传了同名参数。
+
+    漏传的表现是**英文界面留空洞**（"current value: " 后面空着），而且
+    vue-i18n 不报错 —— 比中文残留更难发现。
+    """
+    en = _catalog("en")
+    bad = []
+    for f, ln, key, names in _i18n_value_error_sites():
+        tpl = en.get(key)
+        if tpl is None:  # 由上一条测试负责报
+            continue
+        holes = set(re.findall(r"\{(\w+)\}", tpl))
+        lack = holes - names
+        if lack:
+            bad.append(f"{f}:{ln} {key} 缺参数 {sorted(lack)}（模板 {tpl!r}）")
+    assert not bad, "插值参数不全：\n  " + "\n  ".join(bad)
+
+
+async def test_setting_save_error_carries_key(session):
+    """保存期校验失败要带 `message_key`（英文界面才能出英文）。
+
+    2026-10-30 前这里是裸 ValueError → 路由 `str(e)` 转 400，键丢失；
+    英文界面下用户看到的是「「AI 全局默认出口代理」须以 http:// …」。
+    """
+    await _admin(session)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.put(
+            "/api/v1/system-settings/ai_default_proxy",
+            json={"value": "ftp://example.com"},
+            headers=_bearer("root"),
+        )
+    assert r.status_code == 400, r.text
+    body = r.json()["detail"] if isinstance(r.json(), dict) and "detail" in r.json() else r.json()
+    assert body.get("message_key") == "errors.setting.proxyScheme", body
+    # p1 必须是**英文**标签：英文界面直接插值它，留中文就是「英句 + 中文词」
+    assert body.get("params", {}).get("p1") == "Default outbound proxy for AI", body
+    # 中文 message 一个字不动（知识库按它做关键词匹配）
+    assert "「AI 全局默认出口代理」须以 http:// 或 https:// 开头" in body.get("message", ""), body

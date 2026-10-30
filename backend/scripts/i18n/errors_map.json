@@ -1221,6 +1221,76 @@
    "en": "The original API {p1} no longer exists — restore that API first"
   },
   {
+   "template": "非法的网段：{}（如 192.168.1.0/24）",
+   "key": "errors.setting.allowlistBadCidr",
+   "en": "Invalid network: {p1} (e.g. 192.168.1.0/24)"
+  },
+  {
+   "template": "非法的白名单条目：{}（应为 IP/域名/CIDR，不含端口）",
+   "key": "errors.setting.allowlistBadEntry",
+   "en": "Invalid allowlist entry: {p1} (expected IP / domain / CIDR, without a port)"
+  },
+  {
+   "template": "非法的 IP 地址：{}",
+   "key": "errors.setting.allowlistBadIp",
+   "en": "Invalid IP address: {p1}"
+  },
+  {
+   "template": "白名单条目不能为空",
+   "key": "errors.setting.allowlistEmpty",
+   "en": "An allowlist entry cannot be empty"
+  },
+  {
+   "template": "白名单条目过长（最多 253 字符）：{}",
+   "key": "errors.setting.allowlistTooLong",
+   "en": "The allowlist entry is too long (253 characters max): {p1}"
+  },
+  {
+   "template": "非法的布尔值：{}（应为 true/false）",
+   "key": "errors.setting.boolInvalid",
+   "en": "Invalid boolean: {p1} (expected true/false)"
+  },
+  {
+   "template": "「{}」应为整数，当前值：{}",
+   "key": "errors.setting.notInteger",
+   "en": "“{p1}” must be an integer; current value: {p2}"
+  },
+  {
+   "template": "「{}」应在 {}~{} 之间，当前值：{}",
+   "key": "errors.setting.outOfRange",
+   "en": "“{p1}” must be between {p2} and {p3}; current value: {p4}"
+  },
+  {
+   "template": "「{}」须以 http:// 或 https:// 开头，当前值：{}",
+   "key": "errors.setting.proxyScheme",
+   "en": "“{p1}” must start with http:// or https://; current value: {p2}"
+  },
+  {
+   "template": "「{}」过长（最多 500 字符）",
+   "key": "errors.setting.proxyTooLong",
+   "en": "“{p1}” is too long (500 characters max)"
+  },
+  {
+   "template": "「登录限流」次数应为整数，当前值：{}",
+   "key": "errors.setting.rateCount",
+   "en": "The “Login rate limit” count must be an integer; current value: {p1}"
+  },
+  {
+   "template": "「登录限流」格式应为 次数/单位，如 10/minute，当前值：{}",
+   "key": "errors.setting.rateFormat",
+   "en": "“Login rate limit” must be written as count/unit, e.g. 10/minute; current value: {p1}"
+  },
+  {
+   "template": "「登录限流」格式应为 次数/second|minute|hour（次数>=1），当前值：{}",
+   "key": "errors.setting.rateUnit",
+   "en": "“Login rate limit” must be a count followed by one of second/minute/hour (count >= 1); current value: {p1}"
+  },
+  {
+   "template": "系统设置表不可用（缺少建表权限？请先执行 alembic upgrade head）",
+   "key": "errors.setting.tableUnavailable",
+   "en": "The system settings table is unavailable — run `alembic upgrade head` (and check the database user’s DDL permission)"
+  },
+  {
    "template": "未知的配置项：{}",
    "key": "errors.setting.unknownKey",
    "en": "Unknown setting: {p1}"
