@@ -246,7 +246,7 @@ import { logToExample } from '@/api/logs'
 import type { LogDetail, LogStepDetail, LogStepsDetail } from '@/api/logs'
 import { formatTime } from '@/utils/datetime'
 import { copyToClipboard } from '@/utils/clipboard'
-import { userFacingErrorText } from '@/utils/errorText'
+import { specificErrorText } from '@/utils/errorText'
 import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
 import { fetchExampleImage, exampleImageErrorText } from '@/api/assetImage'
 import { useDrawerSize } from '@/composables/useDrawerSize'
@@ -352,7 +352,7 @@ async function onRecord() {
     ElMessage.success(t('logs.recordedStub'))
   } catch (e: any) {
     // 走真源：`detail` 可能是中文数组/字符串，`e.message` 是引擎英文（P2-5）
-    ElMessage.error(userFacingErrorText(e) || t('logs.recordFailed'))
+    ElMessage.error(specificErrorText(e) || t('logs.recordFailed'))
   } finally {
     recording.value = false
   }

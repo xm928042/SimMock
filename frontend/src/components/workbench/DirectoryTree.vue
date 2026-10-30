@@ -157,7 +157,7 @@ import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 
 import { useCtxMenu } from '@/utils/ctxMenu'
-import { userFacingErrorText } from '@/utils/errorText'
+import { specificErrorText } from '@/utils/errorText'
 import { getProjectTree, type TreeDirectory } from '@/api/tree'
 import {
   createDirectory,
@@ -879,7 +879,7 @@ async function onNodeDrop(
     // ⚠️ 走真源（2026-10-30 审计 P2-4）：`data.message` 是中文原文，
     // `err.message` 是 axios 引擎英文。英文界面原来会显示「英文句式 + 中文片段」。
     const msg =
-      userFacingErrorText(err) ||
+      specificErrorText(err) ||
       (Array.isArray(data?.detail)
         ? data.detail.map((d: any) => d.msg).join('; ')
         : data?.detail) ||

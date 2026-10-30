@@ -333,6 +333,23 @@ function fallbackMessage(obj: Record<string, unknown> | null): string {
   return typeof obj?.message === 'string' ? obj.message : ''
 }
 
+/**
+ * 当前语言下这条键的模板要求哪些具名参数（`"API {p1} does not exist"` → `['p1']`）。
+ *
+ * 用途见 `appErrorText`：模板要 `{p1}` 而响应体没给 `params` 时，vue-i18n 会把
+ * 占位符渲染成空串，得到 `API  does not exist` —— 看着像渲染成功，实际是残句。
+ */
+function templateParamNames(key: string): string[] {
+  const raw = (i18n.global as unknown as { tm: (k: string) => unknown }).tm(key)
+  const texts = Array.isArray(raw) ? raw : [raw]
+  const names = new Set<string>()
+  for (const t of texts) {
+    if (typeof t !== 'string') continue
+    for (const m of t.matchAll(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g)) names.add(m[1])
+  }
+  return [...names]
+}
+
 export function appErrorText(obj: Record<string, unknown> | null): string {
   const key = typeof obj?.message_key === 'string' ? obj.message_key : ''
   const rawParams = obj?.params
@@ -343,6 +360,14 @@ export function appErrorText(obj: Record<string, unknown> | null): string {
     // 键命中却渲染出空串 = 这条文案被人清空了。此时回退 message：让用户看到
     // 真实错误，而不是被「请求失败」这种最泛的兜底盖掉（审计实测过这个掩盖）。
     if (text.trim()) {
+      // 模板要参数、响应体没给（或给的值不可用）→ 渲染结果是残句，整条回退。
+      // 2026-10-30 前端审计 P1：`errors.api.notFound` 的 6 个抛出点只给 key 不给
+      // params，中英两侧都渲染成 `API  不存在` / `API  does not exist`。
+      // 后端已补 params（并有守卫钉住），这里保留兜底：任何未来的漏传都不至于
+      // 让用户看到双空格残句。
+      if (templateParamNames(key).some((n) => !(n in params))) {
+        return fallbackMessage(obj)
+      }
       // params 给了却一个都用不上（数组 / Date / 嵌套对象 / 全是非标量）→ 响应体
       // 被改写过了，英文模板会渲染成 `API  does not exist` 这种双空格残句。
       // 残句比中文 message 更糟（看着像成功渲染），所以整条回退。
@@ -376,14 +401,27 @@ export function appErrorText(obj: Record<string, unknown> | null): string {
  *   `e?.response?.data?.message || e?.message` —— `e.message` 就是那句英文，
  *   2026-10-29 项目列表的错误态实测显示成了 "Request failed with status code 500"。
  */
-export function userFacingErrorText(error: unknown): string {
+/**
+ * 与 `userFacingErrorText` 同一条链，但**不兜底**：拿不到具体原因就返回空串。
+ *
+ * 为什么需要它（2026-10-30 前端审计 P2-6）：`userFacingErrorText(e) || t('x')`
+ * 的右侧永远不可达 —— 函数末尾已经兜了 `errors.request.failed`。三个调用点以为
+ * 自己写了操作专用兜底（"手册加载失败"/"日志记录失败"），实际一次都没生效。
+ * 需要「有具体原因就显示、没有就用我自己的兜底」的地方用这个。
+ */
+export function specificErrorText(error: unknown): string {
   const data = (error as { response?: { data?: unknown } } | null | undefined)?.response?.data
   const obj = data && typeof data === 'object' ? (data as Record<string, unknown>) : null
-  const backendText =
+  return (
     appErrorText(obj) ||
     detailToUserText(obj?.detail) ||
-    (typeof data === 'string' ? data : '')
-  return backendText || transportErrorText(error) || i18n.global.t('errors.request.failed')
+    (typeof data === 'string' ? data : '') ||
+    transportErrorText(error)
+  )
+}
+
+export function userFacingErrorText(error: unknown): string {
+  return specificErrorText(error) || i18n.global.t('errors.request.failed')
 }
 
 /**

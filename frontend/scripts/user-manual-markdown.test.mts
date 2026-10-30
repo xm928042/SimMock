@@ -24,11 +24,13 @@
  * 渲染器（加 id 供目录跳转）。**flanking 判定发生在 inline lexer 里，早于
  * renderer**，故本文件的结果与产品一致 —— 这一点是它敢当守卫的前提。
  *
- * ============================ 断言清单（4 组 / 13 条）============================
+ * ============================ 断言清单（6 组 / 25 条）============================
  *   1) 整篇渲染后，代码块外零字面 `**`（2）
  *   2) 四处修复点的强调**落点**（正向对照：防「删掉强调让断言通过」）（6）
  *   3) 自证：真的读到了手册（长度 / 标题数 / <strong> 数下限）（3）
  *   4) 变异对照：修复前的写法喂给同一渲染器，必须复现出字面 `**`（2）
+ *   5) 标题层级不跳级（代码块内的 # 不算标题）（2）
+ *   6) 手册表格的横向滚动容器（ManualDrawer 源码判据 + 自证）（10）
  * 条数改了同步改这一行，以及 scripts/README.md 的计数表。
  * ===============================================================================
  */
@@ -125,6 +127,59 @@ for (const [name, text] of [['zh', src], ['en', enSrc]] as const) {
     prev = depth
   })
   eq(jumps.length, 0, `${name} 手册无跳级标题（${jumps.length} 处）${jumps.length ? '：' + jumps.slice(0, 5).join('; ') : ''}`)
+}
+
+/* ---------------------------------------------------------------------------
+ * 6) 手册表格的横向滚动容器（ManualDrawer）
+ *
+ * 英文手册的 Faker 表宽 640px，`.manual-body` 在 1024/768 只有 411/506px，
+ * 父级 `overflow-x: hidden` —— 右侧列**消失且无法滚动**。中文表窄，之前四档
+ * 实测全 0，所以这个缺陷只在英文界面暴露。
+ *
+ * 为什么是读源码而不是渲一遍：包裹发生在组件的 `rendered` computed 里，
+ * 不在本文件的渲染管线上。为它抄一份实现 = 手写第二份词法器（缺陷之源）。
+ * 这里钉两件事：① marked 确实输出字面 `<table>`（包裹判据的前提成立）；
+ * ② 组件里两处 replaceAll 与 CSS 都在。①若失效会先红，不会静默假绿。
+ * ------------------------------------------------------------------------ */
+console.log('\n== 6) 手册表格：横向滚动容器')
+{
+  const tableHtml = marked.parse('| a | b |\n| --- | --- |\n| 1 | 2 |\n')
+  eq(tableHtml.includes('<table>'), true, '6.1 前提：marked 输出字面 `<table>`（replaceAll 能命中）')
+
+  const drawer = readFileSync(
+    new URL('../src/components/workbench/ManualDrawer.vue', import.meta.url), 'utf8')
+  // 行首注释 + **行内块注释**都要剥（审计 E4b：`/* overflow-x: auto */` 写在
+  // 另一个属性的行尾，能伪造出「有 auto」的假绿）。
+  const codeOnly = drawer
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .split('\n')
+    .filter((l) => !/^\s*(\/\/|\*)/.test(l))
+    .join('\n')
+  eq(codeOnly.includes(`replaceAll('<table>', '<div class="table-scroll"><table>')`), true,
+    '6.2 ★开标签被包进 .table-scroll')
+  eq(codeOnly.includes(`replaceAll('</table>', '</table></div>')`), true,
+    '6.3 ★闭标签同步包裹')
+  // ⚠️ 只看**第一个**匹配块是假绿（审计 E1/E3）：后面同名块或 @media 里
+  // 覆盖成 `overflow-x: hidden` 时层叠后者胜，768 宽实际被裁，而守卫仍绿。
+  // 所以收集**所有**块，逐块看有没有把横向滚动关掉。
+  const blocks = [...codeOnly.matchAll(/\.table-scroll\)\s*\{([^}]*)\}/g)].map((m) => m[1])
+  eq(blocks.length > 0, true, '6.4 .table-scroll 有样式块')
+  const shut = blocks.filter((b) => /overflow-x\s*:\s*(hidden|clip|visible)/.test(b))
+  eq(shut.length, 0, `6.5 ★没有任何 .table-scroll 块关掉横向滚动（${shut.length} 块）`)
+  eq(blocks.some((b) => /overflow-x\s*:\s*auto/.test(b)), true,
+    '6.6 ★至少一个块可横向滚动（父级是 hidden，只有这里能滚）')
+  eq(blocks.some((b) => /max-width\s*:\s*100%/.test(b)), true, '6.7 容器不撑破抽屉')
+  // 自证：注释里的同一行不许满足 6.2
+  eq(codeOnly.replace(/\n/g, ' ').includes("replaceAll('<table>', '<div class=\"table-scroll\"><table>')"),
+    true, '6.8 判据自证：正例仍命中（上一条的剥注释没把代码也删掉）')
+  const commented = '// replaceAll(\'<table>\', \'<div class="table-scroll"><table>\')'
+    .split('\n').filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l)).join('\n')
+  eq(commented.includes('table-scroll'), false, '6.9 判据自证：注释里的写法不算数')
+  // 6.10：行内块注释不许伪造 auto
+  const inline = 'x { overscroll-behavior-x: contain; /* overflow-x: auto */ }'
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+  eq(/overflow-x\s*:\s*auto/.test(inline), false, '6.10 判据自证：行内注释里的 auto 不算数')
 }
 
 if (fails) { console.error(`\nuser-manual-markdown：${checks} 条断言，${fails} 条失败`); process.exit(1) }

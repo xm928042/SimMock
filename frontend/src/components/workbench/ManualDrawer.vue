@@ -58,7 +58,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { marked } from 'marked'
-import { userFacingErrorText } from '@/utils/errorText'
+import { specificErrorText } from '@/utils/errorText'
 
 import { getManual } from '@/api/template'
 import { useI18n } from 'vue-i18n'
@@ -296,7 +296,7 @@ watch(
       } catch (e: any) {
         const status = e?.response?.status
         // ⚠️ `e.message` 是 axios 引擎原文（英文），不能直接拼进错误页（P2-6）
-        const msg = userFacingErrorText(e) || t('workbench.manual.unknownError')
+        const msg = specificErrorText(e) || t('workbench.manual.unknownError')
         content.value = errorDoc(
           t('workbench.manual.requestFailed', { detail: (status ? String(status) + ' ' : '') + msg }),
         )

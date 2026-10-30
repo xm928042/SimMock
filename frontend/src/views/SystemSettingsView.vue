@@ -512,7 +512,7 @@ import {
   type DSPresetPayload,
 } from '@/api/aiProviders'
 import { confirmAction } from '@/utils/confirm'
-import { userFacingErrorText } from '@/utils/errorText'
+import { specificErrorText, userFacingErrorText } from '@/utils/errorText'
 import {
   boolDraft as draftBool,
   describeSkip,
@@ -610,7 +610,7 @@ async function load() {
     // 不同步的话 onTabChange 的回滚会指向一个已经不存在的 Tab。
     prevTab.value = activeTab.value
   } catch (e: any) {
-    ElMessage.error(userFacingErrorText(e) || t('settings.loadFailed'))
+    ElMessage.error(specificErrorText(e) || t('settings.loadFailed'))
   } finally {
     loading.value = false
   }
@@ -671,7 +671,7 @@ async function onTogglePersonalUse(row: AIProvider, value: boolean) {
     ElMessage.success(t('settings.personalUseSaved'))
   } catch (e: unknown) {
     row.allow_personal_use = prev
-    ElMessage.error(userFacingErrorText(e) || t('settings.personalUseFailed'))
+    ElMessage.error(specificErrorText(e) || t('settings.personalUseFailed'))
   } finally {
     personalUseSaving.delete(row.id)
   }
@@ -729,7 +729,7 @@ async function onClearProvKey() {
     provDialogVisible.value = false
     providers.value = (await listAIProviders()).data
   } catch (e: unknown) {
-    ElMessage.error(userFacingErrorText(e) || t('settings.clearFailed'))
+    ElMessage.error(specificErrorText(e) || t('settings.clearFailed'))
   } finally {
     provSaving.value = false
   }
@@ -840,7 +840,7 @@ async function onSaveTab(g: { items: SystemSettingItem[] }) {
         delete drafts.value[step.item.key]
         ok++
       } catch (e: any) {
-        failed.push(t('settings.stepFailed', { label: step.item.label, message: userFacingErrorText(e) || t('settings.saveFailed') }))
+        failed.push(t('settings.stepFailed', { label: step.item.label, message: specificErrorText(e) || t('settings.saveFailed') }))
       }
     }
   } finally {

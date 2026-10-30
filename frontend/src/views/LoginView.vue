@@ -108,7 +108,7 @@
 </template>
 
 <script setup lang="ts">
-import { userFacingErrorText } from '@/utils/errorText'
+import { specificErrorText } from '@/utils/errorText'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -246,7 +246,7 @@ async function onSubmit() {
     // 先走全局链（message_key → message → detail → 传输层 → 兜底），
     // 再叠登录页特有的两步：公钥轮换判定、以及**绝不再回退 err.message**
     // （那是 axios 英文引擎原文，会出现在左侧终端里）。
-    let msg: string = userFacingErrorText(err) || data?.message || ''
+    let msg: string = specificErrorText(err) || data?.message || ''
     if (!msg) {
       if (typeof detail === 'string') msg = detail
       else if (Array.isArray(detail)) msg = detail[0]?.msg ?? ''

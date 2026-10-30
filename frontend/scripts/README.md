@@ -98,41 +98,71 @@ node --experimental-strip-types scripts/json-tree-pickable.test.mts
 （matchOps）、`状态机推理：N 条全部通过`（log-asset-state-machine）与
 `全部通过（<脚本名>：N 条断言）`，退出码都 0。
 
-**现行基线（node v24，2026-10-14 全量逐段实跑重数，39 段全绿）**：
+**现行基线（node v24，2026-10-30 机械重数，81 段全绿）**：
 
+> 跑 `node scripts/recount-assertions.mjs --write` 重生成下表。手填过一版，39 段撑到 81 段就烂了 —— 别再手改数字。
+
+<!-- recount:begin -->
 | # | 脚本 | 断言 | # | 脚本 | 断言 |
 |---|---|---|---|---|---|
-| 1 | bank-write-guard.placeholder | 31 | 21 | system-settings-draft | 58 |
-| 2 | bank-write-guard.parse | 30 | 22 | bank-op-edit-read | 14 |
-| 3 | bank-write-guard.table-name | 51 | 23 | bank-op-http-tabs | 36 |
-| 4 | match-ops | 53 | 24 | page-style | 128 |
-| 5 | pick-rule | 210 | 25 | project-vars | 142 |
-| 6 | capture-targets | 156 | 26 | function-library-snippet | 116 |
-| 7 | ai-panel-shell | 252 | 27 | datetime-timezone | 21 |
-| 8 | json-tree-pickable | 34 | 28 | code-format | 119 |
-| 9 | sql-format | 74 | 29 | json-pretty | 98 |
-| 10 | op-capture-rules | 131 | 30 | data-bank-drawer-filters | 120 |
-| 11 | http-body-format | 88 | 31 | suggest-contrib-loaded | 7 |
-| 12 | try-request-card-shape | 42 | 32 | tpl-completion | 72 |
-| 13 | try-request-card | 45 | 33 | var-tokens | 18 |
-| 14 | ai-sql-panel | 128 | 34 | bank-var-names | 14 |
-| 15 | asset-library | 460 | 35 | tpl-vars-completion-wiring | 94 |
-| 16 | asset-library-edit | 200 | 36 | bank-op-run-api-id | 46 |
-| 17 | asset-picker-cols | 48 | 37 | preview-vars-api-id-wiring | 26 |
-| 18 | asset-delivery-toggle | 59 | 38 | tpl-completion-provider | 51 |
-| 19 | log-asset-state-machine | 8 | 39 | user-manual-markdown | 13 |
-| 20 | error-text | 103 | | **合计** | **3396** |
+| 1 | bank-write-guard.placeholder | 31 | 42 | function-library-snippet | 116 |
+| 2 | bank-write-guard.parse | 30 | 43 | function-description-i18n | 52 |
+| 3 | bank-write-guard.table-name | 51 | 44 | datetime-timezone | 21 |
+| 4 | match-ops | 55 | 45 | code-format | 119 |
+| 5 | pick-rule | 210 | 46 | json-pretty | 98 |
+| 6 | capture-targets | 156 | 47 | data-bank-drawer-filters | 120 |
+| 7 | ai-panel-shell | 265 | 48 | editor-overflow-widgets | 9 |
+| 8 | json-tree-pickable | 34 | 49 | suggest-contrib-loaded | 7 |
+| 9 | sql-format | 74 | 50 | editor-float-zindex | 14 |
+| 10 | op-capture-rules | 131 | 51 | tpl-completion | 72 |
+| 11 | http-body-format | 88 | 52 | var-tokens | 22 |
+| 12 | try-request-card-shape | 61 | 53 | bank-var-names | 14 |
+| 13 | try-request-card | 45 | 54 | tpl-vars-completion-wiring | 96 |
+| 14 | ai-sql-panel | 128 | 55 | bank-op-run-api-id | 46 |
+| 15 | asset-library | 460 | 56 | preview-vars-api-id-wiring | 30 |
+| 16 | asset-id-filter | 41 | 57 | preview-abort-wiring | 42 |
+| 17 | asset-library-edit | 214 | 58 | tpl-completion-provider | 55 |
+| 18 | asset-picker-cols | 48 | 59 | user-manual-markdown | 25 |
+| 19 | asset-delivery-toggle | 60 | 60 | preview-markers | 22 |
+| 20 | log-asset-state-machine | 8 | 61 | icon-imports | 230 |
+| 21 | error-text | 166 | 62 | query-bar-responsive | 17 |
+| 22 | error-text-usage | 10 | 63 | pager-xs-overflow | 9 |
+| 23 | i18n-key-gate | 10 | 64 | mp-ops | 94 |
+| 24 | system-settings-draft | 58 | 65 | visible-cjk-scope | 3 |
+| 25 | system-settings-i18n | 9 | 66 | locales-parity | 16 |
+| 26 | global-search-i18n | 10 | 67 | error-key-coverage | 5 |
+| 27 | bank-op-edit-read | 24 | 68 | diagnostics-key-coverage | 5 |
+| 28 | bank-op-http-tabs | 36 | 69 | user-manual-i18n | 12 |
+| 29 | page-style | 136 | 70 | glossary-bans | 20 |
+| 30 | chip-contrast | 133 | 71 | i18n-key-usage | 3 |
+| 31 | header-grid-overflow | 17 | 72 | no-hardcoded-cjk | 3 |
+| 32 | mock-endpoint-button | 23 | 73 | assistant-intents | 10 |
+| 33 | guards-registered | 5 | 74 | ai-assistant-sse | 23 |
+| 34 | alert-contrast | 47 | 75 | manual-provider | 16 |
+| 35 | drawer-size | 35 | 76 | ai-assistant-dock | 34 |
+| 36 | token-drift | 17 | 77 | ai-assistant-settings | 16 |
+| 37 | scroll-hint | 29 | 78 | ai-assistant-actions | 46 |
+| 38 | heading-hierarchy | 17 | 79 | action-card-render | 12 |
+| 39 | reduced-motion | 6 | 80 | assistant-route | 23 |
+| 40 | login-reflow | 18 | 81 | ai-personal-flag | 10 |
+| 41 | project-vars | 144 |  |  |  |
+| | | | | **合计** | **4727** |
+<!-- recount:end -->
 
-> 2026-10-14 这次重数是**逐段真跑取数**（`npm test` 的 39 段一条条跑、解析各自末行），
-> 不是照着上一版填。**它同时收掉了 Deferred #2** —— 上一版表里有 3 项陈旧
-> （`op-capture-rules 88 → 131`、`error-text 89 → 103`、`project-vars 175 → 142`），
-> 且只列了 13 个脚本 + 3 个 guard，**另外 23 段根本没进表**（含 `asset-library` 460、
-> `ai-panel-shell` 252 这两个大块）。「对不上/漏掉的计数比没有计数更坏」——
+> 2026-10-30 这次是**脚本重数**（`scripts/recount-assertions.mjs`：把 `package.json`
+> 的 test 链拆成 81 段逐个真跑、解析末行数字，末行不带数字的按 ✓ 行数）。它同时暴露
+> 了上一版手工表的腐烂速度：2026-10-14 手工填的 39 段，两周后仓库已有 81 段，
+> 另外 42 段从未进表 —— 而这张表唯一的价值就是「覆盖范围」。所以数字改由脚本写，
+> 人手只维护上面那句日期。
+>
+> 两次历史教训（保留，因为下次还会想手填）：2026-10-10 与 2026-10-14 各查出 3 项
+> 陈旧数、以及「没在表里」的整段（`pick-rule 170→210`、`error-text 89→103`、
+> `project-vars 175→142`）。「对不上/漏掉的计数比没有计数更坏」——
 > 它让人以为覆盖范围就是表里那些。
 
 基线清单同时抄在 `src/utils/bankWriteGuard.ts` 与 `src/utils/matchOps.ts` 的头部注释
-（各自记着**逐条断言清单**，改代码时一定会看到的地方；本次重数后它们的数未变：
-31/30/51 与 53）。
+（各自记着**逐条断言清单**，改代码时一定会看到的地方）。2026-10-30 重数结果：
+31/30/51 仍对得上；`match-ops` 是 **55**（旧表记 53，中间加过两条）。
 
 > ⚠️ **2026-10-10 那次重数发现表漂得比预想远**：上一版写的 826 条里，
 > pick-rule（170→**210**）、capture-targets（94→**156**）、sql-format（58→**74**）

@@ -5,22 +5,25 @@
  *   cd frontend && node --experimental-strip-types scripts/error-text.test.mts
  * 预期末行「N 条断言全部通过」，退出码 0。整组跑：cd frontend && npm test
  *
- * ============================= 断言清单（8 组 / 118 条）============================
+ * ============================= 断言清单（11 组 / 166 条）============================
  *   1) 区间类 type（12，★含 422 事故 less_than_equal 与 ge 越界）
- *   2) 缺失 / 类型 / 长度（24）
+ *   2) 缺失 / 类型 / 长度（28）
  *   3) 取值域与多余参数（9，★含多条拼接与超 3 条截断）
  *   4) 我们自己抛的 value_error（17，★不许把英文当成自己人话）
  *   5) 未知 type 走兜底（9，★★本文件的核心：不得出现任何英文引擎原文）
- *   6) 脏数据与容器形态（18）
+ *   6) 脏数据与容器形态（14）
  *   7) 传输层错误（14，★★超时事故：`timeout of 30000ms exceeded` 曾整句弹出）
- *   8) message_key 链路（15，★★P3 收口：英文界面必须出英文，不是中文 message）
+ *   8) message_key 链路（33，★★P3 收口：英文界面必须出英文，不是中文 message）
+ *   9) 诊断码 → 当前语言（10，★2026-10-30 补：3 个消费点此前零测试）
+ *  10) 目录键 vs message_en 的优先级（8）
+ *  11) 消费点：告警列表走真源 + 全仓模板无裸 .message（12，★行为断言缺口）
       —— 含 params 形状（数组/Date/嵌套对象）、有键无 params、渲染为空回退
  *
  * 各组条数与下面的 `// ---- N) …（条数）----` 一律对得上，改断言时同步改这两处。
  * 编号在组内连续递增。
  * ===========================================================================
  */
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -28,6 +31,7 @@ import {
   fieldNameOf,
   hasKeyInCurrentLocale,
   templateErrorText,
+  specificErrorText,
   transportErrorText,
   userFacingErrorText,
   validateIssueText,
@@ -107,7 +111,7 @@ const item = (type: string, loc: unknown, msg: string, ctx?: Record<string, unkn
     '参数不能大于（5）', '1.12 loc 只有容器段 → 不硬凑字段名')
 }
 
-// ---- 2) 缺失 / 类型 / 长度（24）----
+// ---- 2) 缺失 / 类型 / 长度（28）----
 {
   eq(detailToUserText([item('missing', ['query', 'page_size'], 'Field required')]),
     '缺少必填参数：page_size', '2.1 ★missing 命名到字段')
@@ -204,7 +208,7 @@ const item = (type: string, loc: unknown, msg: string, ctx?: Record<string, unkn
   yes(!manyText.includes(':d'), '3.8b 被截掉的第 4 条不出现')
 }
 
-// ---- 4) 我们自己抛的 value_error（14）----
+// ---- 4) 我们自己抛的 value_error（17）----
 {
   // 后端 raise ValueError("正则语法有误") → type=value_error、msg 带框架前缀。
   // 这条是人话，原样留（去掉前缀）：改掉它会连带弄坏三处既有链路的报错文案。
@@ -264,7 +268,7 @@ const item = (type: string, loc: unknown, msg: string, ctx?: Record<string, unkn
     '参数不合法：x', '5.9 未知 type + 英文 msg → 兜底')
 }
 
-// ---- 6) 脏数据与容器形态（8）----
+// ---- 6) 脏数据与容器形态（14）----
 {
   eq(detailToUserText('项目不存在'), '项目不存在', '6.1 字符串 detail 原样（{"detail": "..."}）')
   eq(detailToUserText('Value error, 项目已存在'), '项目已存在', '6.2 字符串也去框架前缀')
@@ -284,7 +288,7 @@ const item = (type: string, loc: unknown, msg: string, ctx?: Record<string, unkn
   eq(fieldNameOf(['body', '', 'code']), 'code', '6.14 空串段跳过')
 }
 
-// ---- 7) 传输层错误（无响应）→ 中文人话（13）----
+// ---- 7) 传输层错误（无响应）→ 中文人话（14）----
 {
   // ★事故原文：`timeout of 30000ms exceeded` 曾整句弹给用户。
   // axios 1.18 的超时错误：code=ECONNABORTED、message 是英文、**无 response**。
@@ -517,6 +521,24 @@ const item = (type: string, loc: unknown, msg: string, ctx?: Record<string, unkn
   }
   eq(as('en', VAL_BLANK), '中文原因',
     '8.26 msg_en 纯空白 = 没提供 → 回落中文 msg')
+
+  // ---- 8.27–8.29：模板要 {p1} 而响应体没给 params（2026-10-30 前端审计 P1）----
+  //  后端 `errors.api.notFound` 的 6 个抛出点曾经只给 key 不给 params，
+  //  vue-i18n 把 `{p1}` 渲染成空串 → `API  does not exist`（双空格残句）。
+  //  修法是双保险：后端补 params（并有守卫钉住），前端遇到缺参数整条回退 message。
+  const NO_PARAMS = {
+    response: { status: 404, data: { message_key: 'errors.api.notFound', message: '目标接口不存在' } },
+  }
+  const text = as('en', NO_PARAMS)
+  eq(text, '目标接口不存在', '8.27 ★模板要 {p1} 但没给 params → 回退 message（不出双空格残句）')
+  eq(text.includes('  '), false, '8.28 回退后的文案里没有连续空格')
+  const WITH_PARAMS = {
+    response: {
+      status: 404,
+      data: { message_key: 'errors.api.notFound', message: '目标接口不存在', params: { p1: 12 } },
+    },
+  }
+  eq(as('en', WITH_PARAMS), 'API 12 does not exist', '8.29 params 齐了才用目录模板')
   i18n.global.locale.value = prev
 }
 
@@ -641,6 +663,95 @@ const item = (type: string, loc: unknown, msg: string, ctx?: Record<string, unkn
       fromCatalog, '10.8 ★目录键优先于 message_en（稳定码走人工校对过的措辞）')
   }
   i18n.global.locale.value = prev
+}
+
+/* ---------------------------------------------------------------------------
+ * 11. 消费点：ExampleEditor 的静态校验列表
+ *
+ * 这一条是**行为断言的缺口**：9.x 证明了 `validateIssueText` 本身对，但组件里
+ * 换成 `{{ w.message }}` 照样能过 —— 同一屏上方 marker 出英文、下方列表出中文。
+ * 2026-10-30 审计 P1-2 修的就是这个。判断只靠读源码，所以先剥掉注释：
+ * 注释里写一句 `{{ validateIssueText(w) }}` 不能算数（这个假绿踩过两次）。
+ * ------------------------------------------------------------------------ */
+{
+  const codeOnly = (s: string) => s
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .split('\n')
+    .filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l))
+    .join('\n')
+  const editor = codeOnly(readFileSync(resolve(HERE, '../src/components/workbench/ExampleEditor.vue'), 'utf8'))
+  yes(editor.includes('warn-msg'), '11.1 前提：真的读到了 ExampleEditor 的校验告警列表')
+  yes(editor.includes('{{ validateIssueText(w) }}'),
+    '11.2 ★告警列表走 validateIssueText（与 marker 同一条判据）')
+  // 11.3 原来是「只扫 ExampleEditor、只认精确形态 `{{ x.message }}`」，审计实测
+  // 两个方向都错：脚本里的字符串 `'{{ w.message }}'` 被误判，而真实 span
+  // `{{ w.message_en || w.message }}` 与 `{{ w.message_en }}` 都放行。
+  // 现在扫**全部 .vue 的 <template> 段**（脚本不扫 → 字符串不再误伤），
+  // 判据是「表达式里有 .message 且没经过任何函数调用」。
+  const tplOf = (src: string) => {
+    const m = /<template>([\s\S]*)<\/template>/.exec(src)
+    return m ? m[1].replace(/<!--[\s\S]*?-->/g, '') : ''
+  }
+  const bare: string[] = []
+  const walkVue = (dir: string) => {
+    for (const name of readdirSync(dir)) {
+      const fp = resolve(dir, name)
+      if (statSync(fp).isDirectory()) { walkVue(fp); continue }
+      if (!name.endsWith('.vue')) continue
+      for (const m of tplOf(readFileSync(fp, 'utf8')).matchAll(/\{\{([^}]*)\}\}/g)) {
+        const expr = m[1]
+        if (/\.message/.test(expr) && !expr.includes('(')) {
+          bare.push(`${fp.replace(resolve(HERE, '..') + '/', '')}: {{${expr.trim().slice(0, 40)}}}`)
+        }
+      }
+    }
+  }
+  walkVue(resolve(HERE, '../src'))
+  eq(bare.length, 0, `11.3 ★模板里没有裸 .message 直出（${bare.join('; ')}）`)
+  // 自证：注释形态不许满足 11.2；字符串形态不算违规；三种真实变体都要被抓
+  const fake = codeOnly('<!-- {{ validateIssueText(w) }} -->\n// {{ validateIssueText(w) }}')
+  eq(fake.includes('{{ validateIssueText(w) }}'), false, '11.4 判据自证：注释里的写法不算数')
+  const probeTpl = (src: string) => [...(/<template>([\s\S]*)<\/template>/.exec(src)?.[1] ?? '')
+    .matchAll(/\{\{([^}]*)\}\}/g)].map((m) => m[1])
+    .filter((e) => /\.message/.test(e) && !e.includes('('))
+  eq(probeTpl('<template>{{ validateIssueText(w) }}</template>').length, 0,
+    '11.5 判据自证：走真源的写法放行')
+  eq(probeTpl('<template>{{ w.message_en || w.message }}</template>').length, 1,
+    '11.6 ★判据自证：`message_en || message` 变体被抓')
+  eq(probeTpl('<template>{{ w.message_en }}</template>').length, 1,
+    '11.7 ★判据自证：只读 message_en 也被抓（中文界面会掉英文）')
+  eq(probeTpl("<script>const s = '{{ w.message }}'</script>").length, 0,
+    '11.8 判据自证：脚本里的字符串不算违规')
+
+  // ---- 11.5–11.8：`userFacingErrorText(e) || t(...)` 的右侧是死代码 ----
+  //  2026-10-30 前端审计 P2-6：函数末尾兜了 `errors.request.failed`，三个调用点
+  //  以为写了操作专用兜底，实际一次都没生效。要「有具体原因才显示」得用
+  //  `specificErrorText`（拿不到就返回空串）。
+  const prevLocale = i18n.global.locale.value
+  i18n.global.locale.value = 'en'
+  eq(specificErrorText(new Error('boom')), '', '11.5 ★specificErrorText 拿不到原因时返回空串')
+  eq(userFacingErrorText(new Error('boom')), i18n.global.t('errors.request.failed'),
+    '11.6 userFacingErrorText 仍然兜底通用文案（契约没变）')
+  i18n.global.locale.value = prevLocale
+  const usage = codeOnly(readFileSync(resolve(HERE, '../src/utils/errorText.ts'), 'utf8'))
+    + [...codeOnly(readFileSync(resolve(HERE, '../src/components/workbench/ExampleEditor.vue'), 'utf8'))]
+  // 直接扫全仓库更实在：任何 `userFacingErrorText(x) ||` 都是死兜底。
+  const dead: string[] = []
+  const walkSrc = (dir: string) => {
+    for (const name of readdirSync(dir)) {
+      const fp = resolve(dir, name)
+      if (statSync(fp).isDirectory()) { walkSrc(fp); continue }
+      if (!/\.(ts|vue)$/.test(name) || name.endsWith('.d.ts')) continue
+      const body = codeOnly(readFileSync(fp, 'utf8'))
+      body.split('\n').forEach((line, i) => {
+        if (/userFacingErrorText\([^)]*\)\s*\|\|/.test(line)) dead.push(`${fp}:${i + 1}`)
+      })
+    }
+  }
+  walkSrc(resolve(HERE, '../src'))
+  eq(dead.length, 0, `11.7 ★没有 userFacingErrorText(...) || 的死兜底（${dead.join(', ')}）`)
+  eq(/userFacingErrorText\([^)]*\)\s*\|\|/.test('const m = userFacingErrorText(e) || t(\'x\')'), true,
+    '11.8 判据自证：死兜底形态确实能命中')
 }
 
 console.log(fails ? `\n${pass} 条断言：${pass} 通过, ${fails} 失败` : `\n${pass} 条断言全部通过`)

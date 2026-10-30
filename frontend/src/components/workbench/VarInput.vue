@@ -28,7 +28,7 @@ let hoverCopyCmdRegistered = false
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { templateErrorText, userFacingErrorText } from '@/utils/errorText'
+import { specificErrorText, templateErrorText } from '@/utils/errorText'
 import { fnDescriptionOf, fnNameOf, fnSignatureOf } from '@/utils/fnText'
 import type * as MonacoType from 'monaco-editor/esm/vs/editor/editor.api'
 // editor.api 不含任何 contribution（hover/suggest 全缺），需显式引入 hover 注册，
@@ -256,7 +256,14 @@ function previewEntry(
         resolve({ text, copyText })
       } catch (e: any) {
         // `e.message` 是 axios 引擎英文，不能拼进提示（P2-6）
-        const text = t('varInput.requestFailed', { msg: userFacingErrorText(e) })
+        // 有具体原因才加「请求失败：」前缀；否则直接用通用文案。
+        // 原来写的是 t('varInput.requestFailed', { msg: userFacingErrorText(e) })，
+        // 而 userFacingErrorText 自身兜底就是「请求失败，请稍后再试」→
+        // 显示成「请求失败：请求失败，请稍后再试」（审计 P2-5）。
+        const specific = specificErrorText(e)
+        const text = specific
+          ? t('varInput.requestFailed', { msg: specific })
+          : t('errors.request.failed')
         hoverCacheSet(key, { t: Date.now(), ttl: HOVER_FAIL_TTL, text, copyText: text })
         resolve({ text, copyText: text })
       }

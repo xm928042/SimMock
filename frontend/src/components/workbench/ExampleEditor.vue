@@ -953,7 +953,7 @@ import {
   appErrorText,
   templateErrorText,
   transportErrorText,
-  userFacingErrorText,
+  specificErrorText,
   validateIssueText,
 } from '@/utils/errorText.ts'
 
@@ -1372,7 +1372,7 @@ async function onTestStep(phase: 'pre' | 'post', opId: number, stepIdx: number) 
     const ms = Math.round(performance.now() - t0)
     // 只取错误首句：axios 拦截器已经弹过 toast，这里不再整页倾倒
     // 同上：`e.message` 是 axios 引擎原文，不能上屏（P2-3）。
-    const msg = userFacingErrorText(e) || t('exampleEditor.stepRunFailed')
+    const msg = specificErrorText(e) || t('exampleEditor.stepRunFailed')
     upsertResult(phase, buildStepTestFailure(op, stepIdx, ms, msg))
   } finally {
     testingStepIdx.value = { ...testingStepIdx.value, [phase]: null }

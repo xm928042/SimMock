@@ -74,21 +74,75 @@ const NESTED_ERR_RE = /(?:data|result|resp|response)\s*\??\.\s*error\s*\??\.\s*m
 const ALIAS_RE =
   /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*[^=]*?\b(?:response|res|err|error|e)\s*\??\.\s*data\b(?!\s*[.[])/
 
-/** 注释行不算调用点。**stale 检查也必须用它**：否则一条注释就能让豁免"永远有效"。 */
-const isCommentLine = (line: string) => /^\s*(\/\/|\*|\/\*)/.test(line)
+/**
+ * 注释行不算调用点。**stale 检查也必须用它**：否则一条注释就能让豁免"永远有效"。
+ *
+ * ⚠️ 2026-10-30 审计：第一版是 `/^\s*(\/\/|\*|\/\*)/`，三种形态都判错 ——
+ *   ① 生成器方法 `*gen() { return e?.response?.data?.message }` 行首是 `*`，
+ *      被当成块注释**整行跳过**（漏报）；
+ *   ② 行尾注释 `const x = 1 // data.message` 不以注释开头 → 算违规（误报）；
+ *   ③ `<!-- data.message -->` 模板注释同理（误报）。
+ * 现在按字符扫：引号内不算注释、`/* *\/` 与 `<!-- -->` 跨行带状态、`//` 截断整行。
+ * 判据返回**去掉注释后的代码**，调用方拿它做匹配（而不是先判"整行是不是注释"）。
+ */
+interface ScanState { block: null | '/*' | '<!--' }
+function stripComments(line: string, st: ScanState): string {
+  let out = ''
+  let quote: string | null = null
+  let i = 0
+  while (i < line.length) {
+    if (st.block === '/*') {
+      const e = line.indexOf('*/', i)
+      if (e < 0) return out
+      st.block = null; i = e + 2; continue
+    }
+    if (st.block === '<!--') {
+      const e = line.indexOf('-->', i)
+      if (e < 0) return out
+      st.block = null; i = e + 3; continue
+    }
+    const c = line[i]
+    const n = line[i + 1]
+    if (quote) {
+      out += c
+      if (c === '\\') { out += n ?? ''; i += 2; continue }
+      if (c === quote) quote = null
+      i += 1; continue
+    }
+    if (c === '"' || c === "'" || c === '`') { quote = c; out += c; i += 1; continue }
+    if (c === '/' && n === '*') { st.block = '/*'; i += 2; continue }
+    if (c === '<' && line.startsWith('<!--', i)) { st.block = '<!--'; i += 4; continue }
+    if (c === '/' && n === '/') return out
+    out += c; i += 1
+  }
+  return out
+}
+/** 把整份源码拆成「去注释后的代码行」（行号不变，跨行注释状态贯穿）。 */
+function codeLinesOf(src: string): string[] {
+  const st: ScanState = { block: null }
+  return src.split('\n').map((l) => stripComments(l, st))
+}
+const isCommentLine = (line: string) => line.trim() === ''
 
 const hits: string[] = []
 for (const abs of walk(SRC).sort()) {
   const file = relative(ROOT, abs).split(sep).join('/')
   if (file === 'src/utils/errorText.ts') continue      // 真源本体
   if (file.startsWith('src/locales/')) continue        // 目录是数据不是代码
-  const lines = readFileSync(abs, 'utf8').split('\n')
-  // 第一遍：收集本文件的 `X = …response.data` 别名
+  const raw = readFileSync(abs, 'utf8').split('\n')
+  const lines = codeLinesOf(raw.join('\n'))
+  // 第一遍：收集本文件的 `X = …response.data` 别名。
+  // ⚠️ 审计实测的绕过：`const d =` 换行写 `e?.response?.data`，单行正则看不到。
+  // 这里补「上一行以 = 结尾、本行才出现 response.data」的形态。
   const aliases = new Set<string>()
-  for (const line of lines) {
+  lines.forEach((line, i) => {
     const m = ALIAS_RE.exec(line)
-    if (m) aliases.add(m[1])
-  }
+    if (m) { aliases.add(m[1]); return }
+    const open = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*$/.exec(line)
+    if (open && /\b(?:response|res|err|error|e)\s*\??\.\s*data\b/.test(lines[i + 1] ?? '')) {
+      aliases.add(open[1])
+    }
+  })
   lines.forEach((line, i) => {
     const key = `${file}:${i + 1}`
     // 注释行/docstring 不算调用点（但它们若在 ALLOW 里也照样校验存在性）
@@ -128,10 +182,11 @@ for (const [key, why] of Object.entries(ALLOW)) {
   const abs = join(ROOT, file)
   let ok = false
   try {
-    const line = readFileSync(abs, 'utf8').split('\n')[Number(lineNo) - 1] ?? ''
+    const rawLines = readFileSync(abs, 'utf8').split('\n')
+    const line = codeLinesOf(rawLines.join('\n'))[Number(lineNo) - 1] ?? ''
     // ⚠️ 2026-10-30 审计 P2-8 实测的假绿：条目指向的那一行已经被改成**注释**
     // （`// 走真源…data.message…`），主扫描跳过注释、stale 检查却照认，
-    // 于是"豁免仍然有效"。两处必须同一条判据。
+    // 于是"豁免仍然有效"。两处必须同一条判据 —— 现在都用 stripComments。
     ok = !isCommentLine(line) && RAW_RE.test(line); RAW_RE.lastIndex = 0
   } catch { /* 文件没了 */ }
   if (!ok) stale.push(`${key}（${why}）`)
@@ -142,17 +197,28 @@ yes(stale.length === 0, `allowlist ${Object.keys(ALLOW).length} 条都还有效�
 /* ★ 自证：注释不能把豁免"救活"。 */
 const commentKey = Object.keys(ALLOW).find((k) => {
   const [file, lineNo] = k.split(':')
-  const line = readFileSync(join(ROOT, file), 'utf8').split('\n')[Number(lineNo) - 1] ?? ''
-  return isCommentLine(line)
+  const rawLines = readFileSync(join(ROOT, file), 'utf8').split('\n')
+  return isCommentLine(codeLinesOf(rawLines.join('\n'))[Number(lineNo) - 1] ?? '')
 })
 yes(commentKey === undefined, 'allowlist 没有靠注释行成立的条目',
   commentKey ? `${commentKey} 指向注释` : '')
 
+/* ★ 自证（2026-10-30 审计后重写）：六种形态逐一钉死。
+   上一版只测 `//`、` * `、`/*` 三种开头，恰好把审计发现的三个错判都漏了。 */
+const sc = (src: string) => codeLinesOf(src).map((l) => l.trim())
+const selfChecks: Array<[boolean, string]> = [
+  [sc('// data.message 说明')[0] === '', '行注释整行剥掉'],
+  [sc('/* x\n * data.message\n */').every((l) => !l.includes('data.message')), '块注释中间行剥掉'],
+  [!sc('const m = 1 // data.message')[0].includes('data.message'), '行尾注释剥掉、代码保留'],
+  [sc('<!-- data.message -->')[0] === '', 'HTML 注释剥掉'],
+  [sc('*gen() { return e?.response?.data?.message }')[0].includes('data?.message'),
+    '★生成器方法（行首 *）不是注释'],
+  [sc('const u = "https://x/data.message"')[0].includes('data.message'),
+    '字符串里的 // 不截断'],
+]
+for (const [ok, label] of selfChecks) yes(ok, `self-check：${label}`)
 yes(
-  isCommentLine('// data.message 说明')
-  && isCommentLine('  * data.message')
-  && isCommentLine('  /* data.message')
-  && !isCommentLine('const m = data?.message'),
+  selfChecks.every(([ok]) => ok),
   'self-check：注释判定认行注释/块注释，且不把代码行当注释',
 )
 

@@ -57,6 +57,20 @@ const tr = (key: string, named?: Record<string, unknown>): string =>
  *  两边必须是同一个字符串，否则 provider 注册到一个没人用的语言上。 */
 export const LANG_ID = 'mockapi-template'
 
+/**
+ * 能**原样插入模板**的名字：裸标识符或点分标识符（`faker.name`）。
+ *
+ * 为什么需要（2026-10-30 前端审计 P2-8）：函数清单里有 7 条不是标识符的
+ * 「展示型」条目 —— `vars.<自定义>.x`、`$${ 转义`、`${repeat(n)}`、
+ * `faker("xx_XX")` 等。旧逻辑只要 `signature` 里有 `(` 就补 `($0)`，于是
+ * `${repeat(n)}($0)` / `faker("xx_XX")($0)` 被插进编辑器 —— 必然报错。
+ * 这些条目也不该用原始中文名：它们是占位示例，英文界面要插 `vars.<custom>.x`
+ * （`name_en` 存在时），所以走 `fnNameOf`。
+ *
+ * 真函数（裸标识符）仍插原始 `f.name` —— 引擎只认中文名。
+ */
+const INSERTABLE = /^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$/
+
 // ---------------------------------------------------------------------------
 // 模块级状态：整个页面生命周期内只有一份
 // ---------------------------------------------------------------------------
@@ -380,9 +394,9 @@ export function registerTplCompletion(
         // `${path.x()}` / `${vars.global.x()}` → 变量未定义；`${$set()}` → 语法错。
         // 编辑器主动教一个必然失败的写法（2026-10-16 全局审计）。
         // 有 `(` 的（真函数、`faker.name()`）照旧把光标放进括号里。
-        insertText: f.signature.includes('(')
-          ? `${f.name}($0)`
-          : `${f.name}`,
+        insertText: INSERTABLE.test(f.name)
+          ? (f.signature.includes('(') ? `${f.name}($0)` : f.name)
+          : fnNameOf(f),
         insertTextRules:
           monacoRef!.languages.CompletionItemInsertTextRule.InsertAsSnippet,
         detail: `${fnSignatureOf(f)} -> ${f.returns}`,

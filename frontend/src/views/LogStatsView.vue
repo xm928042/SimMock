@@ -149,7 +149,7 @@
 // 透传的 @api-basic-saved，避免 fragment 根节点下的 extraneous non-emits listener 告警。
 // 本页不会 emit 该事件。
 defineEmits<{ (e: 'api-basic-saved'): void }>()
-import { userFacingErrorText } from '@/utils/errorText'
+import { specificErrorText } from '@/utils/errorText'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -187,7 +187,7 @@ async function load() {
     })
     stats.value = data
   } catch (e: any) {
-    error.value = userFacingErrorText(e) || t('logs.loadFailed')
+    error.value = specificErrorText(e) || t('logs.loadFailed')
   } finally {
     loading.value = false
   }

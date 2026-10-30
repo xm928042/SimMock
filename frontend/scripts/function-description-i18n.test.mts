@@ -188,8 +188,17 @@ yes(
 yes(!/value:\s*fn\.description\b/.test(provider), '5.22 反面：hover 没有直读 `fn.description`')
 yes(!/value:\s*fn\.signature\b/.test(provider), '5.23 反面：hover 没有直读 `fn.signature`')
 yes(/label:\s*fnNameOf\(f\)/.test(provider), '★5.24 补全列表 label 走 fnNameOf')
-yes(/insertText:\s*f\.signature\.includes/.test(provider),
-    '5.25 insertText 仍用原始 `f.name`（引擎只认中文名，翻译后的名字插不进去）')
+// ⚠️ 上一版 5.25 写成 `/insertText:\s*f\.signature\.includes/`，它只证明
+//   「存在这句」——把 `${f.name}` 变异成 `${fnNameOf(f)}` 仍然为真（审计实测）。
+//   现在直接钉两个片段 + 两条反面。
+yes(provider.includes('`${f.name}($0)`') && provider.includes('? `${f.name}($0)` : f.name'),
+    '5.25 ★insertText 仍用原始 `f.name`（引擎只认中文名，翻译后的名字插不进去）')
+yes(!provider.includes('`${fnNameOf(f)}($0)`'),
+    '5.26 反面：insertText 绝不插翻译后的函数名')
+yes(/INSERTABLE\.test\(f\.name\)/.test(provider),
+    '5.27 ★展示型条目（`${repeat(n)}` / `faker("xx_XX")`）不再被补成 `...($0)`')
+yes(/\?\s*\(f\.signature\.includes\('\('\)[\s\S]{0,60}:\s*fnNameOf\(f\)/.test(provider),
+    '5.28 展示型条目插当前语言的名字（英文界面 `vars.<custom>.x`，不是中文占位）')
 
 if (fails > 0) {
   console.error(`\n有 ${fails} 条失败`)
