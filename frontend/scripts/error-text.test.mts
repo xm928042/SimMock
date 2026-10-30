@@ -473,6 +473,19 @@ const item = (type: string, loc: unknown, msg: string, ctx?: Record<string, unkn
     '8.19c ★en 漏翻译的键 → 回退中文 message，不得渲染出中文模板')
   // 反向：闸门放行时（zh 界面）渲染的是**模板**，不含 message 那个标记。
   eq(as('zh-CN', ZH_ONLY), '接口 12 不存在', '8.19d 同一键在中文界面照常按键渲染')
+
+  // ---- 8.20–8.23：无键响应体的 message_en（2026-10-30 i18n 第六批）----
+  //  413 `payload_too_large` / mock 500 `template_render_failed` / try
+  //  `output_too_large` 这类文案带本次数字或配置名，刻意不建目录键，英文由
+  //  后端随响应发（`message_en`）。消费者必须二选一，否则英文界面看到中文。
+  const EN_BODY = { response: { status: 413, data: { error: 'payload_too_large', message: '请求体超过上限 8MB', message_en: 'The request body exceeds the limit of 8MB' } } }
+  eq(as('en', EN_BODY), 'The request body exceeds the limit of 8MB', '8.20 ★无键 + message_en → 英文界面用英文')
+  eq(as('zh-CN', EN_BODY), '请求体超过上限 8MB', '8.21 中文界面仍用 message（message_en 不抢中文位）')
+  const BLANK_EN = { response: { status: 500, data: { message: '中文原文', message_en: '   ' } } }
+  eq(as('en', BLANK_EN), '中文原文', '8.22 message_en 纯空白 = 没提供 → 回落中文')
+  // 有键时键优先：键是**当前语言**的唯一真相，message_en 只做无键兜底。
+  const BOTH = { response: { status: 404, data: { message: '接口不存在', message_en: 'API missing', message_key: 'errors.api.notFound', params: { p1: '12' } } } }
+  eq(as('en', BOTH), 'API 12 does not exist', '8.23 ★有目录键时键优先，message_en 不越位')
   i18n.global.locale.value = prev
 }
 

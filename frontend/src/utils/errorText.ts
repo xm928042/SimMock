@@ -309,6 +309,20 @@ export function hasKeyInCurrentLocale(key: string): boolean {
   return typeof node === 'string'
 }
 
+/**
+ * 无目录键时的兜底：英文界面优先后端的 `message_en`（2026-10-30 i18n 第六批）。
+ *
+ * 为什么需要：有些响应体只带中文 `message`、没有 `message_key` ——
+ * 413 的 `payload_too_large`、mock 500 的 `template_render_failed` 这类
+ * 「文案里带本次数字/配置名」的句子刻意不建目录键，英文由后端随响应发。
+ * 判据与 `diagnosticText` 一致：空串 / 纯空白 = 没提供，回落中文。
+ */
+function fallbackMessage(obj: Record<string, unknown> | null): string {
+  const en = typeof obj?.message_en === 'string' ? obj.message_en : ''
+  if (i18n.global.locale.value === 'en' && en.trim()) return en
+  return typeof obj?.message === 'string' ? obj.message : ''
+}
+
 function appErrorText(obj: Record<string, unknown> | null): string {
   const key = typeof obj?.message_key === 'string' ? obj.message_key : ''
   const rawParams = obj?.params
@@ -330,14 +344,14 @@ function appErrorText(obj: Record<string, unknown> | null): string {
       if (hasParams && Object.keys(params).length === 0) {
         const bare = i18n.global.t(key as never, {} as never) as string
         if (bare === text) {
-          return typeof obj?.message === 'string' ? obj.message : ''
+          return fallbackMessage(obj)
         }
       }
       return text
     }
-    return typeof obj?.message === 'string' ? obj.message : ''
+    return fallbackMessage(obj)
   }
-  return typeof obj?.message === 'string' ? obj.message : ''
+  return fallbackMessage(obj)
 }
 
 /**
