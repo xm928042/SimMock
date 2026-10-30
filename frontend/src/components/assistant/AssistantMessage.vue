@@ -157,11 +157,12 @@ const errorText = computed(() => {
 }
 .ai-notice {
   margin: 8px 0 0;
-  padding: 6px 8px;
-  border-left: 3px solid var(--mp-color-warning);
-  border-radius: 4px;
-  /* 系统既有口径：浅底 + 同色系深一档文字（与 .el-alert--warning 同源，
-     直接吃 --mp-chip-template，浅黄底上约 4.7:1，达 WCAG AA） */
+  padding: 8px 10px;
+  /* 系统既定的提示形态是全框浅底（.el-alert / .ai-nav 同族），不是左侧色条：
+     左侧 3px 色条在这个系统里没有先例，而且正是「AI 生成界面」的典型记号。
+     文字仍吃 --mp-chip-template（浅黄底上约 4.7:1，达 WCAG AA）。 */
+  border: 1px solid var(--mp-color-border-light);
+  border-radius: var(--mp-radius-sm);
   background: var(--mp-color-warning-soft);
   color: var(--mp-chip-template);
   font-size: 12px;
