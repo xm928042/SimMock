@@ -113,19 +113,25 @@ def test_import_requests_accept_locale_and_default_to_zh(model, kw):
     # 前端必须归一化成 zh|en（'zh-CN' 曾被后端判成英文，见 ai_assist 的 ui_lang）
     with pytest.raises(ValidationError):
         model(**kw, locale="zh-CN")
+    # 白名单只有 zh|en：别让未来放宽 pattern 时静默多收语言
+    with pytest.raises(ValidationError):
+        model(**kw, locale="ja")
 
 
 # ---------- 行为：从源码取出表达式求值 ----------
 
 
-def _func(name: str) -> ast.AST:
-    """按名字取唯一函数定义。
+def _func(name: str, tree: ast.Module = TREE) -> ast.AST:
+    """按名字取**模块级**唯一函数定义。
 
     2026-10-31 第三轮审计：同名顶层诱饵函数放在真实函数之前时，旧版取第一个
     —— 所有静态守卫都盯着诱饵，真实函数随便改都绿。重名一律视为判据失效。
+
+    只看 `tree.body`（模块级）：嵌套的同名函数是另一个作用域，不算重复
+    （第三轮审计 P3：`ast.walk` 会把嵌套同名误判成重名）。
     """
     nodes = [
-        node for node in ast.walk(TREE)
+        node for node in tree.body
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name
     ]
     assert len(nodes) == 1, (
@@ -162,6 +168,47 @@ def _binding_nodes(fn: ast.AST, var: str) -> list[ast.AST]:
             for n in ast.walk(t)
         )
 
+    def scope_walruses(scope: ast.AST) -> list[ast.NamedExpr]:
+        """`scope` 里绑定到外层 `var` 的海象；不进 lambda / 嵌套 def / 类体。
+
+        第三轮审计 P3：`[(lambda: (target := 1))() for _ in ...]` 的海象属于
+        lambda 自己的作用域，旧版用 `ast.walk` 会误算成外层绑定。
+        """
+        found: list[ast.NamedExpr] = []
+
+        def scan(n: ast.AST) -> None:
+            if isinstance(n, (ast.Lambda, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                return
+            if isinstance(n, ast.NamedExpr) and target_binds(n.target):
+                found.append(n)
+            for c in ast.iter_child_nodes(n):
+                scan(c)
+
+        scan(scope)
+        return found
+
+    def declares_nonlocal(scope: ast.AST) -> bool:
+        """嵌套作用域是否声明了 `nonlocal var`（声明了才是写外层变量）。
+
+        `global var` 指向模块作用域，与本函数局部无关，不算。
+        只看当前层，更深的嵌套由递归处理。
+        """
+        found = False
+
+        def scan(n: ast.AST) -> None:
+            nonlocal found
+            if isinstance(n, (ast.Lambda, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                return
+            if isinstance(n, ast.Nonlocal) and var in n.names:
+                found = True
+                return
+            for c in ast.iter_child_nodes(n):
+                scan(c)
+
+        for stmt in getattr(scope, "body", []):
+            scan(stmt)
+        return found
+
     out: list[ast.AST] = []
 
     def visit(node: ast.AST) -> None:
@@ -173,6 +220,10 @@ def _binding_nodes(fn: ast.AST, var: str) -> list[ast.AST]:
                 visit(child)
             for child in node.args.defaults + [d for d in node.args.kw_defaults if d]:
                 visit(child)
+            # 嵌套函数只有在 `nonlocal var` 时才写外层变量（第三轮审计 P2）
+            if declares_nonlocal(node):
+                for child in node.body:
+                    visit(child)
             return
         if isinstance(node, ast.ClassDef):
             if node.name == var:
@@ -182,6 +233,9 @@ def _binding_nodes(fn: ast.AST, var: str) -> list[ast.AST]:
                 k.value for k in node.keywords
             ]:
                 visit(child)
+            if declares_nonlocal(node):
+                for child in node.body:
+                    visit(child)
             return
         if isinstance(node, ast.Lambda):
             for child in node.args.defaults + [d for d in node.args.kw_defaults if d]:
@@ -189,9 +243,7 @@ def _binding_nodes(fn: ast.AST, var: str) -> list[ast.AST]:
             return
         if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
             # 推导式独立作用域：目标不泄漏；只有海象绑定到外层
-            for child in ast.walk(node):
-                if isinstance(child, ast.NamedExpr) and target_binds(child.target):
-                    out.append(child)
+            out.extend(scope_walruses(node))
             return
         if isinstance(node, ast.Assign):
             if any(target_binds(t) for t in node.targets):
@@ -291,7 +343,9 @@ _BIND_FORMS = [
     ("target: int = 2", 1),
     ("target += 1", 1),
     ("for target in []:\n    pass", 1),
+    ("async for target in x:\n    pass", 1),
     ('with open("x") as target:\n    pass', 1),
+    ("async with x as target:\n    pass", 1),
     ("try:\n    pass\nexcept Exception as target:\n    pass", 1),
     ("import os as target", 1),
     ("from os import path as target", 1),
@@ -299,17 +353,31 @@ _BIND_FORMS = [
     ("class target:\n    pass", 1),
     ("del target", 1),
     ("match x:\n    case target:\n        pass", 1),
+    ("match x:\n    case [*target]:\n        pass", 1),
+    ("match x:\n    case {**target}:\n        pass", 1),
     ("(target := 1)", 1),
     ("[target := i for i in range(3)]", 1),
+    # 嵌套作用域声明 nonlocal 时写的是**外层**变量（第三轮审计 P2）
+    ("def g():\n    nonlocal target\n    target = 1", 1),
+    ("class C:\n    nonlocal target\n    target = 1", 1),
+    # 默认参数 / 装饰器 / 基类在外层作用域求值
+    ("def g(x=(target := 1)):\n    pass", 1),
+    ("@(target := (lambda f: f))\ndef g():\n    pass", 1),
+    ("class C((target := object)):\n    pass", 1),
+    ("@(target := (lambda c: c))\nclass C:\n    pass", 1),
+    ("(lambda x=(target := 1): x)", 1),
 ]
 if sys.version_info >= (3, 12):
     _BIND_FORMS.append(("type target = int", 1))
 
 _NON_BIND_FORMS = [
     ("target: int", 0),  # 仅注解：不绑定值
-    ("def g():\n    target = 1", 0),  # 嵌套函数是另一个作用域
-    ("class C:\n    target = 1", 0),  # 类体是另一个作用域
+    ("def g():\n    target = 1", 0),  # 嵌套函数局部，没声明 nonlocal
+    ("class C:\n    target = 1", 0),  # 类体局部
+    ("def g():\n    global target\n    target = 1", 0),  # global 指向模块作用域
     ("[target for target in range(3)]", 0),  # 推导式目标不泄漏
+    ("(lambda: (target := 1))", 0),  # lambda 自己的作用域
+    ("[(lambda: (target := 1))() for _ in range(1)]", 0),  # 推导式里的 lambda
     ("d[target] = 1", 0),  # 读，不是绑定
     ("obj.target = 1", 0),  # 属性，不是名字
 ]
@@ -320,15 +388,39 @@ def test_binding_collector_covers_python_binding_forms(body, count):
     """绑定收集器的自证：该抓的抓、该放的放（穷举 Python 的绑定形态）。
 
     2026-10-31 第三轮审计用 `with ... as default_stub_name` 等形态绕过了
-    旧版「只认 Assign」的守卫；负向用例防止把读 / 别的作业域误算进来。
+    旧版「只认 Assign」的守卫；第四轮又补了 nonlocal / 异步 / match 捕获 /
+    默认参数与装饰器 / lambda 作用域。负向用例防止把读或别的作业域算进来。
     """
-    src = "def f():\n" + textwrap.indent(body, "    ") + "\n"
+    src = "async def f():\n" + textwrap.indent(body, "    ") + "\n"
     tree = ast.parse(src)
-    fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef))
+    fn = tree.body[0]
+    assert isinstance(fn, ast.AsyncFunctionDef)
     assert len(_binding_nodes(fn, "target")) == count
 
 
+def test_func_guard_rejects_duplicate_top_level_defs():
+    """`_func` 的唯一性断言本身要有测试（第四轮审计 P2：删掉断言无人发现）。"""
+    dup = ast.parse("def f():\n    pass\ndef f():\n    pass\n")
+    with pytest.raises(AssertionError):
+        _func("f", dup)
+    # 嵌套同名是另一个作用域，不算重复
+    nested = ast.parse("def f():\n    def f():\n        pass\n")
+    assert _func("f", nested) is nested.body[0]
+
+
+def test_execute_import_bound_once_at_module_level():
+    """模块级别再绑一次 `_execute_import`（如 `_execute_import = _v2`）也是诱饵。
+
+    第四轮审计：只查同名 def 时，模块级赋值重绑仍能让守卫检查旧函数、
+    运行时调用新函数。
+    """
+    assert len(_binding_nodes(TREE, "_execute_import")) == 1
+
+
 def _badstub_p3() -> ast.AST:
+    """badStub 的 p3 表达式；必须**恰好一处**（第四轮审计 P3：取第一个时，
+    在文件前面加第二处 badStub 就能让真正的调用点逃过检查）。"""
+    hits: list[ast.AST] = []
     for node in ast.walk(TREE):
         if not isinstance(node, ast.Call):
             continue
@@ -341,8 +433,9 @@ def _badstub_p3() -> ast.AST:
             assert isinstance(params, ast.Dict)
             for k, v in zip(params.keys, params.values):
                 if isinstance(k, ast.Constant) and k.value == "p3":
-                    return v
-    raise AssertionError("找不到 errors.import.badStub 的 p3 表达式")
+                    hits.append(v)
+    assert len(hits) == 1, f"errors.import.badStub 的 p3 有 {len(hits)} 处"
+    return hits[0]
 
 
 def test_badstub_p3_shows_auto_name_as_neutral_english():
@@ -387,6 +480,9 @@ def test_is_default_stub_compares_against_locale_default():
     assert isinstance(value.left, ast.Name) and value.left.id == "stub_name"
     comp = value.comparators[0]
     assert isinstance(comp, ast.Name) and comp.id == "default_stub_name", ast.dump(comp)
+    # 运算符也要钉（第四轮审计 P2）：`==` 改 `!=` 时上面三条全绿，
+    # 而 p3 会再次把自动名当用户自定义名（D21 的镜像缺陷）。
+    assert len(value.ops) == 1 and isinstance(value.ops[0], ast.Eq), ast.dump(value)[:200]
 
 
 def test_is_default_stub_assigned_once():
@@ -469,6 +565,11 @@ def test_endpoints_pass_body_locale_to_executor(endpoint):
     assert not any(_is_body_locale(a) for a in calls[0].args), (
         f"{endpoint} 的 body.locale 还出现在位置参数里（位置互换风险）：{ast.dump(calls[0])[:300]}"
     )
+    # 调用形状也钉住：只允许 locale 一个关键字参数。否则
+    # `strategy=body.locale` 这类「locale 传对了、别的参数传错」仍会绿。
+    assert {k.arg for k in calls[0].keywords} == {"locale"}, (
+        f"{endpoint} 的关键字参数集合变了：{[k.arg for k in calls[0].keywords]}"
+    )
 
 
 def test_openapi_endpoint_converts_with_body_locale():
@@ -485,7 +586,15 @@ def test_openapi_endpoint_converts_with_body_locale():
 
 def test_execute_import_signature_accepts_locale():
     fn = _func("_execute_import")
-    names = [a.arg for a in fn.args.args]
+    a = fn.args
+    positional = a.posonlyargs + a.args
+    names = [x.arg for x in positional + a.kwonlyargs]
     assert "locale" in names, names
-    defaults = dict(zip(names[-len(fn.args.defaults):], fn.args.defaults)) if fn.args.defaults else {}
+    defaults: dict[str, ast.AST] = {}
+    if a.defaults:
+        defaults.update(zip([x.arg for x in positional[-len(a.defaults):]], a.defaults))
+    for name, default in zip([x.arg for x in a.kwonlyargs], a.kw_defaults):
+        if default is not None:
+            defaults[name] = default
+    # 兼容 kwonly / posonly 重构（第四轮审计 P3：旧版只看 args.args）
     assert isinstance(defaults.get("locale"), ast.Constant) and defaults["locale"].value == "zh"

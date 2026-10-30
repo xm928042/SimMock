@@ -290,12 +290,12 @@ def _restored_faker_locale(value: Any) -> str:
     from app.models.project import Project
 
     max_len = Project.__table__.c.faker_locale.type.length or 0
-    if (
-        isinstance(value, str)
-        and len(value) <= max_len
-        and faker_locales.is_supported(value)
-    ):
-        return value
+    if isinstance(value, str):
+        # 旧快照可能带空白（手工编辑/第三方写入）：先 strip 再判定，
+        # 否则 " en " 会被当成非法值丢掉。
+        value = value.strip()
+        if len(value) <= max_len and faker_locales.is_supported(value):
+            return value
     return faker_locales.DEFAULT_LOCALE
 
 

@@ -294,8 +294,10 @@ async def update_project(
         loc = update_data["faker_locale"]
         # 显式 null 在这里仍是非法值（创建侧把 null 当缺省；两侧语义不同，
         # 但当前没有任何入口发 null，保持拒绝而不是静默重置成默认）。
+        # 纯空白与创建侧同口径 = 「没选」，重置成默认；否则 `"  "` 在
+        # create 落默认、在 update 却 400，同一字段两套语义。
         if isinstance(loc, str):
-            loc = loc.strip()
+            loc = loc.strip() or faker_locales.DEFAULT_LOCALE
             update_data["faker_locale"] = loc
         _require_supported_faker_locale(loc)
     if "default_ai_binding_id" in update_data:

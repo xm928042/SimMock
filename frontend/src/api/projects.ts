@@ -94,10 +94,12 @@ export function createProject(payload: Partial<Project>) {
   // 空串只可能来自表单占位值 —— 用 `??` 会把它原样发给后端换来 422，
   // 而用户的本意是「没选，用默认」。
   // `.trim()` 兜纯空白（第三轮审计）：`||` 只认 falsy，'  ' 是 truthy。
+  // `String(...)` 兜运行时非字符串（第四轮审计）：`42.trim()` 会抛
+  // TypeError，转成 '42' 交给后端 422 更可控。
   // 后端 ProjectCreate 已接收该字段；缺省（老客户端）落 zh_CN。
   return api.post<Project>('/api/v1/projects', {
     ...payload,
-    faker_locale: (payload.faker_locale || '').trim() || defaultFakerLocale(),
+    faker_locale: String(payload.faker_locale ?? '').trim() || defaultFakerLocale(),
   })
 }
 

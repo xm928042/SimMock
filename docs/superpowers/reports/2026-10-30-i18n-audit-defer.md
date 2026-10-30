@@ -615,3 +615,37 @@ sandbox 的规模闸用 `_Reason(zh, en)` / `_BigNum(zh, en)`，分类只判一�
 | 变异 12 条 | C1 with-as 二次绑定→只赋一次红；C2 收集器丢 with 分支→自证红；C3 仅注解误算→自证红；C4 同名诱饵→`定义了 2 次` 红；C5 手写三元→helper 结构断言红；C6 去列宽→`'xxxxxxxxxxx' == 'zh_CN'` 红；C7 创建不 strip→`400 == 201` 红；C8 更新不 strip→`400 == 200` 红；F4 写死 en→zh 默认红；F5 去 trim→空白红；F6 同名诱饵→唯一性红；F7 只挑两字段→spread 红。12/12 符合预期，还原 cmp 一致 |
 
 > 干净检出说明：上述 `npm run build` / `npm test` 数字来自当前工作树（含并行会话的未跟踪 `frontend/src/composables/` 与守卫脚本）。`git archive f5ec0e9` 的干净检出构建失败早于本 diff（`b436d03` 同样失败），按「不提交并行会话文件」约束未处理。
+
+### 第四轮审计修复（守卫完整性）
+
+第四轮审计未发现生产 P0/P1，确认 5 个 P2（均为守卫完整性）与若干 P3：
+
+| # | 问题 | 修法 |
+|---|---|---|
+| P2-1 | `_binding_nodes` 跳过嵌套作用域，漏掉 `nonlocal var` 重绑 | 嵌套 def/class 声明 `nonlocal var` 时进入其 body 收集；`global` 不算（指向模块作用域） |
+| P2-2 | `is_default_stub` 只查两侧不查运算符，`==`→`!=` 全绿 | 断言 `ops == [ast.Eq]` |
+| P2-3 | 前端只取第一个 return，`if (true) return 'en'` 短路全绿 | 递归收集全部 return，要求恰好 1 个；createProject 的 return 必须是 `api.post(...)` |
+| P2-4 | `_func` 唯一性断言自身无测试；模块级 `_execute_import = _v2` 可重绑 | 新增 dup-def 自证 + `_binding_nodes(TREE, "_execute_import") == 1` |
+| P2-5 | 23 条自证漏掉 async / match 捕获 / 默认参数 / 装饰器等分支 | 自证扩到 37 条（28 正 + 9 负），含 nonlocal、async for/with、MatchStar/MatchMapping、默认参数/装饰器/基类、lambda 作用域 |
+| P3 | 推导式内 lambda 的海象被误计 | `scope_walruses` 跳过 lambda / 嵌套 def / 类体 |
+| P3 | `_func` 把嵌套同名函数误判为重名 | 只看模块级 `tree.body` |
+| P3 | `_badstub_p3` 取第一个，第二处 badStub 逃检 | 要求恰好一处 |
+| P3 | locale 白名单测试不钉 `ja` | 加 `ja` 拒绝用例 |
+| P3 | 端点守卫不查其它关键字参数 | 关键字集合必须恰好 `{locale}` |
+| P3 | 签名守卫不认 kwonly / posonly | 默认值合并 posonly / args / kwonly |
+| P3 | 快照值 `" en "` 不 strip 被丢 | 先 strip 再判定；加 old-space 正样本 |
+| P3 | 更新侧空白 400、创建侧落默认 | 更新侧空白也重置默认，两侧同口径 |
+| P3 | 前端 `.trim()` 对非字符串抛 TypeError | `String(x ?? '').trim()`，交给后端 422 |
+
+实测：
+
+| 命令 | 结果 |
+|---|---|
+| `pytest tests/test_import_locale.py --noconftest` | 56 passed（37 条绑定形态自证 + 2 条守卫自证） |
+| `pytest tests/test_port.py tests/test_projects.py tests/test_recycle.py`（真实 MySQL） | 57 passed |
+| `npm run build` | EXIT=0（工作树） |
+| `npm test` | EXIT=0（工作树） |
+| `node scripts/recount-assertions.mjs --write` | 83 段全绿，断言 4825 → 4828 |
+| 变异 14 条 | D1 nonlocal 重绑→只赋一次红；D2 `==`→`!=`→Eq 断言红；D3 削弱 `_func`→自证红；D4 模块级重绑→`2 == 1` 红；D5 第二处 badStub→`2 处` 红；D6 多传 strategy→关键字集合红；D8 还原不 strip→`old-space` 红；D9 更新空白→`400 == 200` 红；D10 放宽 ja→`DID NOT RAISE` 红；D11/D12 前端提前 return→唯一 return 红；D14 丢 MatchStar→自证红；D15 不处理 nonlocal→自证红；D16 推导式 lambda 误计→负向用例红。14/14 符合预期，还原 cmp 一致 |
+
+**已知残留（记录，不再加守卫）**：`sys._getframe().f_locals` 可改写快速局部（Python 3.13 实测），静态守卫看不见；`exec` / `eval` / `locals().update` 实测**不能**改写快速局部。这类反射写法属于「故意绕过」，应在 review 拦，而不是把守卫堆成解释器。

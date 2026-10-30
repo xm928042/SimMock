@@ -285,6 +285,8 @@ async def test_restore_old_snapshot_without_faker_locale_falls_back(session):
         ("old-list", lambda s: s.__setitem__("faker_locale", [1, 2]), "zh_CN"),
         # 正样本：合法值必须原样保留（否则「一律返回默认」也能全绿）
         ("old-keep-en", lambda s: s.__setitem__("faker_locale", "en"), "en"),
+        # 旧快照带空白：strip 后仍是合法值，不能被当成非法丢掉
+        ("old-space", lambda s: s.__setitem__("faker_locale", "  en  "), "en"),
     ]
     for code, mutate, expected in cases:
         lid = await _delete_and_get_log(code)

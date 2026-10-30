@@ -444,9 +444,17 @@ console.log('== 7. 新建项目的 faker_locale ==')
   yes(declCount('defaultFakerLocale') === 1, '★defaultFakerLocale 顶层定义唯一（防同名诱饵）')
   yes(declCount('createProject') === 1, '★createProject 顶层定义唯一（防同名诱饵）')
 
-  const ret = fnNamed('defaultFakerLocale')?.body?.statements.find(
-    (s): s is ts.ReturnStatement => ts.isReturnStatement(s),
-  )
+  // ★收集函数体内**所有** return（含 if/try/switch 里的）：只取第一个
+  // return 时，`if (true) return 'en'` 这类提前短路完全隐形（第四轮审计）。
+  const collectReturns = (n: ts.Node, out: ts.ReturnStatement[] = []): ts.ReturnStatement[] => {
+    if (ts.isReturnStatement(n)) out.push(n)
+    ts.forEachChild(n, (c) => collectReturns(c, out))
+    return out
+  }
+  const langBody = fnNamed('defaultFakerLocale')?.body
+  const langReturns = langBody ? collectReturns(langBody) : []
+  yes(langReturns.length === 1, '★defaultFakerLocale 只有一个 return（防提前 return 短路）', `实际 ${langReturns.length} 个`)
+  const ret = langReturns[0]
   const retExpr = ret?.expression ? norm(ret.expression.getText(sf)) : null
   if (retExpr) {
     // eslint-disable-next-line no-new-func -- 求值的是本仓库源码里的纯表达式
@@ -463,6 +471,15 @@ console.log('== 7. 新建项目的 faker_locale ==')
 
   const objs: ts.ObjectLiteralExpression[] = []
   const createFn = fnNamed('createProject')
+  const createReturns = createFn?.body ? collectReturns(createFn.body) : []
+  yes(createReturns.length === 1, '★createProject 只有一个 return（防提前 return 短路）', `实际 ${createReturns.length} 个`)
+  const retCall = createReturns[0]?.expression
+  yes(
+    !!retCall &&
+      ts.isCallExpression(retCall) &&
+      norm(retCall.expression.getText(sf)) === 'api.post',
+    '★createProject 的 return 直接是 api.post(...)（防提前 return 假实现）',
+  )
   if (createFn?.body) {
     const walk = (n: ts.Node): void => {
       if (ts.isCallExpression(n) && norm(n.expression.getText(sf)) === 'api.post') {

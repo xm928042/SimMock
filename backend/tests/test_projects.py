@@ -602,3 +602,13 @@ async def test_create_project_faker_locale_follows_ui_language(session):
         )
         assert r_upd.status_code == 200, r_upd.text
         assert r_upd.json()["faker_locale"] == "zh_CN"
+
+        # 更新侧的纯空白与创建侧同口径 = 「没选」，重置成默认而不是 400
+        # （第四轮审计 P3：`"  "` 曾 create 落默认、update 400）。
+        r_upd_blank = await c.put(
+            f"/api/v1/projects/{pid}",
+            headers=_bearer("alice"),
+            json={"faker_locale": "   "},
+        )
+        assert r_upd_blank.status_code == 200, r_upd_blank.text
+        assert r_upd_blank.json()["faker_locale"] == "zh_CN"
