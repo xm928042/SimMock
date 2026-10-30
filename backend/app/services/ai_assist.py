@@ -1584,6 +1584,10 @@ async def generate_sql(
                 raise AppError(
                     ErrorCode.UPSTREAM,
                     e.message + "；该错误重试不会好转，请先在「数据银行 → AI 配置」修正",
+                    # 上游错误体是英文原文（`_upstream_detail` 取的 provider 文案），
+                    # 英文版只需要换掉我们自己那句尾巴（2026-10-30 审计 P0-2）。
+                    message_en=e.message
+                    + "; retrying will not help — fix it under Data Bank → AI configuration",
                 )
             # 上游网络波动：先响应停止再耗预算；不占主轮次、不污染 messages
             if is_disconnected is not None and await is_disconnected():
@@ -3464,6 +3468,10 @@ async def assist(
                 raise AppError(
                     ErrorCode.UPSTREAM,
                     e.message + "；该错误重试不会好转，请先在「数据银行 → AI 配置」修正",
+                    # 上游错误体是英文原文（`_upstream_detail` 取的 provider 文案），
+                    # 英文版只需要换掉我们自己那句尾巴（2026-10-30 审计 P0-2）。
+                    message_en=e.message
+                    + "; retrying will not help — fix it under Data Bank → AI configuration",
                 )
             # 上游 5xx / 429 / 网络：可重试（不追加重复 user 消息，
             # 避免产生连续同 role 序列；原指令仍在历史中）。

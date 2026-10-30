@@ -18,7 +18,11 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.errors import AppError, ErrorCode
+from app.errors import (
+    AppError,
+    ErrorCode,
+    app_error_from_value_error,
+)
 from app.models.example import ApiExample
 from app.models.example_version import ExampleVersion
 
@@ -204,7 +208,7 @@ async def rollback_to_version(
         )
     except ValueError as e:
         # 历史快照也可能超过当前模板上限（上限曾调小）；回滚不能绕过保存校验。
-        raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+        raise app_error_from_value_error(e, ErrorCode.BAD_REQUEST) from e
     example.upstream_refs = refs_to_column(_refs)
     example._upstream_refs_precomputed = True
     if snap.get("is_default") is True:

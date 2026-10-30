@@ -61,6 +61,7 @@ from app.template.sandbox import eval_expression
 from app.services.project_var_writeback import coerce_var_value
 from app.template.errors import (
     _VARS_CENSUS_KEY,
+    en_of,
     friendly_json_error_detail,
     friendly_json_error_en,
 )
@@ -1451,7 +1452,9 @@ def _validate_sync(template: str, mode: str) -> dict[str, Any]:
                 level="error",
                 code="placeholder_scan_error",
                 message=f"占位符扫描失败：{e}",
-                message_en=f"Placeholder scan failed: {e}",
+                # 异常的英文半可能不存在（自定义异常抛中文）→ 用通用英文，
+                # 绝不把中文原文塞进英文句。
+                message_en=f"Placeholder scan failed: {en_of(e, 'the template could not be scanned')}",
             )
         )
         _truncated = False
@@ -1612,8 +1615,9 @@ async def validate(
                 level="error",
                 code="internal_error",
                 message=f"{type(e).__name__}: {e}",
-                # 同 `_err_dict` 兜底的理由：类型名 + CPython 原文已是英文形态。
-                message_en=f"{type(e).__name__}: {e}",
+                # 类型名 + CPython 原文已是英文形态；我们自己抛的中文异常
+                # 没有 `.en` → 用通用英文，别把中文搬进英文位。
+                message_en=f"{type(e).__name__}: {en_of(e, 'internal error')}",
             )],
         )
     return ValidateResponse(**res)

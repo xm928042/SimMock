@@ -47,6 +47,7 @@ import uuid as _uuid_mod
 from faker import Faker
 
 from app.template import faker_locales
+from app.template.func_errors import FuncError
 from app.template.faker_locales import DEFAULT_LOCALE, FakerLocale
 
 logger = logging.getLogger(__name__)
@@ -447,6 +448,16 @@ def _concept_error(method: str, locale: str) -> str:
         f"faker.{method}() 在 {locale} 下不可用："
         f"{locale} 没有这个概念（这是美国特有的数据）。"
         f"目前仅这些 locale 支持：{', '.join(supported)}。"
+    )
+
+
+def _concept_error_en(method: str, locale: str) -> str:
+    """`_concept_error` 的英文孪生。**同一判据**（同一份 allowed set，不另算一遍）。"""
+    supported = sorted(CONCEPT_SCOPED[method])
+    return (
+        f"faker.{method}() is unavailable for {locale}: "
+        f"{locale} has no such concept (it is US-specific data). "
+        f"Only these locales support it: {', '.join(supported)}."
     )
 
 
@@ -980,7 +991,10 @@ class _FakerNamespace:
         if method in ("state", "state_abbr") and not scope:
             scope, _ = _state_scopes()
         if scope is not None and _loc(self) not in scope:
-            raise ValueError(_concept_error(method, _loc(self))) from None
+            raise FuncError(
+                _concept_error(method, _loc(self)),
+                _concept_error_en(method, _loc(self)),
+            ) from None
 
         if attr is None or not callable(attr):
             # **先问回退目标有没有** —— 两者都没有就是「方法不存在」，不该回退。
@@ -1168,8 +1182,10 @@ class _FakerNamespace:
             key = _MOBILE_ALIAS.get(operator, operator)
             pool = _MOBILE_SEGMENTS.get(key)
             if not pool:
-                raise ValueError(
-                    f"未知运营商 {operator!r}，可选：移动/联通/电信"
+                raise FuncError(
+                    f"未知运营商 {operator!r}，可选：移动/联通/电信",
+                    f"Unknown carrier {operator!r}; "
+                    "choose from China Mobile / China Unicom / China Telecom",
                 )
             pool = tuple(pool)
         prefix = random.choice(pool)

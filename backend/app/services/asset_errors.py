@@ -13,13 +13,12 @@ mock 500 的 `message` 字段（免认证调用者、脚本消费者都在读）
 """
 
 
-class AssetError(ValueError):
+from app.bilingual import BilingualValueError
+
+
+class AssetError(BilingualValueError):
     """带英文同义体的 `ValueError`。
 
     `message`（= `str(e)`）永远是中文原文；`en` 是给英文界面的同义句。
     英文为空的构造点视为「没提供」，前端按语言回落中文（不会出现半句英文）。
     """
-
-    def __init__(self, message: str, en: str = "") -> None:
-        super().__init__(message)
-        self.en = en

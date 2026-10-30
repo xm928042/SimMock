@@ -14,6 +14,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from app.bilingual import en_of
+
 
 # ---------------------------------------------------------------------------
 # "变量未定义" 的中文文案

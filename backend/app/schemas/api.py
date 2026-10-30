@@ -8,6 +8,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.bilingual import BilingualValueError, en_of
+
 # 与 ORM 中常量保持一致；改动时改 model + schema 两处
 _ALLOWED_METHODS = {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"}
 _ALLOWED_MATCH_TYPES = {"exact", "template", "contains", "regex"}
@@ -42,12 +44,18 @@ class ApiStepIn(BaseModel):
             return v
         if info.field_name == "op_id":
             if not isinstance(v, int) or isinstance(v, bool) or v <= 0:
-                raise ValueError("op_id 必须是正整数")
+                raise BilingualValueError("op_id 必须是正整数", "op_id must be a positive integer")
             return v
         if isinstance(v, bool) or not isinstance(v, int):
-            raise ValueError("单步超时需为整数毫秒")
+            raise BilingualValueError(
+                "单步超时需为整数毫秒",
+                "Step timeout must be an integer number of milliseconds",
+            )
         if not (100 <= v <= 30_000):
-            raise ValueError("单步超时需在 100ms ~ 30000ms 之间")
+            raise BilingualValueError(
+                "单步超时需在 100ms ~ 30000ms 之间",
+                "Step timeout must be between 100ms and 30000ms",
+            )
         return v
 
 
@@ -82,8 +90,9 @@ class ApiBase(BaseModel):
     def _method_upper(cls, v: str) -> str:
         v = v.strip().upper()
         if v not in _ALLOWED_METHODS:
-            raise ValueError(
-                f"method 必须是 {sorted(_ALLOWED_METHODS)} 之一"
+            raise BilingualValueError(
+                f"method 必须是 {sorted(_ALLOWED_METHODS)} 之一",
+                f"method must be one of {sorted(_ALLOWED_METHODS)}",
             )
         return v
 
@@ -92,7 +101,9 @@ class ApiBase(BaseModel):
     def _path_leading_slash(cls, v: str) -> str:
         v = v.strip()
         if not v.startswith("/"):
-            raise ValueError("path 必须以 '/' 开头")
+            raise BilingualValueError(
+                "path 必须以 '/' 开头", "path must start with '/'",
+            )
         return v
 
 
@@ -127,8 +138,9 @@ class ApiUpdate(BaseModel):
             return v
         v = v.strip().upper()
         if v not in _ALLOWED_METHODS:
-            raise ValueError(
-                f"method 必须是 {sorted(_ALLOWED_METHODS)} 之一"
+            raise BilingualValueError(
+                f"method 必须是 {sorted(_ALLOWED_METHODS)} 之一",
+                f"method must be one of {sorted(_ALLOWED_METHODS)}",
             )
         return v
 
@@ -139,7 +151,9 @@ class ApiUpdate(BaseModel):
             return v
         v = v.strip()
         if not v.startswith("/"):
-            raise ValueError("path 必须以 '/' 开头")
+            raise BilingualValueError(
+                "path 必须以 '/' 开头", "path must start with '/'",
+            )
         return v
 
 
@@ -186,7 +200,10 @@ def validate_template_path(path: str) -> None:
     for m in matches:
         name = m.group(1)
         if name in seen:
-            raise ValueError(f"path 里的参数名 `{name}` 重复了，每个参数只能出现一次")
+            raise BilingualValueError(
+                f"path 里的参数名 `{name}` 重复了，每个参数只能出现一次",
+                f"Duplicate path parameter `{name}`; each may appear only once",
+            )
         seen.add(name)
     # ⚠️ **相邻参数**（`{a}{b}`，中间没有字面量）是歧义的：生成的
     # `(?P<a>[^/]+)(?P<b>[^/]+)` 会让切分点组合爆炸 —— 8 个相邻参数 + 61 字符实测
@@ -198,14 +215,21 @@ def validate_template_path(path: str) -> None:
         # `/` 实测 3279ms，n 更大时 >60s；而 `/` 分隔的 5280 例最坏 0.08ms）。
         # 结构性判据：参数之间必须含 `/` —— `[^/]+` 跨不过去，切分唯一。
         if "/" not in between:
-            raise ValueError(
+            raise BilingualValueError(
                 f"path 里的参数 `{prev.group(1)}` 与 `{cur.group(1)}` 之间"
                 f"必须用 `/` 分隔（当前是 {between!r}）。段内的点号或连字符会被"
                 "参数本身吞掉，匹配时要枚举所有切分点；请把它们改成 `/`，"
-                f"例如把 `/x/{{a}}-{{b}}` 写成 `/x/{{a}}/{{b}}`"
+                f"例如把 `/x/{{a}}-{{b}}` 写成 `/x/{{a}}/{{b}}`",
+                f"Path parameters `{prev.group(1)}` and `{cur.group(1)}` must be "
+                f"separated by `/` (currently {between!r}); characters inside a "
+                "segment get swallowed by the parameter, forcing the matcher to "
+                "enumerate every split. Rewrite `/x/{a}-{b}` as `/x/{a}/{b}`",
             )
     if len(matches) > 32:
-        raise ValueError(f"path 里的参数过多（{len(matches)} 个，上限 32）")
+        raise BilingualValueError(
+            f"path 里的参数过多（{len(matches)} 个，上限 32）",
+            f"Too many path parameters ({len(matches)}; limit 32)",
+        )
 
 
 def validate_regex_path(path: str) -> None:
@@ -227,18 +251,27 @@ def validate_regex_path(path: str) -> None:
     try:
         ensure_compilable_regex(path)
     except RegexRejected as exc:
-        raise ValueError(f"path 正则语法有误：{exc}") from exc
+        raise BilingualValueError(
+            f"path 正则语法有误：{exc}",
+            f"Invalid path regex: {en_of(exc, 'syntax error')}",
+        ) from exc
     try:
         ensure_safe_regex(path)
     except RegexRejected as exc:
-        raise ValueError(f"path 正则不安全：{exc}") from exc
+        raise BilingualValueError(
+            f"path 正则不安全：{exc}",
+            f"Unsafe path regex: {en_of(exc, 'rejected by the safety check')}",
+        ) from exc
     # ⚠️ **试跑作为第二道闸**（第 25 轮 P2-1）：静态判据在对抗语料上漏 3/41、
     # 试跑漏 2/24，**并集漏 0**。保存期两道都跑（静态 13–21ms、试跑 ~0.4s/条，
     # 只有 regex path 才走到这里）。
     from app.services.mock_router import _regex_trial_safe
 
     if not _regex_trial_safe(path):
-        raise ValueError(
+        raise BilingualValueError(
             "path 正则疑似灾难性回溯（或安全试跑超时），已拒绝"
-            "（请简化后重试；若是环境抖动，约 1 分钟后重试）"
+            "（请简化后重试；若是环境抖动，约 1 分钟后重试）",
+            "Path regex looks like catastrophic backtracking (or the safety trial "
+            "timed out); rejected. Simplify it and retry, or retry in a minute if "
+            "this was a transient environment issue",
         )

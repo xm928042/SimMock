@@ -37,15 +37,56 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 _ALLOW_EN_CJK: dict[str, str] = {}
 
 
+#: 两个「带双语通道」的构造器。
+_CTORS = ("TemplateRenderError", "ValidateIssue")
+
+
+def _callee(call: ast.Call) -> str | None:
+    """调用的简单名（`X(...)` 与 `mod.X(...)` 都归到 `X`）。
+
+    ⚠️ 2026-10-30 审计 P1-1 实测：旧判据只认 `isinstance(func, ast.Name)`，
+    `errors.TemplateRenderError(...)`（属性调用）与 `TRE(...)`（import 别名）
+    整类漏扫。别名无法靠静态名字判断，这里至少把属性调用收进来；
+    别名由 `test_no_aliased_ctor_escapes` 兜住（禁止用别名导这两个名字）。
+    """
+    fn = call.func
+    if isinstance(fn, ast.Name):
+        return fn.id
+    if isinstance(fn, ast.Attribute):
+        return fn.attr
+    return None
+
+
 def _iter_calls() -> list[tuple[str, ast.Call]]:
     out: list[tuple[str, ast.Call]] = []
     for path in sorted((ROOT / "app").rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-                if node.func.id in ("TemplateRenderError", "ValidateIssue"):
-                    out.append((str(path.relative_to(ROOT)), node))
+            if isinstance(node, ast.Call) and _callee(node) in _CTORS:
+                out.append((str(path.relative_to(ROOT)), node))
     return out
+
+
+def _code_only(src: str) -> str:
+    """源码**去掉注释**后的文本（行号保持不变）。
+
+    ⚠️ 2026-10-30 审计 P1-4 实测的假绿：把 mock 500 的
+    `_err_en = getattr(e, "en", "")` 改成 `_err_en = ""  # getattr(e, "en", "")`
+    —— 行为已经坏了，但 `'...' in src` 依然成立，31 条守卫全绿。
+    字符串钉必须钉在**代码**上，不能钉在注释里。用 `tokenize` 而不是按行
+    `split("#")`：字符串字面量里的 `#` 不会被误伤。
+    """
+    import io
+    import tokenize
+
+    lines = src.splitlines(keepends=True)
+    for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+        if tok.type != tokenize.COMMENT:
+            continue
+        row, col = tok.start
+        if 1 <= row <= len(lines):
+            lines[row - 1] = lines[row - 1][:col] + "\n"
+    return "".join(lines)
 
 
 def _message_arg(call: ast.Call) -> ast.expr | None:
@@ -54,7 +95,7 @@ def _message_arg(call: ast.Call) -> ast.expr | None:
     - `TemplateRenderError(code, message, ...)`：第 2 个位置参数
     - `ValidateIssue(level=..., code=..., message=...)`：`message=` 关键字
     """
-    if isinstance(call.func, ast.Name) and call.func.id == "TemplateRenderError":
+    if _callee(call) == "TemplateRenderError":
         return call.args[1] if len(call.args) > 1 else None
     for kw in call.keywords:
         if kw.arg == "message":
@@ -152,7 +193,14 @@ def test_english_literal_is_real_translation():
     """
     bad: list[str] = []
     for f, line, call in _sites():
-        en = _static_text(_en_arg(call))
+        en_node = _en_arg(call)
+        # `message_en=None` / `False` / 数字：运行期会被 `if self.message_en:`
+        # 判成「没提供」，等于没翻。`_static_text` 对非字符串返回 None，
+        # 会和「动态英文」混在一起，所以这一条必须单独判。
+        if isinstance(en_node, ast.Constant) and not isinstance(en_node.value, str):
+            bad.append(f"{f}:{line} ← message_en 是 {en_node.value!r}（非字符串 = 没提供）")
+            continue
+        en = _static_text(en_node)
         if en is None:
             continue
         zh = _static_text(_message_arg(call))
@@ -218,7 +266,7 @@ def test_ipc_error_frame_carries_message_en():
     这是最容易漏的一层：文案在子进程里生成，帧只有 4 位时英文在原处就丢了，
     而所有单元测试（不跨进程）都还是绿的。
     """
-    src = (ROOT / "app/services/render_isolated.py").read_text(encoding="utf-8")
+    src = _code_only((ROOT / "app/services/render_isolated.py").read_text(encoding="utf-8"))
     assert '"err", e.code, str(e), getattr(e, "path", None),' in src, (
         "render_isolated 的 err 帧没有第 5 位 message_en —— 子进程里生成的英文会丢"
     )
@@ -230,18 +278,18 @@ def test_ipc_error_frame_carries_message_en():
 
 def test_http_shapes_carry_message_en():
     """HTTP 出口三处都要带（形状缺一处，那一个端点英文界面就掉中文）。"""
-    src = (ROOT / "app/routers/template_tools.py").read_text(encoding="utf-8")
+    src = _code_only((ROOT / "app/routers/template_tools.py").read_text(encoding="utf-8"))
     assert 'out["message_en"] = _scrub_msg(e.message_en)' in src, (
         "_err_dict 没带 message_en（预览/try 出口），或英文没脱敏"
     )
     assert "message_en=e.message_en or None" in src, "validate 的 issue 没带 message_en"
-    errs = (ROOT / "app/template/errors.py").read_text(encoding="utf-8")
+    errs = _code_only((ROOT / "app/template/errors.py").read_text(encoding="utf-8"))
     # ⚠️ `to_dict` 只有定义、**生产零调用方**（2026-10-30 审计实测）——
     #    它带不带英文不影响任何出口，拿它当「mock 500 已覆盖」是假保证。
     #    这里只钉它的形状；真正的出口断言在下面两条。
     assert 'out["message_en"] = self.message_en' in errs, "to_dict 的形状漂了（应带 message_en）"
 
-    mock_src = (ROOT / "app/routers/mock.py").read_text(encoding="utf-8")
+    mock_src = _code_only((ROOT / "app/routers/mock.py").read_text(encoding="utf-8"))
     assert "The render service is busy" in mock_src, (
         "mock 500 的 template_render_failed 体没带英文（英文界面看到中文通用文案）"
     )
@@ -254,20 +302,26 @@ def test_http_shapes_carry_message_en():
 # 「变量未定义」这一族：每个分类分支都真的产出英文（值级，不只是源码级）
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize(
-    "expr",
-    [
-        "${fak.foo}",                  # 通用兜底（用户截图那条）
-        "${vars.interface.nope}",      # 命名空间里没有这个键
-        "${vars.nosuch.x}",            # 自定义命名空间不存在
-        "${vars.bank.x}",              # 旧命名空间（映射表 → interface）
-        "${vars.project.x}",           # 旧命名空间（映射表 → global）
-        "${faker.zip}",                # 平台主动禁掉的成员（原因表也有英文）
-        "${request.json.missing}",     # 请求体形态分支
-        "upstream.api[0].body.x",      # 上游快照缺失
-    ],
-)
-def test_undefined_hint_is_bilingual(expr: str):
+_UNDEF_CASES = [
+    ("${fak.foo}", None),                    # 通用兜底（用户截图那条）
+    # ⚠️ 2026-10-30 审计 P1-6：原来这两条**没有命中声称的分支**——
+    #    `${faker.zip}` 不在禁用表里（落到通用兜底），
+    #    `${vars.interface.nope}` 在默认上下文里根本没有 `vars`（同样落通用）。
+    #    「8 个分支都被值级覆盖」当时不成立：两个分支其实一条样本都没有。
+    ("${faker.seed}", None),                 # 平台主动禁掉的成员（原因表也有英文）
+    ("${faker.provider}", None),             # 同上（文档隐藏类）
+    ("${vars.interface.nope}", {"vars": {"interface": {"a": 1}}}),  # 命名空间里没有这个键
+    ("${vars.interface.nope}", None),        # 还没跑过前置步骤（另一个分支）
+    ("${vars.nosuch.x}", None),              # 自定义命名空间不存在
+    ("${vars.bank.x}", None),                # 旧命名空间（映射表 → interface）
+    ("${vars.project.x}", None),             # 旧命名空间（映射表 → global）
+    ("${request.json.missing}", None),       # 请求体形态分支
+    ("upstream.api[0].body.x", None),        # 上游快照缺失
+]
+
+
+@pytest.mark.parametrize("expr,ctx_extra", _UNDEF_CASES)
+def test_undefined_hint_is_bilingual(expr: str, ctx_extra: dict | None):
     """每个分支都要同时有中文与英文，且英文里没有汉字。
 
     ⚠️ 这条测的是**值**，不是源码：`undefined_hint` 的分支靠 (表达式, 上下文)
@@ -277,7 +331,10 @@ def test_undefined_hint_is_bilingual(expr: str):
     from app.template.context import build_default_context
     from app.template.errors import undefined_hint
 
-    hint = undefined_hint(expr, build_default_context())
+    ctx = build_default_context()
+    if ctx_extra:
+        ctx = {**ctx, **ctx_extra}
+    hint = undefined_hint(expr, ctx)
     assert CJK.search(hint.zh), f"{expr}: 中文文案里没有汉字，判据可能选错了分支"
     assert hint.en.strip(), f"{expr}: 英文文案是空的"
     assert not CJK.search(hint.en), f"{expr}: 英文文案里混入汉字：{hint.en!r}"
@@ -357,6 +414,11 @@ def _fields(node: ast.expr | None) -> set[str]:
     return out
 
 
+#: `en_of(<expr>, 'fallback')` —— 英文侧取「同一来源」的英文半。
+#: 它是**同义体**不是丢字段：中文插 `{e}`、英文插 `{en_of(e, '…')}`，
+#: 两边指向同一个动态值，只是英文那侧多了一层「没有英文就退回通用句」的保护。
+_EN_OF_RE = re.compile(r"^en_of\((?P<expr>.*),\s*(?:'[^']*'|\"[^\"]*\")\s*\)$", re.S)
+
 _PAIR_SUFFIX_RE = re.compile(r"(_zh|_en)\b")
 _PAIR_ATTR_RE = re.compile(r"\.(zh|en)\b")
 _JOIN_SEP_RE = re.compile(r"'[^']*'\.join\(")
@@ -375,6 +437,9 @@ def _norm_field(src: str) -> str:
     除此之外仍然要求源码文本完全相同 —— 否则「英文漏掉 `{path}`」这类走样
     就会被归一化顺手抹平，守卫也就失去意义。
     """
+    m = _EN_OF_RE.match(src)
+    if m:
+        src = m.group("expr")
     out = _PAIR_ATTR_RE.sub("", src)
     out = _PAIR_SUFFIX_RE.sub("", out)
     out = _JOIN_SEP_RE.sub("SEP.join(", out)
@@ -419,6 +484,10 @@ def test_english_keeps_the_same_interpolations():
         ('f"路径 {path}"', 'f"path"', False),
         # 真走样：英文换了另一个变量（名字不构成 zh/en 配对）
         ('f"超时 {timeout}"', 'f"timeout {limit}"', False),
+        # en_of 包裹：指向同一动态值，只是英文侧多一层「没有英文就退回通用句」
+        (r'''f"求值失败：{e}"''', r'''f"Evaluation failed: {en_of(e, 'rejected')}"''', True),
+        # 反向：包裹里换了另一个变量仍算走样（不能因为是 en_of 就整段放过）
+        (r'''f"求值失败：{e}"''', r'''f"Evaluation failed: {en_of(other, 'rejected')}"''', False),
     ],
 )
 def test_interpolation_normalizer_self_check(zh_src, en_src, paired):
@@ -470,20 +539,36 @@ def test_dynamic_message_is_seen_as_unknown():
 # 手拼 dict 出口：不走 `TemplateRenderError` / `ValidateIssue` 的那批
 # ---------------------------------------------------------------------------
 
-def _raw_message_dicts() -> list[tuple[str, int, ast.Dict]]:
+def _dict_like(node: ast.AST) -> dict[str, ast.expr] | None:
+    """把 `{...}` 与 `dict(...)` 统一成 `{键名: 值表达式}`（只收字面量键）。
+
+    ⚠️ 2026-10-30 审计 P1-2 实测：旧扫描器只认 `ast.Dict`，
+    `dict(error="x", message="中文")` 这种等价写法整类漏扫。
+    """
+    if isinstance(node, ast.Dict):
+        out: dict[str, ast.expr] = {}
+        for k, v in zip(node.keys, node.values):
+            if isinstance(k, ast.Constant) and isinstance(k.value, str):
+                out[k.value] = v
+        return out
+    if isinstance(node, ast.Call) and _callee(node) == "dict":
+        out = {}
+        for kw in node.keywords:
+            if kw.arg:
+                out[kw.arg] = kw.value
+        return out
+    return None
+
+
+def _raw_message_dicts() -> list[tuple[str, int, dict[str, ast.expr]]]:
     """扫 `{"error"/"code": ..., "message": ...}` 形态的响应字典。"""
-    out: list[tuple[str, int, ast.Dict]] = []
+    out: list[tuple[str, int, dict[str, ast.expr]]] = []
     for path in sorted((ROOT / "app").rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
-            if not isinstance(node, ast.Dict):
-                continue
-            keys = {
-                k.value for k in node.keys
-                if isinstance(k, ast.Constant) and isinstance(k.value, str)
-            }
-            if "message" in keys and ("error" in keys or "code" in keys):
-                out.append((str(path.relative_to(ROOT)), node.lineno, node))
+            d = _dict_like(node)
+            if d and "message" in d and ("error" in d or "code" in d):
+                out.append((str(path.relative_to(ROOT)), getattr(node, "lineno", 0), d))
     return out
 
 
@@ -497,18 +582,10 @@ def test_raw_response_dicts_have_english():
     文案是纯英文/符号的（无汉字）不要求同义体。
     """
     bad: list[str] = []
-    for f, line, node in _raw_message_dicts():
-        keys = {
-            k.value for k in node.keys
-            if isinstance(k, ast.Constant) and isinstance(k.value, str)
-        }
-        if "message_en" in keys or "message_key" in keys:
+    for f, line, d in _raw_message_dicts():
+        if "message_en" in d or "message_key" in d:
             continue
-        msg = None
-        for k, v in zip(node.keys, node.values):
-            if isinstance(k, ast.Constant) and k.value == "message":
-                msg = v
-        if msg is None or not _has_cjk(msg):
+        if not _has_cjk(d["message"]):
             continue
         bad.append(f"{f}:{line}")
     assert not bad, (
@@ -518,17 +595,221 @@ def test_raw_response_dicts_have_english():
 
 
 def test_raw_dict_scanner_self_check():
-    """自证：扫描器要放过带英文的、放过纯英文文案，且抓得住漏译的那一个。"""
+    """自证：扫描器要放过带英文的、放过纯英文文案，且抓得住漏译的那一个。
+
+    `dict(...)` 形态必须与字面量等价 —— 否则换个写法整个洞就回来了。
+    """
     def scan(src: str) -> bool:
         node = ast.parse(src, mode="eval").body
-        assert isinstance(node, ast.Dict)
-        keys = {k.value for k in node.keys if isinstance(k, ast.Constant)}
-        if "message_en" in keys or "message_key" in keys:
+        d = _dict_like(node)
+        assert d is not None, src
+        if "message_en" in d or "message_key" in d:
             return False
-        msg = next(v for k, v in zip(node.keys, node.values)
-                   if isinstance(k, ast.Constant) and k.value == "message")
-        return _has_cjk(msg)
+        return _has_cjk(d["message"])
 
     assert scan('{"error": "x", "message": f"中文 {n}"}') is True
     assert scan('{"error": "x", "message": f"中文 {n}", "message_en": "English"}') is False
     assert scan('{"error": "x", "message": "already english"}') is False
+    # dict() 等价形态：旧扫描器在这里全绿
+    assert scan('dict(error="x", message=f"中文 {n}")') is True
+    assert scan('dict(error="x", message="already english")') is False
+
+
+def test_no_aliased_ctor_escapes():
+    """两个构造器不许用 `as` 别名导入 —— 别名会让整类扫描静默失效。
+
+    `from ... import TemplateRenderError as TRE` 之后，
+    `TRE("x", "中文")` 在 AST 里只是个 `Name(id="TRE")`，名字判据无从识别。
+    统一用原名导入即可；真要别名，先把扫描器的导入解析做出来。
+    """
+    bad: list[str] = []
+    for path in sorted((ROOT / "app").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                for a in node.names:
+                    if a.name in _CTORS and a.asname:
+                        bad.append(f"{path.relative_to(ROOT)}:{node.lineno} ← {a.name} as {a.asname}")
+    assert not bad, "构造器被别名导入（扫描器看不见）：\n  " + "\n  ".join(bad)
+
+
+def test_ctor_detector_self_check():
+    """自证：属性调用与 `dict(...)` 形态必须被看见 —— 它们曾整类漏扫。
+
+    2026-10-30 审计 P1-1/P1-2 实测：
+    `errors.TemplateRenderError("x", "中文")` 与 `dict(error="x", message="中文")`
+    在旧判据下全绿。这条钉住「识别函数」，不依赖仓库里恰好有没有这种写法。
+    """
+    attr_call = ast.parse('errors.TemplateRenderError("x", "中文")', mode="eval").body
+    assert _callee(attr_call) == "TemplateRenderError"
+    assert _static_text(_message_arg(attr_call)) == "中文"
+
+    plain = ast.parse('TemplateRenderError("x", "中文")', mode="eval").body
+    assert _callee(plain) == "TemplateRenderError"
+    assert _static_text(_message_arg(plain)) == "中文"
+
+    d = _dict_like(ast.parse('dict(error="x", message="中文")', mode="eval").body)
+    assert d is not None and d["message"].value == "中文"
+    d2 = _dict_like(ast.parse('{"**": p, "message": "中文"}', mode="eval").body)
+    assert d2 is not None and "message" in d2
+
+
+# ---------------------------------------------------------------------------
+# 普通 AppError 出口：无键时也要有英文通道
+# ---------------------------------------------------------------------------
+
+def test_app_error_carries_english_when_available():
+    """`app_error_from_value_error` 必须把异常自带的英文半搬到 `AppError.message_en`。
+
+    2026-10-30 审计 P0-2：`assets.py` 六处 `AppError(..., str(e))` 把
+    `AssetError.en` 丢了，英文界面只能回落中文。没有英文半时**不得**拿
+    `str(e)` 顶上 —— 它的语言不可控，塞进 `message_en` 就是中英混杂。
+    """
+    from app.errors import ErrorCode, app_error_from_value_error
+
+    class _Bilingual(ValueError):
+        def __init__(self) -> None:
+            super().__init__("中文原因")
+            self.en = "English reason"
+
+    assert app_error_from_value_error(_Bilingual(), ErrorCode.BAD_REQUEST).message_en == "English reason"
+    # 纯中文异常：宁可不给，也不要把中文当英文
+    assert app_error_from_value_error(ValueError("中文原因"), ErrorCode.BAD_REQUEST).message_en is None
+    # 空串 / 纯空白 = 没提供
+    class _Blank(ValueError):
+        def __init__(self) -> None:
+            super().__init__("中文")
+            self.en = "   "
+    assert app_error_from_value_error(_Blank(), ErrorCode.BAD_REQUEST).message_en is None
+
+
+def test_app_error_handler_emits_message_en():
+    """handler 要真的把 `message_en` 写进响应体（形状漂了就整条链白做）。"""
+    src = _code_only((ROOT / "app/errors.py").read_text(encoding="utf-8"))
+    assert 'content["message_en"] = exc.message_en' in src, (
+        "AppError handler 没把 message_en 放进响应体"
+    )
+    assert "if exc.message_en:" in src, "message_en 应只在有值时附加（无英文的旧响应形状不变）"
+
+
+def _except_names_in(node: ast.AST, scope: ast.AST) -> set[str]:
+    """同一作用域里 `except ... as X` 绑定的名字（用于判「英文插了异常原文」）。"""
+    return {
+        h.name for h in ast.walk(scope)
+        if isinstance(h, ast.ExceptHandler) and h.name and h.lineno < getattr(node, "lineno", 0)
+    }
+
+
+def _function_of(tree: ast.AST, node: ast.AST) -> ast.AST:
+    """包含该节点的最内层函数（找不到就用模块本身）。"""
+    best, best_size = tree, None
+    for fn in ast.walk(tree):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        nodes = list(ast.walk(fn))
+        if node in nodes and (best_size is None or len(nodes) < best_size):
+            best, best_size = fn, len(nodes)
+    return best
+
+
+def test_english_does_not_interpolate_bare_exception():
+    """`message_en` 里不许直接插 `except ... as e` 的 `e`。
+
+    2026-10-30 审计 P0-1 的形态：`f"Expression evaluation failed: {e}"` ——
+    `e` 是内置函数抛的中文 ValueError，英文界面就成了中英混杂。静态文字判据
+    看不见 `{e}`（它没有汉字），插值一致性判据也看不见（两边都是 `{e}`，
+    完全一致）。所以要单独立一条。
+
+    合法写法是 `en_of(e, '…')`：有英文用英文，没有就用通用英文，**绝不放中文**。
+    """
+    bad: list[str] = []
+    for path in sorted((ROOT / "app").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and _callee(node) in _CTORS):
+                continue
+            en = _en_arg(node)
+            if en is None:
+                continue
+            scope = _function_of(tree, node)
+            bound = _except_names_in(node, scope)
+            if not bound:
+                continue
+            for sub in ast.walk(en):
+                name = None
+                if isinstance(sub, ast.FormattedValue) and isinstance(sub.value, ast.Name):
+                    name = sub.value.id
+                elif (
+                    isinstance(sub, ast.Call)
+                    and getattr(sub.func, "id", None) == "str"
+                    and len(sub.args) == 1
+                    and isinstance(sub.args[0], ast.Name)
+                ):
+                    name = sub.args[0].id
+                if name in bound:
+                    bad.append(
+                        f"{path.relative_to(ROOT)}:{node.lineno} ← message_en 直接插 {name}"
+                    )
+                    break
+    assert not bad, (
+        "英文文案里直接插了 except 绑定的异常（语言不可控，会中英混杂）。"
+        "改用 en_of(e, '通用英文')：\n  " + "\n  ".join(bad)
+    )
+
+
+def test_422_context_keeps_the_bilingual_exception():
+    """pydantic 必须把校验器抛的异常**对象**留在 `ctx["error"]` 里（机制前提）。
+
+    422 的英文半靠这一条：`errors.py` 的 handler 从 `ctx["error"]` 取 `.en`。
+    pydantic 哪天改成只留字符串，英文就静默消失 —— 而所有其它守卫都还是绿的。
+    """
+    from pydantic import BaseModel, field_validator
+
+    from app.bilingual import BilingualValueError
+
+    class _M(BaseModel):
+        p: str = "x"
+
+        @field_validator("p")
+        @classmethod
+        def _v(cls, v: str) -> str:
+            raise BilingualValueError("中文原因", "English reason")
+
+    with pytest.raises(Exception) as ei:
+        _M(p="bad")
+    errs = ei.value.errors()  # type: ignore[attr-defined]
+    assert errs, "没有产生校验错误"
+    obj = (errs[0].get("ctx") or {}).get("error")
+    assert getattr(obj, "en", "") == "English reason", (
+        "pydantic 没把异常对象留在 ctx['error']，422 的 msg_en 会静默丢失"
+    )
+
+
+def test_validation_handler_emits_msg_en():
+    """422 handler 要把 `ctx.error.en` 写进 `msg_en`（形状漂了就整条链白做）。"""
+    src = _code_only((ROOT / "app/errors.py").read_text(encoding="utf-8"))
+    assert 'item["msg_en"] = en' in src, "422 handler 没输出 msg_en"
+    assert 'item.get("ctx") or {}' in src, "msg_en 没从 ctx 里取异常对象"
+
+
+def test_schema_validators_are_bilingual():
+    """`app/schemas/api.py` 的 path 校验：中文在 `str(e)`，英文在 `.en`。
+
+    port.py / apis.py 会 `except ValueError` 后转 AppError —— 有了 `.en`，
+    无键的 400 出口才能给英文界面一句英文。
+    """
+    from app.schemas.api import validate_regex_path, validate_template_path
+
+    cases = [
+        (validate_template_path, "/a/{id}/{id}"),
+        (validate_template_path, "/a/{x}{y}"),
+        (validate_regex_path, "["),          # 语法错（vendor-neutral 的中文）
+        (validate_regex_path, "(a+)+$"),     # 不安全（嵌套量词）
+    ]
+    for fn, bad in cases:
+        with pytest.raises(ValueError) as ei:
+            fn(bad)
+        err = ei.value
+        assert CJK.search(str(err)), f"{bad}: 中文原文丢了"
+        assert getattr(err, "en", "").strip(), f"{bad}: 没有英文半"
+        assert not CJK.search(err.en), f"{bad}: 英文半里混入汉字"

@@ -29,7 +29,11 @@ from app.deps import (
     require_member,
     require_member_strict,
 )
-from app.errors import AppError, ErrorCode
+from app.errors import (
+    AppError,
+    ErrorCode,
+    app_error_from_value_error,
+)
 from app.models.api import Api
 from app.models.directory import Directory
 from app.models.example import ApiExample
@@ -115,12 +119,12 @@ def _validate_path_for_match_type(match_type: str, path: str) -> None:
         try:
             validate_regex_path(path)
         except ValueError as e:
-            raise AppError(ErrorCode.BAD_REQUEST, str(e))
+            raise app_error_from_value_error(e, ErrorCode.BAD_REQUEST)
     elif match_type == "template":
         try:
             validate_template_path(path)
         except ValueError as e:
-            raise AppError(ErrorCode.BAD_REQUEST, str(e))
+            raise app_error_from_value_error(e, ErrorCode.BAD_REQUEST)
 
 
 @router.post(

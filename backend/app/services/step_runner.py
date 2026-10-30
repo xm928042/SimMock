@@ -51,7 +51,11 @@ def _cached_jsonpath_parse(expr: str):
 from jsonpath_ng.exceptions import JsonPathLexerError, JsonPathParserError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.errors import AppError, ErrorCode
+from app.errors import (
+    AppError,
+    ErrorCode,
+    app_error_from_value_error,
+)
 from app.log_safe import log_safe
 from app.models.bank_operation import BankOperation
 from app.models.data_source import DataSource
@@ -2044,7 +2048,7 @@ async def _assert_datasource_outbound(datasource: DataSource, db_type: str) -> N
             # None，让驱动按系统解析顺序回退（localhost 的 IPv6-first 场景）。
             datasource._outbound_ip = resolved
     except OutboundBlocked as e:
-        raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+        raise app_error_from_value_error(e, ErrorCode.BAD_REQUEST) from e
 
 
 async def run_db_query(

@@ -39,7 +39,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
 from app.deps import get_current_user, require_member, require_member_strict
-from app.errors import AppError, ErrorCode
+from app.errors import (
+    AppError,
+    ErrorCode,
+    app_error_from_value_error,
+)
 from app.models.api import Api
 from app.models.asset import Asset
 from app.models.example import ApiExample
@@ -454,7 +458,7 @@ async def upload_assets(
     try:
         check_batch_size(len(files), max_files)
     except ValueError as e:
-        raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+        raise app_error_from_value_error(e, ErrorCode.BAD_REQUEST) from e
 
     # 先全部读进内存做校验，**全部通过再落库**：避免半个批次入库后失败，
     # 留下「用户没打算存的东西」。
@@ -491,7 +495,7 @@ async def upload_assets(
                 asset_name_from(f.filename, name)
             )
         except ValueError as e:
-            raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+            raise app_error_from_value_error(e, ErrorCode.BAD_REQUEST) from e
         # 批内撞名单独判：它与「跨请求的真重复」是两回事，必须给不同文案。
         # `logo.png` 与 `logo.jpg` 归一化后都是 `logo` —— 拖两个同名不同扩展名的
         # 文件进上传框是日常操作，让它整批 409「资源名已存在」既是误导（库里
@@ -516,7 +520,7 @@ async def upload_assets(
         # 上传量再大都拦不住 —— 而这不是能靠测试红出来的类型错，最容易蒙混过关。
         await check_quota(session, project.id, incoming, quota_mb)
     except ValueError as e:
-        raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+        raise app_error_from_value_error(e, ErrorCode.BAD_REQUEST) from e
 
     created: list[Asset] = []
     for asset_name, filename, mime, size, b64, w, h in pending:
@@ -585,7 +589,7 @@ async def create_url_asset(
     try:
         name = sanitize_asset_name(body.name)
     except ValueError as e:
-        raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+        raise app_error_from_value_error(e, ErrorCode.BAD_REQUEST) from e
     row = Asset(
         project_id=project.id, kind="url", name=name,
         # URL 型不存字节，mime 没有嗅探依据。**固定给 octet-stream**：绝不按
@@ -632,7 +636,7 @@ async def update_asset(
         try:
             row.name = sanitize_asset_name(body.name)
         except ValueError as e:
-            raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+            raise app_error_from_value_error(e, ErrorCode.BAD_REQUEST) from e
     if body.delivery is not None:
         if body.delivery not in _DELIVERIES:
             # 不给 pydantic 枚举的理由：枚举吐的是英文 "Input should be
@@ -1219,7 +1223,7 @@ async def example_image(
         try:
             ref = parse_redirect_body(ex.response_body)
         except ValueError as e:
-            raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+            raise app_error_from_value_error(e, ErrorCode.BAD_REQUEST) from e
         asset = (await session.execute(
             select(Asset).where(Asset.id == ref.asset_id,
                                 Asset.project_id == project.id)

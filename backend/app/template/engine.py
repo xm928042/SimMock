@@ -28,7 +28,7 @@ import dateutil.tz
 from typing import Any
 
 from app.template.budget import begin_render, check_budget, end_render
-from app.template.errors import TemplateRenderError, undefined_hint
+from app.template.errors import TemplateRenderError, en_of, undefined_hint
 from app.template.sandbox import eval_expression
 from jinja2.exceptions import SecurityError, UndefinedError
 from jinja2.runtime import Undefined
@@ -515,7 +515,7 @@ def render_text(template: str, ctx: dict[str, Any]) -> str:
                     raise TemplateRenderError(
                         "sandbox_violation",
                         f"沙箱拦截了不安全的访问：{e}",
-                        message_en=f"The sandbox blocked an unsafe access: {e}",
+                        message_en=f"The sandbox blocked an unsafe access: {en_of(e, 'blocked access')}",
                         original=e,
                     ) from e
                 except UndefinedError as e:

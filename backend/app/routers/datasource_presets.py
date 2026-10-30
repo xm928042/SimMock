@@ -19,7 +19,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
 from app.deps import get_current_user, require_admin, require_member
-from app.errors import AppError, ErrorCode
+from app.errors import (
+    AppError,
+    ErrorCode,
+    app_error_from_value_error,
+)
 from app.models.datasource_preset import DataSourcePreset
 from app.models.project import Project
 from app.models.user import User
@@ -97,7 +101,7 @@ async def create_preset(session: SessionDep, _: AdminDep, payload: DSPresetPaylo
     try:
         db_type = normalize_db_type(payload.db_type)
     except ValueError as e:
-        raise AppError(ErrorCode.BAD_REQUEST, str(e))
+        raise app_error_from_value_error(e, ErrorCode.BAD_REQUEST)
     p = DataSourcePreset(
         name=payload.name, db_type=db_type, host=payload.host.strip() or "127.0.0.1",
         port=payload.port, database_name=payload.database_name,
@@ -128,7 +132,7 @@ async def update_preset(session: SessionDep, _: AdminDep,
         try:
             data["db_type"] = normalize_db_type(data["db_type"])
         except ValueError as e:
-            raise AppError(ErrorCode.BAD_REQUEST, str(e))
+            raise app_error_from_value_error(e, ErrorCode.BAD_REQUEST)
     for k, v in data.items():
         setattr(p, k, v)
     if any(k in data for k in ("db_type", "host", "port", "database_name", "username")):

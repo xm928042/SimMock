@@ -29,7 +29,7 @@ from jinja2.exceptions import (
 )
 from jinja2.sandbox import SandboxedEnvironment
 
-from app.template.errors import TemplateRenderError, undefined_hint
+from app.template.errors import TemplateRenderError, en_of, undefined_hint
 
 
 #: 模板里允许在**可变内建容器**（list / set）上访问的属性：只读的那些。
@@ -1085,17 +1085,21 @@ def eval_expression(expr: str, ctx: dict[str, Any]) -> Any:
             message_en=_uf.en, original=e,
         ) from e
     except SecurityError as e:
+        # ⚠️ 英文**不能**直接插 `{e}`：异常文本的语言不由我们决定。
         raise TemplateRenderError(
             "sandbox_violation",
             f"沙箱拦截了不安全的访问：{e}",
-            message_en=f"The sandbox blocked an unsafe access: {e}",
+            message_en=f"The sandbox blocked an unsafe access: {en_of(e, 'blocked access')}",
             original=e,
         ) from e
     except Exception as e:  # 调用内置函数时的 ValueError / TypeError 等
+        # ⚠️ 2026-10-30 审计 P0-1：内置函数抛的是中文 ValueError
+        # （`random_int 的 min 不能大于 max`），直接拼进英文句就是中英混杂。
+        # 有 `.en` 用 `.en`，异常本身是英文就用原文，都不是就给通用英文。
         raise TemplateRenderError(
             "expression_error",
             f"表达式求值失败：{e}",
-            message_en=f"Expression evaluation failed: {e}",
+            message_en=f"Expression evaluation failed: {en_of(e, 'the function rejected its arguments')}",
             original=e,
         ) from e
 
@@ -1117,7 +1121,7 @@ def eval_expression(expr: str, ctx: dict[str, Any]) -> Any:
             raise TemplateRenderError(
                 "sandbox_violation",
                 f"沙箱拦截了不安全的访问：{e}",
-                message_en=f"The sandbox blocked an unsafe access: {e}",
+                message_en=f"The sandbox blocked an unsafe access: {en_of(e, 'blocked access')}",
                 original=e,
             ) from e
     return result

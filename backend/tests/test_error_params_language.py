@@ -131,6 +131,28 @@ def _cjk_via_variable(name: str, before: ast.AST, scope: ast.AST) -> str | None:
     return best
 
 
+def _except_text(value: ast.AST, before: ast.AST, scope: ast.AST) -> str | None:
+    """params 的值里有没有 `str(<except 绑定的名字>)`。
+
+    `except ValueError as e:` 之后 `params={"p3": str(e)}` —— e 的文本来自
+    别处（内置函数抛中文、pydantic 抛英文），静态语言判据无从分类，
+    但它**一定**会被原样插进目标语言的模板。所以整类标记出来给人看。
+    """
+    bound = {
+        n.name for n in ast.walk(scope)
+        if isinstance(n, ast.ExceptHandler) and n.name and n.lineno < getattr(before, "lineno", 0)
+    }
+    if not bound:
+        return None
+    for sub in ast.walk(value):
+        if not (isinstance(sub, ast.Call) and getattr(sub.func, "id", None) == "str"):
+            continue
+        for a in sub.args:
+            if isinstance(a, ast.Name) and a.id in bound:
+                return f"<str({a.id})：except 绑定的异常文本>"
+    return None
+
+
 def _callsite_params_cjk(path: pathlib.Path, tree: ast.AST) -> list[str]:
     """一个文件里所有错误调用点的 params 中文命中，返回稳定标识。"""
     out: list[str] = []
@@ -191,6 +213,12 @@ def _callsite_params_cjk(path: pathlib.Path, tree: ast.AST) -> list[str]:
                         hit = _cjk_via_variable(sub.id, node, scope)
                         if hit is not None:
                             break
+            # ④ `str(e)`（e 由 except 绑定）：异常文本语言不可控。
+            #    2026-10-30 审计 P0-5：内置函数/校验器抛的是中文 ValueError，
+            #    整段中文经 param 流进英文模板。前三层都看不到它 ——
+            #    `e` 不是字面量、不是函数返回、也不是本函数内的赋值。
+            if hit is None:
+                hit = _except_text(v, node, scope)
             if hit is not None:
                 out.append(f"{where} params[{key_name!r}] ← {hit!r}")
     return out
@@ -251,10 +279,23 @@ def test_baseline_exists() -> None:
     )
 
 
+_LINE_NO = re.compile(r"^(?P<f>[^:]+):\d+\s")
+
+
+def _norm(entry: str) -> str:
+    """去掉条目里的行号 —— 棘轮比的是**内容**，不是行号。
+
+    ⚠️ 2026-10-30 审计 P1-5 实测：`ai_assist.py` 里同一段文案整体下移 23 行后，
+    基线按旧行号记录，于是「新增 2 处」和「基线 2 条已失效」**同时**报红 ——
+    而代码一个字没改。行号是会漂的，内容不会。
+    """
+    return _LINE_NO.sub(lambda m: m.group("f") + " ", entry)
+
+
 def test_params_cjk_does_not_grow() -> None:
     """params 夹带中文的调用点只能减少、不能增加。"""
-    base = set(json.loads(BASELINE.read_text(encoding="utf8"))["cjk_params"])
-    cur = set(_current())
+    base = {_norm(e) for e in json.loads(BASELINE.read_text(encoding="utf8"))["cjk_params"]}
+    cur = {_norm(e) for e in _current()}
     added = sorted(cur - base)
     assert not added, (
         f"新增 {len(added)} 处 params 夹带中文（英文界面会渲染出「英文句式 + 中文片段」）。"
@@ -266,8 +307,8 @@ def test_params_cjk_does_not_grow() -> None:
 
 def test_baseline_has_no_stale_entries() -> None:
     """基线条目消失 = 已修好。要让维护者删基线，不能静默留在里面。"""
-    base = set(json.loads(BASELINE.read_text(encoding="utf8"))["cjk_params"])
-    cur = set(_current())
+    base = {_norm(e) for e in json.loads(BASELINE.read_text(encoding="utf8"))["cjk_params"]}
+    cur = {_norm(e) for e in _current()}
     gone = sorted(base - cur)
     if gone:
         pytest.fail(

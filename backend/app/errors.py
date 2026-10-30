@@ -76,6 +76,16 @@ class I18nValueError(ValueError):
         self.i18n_params = params
 
 
+def _en_of_exc(e: BaseException) -> str | None:
+    """取异常的英文半（`AssetError.en` / `FuncError.en` 这类双语体）。
+
+    没有就返回 None —— 不要拿 `str(e)` 顶上：它的语言不可控，中文原文塞进
+    `message_en` 只会让英文界面变成中英混杂（2026-10-30 审计 P0-1 的形态）。
+    """
+    en = getattr(e, "en", "")
+    return en if isinstance(en, str) and en.strip() else None
+
+
 def app_error_from_value_error(e: ValueError, code: ErrorCode) -> "AppError":
     """把 service 层抛的 ValueError 转成 AppError，**顺带带上 i18n 键**。
 
@@ -94,8 +104,9 @@ def app_error_from_value_error(e: ValueError, code: ErrorCode) -> "AppError":
         err = AppError(code, str(e))
         err.key = e.i18n_key
         err.params = e.i18n_params or None
+        err.message_en = _en_of_exc(e)
         return err
-    return AppError(code, str(e))
+    return AppError(code, str(e), message_en=_en_of_exc(e))
 
 
 class AppError(Exception):
@@ -112,11 +123,16 @@ class AppError(Exception):
         *,
         key: str | None = None,
         params: dict[str, object] | None = None,
+        message_en: str | None = None,
     ):
         self.code_enum = code         # 枚举原值（程序内部使用）
         self.code = code.value        # 字符串值（响应给客户端）
         self.status = _STATUS[code]   # 对应的 HTTP 状态码
         self.message = message        # 人类可读消息（中文，**不变**）
+        # 英文同义体（2026-10-30 审计 P0-2）。与 `TemplateRenderError.message_en`
+        # 同一条约定：空/None = 没提供，前端回落中文。只在**没有** `key` 时被用上；
+        # 有键时措辞走人工校对的目录，这里不越位。
+        self.message_en = message_en
         # 叠加层：前端按 Accept-Language 翻译用的键与插值。
         # 中文 message 必须与迁移前逐字一致 —— ai_knowledge.knowledge_for_error()
         # 按文案关键词做强制注入，测试与日志也依赖它；键只做**追加**。
@@ -154,6 +170,14 @@ def register_handlers(app: FastAPI) -> None:
             if item.get("type") == "value_error" and msg.startswith(prefix):
                 # 自定义校验器：前缀之后是我们自己的中文 reason，原样保留。
                 msg = msg[len(prefix):]
+                # 英文同义体（2026-10-30 审计 P0-3）：pydantic 把原始异常对象放在
+                # `ctx["error"]` 里，我们自己的 `BilingualValueError` 家族带 `.en`。
+                # 只追加 `msg_en`，`msg`（中文）一个字都不动 —— 中文界面与旧
+                # 消费者照旧，英文界面由前端 `detailToUserText` 选用。
+                exc_obj = (item.get("ctx") or {}).get("error")
+                en = getattr(exc_obj, "en", "") if exc_obj is not None else ""
+                if isinstance(en, str) and en.strip():
+                    item["msg_en"] = en
             item["msg"] = msg
             detail.append(item)
         return JSONResponse(status_code=422, content={"detail": jsonable_encoder(detail)})
@@ -164,6 +188,8 @@ def register_handlers(app: FastAPI) -> None:
         # 只在有值时附加：无键的旧调用点响应形状与今天逐字节一致
         if exc.key:
             content["message_key"] = exc.key
+        if exc.message_en:
+            content["message_en"] = exc.message_en
         if exc.params:
             content["params"] = exc.params
         return JSONResponse(status_code=exc.status, content=content)

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any, Iterable
 
+from app.template.func_errors import FuncError
+
 
 def json_dumps(obj: Any, ensure_ascii: bool = False) -> str:
     """对象 → JSON 字符串（默认不转义中文）。"""
@@ -60,12 +62,17 @@ def _range(start: int, stop: object = _NO_STOP, step: int = 1) -> list[int]:
     if stop is _NO_STOP:
         if step != 1:
             # 与 Python 内建一致：只给 start 时不能同时给 step（否则 step 被静默忽略）
-            raise ValueError("range 只给 start 时不能再给 step")
+            raise FuncError("range 只给 start 时不能再给 step",
+                            "range: step cannot be given when only start is provided")
         items = range(start)
     else:
         items = range(start, stop, step)  # type: ignore[arg-type]
     if len(items) > 100000:
-        raise ValueError(f"range() 元素过多（>{100000}），请缩小范围或改用 $repeat 分段")
+        raise FuncError(
+            f"range() 元素过多（>{100000}），请缩小范围或改用 $repeat 分段",
+            f"range() would produce too many elements (>{100000}); "
+            "narrow the range or use $repeat to chunk it",
+        )
     return list(items)
 
 
