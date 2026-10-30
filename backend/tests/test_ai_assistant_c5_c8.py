@@ -250,7 +250,10 @@ async def test_c8_update_operation_sql(session):
     """C8 update：改既有操作的 sql_text；撤销恢复原 SQL。"""
     user, proj, api, ex, ds = await _seed(session)
     conv = await _conv(session, user, proj.id)
-    op = BankOperation(project_id=proj.id, name="op1", op_type="sql",
+    # M-1：合法枚举只有 db_query / http_request；"sql" 是历史脏值，
+    # 新的「C8 只处理 db_query」判据会把它拒掉（夹具曾用它，等于在
+    # 测试里制造真实数据不可能出现的形态）。
+    op = BankOperation(project_id=proj.id, name="op1", op_type="db_query",
                        datasource_id=ds.id, sql_text="SELECT a FROM t1")
     session.add(op)
     await session.flush()

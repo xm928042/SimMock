@@ -28,6 +28,7 @@ from sqlalchemy import select as _sa_select
 from app.services.ai_assistant.authorize import authorize_grant, check_grant
 from app.models.bank_operation import BankOperation
 from app.services.ai_assistant.write_actions import (
+    assert_c8_datasource,
     build_delete_payload,
     build_pre_steps_payload,
     build_project_payload,
@@ -308,12 +309,19 @@ class TemplateApplyRequest(BaseModel):
 
 
 class SqlPreviewRequest(BaseModel):
-    """C8 预览：operation_id 有 → update；否则 create（必须 bind_example_id）。"""
+    """C8 预览：operation_id 有 → update；否则 create（必须 bind_example_id）。
+
+    name / datasource_id 在 update 时可省（= 不声明变更）；声明了就必须
+    与库中当前值一致（preview 与服务层各自比对），否则 400——update 只
+    改 SQL，不能让确认卡显示「换名/换源」而实际不动（审计 Important 6）。
+    name 的长度/非空与人类 schema（OperationBase: min_length=1,
+    max_length=100）同口径：超长此前拖到 apply 才炸成 500（String(100)）。
+    """
 
     conversation_id: int
     project_id: int
-    name: str
-    datasource_id: int
+    name: str | None = Field(None, min_length=1, max_length=100)
+    datasource_id: int | None = None
     sql_text: str = Field(min_length=1, max_length=100_000)
     bind_example_id: int | None = None
     operation_id: int | None = None
@@ -343,6 +351,24 @@ def _template_payload_kind(
     return "pre_steps" if has_steps else "response_template"
 
 
+def _build_pre_steps_or_400(
+    *, example_id: int, project_id: int, pre_steps: list[dict] | None,
+) -> dict:
+    """build_pre_steps_payload 的 400 口径包装（审计 Important 2）。
+
+    服务层抛 ValueError 是既定契约（纯函数好单测），端点必须转 400——
+    此前三处直接调用，>10 步时未捕获 → 500 internal_error。
+    """
+    try:
+        return build_pre_steps_payload(
+            example_id=example_id, project_id=project_id,
+            pre_steps=pre_steps or [],
+        )
+    except ValueError as exc:
+        raise AppError(ErrorCode.BAD_REQUEST, str(exc),
+                       key="errors.aiAssistant.invalidForm") from exc
+
+
 def _build_sql_payload_from_request(payload) -> dict:
     """C8 载荷构造（签票与 preview 共用；字段缺失显式 400 不猜）。
 
@@ -353,10 +379,17 @@ def _build_sql_payload_from_request(payload) -> dict:
     if payload.project_id is None:
         raise AppError(ErrorCode.BAD_REQUEST, "缺少项目 ID",
                        key="errors.aiAssistant.invalidForm")
-    for field in ("name", "sql_text", "datasource_id"):
+    creating = payload.operation_id is None
+    # create 必须带齐 name/datasource_id（建行不可缺列）；update 允许缺省
+    # （= 不声明变更），但声明了就要与库中值一致——由 preview / 服务层比对。
+    required = ("name", "datasource_id", "sql_text") if creating else ("sql_text",)
+    for field in required:
         if getattr(payload, field, None) is None:
             raise AppError(ErrorCode.BAD_REQUEST, f"缺少 {field}",
-                           key="errors.aiAssistant.invalidForm")
+                           key="errors.aiAssistant.invalidForm",
+                           # f-string 有 1 个插槽 → 守卫要求 p1..pN
+                           # 一一对应，缺了英文模板会漏出 {p1} 原文。
+                           params={"p1": field})
     try:
         return build_sql_operation_payload(
             project_id=payload.project_id,
@@ -365,7 +398,7 @@ def _build_sql_payload_from_request(payload) -> dict:
             sql_text=payload.sql_text,
             bind_example_id=payload.bind_example_id,
             operation_id=payload.operation_id,
-            creating=payload.operation_id is None,
+            creating=creating,
         )
     except ValueError as exc:
         raise AppError(ErrorCode.BAD_REQUEST, str(exc),
@@ -598,9 +631,9 @@ async def issue_confirm_token(
             raise AppError(ErrorCode.FORBIDDEN, "本会话未获得修改授权",
                            key="errors.aiAssistant.grantRejected")
         if kind == "pre_steps":
-            built = build_pre_steps_payload(
+            built = _build_pre_steps_or_400(
                 example_id=ex.id, project_id=project.id,
-                pre_steps=payload.pre_steps or [],
+                pre_steps=payload.pre_steps,
             )
         else:
             built = build_template_payload(
@@ -865,6 +898,14 @@ async def preview_sql_operation(
     if not granted:
         return {"requires_grant": True}
     before = None
+    target = {
+        "project_id": project.id,
+        "operation_id": built["operation_id"],
+        "bind_example_id": built["bind_example_id"],
+        "name": built.get("name"),
+        "datasource_id": built.get("datasource_id"),
+    }
+    effective_ds_id = built.get("datasource_id")
     if not built["creating"]:
         op = (await session.execute(
             _sa_select(BankOperation).where(
@@ -875,14 +916,44 @@ async def preview_sql_operation(
         if op is None:
             raise AppError(ErrorCode.NOT_FOUND, "目标操作不存在",
                            key="errors.aiAssistant.deleteTargetNotFound")
+        # C8 是「SQL 操作」能力：命中的必须是 db_query。把 sql_text 写进
+        # http_request 操作会留下 op_type 与字段自相矛盾的脏行（人类 PUT
+        # 按 op_type 校验字段，AI 路径此前不校验）。
+        if op.op_type != "db_query":
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "更新只支持 SQL 查询操作（db_query）",
+                key="errors.aiAssistant.invalidForm",
+            )
+        # update 只改 SQL（审计 Important 6）：载荷里声明了 name/datasource
+        # 就必须与库中一致，否则「确认卡显示换名换源、执行只改 SQL」。
+        if built.get("name") is not None and built["name"] != op.name:
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "更新只支持修改 SQL 文本，名称与当前值不一致",
+                key="errors.aiAssistant.invalidForm",
+            )
+        if (built.get("datasource_id") is not None
+                and built["datasource_id"] != op.datasource_id):
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "更新只支持修改 SQL 文本，数据源与当前值不一致",
+                key="errors.aiAssistant.invalidForm",
+            )
         before = op.sql_text
+        # 真值下发（审计 Minor 9）：执行清单里的 name/datasource 只能来自
+        # 服务端，不能信客户端请求体。
+        target["name"] = op.name
+        target["datasource_id"] = op.datasource_id
+        effective_ds_id = built.get("datasource_id") or op.datasource_id
+    # 数据源编辑闸（审计 Critical 1）：人类建/改操作走的正是这一段
+    if effective_ds_id is not None:
+        await assert_c8_datasource(session, project, effective_ds_id, current_user)
     return {
         "requires_grant": False,
         "payload_digest": c4_payload_digest(built),
         "creating": bool(built["creating"]),
-        "target": {"project_id": project.id,
-                   "operation_id": built["operation_id"],
-                   "bind_example_id": built["bind_example_id"]},
+        "target": target,
         "before": before,
         "after": built["sql_text"],
     }
@@ -917,16 +988,23 @@ async def apply_sql_operation(
     _act = await session.get(_AA, action_id)
     _snap_b = dict((_act.snapshot_before if _act is not None else None) or {})
     _snap_a = dict((_act.snapshot_after if _act is not None else None) or {})
+    _creating = bool(built["creating"])
     await write_audit(
         session,
         project_id=project.id,
         user=f"ai:{current_user.username}"[:50],
-        action="update",
+        # create 必须记 create（审计 Important 4）：此前一律记 update，
+        # 审计里「新建」与「修改」分不开，对账失去意义。
+        action="create" if _creating else "update",
         resource_type="bank_operation",
-        resource_id=_act.target_id if _act is not None else 0,
-        resource_name=str(built.get("name") or ""),
-        snapshot_before={"sql_text": _snap_b.get("sql_text"),
-                         "via": "ai_assistant"},
+        # 不写 0 哨兵：0 不是任何操作的真 id，落库只会制造脏数据。
+        resource_id=(_act.target_id if _act is not None else None),
+        # 名称取服务端写入的真值（AIAction 快照），不信客户端载荷
+        resource_name=str(_snap_a.get("name") or ""),
+        snapshot_before=(
+            None if _creating else
+            {"sql_text": _snap_b.get("sql_text"), "via": "ai_assistant"}
+        ),
         snapshot_after={"sql_text": _snap_a.get("sql_text"),
                         "via": "ai_assistant"},
     )
@@ -986,9 +1064,9 @@ async def preview_template_apply(
     if not granted:
         return {"requires_grant": True}
     if kind == "pre_steps":
-        built = build_pre_steps_payload(
+        built = _build_pre_steps_or_400(
             example_id=ex.id, project_id=project.id,
-            pre_steps=payload.pre_steps or [],
+            pre_steps=payload.pre_steps,
         )
         before = ex.pre_steps
         after = payload.pre_steps
@@ -1047,9 +1125,9 @@ async def apply_template(
 
     kind = _template_payload_kind(payload.response_body, payload.pre_steps)
     if kind == "pre_steps":
-        built = build_pre_steps_payload(
+        built = _build_pre_steps_or_400(
             example_id=ex.id, project_id=project.id,
-            pre_steps=payload.pre_steps or [],
+            pre_steps=payload.pre_steps,
         )
     else:
         built = build_template_payload(
@@ -1167,6 +1245,28 @@ async def undo_action(
             resource_name=str((action.payload or {}).get("name") or ""),
             snapshot_before={"undone_action_id": action_id, "via": "ai_assistant"},
             snapshot_after=None,
+        )
+    elif action.capability == "sql":
+        # SQL 撤销的审计（审计 Important 4）：此前落进下面 example 分支，
+        # 记成 `update example <op_id>`——对象类型与 id 都指错，还能被
+        # /audit/{id}/restore 当成示例去还原，制造二次误导审计。
+        # create 的撤销是**删操作行**，所以记 delete；update 的撤销是回滚
+        # SQL，记 update。名称从 AIAction 快照取（create 撤销后行已不在）。
+        _creating = bool((action.payload or {}).get("creating"))
+        _after = dict(action.snapshot_after or {})
+        await write_audit(
+            session, project_id=action.project_id,
+            user=audit_user,
+            action="delete" if _creating else "update",
+            resource_type="bank_operation", resource_id=action.target_id,
+            resource_name=str(_after.get("name") or ""),
+            snapshot_before={"undone_action_id": action_id,
+                             "via": "ai_assistant"},
+            snapshot_after=(
+                None if _creating else
+                {"sql_text": (action.snapshot_before or {}).get("sql_text"),
+                 "via": "ai_assistant"}
+            ),
         )
     else:
         # 恢复目标 = action.snapshot_before 全量（审计 I-4）：C4 恢复

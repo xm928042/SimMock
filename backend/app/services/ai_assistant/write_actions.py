@@ -23,6 +23,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.errors import AppError, ErrorCode
 from app.models.ai_action import AIAction
 from app.models.api import Api
 from app.models.bank_operation import BankOperation
@@ -334,8 +335,8 @@ def _ensure_select_only(sql_text: str) -> None:
 def build_sql_operation_payload(
     *,
     project_id: int,
-    name: str,
-    datasource_id: int,
+    name: str | None,
+    datasource_id: int | None,
     sql_text: str,
     bind_example_id: int | None,
     operation_id: int | None = None,
@@ -350,6 +351,10 @@ def build_sql_operation_payload(
             "新建 SQL 操作必须指定要挂接的示例（bind_example_id），"
             "不能创建未挂接的孤儿操作"
         )
+    if creating and not name:
+        raise ValueError("新建 SQL 操作必须提供名称")
+    if creating and datasource_id is None:
+        raise ValueError("新建 SQL 操作必须提供数据源")
     if not creating and operation_id is None:
         raise ValueError("更新 SQL 操作必须提供 operation_id")
     base: dict[str, Any] = {
@@ -383,6 +388,40 @@ def table_structure_for_prompt(structure: dict[str, Any]) -> dict[str, Any]:
     return {"tables": tables}
 
 
+async def assert_c8_datasource(session: AsyncSession, project, datasource_id: int, user) -> None:
+    """C8 数据源闸（审计 Critical 1）：归属 + 编辑闸，与人类路径同源。
+
+    人类 ``POST/PUT /projects/{id}/bank-operations`` 走的是
+    ``_get_project_datasource``（归属）→ ``check_datasource_configure_access``
+    （项目级 + 个人级）。AI 路径此前**完全不校验** datasource_id，于是：
+
+    - 非 owner 成员可把预设跟随源挂进只读操作（人类路径 403），公开 mock
+      执行只做项目级闸 → 未获个人授权的成员让匿名调用者拿到预设库数据；
+    - 不存在的 id 拖到 apply 变 FK IntegrityError（500）；
+    - 跨项目 id 建出运行必败的操作。
+
+    归属与存在性合并成同一句 400（不区分，避免泄露他项目数据源的存在性）。
+    """
+    from app.models.data_source import DataSource
+    from app.services.step_runner import check_datasource_configure_access
+
+    ds = (await session.execute(
+        select(DataSource).where(
+            DataSource.id == datasource_id,
+            DataSource.project_id == project.id,
+        ).limit(1)
+    )).scalars().first()
+    if ds is None:
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "数据源不存在或不属于当前项目",
+            key="errors.aiAssistant.invalidForm",
+        )
+    # 个人级闸抛 AppError(403)「预设『X』需要个人授权」——与人类路径逐字一致，
+    # 不做成 (False, why) 业务拒绝：这是配置权限问题，不是「重试就好」。
+    await check_datasource_configure_access(session, project, ds, user)
+
+
 async def confirm_and_apply_sql_operation(
     session: AsyncSession,
     *,
@@ -406,6 +445,11 @@ async def confirm_and_apply_sql_operation(
     ):
         return False, f"本会话未获得 SQL 操作{'创建' if creating else '修改'}授权，请先授权", None
 
+    # 数据源编辑闸的判据需要项目对象（个人级闸按 project.owner_id 短路）
+    project = await session.get(Project, project_id)
+    if project is None:
+        return False, "项目不存在或已被删除", None
+
     if creating:
         bind_example_id = payload.get("bind_example_id")
         if not isinstance(bind_example_id, int):
@@ -413,6 +457,21 @@ async def confirm_and_apply_sql_operation(
         ex, why = await _load_target(session, bind_example_id, project_id)
         if ex is None:
             return False, why or "挂接目标不可用", None
+
+        # 挂接不得绕过 10 步上限（审计 Important 5）：人类侧上限来自
+        # ExampleUpdate.pre_steps 的 max_length=10，防的正是公开 mock 端点
+        # 串行放大；AI 路径此前直接 append，可反复追加绕过。
+        existing_steps = list(ex.pre_steps or [])
+        if len(existing_steps) >= MAX_PRE_STEPS:
+            return False, (
+                f"该示例的前置步骤已达上限（{MAX_PRE_STEPS} 条），无法再挂接；"
+                "请先移除部分前置步骤"
+            ), None
+
+        # 数据源闸（审计 Critical 1）：无副作用的判定全放在消费票据之前
+        await assert_c8_datasource(
+            session, project, payload["datasource_id"], user,
+        )
 
         token_ok, why = await verify_token(
             session, token, c4_payload_digest(payload), None,
@@ -429,11 +488,14 @@ async def confirm_and_apply_sql_operation(
             op_type="db_query",
             datasource_id=payload["datasource_id"],
             sql_text=payload["sql_text"],
+            # 与人类创建默认一致（审计 Important 6）：模型默认 100 会让
+            # AI 建的操作静默少取行，人类 schema 是 1000（2026-09-30 决定）。
+            max_rows=1000,
         )
         session.add(op)
         await session.flush()  # 拿 op.id
         # 挂接：写进示例 pre_steps（同一事务，孤儿不可能存在）
-        steps = list(ex.pre_steps or [])
+        steps = existing_steps
         steps.append({"op_id": op.id, "order": len(steps),
                       "continue_on_error": False})
         ex.pre_steps = steps
@@ -447,6 +509,10 @@ async def confirm_and_apply_sql_operation(
             snapshot_before=None,
             snapshot_after={
                 "sql_text": payload["sql_text"],
+                # 服务端写入的真值（审计 Important 4）：撤销审计的
+                # resource_name 从这里取——create 撤销时操作行已被删，
+                # 只有这一份快照还记得它叫什么。
+                "name": op.name,
                 "bound_example_id": ex.id,
                 "bound_steps": steps,
             },
@@ -469,6 +535,27 @@ async def confirm_and_apply_sql_operation(
     if op is None:
         return False, "目标操作不存在或不属于当前项目", None
 
+    # C8 只处理 db_query（与 preview 同判据）：http_request 操作被写入
+    # sql_text 会留下自相矛盾的脏行。
+    if op.op_type != "db_query":
+        return False, "更新只支持 SQL 查询操作（db_query）", None
+
+    # update 只改 SQL（审计 Important 6）：name / datasource_id 进了载荷摘要
+    # 与确认卡，就必须与执行一致。声明了不同值 → 显式拒绝（400），
+    # 而不是「卡片显示换源、实际只改 SQL」的静默漂移。
+    declared_name = payload.get("name")
+    if declared_name is not None and declared_name != op.name:
+        return False, "更新只支持修改 SQL 文本，名称与当前值不一致", None
+    declared_ds = payload.get("datasource_id")
+    if declared_ds is not None and declared_ds != op.datasource_id:
+        return False, "更新只支持修改 SQL 文本，数据源与当前值不一致", None
+
+    # 数据源闸（审计 Critical 1）：按生效后的数据源判——改 SQL 同样是把
+    # 预设数据经 mock 暴露出去的路子（人类 PUT 的注释口径）。
+    effective_ds_id = declared_ds if declared_ds is not None else op.datasource_id
+    if effective_ds_id is not None:
+        await assert_c8_datasource(session, project, effective_ds_id, user)
+
     token_ok, why = await verify_token(
         session, token, c4_payload_digest(payload), None,
         {"project_id": project_id, "operation_id": op_id}, True,
@@ -486,7 +573,7 @@ async def confirm_and_apply_sql_operation(
         payload_digest=c4_payload_digest(payload),
         payload=filter_payload(payload, set(_C8_CREATE_FIELDS)),
         snapshot_before={"sql_text": before_sql},
-        snapshot_after={"sql_text": payload["sql_text"]},
+        snapshot_after={"sql_text": payload["sql_text"], "name": op.name},
     )
     session.add(action)
     await session.flush()
@@ -518,7 +605,16 @@ async def undo_sql_operation(
 
     if action.payload and action.payload.get("creating"):
         # create 的撤销：操作行删除 + 示例 pre_steps 摘掉挂接。
+        # 「人改过」判据同 C4/C5（审计 Important 3）：内容 != snapshot_after
+        # 即第三只手碰过，此时删行会把人的改动一并抹掉。判据是内容不是
+        # 时间戳——时间戳会被任何写操作刷新，内容相等才真的没人动过。
         if op is not None:
+            after_sql = (action.snapshot_after or {}).get("sql_text")
+            if op.sql_text != after_sql:
+                return False, (
+                    "该操作在应用后已被手动修改，撤销会连同你的改动一起删除；"
+                    "请手动处理"
+                )
             await session.delete(op)
         bound = (action.snapshot_after or {}).get("bound_example_id")
         if isinstance(bound, int):
@@ -530,6 +626,9 @@ async def undo_sql_operation(
     else:
         if op is None:
             return False, "目标操作已被删除，无法撤销"
+        after_sql = (action.snapshot_after or {}).get("sql_text")
+        if op.sql_text != after_sql:
+            return False, "SQL 在应用后已被手动修改，撤销会覆盖你的改动；请手动处理"
         op.sql_text = (action.snapshot_before or {}).get("sql_text")
 
     action.status = "undone"
