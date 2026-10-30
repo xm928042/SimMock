@@ -32,13 +32,15 @@ export interface PreviewResult {
   ok: boolean
   mode: 'json' | 'text' | string
   output?: string | null
-  error?: { code: string; message: string; path?: string | null } | null
+  error?: { code: string; message: string; message_en?: string | null; path?: string | null } | null
 }
 
 export interface ValidateIssue {
   level: 'error' | 'warning'
   code: string
   message: string
+  /** 英文同义文案；缺省/空串时前端回落中文 `message`（见 utils/errorText.ts）。 */
+  message_en?: string | null
   path?: string | null
   // 1-based 行 / 列 / 区间，给编辑器 setMarkers 用
   line?: number | null
@@ -57,14 +59,28 @@ export interface TryResult {
   ok: boolean
   value?: any
   type?: string | null
-  error?: { code: string; message: string; path?: string | null } | null
+  error?: { code: string; message: string; message_en?: string | null; path?: string | null } | null
 }
 
 export interface FunctionMeta {
   name: string
   category: string
   signature: string
+  /** 中文说明。**永远有**（AI 知识库按中文关键词匹配，也是英文缺失时的回落）。 */
   description: string
+  /**
+   * 英文说明。**可能没有这个键，也可能是空串** —— 两种都当「没有英文」，回落到
+   * `description`。取用一律走 `utils/fnText.ts` 的 `fnDescriptionOf()`，别在这里
+   * 自己判 locale：四处消费点各写一遍必然漂移（2026-10-30 起）。
+   */
+  description_en?: string
+  /**
+   * 名称 / 签名的英文半（2026-10-30）。只有**含中文**的条目才需要（指令类的
+   * 占位符 `变量名` / `<字段>`）；与 `description_en` 同一条约定，取用走
+   * `fnText.ts` 的 `fnNameOf()` / `fnSignatureOf()`。
+   */
+  name_en?: string
+  signature_en?: string
   example: string
   returns: string
   /**
@@ -83,7 +99,12 @@ export interface FunctionMeta {
 }
 
 export interface FunctionsResp {
-  categories: { key: string; label: string }[]
+  categories: {
+    key: string
+    label: string
+    /** 英文名；缺省时前端回落 `label`（与函数说明同一条规则）。 */
+    label_en?: string
+  }[]
   functions: FunctionMeta[]
 }
 

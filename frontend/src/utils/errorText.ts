@@ -373,29 +373,36 @@ export function userFacingErrorText(error: unknown): string {
  * 判定在哪一边？后端 `scripts/i18n/diagnostics_codes.json` 由 AST 生成，
  * 前端守卫 `diagnostics-key-coverage.test.mts` 按它双向断（该有键的有、不该有的没有）。
  */
-function diagnosticText(
-  ns: 'template' | 'validate',
-  item: { code?: string | null; message?: string | null } | null | undefined,
-): string {
+/** 后端诊断条目的最小形状（`TemplateRenderError` / `ValidateIssue` / `_err_dict`）。 */
+export interface DiagnosticLike {
+  code?: string | null
+  message?: string | null
+  /** 英文同义文案（2026-10-30）：带本次变量名/表达式的那类文案由后端直接给。 */
+  message_en?: string | null
+}
+
+function diagnosticText(ns: 'template' | 'validate', item: DiagnosticLike | null | undefined): string {
   if (!item) return ''
   const key = item.code ? `errors.${ns}.${item.code}` : ''
   // 闸门走**当前语言**：键只在中文目录时英文界面回退中文原文。
   // 不能用 te() —— fallbackLocale 会把它变成"任一种语言有就算有"，见 hasKeyInCurrentLocale。
   if (key && hasKeyInCurrentLocale(key)) return i18n.global.t(key as never)
+  // 键只覆盖「code 能唯一确定文案」的那批；剩下的是**带本次细节**的文案
+  // （变量名 / 表达式片段 / 超时秒数），按键翻译会丢细节。它们的英文由后端
+  // 随响应一起发（`message_en`），这里按当前语言二选一 —— 判据与
+  // `utils/fnText.localizedText` 一致（空串/空白等于没提供）。
+  const en = typeof item.message_en === 'string' ? item.message_en : ''
+  if (i18n.global.locale.value === 'en' && en.trim()) return en
   return typeof item.message === 'string' ? item.message : ''
 }
 
 /** 预览 / 渲染失败 → 当前语言（`errors.template.<code>`，无键回退中文）。 */
-export function templateErrorText(
-  item: { code?: string | null; message?: string | null } | null | undefined,
-): string {
+export function templateErrorText(item: DiagnosticLike | null | undefined): string {
   return diagnosticText('template', item)
 }
 
 /** 静态校验问题时 → 当前语言（`errors.validate.<code>`，无键回退中文）。 */
-export function validateIssueText(
-  item: { code?: string | null; message?: string | null } | null | undefined,
-): string {
+export function validateIssueText(item: DiagnosticLike | null | undefined): string {
   return diagnosticText('validate', item)
 }
 

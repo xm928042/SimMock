@@ -26,6 +26,7 @@ import { fileURLToPath } from 'node:url'
 import {
   detailToUserText,
   fieldNameOf,
+  hasKeyInCurrentLocale,
   templateErrorText,
   transportErrorText,
   userFacingErrorText,
@@ -560,6 +561,43 @@ const item = (type: string, loc: unknown, msg: string, ctx?: Record<string, unkn
   i18n.global.locale.value = prev
 }
 
+/* ===========================================================================
+ * 10) 后端随错误发来的英文（`message_en`）—— 2026-10-30
+ *
+ * 带本次细节（变量名/表达式/超时秒数）的文案**不建目录键**（按键翻译会丢细节），
+ * 英文由后端一起发。取法规则：目录键优先（code 能唯一确定文案的那批），
+ * 否则 en 且英文非空 → 英文，否则 → 中文 message。
+ * ========================================================================= */
+{
+  const prev = i18n.global.locale.value
+  i18n.global.locale.value = 'en'
+  eq(templateErrorText({ code: 'undefined_variable', message: '变量未定义：fak。', message_en: 'Undefined variable: fak.' }),
+    'Undefined variable: fak.', '10.1 ★en + message_en → 用英文（截图里的那条 toast）')
+  eq(templateErrorText({ code: 'undefined_variable', message: '变量未定义：fak。', message_en: '' }),
+    '变量未定义：fak。', '10.2 en + message_en 是空串 → 回落中文')
+  eq(templateErrorText({ code: 'undefined_variable', message: '变量未定义：fak。', message_en: '   ' }),
+    '变量未定义：fak。', '10.3 en + message_en 全是空白 → 回落中文')
+  eq(templateErrorText({ code: 'undefined_variable', message: '变量未定义：fak。' }),
+    '变量未定义：fak。', '10.4 en + 没有 message_en（老后端）→ 回落中文')
+  eq(validateIssueText({ code: 'expression_syntax', message: '表达式语法错误：x', message_en: 'Expression syntax error: x' }),
+    'Expression syntax error: x', '10.5 ★validate 侧同样取英文')
+
+  i18n.global.locale.value = 'zh-CN'
+  eq(templateErrorText({ code: 'undefined_variable', message: '变量未定义：fak。', message_en: 'Undefined variable: fak.' }),
+    '变量未定义：fak。', '10.6 ★zh-CN 下 message_en 不许泄漏（中文界面只显示中文）')
+
+  // 目录键优先：code 命中当前语言的键时，用目录里的措辞（那是人工校对过的）
+  i18n.global.locale.value = 'en'
+  const key = 'errors.template.json_parse_error'
+  const hasKey = hasKeyInCurrentLocale(key)
+  yes(hasKey, '10.7 前提：json_parse_error 在英文目录里有键（否则 10.8 测不到优先级）')
+  if (hasKey) {
+    const fromCatalog = i18n.global.t(key as never) as string
+    eq(templateErrorText({ code: 'json_parse_error', message: '第 1 行第 2 列：…', message_en: 'Line 1, column 2: …' }),
+      fromCatalog, '10.8 ★目录键优先于 message_en（稳定码走人工校对过的措辞）')
+  }
+  i18n.global.locale.value = prev
+}
 
 console.log(fails ? `\n${pass} 条断言：${pass} 通过, ${fails} 失败` : `\n${pass} 条断言全部通过`)
 process.exit(fails ? 1 : 0)
