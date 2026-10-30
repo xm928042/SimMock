@@ -302,3 +302,86 @@ sandbox 的规模闸用 `_Reason(zh, en)` / `_BigNum(zh, en)`，分类只判一�
 | `npm run build` | BUILD_EXIT=0 |
 | 浏览器 en：函数库逐分类 408 条 | `nameCJK=[] sigCJK=[]`；说明仅 2 条含语言自称 |
 | 浏览器 en：放大弹窗 / 手册 / 空态 | `11 characters Close` / `User Manual Contents…` / `Select an endpoint on the left to start editing` |
+
+---
+
+## 第六批：审计 P0/P1 闭环 + 手册排印（2026-10-30 深夜）
+
+第五批只覆盖了「代码里已有的 message 站点」。审计对**出口形态**做了第二遍扫描，
+发现两个未覆盖面：**动态拼出来的 message**（第五批守卫只测纯字面量）和
+**不走两个构造器的手拼响应字典**。本批关闭它们，并完成用户点名的
+`/impeccable typeset` 手册排印。
+
+### 已关闭
+
+| # | 项 | 落点 | 证据 |
+|---|---|---|---|
+| 1 | 动态 `message`（`f"{...}"` / 拼接 / `.format()`）没有英文 | `test_every_message_site_has_english` 改为**默认要求** `message_en`，仅「静态段无汉字」放行 | `pytest tests/test_diagnostic_messages_i18n.py --noconftest` 31 passed |
+| 2 | mock 500 的两条出口（asset 失败 / 渲染失败）没有英文 | `routers/mock.py`：asset 走 `getattr(e, "en", "")`；渲染失败分清 `render_busy` 与一般失败两句话 | `test_http_shapes_carry_message_en` |
+| 3 | `/template/validate` 的 `${` 语法错、asset 预览错、internal_error 三条分支漏英文 | `routers/template_tools.py`：`msg_en = friendly_json_error_en(e)`，首字母大写 + `${...}` 加引号英文后缀 | 同 31 passed |
+| 4 | `/template/try` 输出超限、413 `payload_too_large` 是**手拼 dict**，AST 守卫看不到 | `template_tools.py` / `body_limit.py` 各补 `"message_en"` | `test_raw_response_dicts_have_english`（全仓现存 2 处 → 0） |
+| 5 | 前端两处裸 `data.error?.message`（`VarInput.vue`、`FunctionLibrary.vue`）绕过真源 | 改走 `templateErrorText()` | `error-text-usage.test.mts` 嵌套 error 分支 |
+| 6 | `appErrorText` 的无键回退一律返回中文 `message` | `fallbackMessage()`：en 界面优先 `message_en`（trim 非空），**目录键仍优先** | `error-text.test.mts` 8.20–8.23 |
+| 7 | 手册正文行长 / 标题层级 / 表格溢出 | `ManualDrawer.vue` 纯 CSS（见下节实测） | `npm run build` EXIT=0，四档实测 |
+
+### 守卫补的三类盲区
+
+1. **纯字面量假设**：`_static_text()` 只拼 f-string 常量段，于是整类动态 message 被跳过。
+   改为「静态段含汉字就必须有 `message_en`」，动态段不参与判据。
+2. **构造器中心主义**：只扫 `TemplateRenderError(...)` / `ValidateIssue(...)` 两个 Call，
+   `return {"error": ..., "message": f"..."}` 这种手拼字典天然不可见。
+   新增 `test_raw_response_dicts_have_english` 按**字典形态**扫，并要求
+   `message_en` 或 `message_key` 二者其一。
+3. **嵌套 error 形态**：前端守卫只认 `error.message`，`data.error.message` /
+   `result.error.message` 漏网。`NESTED_ERR_RE` 加 (data|result|resp|response) 前缀分支。
+
+### 变异验证（8 条，全部先确认变异落盘再跑）
+
+| 变异 | 转红的断言 |
+|---|---|
+| M1 validate `${` 分支去 `message_en` | `test_every_message_site_has_english` |
+| M2 预览 asset 分支去 `message_en` | 同上 |
+| M3 sandbox 拼接丢 `_bomb.en` | `test_english_keeps_the_same_interpolations` |
+| M4 mock 渲染失败响应体去英文 | `test_http_shapes_carry_message_en` |
+| M5 `VarInput.vue` 退回 `data.error?.message` | `error-text-usage.test.mts`（嵌套 error） |
+| M6 try 超限 dict 去 `message_en` | `test_raw_response_dicts_have_english` |
+| M7 413 dict 去 `message_en` | 同上 |
+| M8 `fallbackMessage` 去掉 message_en 分支 | `error-text.test.mts` `8.20`（8.21/8.22/8.23 保持绿） |
+
+每条均在 `finally` 中还原并复跑基线：backend rc=0、frontend rc=0。
+
+### 手册排印（552b437，`ManualDrawer.vue`）
+
+先量后改，Playwright 实测：
+
+| 视口 | 改前 | 改后 |
+|---|---|---|
+| 1440 | 669px 宽 / 47.8 汉字每行 | 588px / 42 |
+| 1920 | 966px（≈69 汉字每行） | 588px |
+| 768 / 1024 | 不受闸门影响 | 不变 |
+
+四档横向溢出均为 0。闸门写作 `max-width: min(42em, 70ch)` —— 两个单位并列是刻意的：
+汉字视作 1em（42em = 42 字），西文按 `ch`（70ch ≈ 舒适上限）。
+
+**顺带修掉一个既有 bug**：单元格原为 `word-break: keep-all`，它按规范**禁止 CJK 换行**，
+768 宽下 2 张表比列宽多出 54–66px。改 `normal` + `overflow-wrap: break-word` 后归零。
+（先试过 `anywhere`，把 `Directory` 拆成 `Directo/ry`，退回 `break-word`。）
+
+**诚实记录**：`text-wrap: pretty` 对中文无效（26.1% → 26.8%，噪声内），仅为英文手册保留。
+
+### 新增 defer
+
+| # | 项 | 为什么 |
+|---|---|---|
+| D11 | `/template/validate` 的 `message_en` 不过 `_scrub_msg` | validate 是 500 内部错误分支才带异常文本；要脱敏得先确认该出口会不会透传用户表达式。本轮只保证 mock / preview 两个**对外**出口脱敏。 |
+| D12 | `appErrorText` 在**有目录键**时不用 `message_en` | 这是设计取舍不是缺陷：稳定码的措辞由 `zh-CN`/`en` 目录人工校对，`message_en` 只兜无键情形。`error-text.test.mts` 10.8 已把它钉成契约（8.23 再次确认）。若要反转，需先证明后端 `message_en` 与目录键文案永不冲突 —— 目前没有这条保证。 |
+
+### 实测命令与退出码
+
+| 命令 | 结果 |
+|---|---|
+| `pytest tests/test_diagnostic_messages_i18n.py --noconftest -q` | 31 passed, exit 0 |
+| `pytest tests/test_body_limit.py -q` | 10 passed, exit 0 |
+| `pytest tests/test_template_tools.py -q` | 96 passed, exit 0 |
+| `npm test`（`> log 2>&1; echo $?`） | EXIT=0，0 个 ✗ |
+| `npm run build` | EXIT=0 |
