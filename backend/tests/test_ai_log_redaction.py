@@ -103,14 +103,56 @@ def test_parse_failure_log_does_not_leak_credentials(caplog):
         assert leaked not in text, f"日志泄露凭据：{text}"
 
 
-def test_every_model_text_log_arg_is_wrapped():
-    """结构守卫：模型/上游原文交给 logger 时，必须经过 `_log_excerpt`。
+def _is_model_text(node: ast.AST) -> bool:
+    """这个表达式是不是"模型/上游原文"本身（未经 _log_excerpt）。"""
+    return (
+        isinstance(node, ast.Name) and node.id in _MODEL_TEXT_NAMES
+    ) or (
+        isinstance(node, ast.Attribute) and node.attr == "text"
+    )
 
-    按**变量名**穷举而不是按行号：行号会漂，变量名不会；新增一处裸日志
-    只要用了这些名字就会被抓到。命中 0 处也算失败——那说明变量名表
-    与实现脱节了，守卫已经失效（"0 处命中"与"真没问题"输出一样）。
+
+def _is_wrapped(node: ast.AST) -> bool:
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == "_log_excerpt")
+
+
+def _log_payloads(call: ast.Call):
+    """一次 logger 调用里**所有可能落到日志里**的表达式。
+
+    四种写法都要覆盖，否则守卫只防住了最老实的那一种（对抗实测：
+    只查位置参数时，f-string / `%` 预格式化 / `extra=` 三种写法全漏）：
+
+    - `logger.warning("…%s", body)`        → 位置参数
+    - `logger.warning(f"…{body}")`         → 格式串里的 FormattedValue
+    - `logger.warning("…%s" % body)`       → BinOp(Mod) 的右操作数
+    - `logger.warning("…", extra={"r": body})` → 关键字参数的值
     """
-    tree = ast.parse(SRC.read_text(encoding="utf-8"))
+    for arg in call.args[1:]:
+        yield arg
+    if call.args and isinstance(call.args[0], ast.JoinedStr):
+        for part in call.args[0].values:
+            if isinstance(part, ast.FormattedValue):
+                yield part.value
+    if (call.args and isinstance(call.args[0], ast.BinOp)
+            and isinstance(call.args[0].op, ast.Mod)):
+        yield call.args[0].right
+    for kw in call.keywords:
+        if kw.value is None:
+            continue
+        # `extra={"raw": content}` 的 kw.value 是 Dict 节点，直接 yield 它
+        # 只会得到一个 Dict —— 必须下钻到值，否则这条写法整类漏掉
+        # （自证用例实测过：只 yield Dict 时 extra 分支永远是空的）。
+        if isinstance(kw.value, ast.Dict):
+            for value in kw.value.values:
+                if value is not None:
+                    yield value
+        else:
+            yield kw.value
+
+
+def _scan_log_calls(tree: ast.AST) -> tuple[int, list]:
+    """扫一棵 AST：返回 (已包装处数, 裸落模型原文的位置)。"""
     wrapped, bare = 0, []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -119,20 +161,55 @@ def test_every_model_text_log_arg_is_wrapped():
         if not (isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name)
                 and fn.value.id == "logger"):
             continue
-        for arg in node.args[1:]:  # args[0] 是格式串
+        for payload in _log_payloads(node):
             # 已包装的先认领：`_log_excerpt(body)` 是 Call，若不先判，
             # 下面的 Name/Attribute 判定永远不命中 —— 守卫会以"0 处已包装"
             # 的形式永远绿（这正是本文件要防的假绿）。
-            if (isinstance(arg, ast.Call) and isinstance(arg.func, ast.Name)
-                    and arg.func.id == "_log_excerpt"):
+            if _is_wrapped(payload):
                 wrapped += 1
                 continue
-            if (isinstance(arg, ast.Name) and arg.id in _MODEL_TEXT_NAMES) or (
-                    isinstance(arg, ast.Attribute) and arg.attr == "text"):
-                bare.append((node.lineno, ast.unparse(arg)))
+            if _is_model_text(payload):
+                bare.append((node.lineno, ast.unparse(payload)))
+    return wrapped, bare
 
+
+def test_every_model_text_log_arg_is_wrapped():
+    """结构守卫：模型/上游原文交给 logger 时，必须经过 `_log_excerpt`。
+
+    按**变量名**穷举而不是按行号：行号会漂，变量名不会。命中 < 10 也判红——
+    那说明变量名表与实现脱节了，守卫已经失效（"0 处命中"与"真没问题"输出一样）。
+
+    **已知盲区（无法用名称分析堵住）**：先把原文赋给别的名字再打日志，
+    例如 `m = content; logger.warning("…%s", m)`。这条守卫按名字认人，
+    改名就认不出。真要堵它得改成"凡是 logger 参数里出现 str 类型变量就要求
+    包装"，误报会淹掉真信号。所以这里选择**记录**盲区而不是假装没有。
+    """
+    wrapped, bare = _scan_log_calls(ast.parse(SRC.read_text(encoding="utf-8")))
     assert wrapped >= 10, f"只找到 {wrapped} 处已包装，变量名表可能已脱节"
     assert not bare, f"这些日志仍直接落模型原文：{bare}"
+
+
+def test_guard_catches_fstring_percent_and_extra_forms():
+    """守卫的自证：四种写法都必须抓到，否则"扩展了守卫"只是自我报告。
+
+    对抗实测（2026-10-30）：只查位置参数的版本对这四种里的三种全绿——
+    一个能骗过守卫的写法就是一条没被堵住的泄露路径。
+    """
+    cases = {
+        "位置参数": ('logger.warning("x：%s", body)', 0),
+        "f-string": ('logger.warning(f"x：{content}")', 0),
+        "百分号预格式化": ('logger.warning("x：%s" % body)', 0),
+        "extra 关键字": ('logger.warning("x", extra={"raw": content})', 0),
+        "logger.log 位置参数": ('logger.log(30, "x：%s", text)', 0),
+        "已包装（位置）": ('logger.warning("x：%s", _log_excerpt(body))', 1),
+        "已包装（f-string）": ('logger.warning(f"x：{_log_excerpt(content)}")', 1),
+        "无关变量": ('logger.warning("x：%s", attempts)', 0),
+    }
+    for name, (src, expect_wrapped) in cases.items():
+        wrapped, bare = _scan_log_calls(ast.parse(src))
+        assert wrapped == expect_wrapped, f"{name}: 已包装数 {wrapped} != {expect_wrapped}"
+        if expect_wrapped == 0 and "无关变量" not in name:
+            assert bare, f"{name}: 裸原文没被守卫抓到 —— 假绿"
 
 
 def test_parse_error_message_preview_is_redacted():
