@@ -299,7 +299,7 @@ function usableParams(raw: unknown): Record<string, unknown> {
  *
  * 下钻而不是 `key in messages`：键是点分的嵌套路径，顶层没有这个名字的键。
  */
-function hasKeyInCurrentLocale(key: string): boolean {
+export function hasKeyInCurrentLocale(key: string): boolean {
   const messages = i18n.global.messages.value as Record<string, unknown>
   let node: unknown = messages[i18n.global.locale.value]
   for (const seg of key.split('.')) {

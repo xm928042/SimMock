@@ -321,6 +321,7 @@ import { copyToClipboard } from '@/utils/clipboard'
 import { importFormatLabel, parseImport } from '@/utils/importRequest'
 import { pathForParamExtraction } from '@/utils/tryRequestCard'
 import { ctxEquals } from '@/utils/requestCtxSync'
+import { hasKeyInCurrentLocale } from '@/utils/errorText'
 import {
   createBlobSlot,
   downloadNameOf,
@@ -1020,15 +1021,21 @@ async function onDryRun() {
   }
 }
 
-/** 前置/后置失败体：响应 JSON 的 error 为 pre/post_steps_failed 时横条提示并给日志入口 */
-const stepsFailedKind = computed<'pre' | 'post' | null>(() => {
+/** 前置/后置失败体解析一次，两个 computed 共用（原来标题那个又 parse 了一遍）。 */
+const stepsFailedBody = computed<{ error?: unknown; message_key?: unknown } | null>(() => {
   const body = sendResult.value?.body
   if (!body) return null
   try {
     const parsed = JSON.parse(body)
-    if (parsed && parsed.error === 'pre_steps_failed') return 'pre'
-    if (parsed && parsed.error === 'post_steps_failed') return 'post'
-  } catch { /* 非 JSON 体不处理 */ }
+    return parsed && typeof parsed === 'object' ? parsed : null
+  } catch { return null } // 非 JSON 体不处理
+})
+
+/** 响应 JSON 的 error 为 pre/post_steps_failed 时横条提示并给日志入口 */
+const stepsFailedKind = computed<'pre' | 'post' | null>(() => {
+  const e = stepsFailedBody.value?.error
+  if (e === 'pre_steps_failed') return 'pre'
+  if (e === 'post_steps_failed') return 'post'
   return null
 })
 function jumpToLogs() {
@@ -1036,10 +1043,19 @@ function jumpToLogs() {
   open.value = false
   router.push({ name: 'workbench-logs', params: { id: props.projectId } })
 }
-/** 失败横条标题提进 computed，模板只剩单绑定 */
-const stepsFailedTitle = computed(() => stepsFailedKind.value === 'post'
-  ? t('try.postFailed')
-  : t('try.preFailed'))
+/** 失败横条标题提进 computed，模板只剩单绑定。
+ *
+ * 2026-10-30 i18n：优先用后端 `message_key`（mock.py 的 pre/post_steps_failed
+ * 错误体已带），让它成为单一真相 —— 本组件原来硬编码 t('try.preFailed')，
+ * 与后端 message、errors.mock.* 三份说法各不相同（后端那句多「到数据银行
+ * 试运行对应操作」，这里多了错误码）。现在：有键且当前语言译了 → 用键；
+ * 否则回落到本地文案（保住「含错误码」这个诊断信息）。
+ */
+const stepsFailedTitle = computed(() => {
+  const k = stepsFailedBody.value?.message_key
+  if (typeof k === 'string' && hasKeyInCurrentLocale(k)) return t(k)
+  return stepsFailedKind.value === 'post' ? t('try.postFailed') : t('try.preFailed')
+})
 
 /** REQ-021 / 第 50 轮：跳到本次命中的**模板**（接口 + 响应模板）。
  *

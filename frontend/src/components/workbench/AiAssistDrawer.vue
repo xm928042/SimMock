@@ -347,6 +347,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { hasKeyInCurrentLocale } from '@/utils/errorText'
 import { ElMessage, ElNotification } from 'element-plus'
 import { confirmAction } from '@/utils/confirm'
 import { parseUtc } from '@/utils/datetime'
@@ -401,11 +402,15 @@ interface ThreadMsg {
   parsed?: { template?: string; explain?: string; syntax_notes?: string[]; render_ok?: boolean } | null
 }
 
-/** 消息的 error 文案：有 error_key 且当前语言译了 → 按键；否则回落后端中文原文。
- *  回落链与 axios 拦截器同口径（见 utils/errorText.ts），两处不许漂移。 */
+/** 消息的 error 文案：有 error_key 且**当前语言**真译了 → 按键；否则回落后端原文。
+ *
+ *  ⚠️ 闸门不能用 te()：`locales/index.ts` 配了 `fallbackLocale: 'zh-CN'`，
+ *  `te()` 的语义是「当前语言**或回退语言**有就算有」——英文目录漏译时它会
+ *  返回 true，于是英文界面渲染出中文模板。用 errorText.ts 的
+ *  hasKeyInCurrentLocale（同一个坑，那边有守卫钉着）。 */
 function errorText(m: ThreadMsg): string {
   const k = m.meta?.error_key
-  if (k && te(k)) return t(k)
+  if (k && hasKeyInCurrentLocale(k)) return t(k)
   return m.meta?.error ?? ''
 }
 
@@ -424,7 +429,7 @@ function foldAllButLast() {
   })
 }
 
-const { t, te } = useI18n()
+const { t } = useI18n()
 
 const props = defineProps<{
   visible: boolean
