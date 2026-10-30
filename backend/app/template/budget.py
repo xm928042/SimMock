@@ -45,5 +45,8 @@ def check_budget() -> None:
         return
     if time.monotonic() > stack[-1]:
         raise TemplateRenderError(
-            "render_timeout", f"模板渲染超过预算 {_RENDER_BUDGET_MS}ms"
+            "render_timeout", f"模板渲染超过预算 {_RENDER_BUDGET_MS}ms",
+            message_en=(
+                f"Template rendering exceeded the budget of {_RENDER_BUDGET_MS}ms"
+            ),
         )

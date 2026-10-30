@@ -183,6 +183,10 @@ async def run_render(
             raise TemplateRenderError(
                 "render_busy",
                 f"渲染服务繁忙（排队超过 {queue_timeout_s:.0f}s），请稍后重试。",
+                message_en=(
+                    f"The render service is busy (queued for more than "
+                    f"{queue_timeout_s:.0f}s). Please try again later."
+                ),
             ) from None
         # ---- ② 执行阶段：从**真正开始**计时，覆盖隔离层的内层硬超时 ----
         return await asyncio.wait_for(fut, timeout=RENDER_CALL_TIMEOUT_S)
@@ -198,4 +202,10 @@ async def run_render(
             "render_timeout",
             f"模板渲染超过 {RENDER_CALL_TIMEOUT_S:.0f}s 仍未返回（已放弃等待；"
             "服务端线程可能仍在跑，请检查模板里有没有超大计算）。",
+            message_en=(
+                f"Template rendering did not return within "
+                f"{RENDER_CALL_TIMEOUT_S:.0f}s (waiting has been abandoned; the "
+                "server thread may still be running — check the template for "
+                "oversized computations)."
+            ),
         ) from None

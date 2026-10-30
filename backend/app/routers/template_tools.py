@@ -152,6 +152,10 @@ class ValidateIssue(BaseModel):
     level: str  # error / warning
     code: str
     message: str
+    #: 英文同义文案（可选）。空/缺省时前端回落 `message`（与 `description_en`
+    #: 同一条约定）。带本次变量名/表达式的那类文案由后端直接给英文，因为
+    #: 按键翻译会把细节丢掉（见 `errors.TemplateRenderError.message_en`）。
+    message_en: str | None = None
     path: str | None = None
     # 行 / 列 / 区间：让前端编辑器能直接 setMarkers 高亮。
     # 1-based；None 表示该 issue 无法定位（默认会落在第 1 行）。
@@ -563,7 +567,15 @@ def _err_dict(e: Exception) -> dict[str, Any]:
     （如 app.template.context._RequestNs）与源码绝对路径，只保留 code 语义。
     """
     if isinstance(e, TemplateRenderError):
-        return {"code": e.code, "message": _scrub_msg(e.message), "path": e.path}
+        out: dict[str, Any] = {
+            "code": e.code, "message": _scrub_msg(e.message), "path": e.path,
+        }
+        # 只在有值时出现：老的响应形状不变（前端按「缺键回落中文」处理）。
+        # ⚠️ 英文**同样要脱敏**：它可能是 `f"表达式求值失败：{e}"` 的对应句，
+        #    里面带的是同一个 jinja/CPython 原文（含服务端路径）。
+        if e.message_en:
+            out["message_en"] = _scrub_msg(e.message_en)
+        return out
     return {
         "code": "internal_error",
         "message": _scrub_msg(f"{type(e).__name__}: {e}"),
@@ -1041,17 +1053,26 @@ def _walk_validate(
                             f"`faker.{_member}` 是方法，要写成 `${{faker.{_member}()}}`；"
                             "名字不存在时同样在这里报"
                         ),
+                        message_en=(
+                            f"`faker.{_member}` is a method — write it as "
+                            f"`${{faker.{_member}()}}`; a name that does not exist "
+                            "is reported here too"
+                        ),
                         path=path,
                     )
                 )
             # 表达式语法错（引擎抛 template_syntax_error）：只编译不求值，sound
             _syn = find_syntax_error(_expr)
             if _syn:
+                _syn_zh, _syn_en = _syn
                 issues.append(
                     ValidateIssue(
                         level="error",
                         code="expression_syntax",
-                        message=f"表达式语法错误：{_syn}",
+                        # `find_syntax_error` 的中文半已是完整句（自带「表达式语法错误：」
+                        # 框架），再套一层旧模板会重复；英文半是 Jinja 原文，直接随附。
+                        message=_syn_zh,
+                        message_en=_syn_en,
                         path=path,
                     )
                 )
@@ -1078,6 +1099,11 @@ def _walk_validate(
                             f"未知指令 {_k!r}（像是指令名的笔误）。支持："
                             "$if / $then / $else / $set / $switch / $raw"
                         ),
+                        message_en=(
+                            f"Unknown directive {_k!r} (looks like a misspelled "
+                            "directive name). Supported: "
+                            "$if / $then / $else / $set / $switch / $raw"
+                        ),
                         path=f"{path}.{_k}",
                     )
                 )
@@ -1087,6 +1113,10 @@ def _walk_validate(
                     level="error",
                     code="repeat_misplaced",
                     message='$repeat 不能作为对象 key 使用；请改写为数组首元素 "${repeat(...)}"',
+                    message_en=(
+                        '$repeat cannot be used as an object key; rewrite it as the '
+                        'first array element "${repeat(...)}"'
+                    ),
                     path=f"{path}.$repeat",
                 )
             )
@@ -1107,6 +1137,12 @@ def _walk_validate(
                     message=(
                         f"指令与普通键并列（{_names}）：引擎遇到 `{_drop}` 会**直接返回它的"
                         "结果**，同一对象里的其它键被静默丢掉且不报错"
+                    ),
+                    message_en=(
+                        f"A directive sits next to ordinary keys ({_names}): on seeing "
+                        f"`{_drop}` the engine **returns its result immediately**, and "
+                        "the other keys in the same object are silently dropped "
+                        "without any error"
                     ),
                     path=path,
                 ))
@@ -1131,6 +1167,12 @@ def _walk_validate(
                         "**直接跳过**，不报错也不生效（`{\"$then\": ...}` 单独出现时"
                         "整个对象渲染成 `{}`）"
                     ),
+                    message_en=(
+                        "`$then` appears on its own (this object has no `$if`): the "
+                        "engine treats it as an unknown directive and **skips it**, "
+                        "with no error and no effect (when `{\"$then\": ...}` appears "
+                        "alone, the whole object renders as `{}`)"
+                    ),
                     path=f"{path}.$then",
                 ))
             elif (
@@ -1143,6 +1185,11 @@ def _walk_validate(
                     message=(
                         "`$else` 孤零零出现（这个对象里没有 `$if` / `$switch`）：引擎把它"
                         "当未知指令**直接跳过**，不报错也不生效"
+                    ),
+                    message_en=(
+                        "`$else` appears on its own (this object has no `$if` / "
+                        "`$switch`): the engine treats it as an unknown directive and "
+                        "**skips it**, with no error and no effect"
                     ),
                     path=f"{path}.$else",
                 ))
@@ -1159,6 +1206,12 @@ def _walk_validate(
                     "`$switch` 的分支里写 `$set` 不会生效（分支对象不参与局部变量声明，"
                     "与排在第几个键无关）：要声明变量请写进分支的 `$then` 里"
                 ),
+                message_en=(
+                    "`$set` inside a `$switch` branch has no effect (branch objects "
+                    "do not take part in local variable declarations, regardless of "
+                    "key order): to declare a variable, put it inside the branch's "
+                    "`$then`"
+                ),
                 path=f"{path}.$set",
             ))
         _keys = list(node)
@@ -1172,6 +1225,11 @@ def _walk_validate(
                 message=(
                     f"`$set` 不是第一个键（第一个是 `{_keys[0]}`）：引擎只在 `$set` 是"
                     "**第一个键**时才声明局部变量，否则静默忽略它"
+                ),
+                message_en=(
+                    f"`$set` is not the first key (the first is `{_keys[0]}`): the "
+                    "engine declares local variables only when `$set` is the **first "
+                    "key**, otherwise it silently ignores it"
                 ),
                 path=f"{path}.$set",
             ))
@@ -1197,13 +1255,24 @@ def _walk_validate(
                 issues.append(ValidateIssue(
                     level="error", code="faker_member_not_called",
                     message=f"条件里的 `faker.{_cm}` 少了调用（写成 `faker.{_cm}()`）",
+                    message_en=(
+                        f"`faker.{_cm}` in the condition is missing its call "
+                        f"(write it as `faker.{_cm}()`)"
+                    ),
                     path=f"{path}.$if",
                 ))
             _csyn = find_syntax_error(_cond)
             if _csyn:
+                _csyn_zh, _csyn_en = _csyn
                 issues.append(ValidateIssue(
                     level="error", code="expression_syntax",
-                    message=f"条件表达式语法错误：{_csyn}", path=f"{path}.$if",
+                    # 中文半已自带「表达式语法错误：」框架，这里只补「条件」限定词
+                    # （旧文案是「条件表达式语法错误：…」），避免框架重复。
+                    # 英文用拼接而不用 f-string：中英两半本来就取自不同的变量
+                    # （`_csyn_zh` / `_csyn_en`），f-string 同名守卫对孪生半没法比较。
+                    message=f"条件{_csyn_zh}",
+                    message_en="Syntax error in the condition: " + _csyn_en,
+                    path=f"{path}.$if",
                 ))
         # 未知指令（像指令笔误的 `$` 键）：引擎会抛 `unknown_directive`。
         # 判据与引擎**共用** `json_ast.looks_like_directive_typo`，避免两处漂移。
@@ -1222,6 +1291,12 @@ def _walk_validate(
                         "（`1`/`true` 为真，`0`/`null`/`[]` 为假）。要写条件请用字符串，"
                         '如 `"request.json.vip == true"`'
                     ),
+                    message_en=(
+                        "The value of `$if` is a **literal** (not an expression "
+                        "string): the engine treats it as a truth value (`1`/`true` "
+                        "are true, `0`/`null`/`[]` are false). To write a condition, "
+                        'use a string such as `"request.json.vip == true"`'
+                    ),
                     path=f"{path}.$if",
                 )
             )
@@ -1233,6 +1308,7 @@ def _walk_validate(
                         level="error",
                         code="switch_must_be_list",
                         message="$switch 的值必须是数组",
+                        message_en="The value of $switch must be an array",
                         path=f"{path}.$switch",
                     )
                 )
@@ -1251,6 +1327,11 @@ def _walk_validate(
                                     '$switch 的每个分支必须是 {"$if": 条件, "$then": 结果}'
                                     ' 或 {"$else": 结果}'
                                 ),
+                                message_en=(
+                                    'Each branch of $switch must be '
+                                    '{"$if": condition, "$then": result} or '
+                                    '{"$else": result}'
+                                ),
                                 path=f"{path}.$switch[{i}]",
                             )
                         )
@@ -1267,6 +1348,7 @@ def _walk_validate(
                     level="error",
                     code="set_must_be_dict",
                     message="$set 的值必须是对象",
+                    message_en="The value of $set must be an object",
                     path=f"{path}.$set",
                 )
             )
@@ -1315,6 +1397,10 @@ def _walk_validate(
                     level="error",
                     code="repeat_missing_template",
                     message='${repeat(...)} 后面必须跟至少一个模板元素',
+                    message_en=(
+                        "At least one template element must follow "
+                        "${repeat(...)}"
+                    ),
                     path=f"{path}[0]",
                 )
             )
@@ -1342,6 +1428,7 @@ def _validate_sync(template: str, mode: str) -> dict[str, Any]:
                 level="error",
                 code="placeholder_scan_error",
                 message=f"占位符扫描失败：{e}",
+                message_en=f"Placeholder scan failed: {e}",
             )
         )
         _truncated = False
@@ -1355,6 +1442,11 @@ def _validate_sync(template: str, mode: str) -> dict[str, Any]:
                 message=(
                     "模板里有过多未闭合的 `${`（重扫预算耗尽），静态校验已中止；"
                     "请先修掉这些未闭合的 `${` 再校验。"
+                ),
+                message_en=(
+                    "The template has too many unclosed `${` (the rescan budget is "
+                    "exhausted), so static validation stopped; fix these unclosed "
+                    "`${` before validating again."
                 ),
             )
         )
@@ -1373,6 +1465,10 @@ def _validate_sync(template: str, mode: str) -> dict[str, Any]:
                     level="error",
                     code="json_too_deep",
                     message="模板 JSON 嵌套过深，解析超出递归上限；请减少嵌套层数。",
+                    message_en=(
+                        "The template JSON is nested too deeply and parsing exceeded "
+                        "the recursion limit; reduce the nesting depth."
+                    ),
                 )
             )
         except json.JSONDecodeError as e:
@@ -1444,6 +1540,12 @@ async def validate(
                         "（静态校验是逐表达式的编译，模板很大时要数秒 CPU）。"
                         "渲染与保存不受影响。"
                     ),
+                    message_en=(
+                        f"The template is larger than {VALIDATE_MAX_CHARS // 1024} KB, "
+                        "so static validation was skipped (static validation compiles "
+                        "every expression and takes seconds of CPU on very large "
+                        "templates). Rendering and saving are unaffected."
+                    ),
                 )
             ],
         )
@@ -1460,7 +1562,10 @@ async def validate(
         return ValidateResponse(
             ok=False,
             mode=mode,
-            issues=[ValidateIssue(level="error", code=e.code, message=str(e))],
+            issues=[ValidateIssue(
+                level="error", code=e.code, message=str(e),
+                message_en=e.message_en or None,
+            )],
         )
     except Exception as e:  # noqa: BLE001
         return ValidateResponse(
@@ -1508,6 +1613,12 @@ def _try_expression_sync(expression: str, ctx: dict) -> dict[str, Any]:
                     "undefined_variable",
                     "表达式里引用了不存在的变量，而它嵌在数组/对象里 —— 求值那一步不会报错。"
                     "请检查名字拼写，或用 default() 兜底。",
+                    message_en=(
+                        "The expression references a variable that does not exist, "
+                        "and it is nested inside an array/object — evaluation itself "
+                        "does not fail. Check the spelling of the name, or use "
+                        "default() as a fallback."
+                    ),
                     original=e,
                 ))}
             except Exception as e:  # noqa: BLE001 —— 兜底再失败也要给结构化错误，不许裸逃

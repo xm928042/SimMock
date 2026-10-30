@@ -185,6 +185,31 @@ for _n in _SEEDING:
 for _n in _INTERNAL:
     BLOCKED[_n] = "内部对象，可下钻到被禁的操作或泄露实现细节"
 
+#: `BLOCKED` 的英文版。**与上面同一批常量派生**（不是按中文原文字典查表）：
+#: 按中文查表的话，改一句中文措辞就会在 import 期 KeyError，或者更糟 ——
+#: 某条悄悄退回中文。四组一一对应，新增一组要两处都加。
+BLOCKED_EN: dict[str, str] = {}
+for _n in _UNREACHABLE:
+    BLOCKED_EN[_n] = (
+        "an internal member hidden from the docs: it exposes Faker internals "
+        "or leads down to blocked operations"
+    )
+for _n in _MUTATING:
+    BLOCKED_EN[_n] = (
+        "it permanently mutates the Faker instance, breaking other templates "
+        "in the same process"
+    )
+for _n in _SEEDING:
+    BLOCKED_EN[_n] = (
+        "it pins the global random sequence and pollutes the output of other "
+        "templates in the same process"
+    )
+for _n in _INTERNAL:
+    BLOCKED_EN[_n] = (
+        "an internal object that leads to blocked operations or leaks "
+        "implementation details"
+    )
+
 # ---------------------------------------------------------------------------
 # 「该语言无此概念」的方法：回退会给**错国家的错数据**，必须报错而非猜
 # ---------------------------------------------------------------------------
@@ -572,11 +597,20 @@ class _BoundMethod:
             raise TemplateRenderError(
                 "method_not_called",
                 f"faker.{self._name} 是**方法**，要加括号调用：${{faker.{self._name}()}}。",
+                message_en=(
+                    f"faker.{self._name} is a **method** and must be called with "
+                    f"parentheses: ${{faker.{self._name}()}}."
+                ),
             )
         raise TemplateRenderError(
             "unknown_faker_member",
             f"faker 没有成员 {self._name}（{_loc(self._ns)} 与回退 locale 均无）。"
             "请检查拼写，或到函数库面板查可用方法。",
+            message_en=(
+                f"faker has no member {self._name} (it is absent from both "
+                f"{_loc(self._ns)} and the fallback locale). Check the spelling, or "
+                "look up the available methods in the function library panel."
+            ),
         )
 
     def __str__(self) -> str:
@@ -653,6 +687,11 @@ class _MethodNeedsCall:
             "method_not_called",
             f"faker.{self._name} 是**方法**，要加括号调用：${{faker.{self._name}()}}。"
             "（漏括号时渲染出的是方法对象本身，会带上服务端的内存地址。）",
+            message_en=(
+                f"faker.{self._name} is a **method** and must be called with "
+                f"parentheses: ${{faker.{self._name}()}}. (Without the parentheses the "
+                "method object itself is rendered, which leaks a server memory address.)"
+            ),
         )
 
     def __str__(self) -> str:

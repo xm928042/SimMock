@@ -28,7 +28,7 @@ import dateutil.tz
 from typing import Any
 
 from app.template.budget import begin_render, check_budget, end_render
-from app.template.errors import TemplateRenderError, friendly_undefined_error
+from app.template.errors import TemplateRenderError, undefined_hint
 from app.template.sandbox import eval_expression
 from jinja2.exceptions import SecurityError, UndefinedError
 from jinja2.runtime import Undefined
@@ -137,6 +137,12 @@ def _json_default(value: Any) -> Any:
             f"模板里引用了不存在的变量「{name}」。"
             f"它嵌在数组/对象里，求值那一步不会报错，要到序列化时才发现——"
             f"请检查名字拼写，或用 default() 兜底。",
+            message_en=(
+                f"The template references a variable that does not exist: {name}. "
+                "It is nested inside an array/object, so evaluation does not raise; "
+                "the problem only surfaces at serialization time. "
+                "Check the spelling, or use default() as a fallback."
+            ),
         )
     # 最后一环：未知对象退化成 repr 文本，绝不抛异常
     return str(value)
@@ -162,6 +168,11 @@ def _method_not_called_error() -> TemplateRenderError:
         "method_not_called",
         "表达式里引用了一个函数但没有调用它（直接渲染会得到内存地址，不是值）；"
         "请在名字后加括号，例如 `${now()}`。",
+        message_en=(
+            "A function is referenced in the expression but is not called "
+            "(rendering it directly yields a memory address, not a value); "
+            "add parentheses after the name, for example `${now()}`."
+        ),
     )
 
 
@@ -181,6 +192,10 @@ def ensure_json_safe(value: Any, *, _budget: list[int] | None = None) -> None:
         raise TemplateRenderError(
             "unsupported_value",
             "表达式求值得到一个**过大的容器**，无法安全检查；请缩小范围后再渲染。",
+            message_en=(
+                "Expression evaluation produced an **oversized container** that cannot be "
+                "checked safely; narrow the scope and render again."
+            ),
         )
     if isinstance(value, Undefined):
         return
@@ -201,6 +216,7 @@ def ensure_json_safe(value: Any, *, _budget: list[int] | None = None) -> None:
                 raise TemplateRenderError(
                     "unsupported_value",
                     f"对象的键是 {type(k).__name__}，不能作为 JSON 键。",
+                    message_en=f"An object key has type {type(k).__name__}, which cannot be used as a JSON key.",
                 )
             ensure_json_safe(v, _budget=_budget)
         return
@@ -211,6 +227,12 @@ def ensure_json_safe(value: Any, *, _budget: list[int] | None = None) -> None:
         f"表达式求值得到一个**对象**（{type(value).__name__}），"
         "不能直接作为响应值 —— 直接渲染会把它的 repr（含内存地址）写进响应体。"
         "请取它的具体字段，例如 `${request.json.x}` 而不是 `${request}`。",
+        message_en=(
+            f"Expression evaluation produced an **object** ({type(value).__name__}) that "
+            "cannot be used directly as a response value — rendering it would write its repr "
+            "(including the memory address) into the response body. Read one of its fields "
+            "instead, for example `${request.json.x}` rather than `${request}`."
+        ),
     )
 
 
@@ -466,6 +488,11 @@ def render_text(template: str, ctx: dict[str, Any]) -> str:
                 "template_too_complex",
                 "模板里有过多未闭合的 `${`（重扫预算耗尽），已中止渲染 —— "
                 "继续扫描会把服务拖死。请先修掉这些未闭合的 `${`。",
+                message_en=(
+                    "The template contains too many unclosed `${` (the rescan budget was "
+                    "exhausted), so rendering was aborted — continuing to scan would stall "
+                    "the service. Fix these unclosed `${` first."
+                ),
             )
         if not placeholders:
             return template
@@ -488,13 +515,14 @@ def render_text(template: str, ctx: dict[str, Any]) -> str:
                     raise TemplateRenderError(
                         "sandbox_violation",
                         f"沙箱拦截了不安全的访问：{e}",
+                        message_en=f"The sandbox blocked an unsafe access: {e}",
                         original=e,
                     ) from e
                 except UndefinedError as e:
+                    _uf = undefined_hint(expr, ctx)
                     raise TemplateRenderError(
-                        "undefined_variable",
-                        friendly_undefined_error(expr, ctx),
-                        original=e,
+                        "undefined_variable", _uf.zh,
+                        message_en=_uf.en, original=e,
                     ) from e
                 out.append(s)
                 out_len += len(s)
@@ -502,6 +530,7 @@ def render_text(template: str, ctx: dict[str, Any]) -> str:
                 raise TemplateRenderError(
                     "output_too_large",
                     f"渲染输出超过上限 {_MAX_OUTPUT_CHARS} 字符",
+                    message_en=f"Rendered output exceeds the limit of {_MAX_OUTPUT_CHARS} characters",
                 )
             pos = end
         out.append(template[pos:])
@@ -510,6 +539,7 @@ def render_text(template: str, ctx: dict[str, Any]) -> str:
             raise TemplateRenderError(
                 "output_too_large",
                 f"渲染输出超过上限 {_MAX_OUTPUT_CHARS} 字符",
+                message_en=f"Rendered output exceeds the limit of {_MAX_OUTPUT_CHARS} characters",
             )
         return "".join(out)
     finally:

@@ -97,7 +97,15 @@ raise AppError(..., params={"p1": str(resolved)})
 ## 2. 无键 AppError（`tests/test_error_key_ratchet.py` 的基线）
 
 设计 §6.2：动态文案（`str(e)` / 变量 / f-string 求值结果）**不建键**，
-英文界面回退中文 `message`。基线 `keyless_baseline.json` 记 30 条。
+英文界面回退中文 `message`。基线 `keyless_baseline.json` 记 32 条。
+
+其中 `errors.py::str(e)#1` / `#2` 是 **2026-10-30 补记**：
+`app_error_from_value_error()` 工厂自身的两条构造（`err = AppError(code, str(e))`
+与兜底 `return AppError(code, str(e))`）。它们**结构上无法带键** —— 键要从被转的
+异常上取：`I18nValueError` 走上面那支（已经带 `key=`/`params=`），普通
+`ValueError` 本来就没有 i18n 元数据。也就是说这两条代表「所有未挂键的
+`ValueError` 漏斗」，不是漏挂：服务层要英文就得抛 `I18nValueError`。
+AST 棘轮看不到这层语义，所以在基线里显式记账，而不是把它当成可消除的存量。
 
 已逐个实测核实（不是推断）：这些点的 message 全部来自我们自己写的中文
 （`validate_regex_path` / `check_batch_size` / `sanitize_asset_name` /

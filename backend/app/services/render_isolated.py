@@ -198,9 +198,14 @@ def _worker_main(conn) -> None:
             )
             conn.send(("ok", out))
         except TemplateRenderError as e:
-            conn.send(("err", e.code, str(e), getattr(e, "path", None)))
+            conn.send((
+                "err", e.code, str(e), getattr(e, "path", None),
+                getattr(e, "message_en", ""),
+            ))
         except BaseException as e:     # noqa: BLE001 —— 子进程里任何异常都要回传，别静默
-            conn.send(("err", "render_worker_error", f"{type(e).__name__}: {e}", None))
+            conn.send((
+                "err", "render_worker_error", f"{type(e).__name__}: {e}", None, "",
+            ))
 
 
 class _WorkerStartupError(RuntimeError):
@@ -208,7 +213,16 @@ class _WorkerStartupError(RuntimeError):
 
     单独一个类型是为了让 `render_isolated` 给出**部署/启动环境**的文案 ——
     它和"渲染时崩溃（内存不足）"是两回事（第 16/17 轮审计）。
+
+    `en` 是英文半（2026-10-30 i18n）：起点是 `str(e)` 被原样插进英文 message，
+    于是英文界面会看到「failed to start (渲染子进程 30s 内没有 ready…)」——
+    中文夹在英文里。子进程自己抛的启动异常文本（`startup` 帧）语言不可控，
+    按原样透传即可（是 Python 异常文本，不是我们的文案）。
     """
+
+    def __init__(self, zh: str, en: str | None = None) -> None:
+        super().__init__(zh)
+        self.en = en or zh
 
 
 class _Worker:
@@ -248,7 +262,9 @@ class _Worker:
         if not parent_conn.poll(_READY_TIMEOUT_S):
             self.close()
             raise _WorkerStartupError(
-                f"渲染子进程 {_READY_TIMEOUT_S:.0f}s 内没有 ready（import 过慢或资源不足）"
+                f"渲染子进程 {_READY_TIMEOUT_S:.0f}s 内没有 ready（import 过慢或资源不足）",
+                f"The render subprocess was not ready within {_READY_TIMEOUT_S:.0f}s "
+                "(slow imports or insufficient resources)",
             )
         msg = parent_conn.recv()
         if isinstance(msg, tuple) and msg and msg[0] == "startup":
@@ -256,7 +272,9 @@ class _Worker:
             raise _WorkerStartupError(str(msg[1]))
         if not (isinstance(msg, tuple) and msg and msg[0] == "ready"):
             self.close()
-            raise _WorkerStartupError(f"启动握手异常：{msg!r}")
+            raise _WorkerStartupError(
+                f"启动握手异常：{msg!r}", f"Startup handshake failed: {msg!r}"
+            )
 
     def alive(self) -> bool:
         return self.proc is not None and self.proc.is_alive() and self.conn is not None
@@ -365,7 +383,9 @@ def _ensure_pool() -> queue.Queue:
         # 构建期间被 shutdown：不登记、立刻关掉（避免无跟踪的孤儿进程）。
         for w in built:
             w.close()
-        raise _WorkerStartupError("渲染池在构建期间被关闭")
+        raise _WorkerStartupError(
+            "渲染池在构建期间被关闭", "The render pool was closed while it was being built"
+        )
 
 
 def _restart_or_drop(worker: "_Worker") -> bool:
@@ -464,6 +484,10 @@ def _acquire_worker() -> tuple[queue.Queue, "_Worker"]:
     raise TemplateRenderError(
         "render_busy",
         "渲染服务繁忙（没有空闲的渲染进程），请稍后重试。",
+        message_en=(
+            "The render service is busy (no idle render process available). "
+            "Please try again later."
+        ),
         origin="busy",
     )
 
@@ -543,6 +567,14 @@ def render_isolated(payload: dict[str, Any]) -> Any:
             f"渲染子进程启动失败（{e}）。这是**部署/启动环境**问题，不是模板问题："
             "spawn 子进程会重新 import 应用，要求从 backend/ 目录启动，或把配置"
             "export 成环境变量（只写在 .env 文件里、没 export 时子进程读不到）。",
+            message_en=(
+                f"The render subprocess failed to start ({e.en}). This is a "
+                "**deployment/startup environment** issue, not a template issue: "
+                "spawning a subprocess re-imports the application, so it must be "
+                "started from the backend/ directory, or the configuration must be "
+                "exported as environment variables (if it is only written in a .env "
+                "file and not exported, the subprocess cannot read it)."
+            ),
             origin="startup",
         ) from None
     except Exception as e:  # noqa: BLE001 —— spawn 同步失败（cgroup pids / 内存 / fd）
@@ -551,6 +583,11 @@ def render_isolated(payload: dict[str, Any]) -> Any:
             "render_worker_error",
             f"无法启动渲染子进程（{type(e).__name__}）：服务端资源不足"
             "（进程数 / 内存 / fd）。请稍后重试或联系管理员。",
+            message_en=(
+                f"Unable to start the render subprocess ({type(e).__name__}): "
+                "server resources are insufficient (process count / memory / file "
+                "descriptors). Please try again later or contact your administrator."
+            ),
             origin="startup",
         ) from None
     # ⚠️ 把 conn 取成**局部引用**（第 16 轮审计 P3-4）：`close()` 会把 `worker.conn`
@@ -562,6 +599,10 @@ def render_isolated(payload: dict[str, Any]) -> Any:
                 raise TemplateRenderError(
                     "render_worker_error",
                     "渲染进程不可用且重建失败（服务端资源不足），请稍后重试。",
+                    message_en=(
+                        "The render process is unavailable and restarting it failed "
+                        "(server resources are insufficient). Please try again later."
+                    ),
                 )
             conn = worker.conn
         try:
@@ -574,6 +615,10 @@ def render_isolated(payload: dict[str, Any]) -> Any:
                 raise TemplateRenderError(
                     "render_worker_error",
                     "渲染参数嵌套过深，无法传给渲染进程（超过 pickle 递归上限）。",
+                    message_en=(
+                        "The render arguments are nested too deeply to be passed to "
+                        "the render process (exceeding the pickle recursion limit)."
+                    ),
                     origin="payload",
                 ) from None
             except (OSError, EOFError, BrokenPipeError) as e:
@@ -586,6 +631,14 @@ def render_isolated(payload: dict[str, Any]) -> Any:
                     "render_worker_error",
                     "渲染进程异常退出（写管道失败），"
                     + ("已重建；请稍后重试。" if rebuilt else "重建失败，该进程已丢弃；请稍后重试。"),
+                    message_en=(
+                        "The render process exited unexpectedly (writing to the pipe failed). "
+                        + (
+                            "It has been restarted; please try again later."
+                            if rebuilt
+                            else "Restart failed and the process was dropped; please try again later."
+                        )
+                    ),
                     origin="crash",
                 ) from None
             except Exception as e:  # noqa: BLE001 —— 含 PicklingError / TypeError
@@ -598,6 +651,11 @@ def render_isolated(payload: dict[str, Any]) -> Any:
                     "render_worker_error",
                     f"渲染参数无法传给渲染进程（{type(e).__name__}）："
                     "数据银行变量里可能有不可序列化的值。",
+                    message_en=(
+                        f"The render arguments could not be passed to the render "
+                        f"process ({type(e).__name__}): the data bank variables may "
+                        "contain a value that cannot be serialized."
+                    ),
                     origin="payload",
                 ) from None
             if not conn.poll(RENDER_HARD_TIMEOUT_S):
@@ -611,6 +669,12 @@ def render_isolated(payload: dict[str, Any]) -> Any:
                     "render_timeout",
                     f"模板渲染超过 {RENDER_HARD_TIMEOUT_S:.0f}s，已中止（进程已强制终止）。"
                     "请检查模板里有没有超大计算（大指数、超长重复、批量数据生成）。",
+                    message_en=(
+                        f"Template rendering exceeded {RENDER_HARD_TIMEOUT_S:.0f}s and "
+                        "was aborted (the process was force-killed). Check the template "
+                        "for oversized computations (huge exponents, extremely long "
+                        "repeats, bulk data generation)."
+                    ),
                     origin="timeout",
                 )
             msg = conn.recv()
@@ -631,6 +695,18 @@ def render_isolated(payload: dict[str, Any]) -> Any:
                 + ("已重建；" if rebuilt else "重建失败，该进程已丢弃；")
                 + "请简化模板后重试。若**所有**请求都报这一条，先检查启动环境"
                 "（从 backend/ 目录启动、配置已 export）。",
+                message_en=(
+                    "The render process exited unexpectedly (possibly out of memory "
+                    "or a subprocess crash). "
+                    + (
+                        "It has been restarted; "
+                        if rebuilt
+                        else "Restart failed and the process was dropped; "
+                    )
+                    + "please simplify the template and try again. If **every** request "
+                    "reports this, check the startup environment first (start from the "
+                    "backend/ directory and make sure the config is exported)."
+                ),
                 origin="crash",
             ) from None
         if not isinstance(msg, tuple) or len(msg) < 2:
@@ -640,6 +716,10 @@ def render_isolated(payload: dict[str, Any]) -> Any:
             _restart_or_drop(worker)
             raise TemplateRenderError(
                 "render_worker_error", "渲染进程返回了无法识别的结果，已重建。",
+                message_en=(
+                    "The render process returned an unrecognized result; "
+                    "it has been restarted."
+                ),
                 origin="crash",
             )
         if msg[0] == "ok":
@@ -649,6 +729,10 @@ def render_isolated(payload: dict[str, Any]) -> Any:
             _restart_or_drop(worker)
             raise TemplateRenderError(
                 "render_worker_error", "渲染进程返回了无法识别的结果，已重建。",
+                message_en=(
+                    "The render process returned an unrecognized result; "
+                    "it has been restarted."
+                ),
                 origin="crash",
             )
         if msg[1] == "output_too_large":
@@ -657,8 +741,12 @@ def render_isolated(payload: dict[str, Any]) -> Any:
             # 879 MB 常驻）—— 不换掉的话，后续请求继续用这个"胖"进程。
             logger.warning("渲染输出超限，回收该渲染子进程以释放内存")
             _restart_or_drop(worker)
+        # 第 5 位是英文文案（2026-10-30 i18n）。**按长度取**而不是按固定下标：
+        # 老帧只有 4 位（子进程还在跑上一版代码时可能遇到），`msg[4]` 会 IndexError
+        # 把一条正常错误变成裸 500。
         raise TemplateRenderError(
             msg[1], msg[2], path=msg[3],
+            message_en=msg[4] if len(msg) > 4 else "",
             origin="too_large" if msg[1] == "output_too_large" else None,
         )
     finally:

@@ -549,6 +549,14 @@ def render_body_with_fallback(
                     "这段 body 不以 `{` / `[` 开头，但里面有**像指令的键**（如 `$if` / `$then`）"
                     "—— 回退成文本插值会把指令当普通键原样发出去（守卫失效 + 静默错值），"
                     "所以这里直接报错。请把 body 写成合法 JSON，或把那段文字放进 `$raw`。",
+                    message_en=(
+                        "This body does not start with `{` / `[`, but it contains "
+                        "**directive-like keys** (such as `$if` / `$then`) — falling "
+                        "back to text interpolation would send the directives out as "
+                        "ordinary keys (the guard fails and the value is silently "
+                        "wrong), so this is reported as an error. Write the body as "
+                        "valid JSON, or put that text inside `$raw`."
+                    ),
                     path=getattr(e, "path", None),
                 ) from None
             return text_out

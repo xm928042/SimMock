@@ -1,5 +1,7 @@
 {
   "keyless": [
+    "errors.py::str(e)#1",
+    "errors.py::str(e)#2",
     "routers/ai_assist.py::str(e)#1",
     "routers/ai_assist.py::str(e)#2",
     "routers/ai_providers.py::str(e)#1",

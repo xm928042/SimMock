@@ -2345,7 +2345,9 @@ def lint_template(template: str, mode: str = "json") -> str | None:
                 )
             _csyn = find_syntax_error(_cond)
             if _csyn:
-                return f"[lint_expression_syntax] 条件表达式语法错误：`{_cond}` —— {_csyn}。"
+                _csyn_zh, _ = _csyn
+                # 中文半自带「表达式语法错误：」框架，别再套一遍（会重复）
+                return f"[lint_expression_syntax] 条件 `{_cond}` —— {_csyn_zh}。"
 
     # 2c) 表达式语法错：引擎抛 `template_syntax_error`。**静态可判且不会误报** ——
     #     只编译不求值。放在具体规则之后，让 `lint_js_operator` 那类更精准的文案先出。
@@ -2391,8 +2393,10 @@ def lint_template(template: str, mode: str = "json") -> str | None:
     for _expr0 in _syntax_exprs:
         _syn = find_syntax_error(_expr0)
         if _syn:
+            _syn_zh, _ = _syn
             return (
-                f"[lint_expression_syntax] 表达式语法错误：`{_expr0}` —— {_syn}。"
+                # 中文半自带「表达式语法错误：」框架，别再套一遍（会重复）
+                f"[lint_expression_syntax] 表达式 `{_expr0}` —— {_syn_zh}。"
                 "表达式用 **Python 语法**（不是 JS）：`and` / `or` / `x if c else y`。"
             )
 

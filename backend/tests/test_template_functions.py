@@ -835,9 +835,11 @@ def test_big_int_never_breaks_the_gate_itself(expr: str) -> None:
     from app.template.sandbox import _pow_bomb_reason
 
     r = _pow_bomb_reason(expr)  # 不许抛
-    assert r is None or isinstance(r, str), f"{expr} 返回了 {type(r)}"
+    assert r is None or (isinstance(r.zh, str) and isinstance(r.en, str)), f"{expr} 返回了 {type(r)}"
     if r is not None:
-        assert len(r) < 500, f"文案过长，可能插了原始大整数：{r[:120]}"
+        # 双语原因必须都短：长了说明把原始大整数插进了文案
+        for msg in (r.zh, r.en):
+            assert len(msg) < 500, f"文案过长，可能插了原始大整数：{msg[:120]}"
 
 
 def test_known_cost_fail_closed_may_over_reject_a_weird_form() -> None:

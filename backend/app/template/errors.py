@@ -11,6 +11,7 @@ from __future__ import annotations
 import inspect
 import json
 import re
+from dataclasses import dataclass
 from typing import Any
 
 
@@ -57,9 +58,10 @@ _VARS_ROOTS = ("interface", "global")
 # ⚠️ 措辞也要逐条给：bank 是**改名**（接口级还在，只是换了个名字），
 #    project 是**删除**（那一层没了，合并进 global）。混用会让用户以为层级变了。
 # ⚠️ 2026-10-14 收口后，**新加的旧名只有这一处要改**：两条分类分支都从这里取值。
-_LEGACY_ROOTS_NEW: dict[str, tuple[str, str, str]] = {
-    "bank": ("interface", "已改名为", "2026-10-14"),
-    "project": ("global", "已删除，统一为", "2026-10-13"),
+_LEGACY_ROOTS_NEW: dict[str, tuple[str, str, str, str]] = {
+    # (新写法, 中文措辞, 起始日期, 英文措辞)
+    "bank": ("interface", "已改名为", "2026-10-14", "renamed to"),
+    "project": ("global", "已删除，统一为", "2026-10-13", "removed and merged into"),
 }
 _LEGACY_ROOTS = tuple(_LEGACY_ROOTS_NEW)
 
@@ -185,12 +187,33 @@ def _namespace_state(ctx: dict[str, Any], ns: str) -> str:
     return "filled"
 
 
-def _legacy_root_hint(old: str) -> str:
+@dataclass(frozen=True)
+class UndefinedHint:
+    """「变量未定义」的**双语文案对**。
+
+    为什么是「同一函数产出两条」而不是「两条并行函数」：分类判据（变量链回溯、
+    request.json 形态、命名空间普查、旧命名空间映射）有 10 个分支，写两份就会
+    漂移 —— 中文分支修了、英文分支没修，用户看到的英文提示开始指向错误方向。
+    这份仓库已经踩过同类坑（`_LEGACY_ROOTS` 曾有两只各自硬编码的映射）。
+    """
+
+    zh: str
+    en: str
+
+
+def _legacy_root_hint(old: str) -> UndefinedHint:
     """旧命名空间的改写指路文案（**两条分类分支共用**，见 _LEGACY_ROOTS_NEW）。"""
-    new, verb, since = _LEGACY_ROOTS_NEW[old]
-    return (
-        f"变量未定义：vars.{old} {verb} vars.{new}（{since} 起旧写法停止支持）。"
-        f"请把 ${{vars.{old}.x}} 改成 ${{vars.{new}.x}} 再试。"
+    new, verb, since, verb_en = _LEGACY_ROOTS_NEW[old]
+    return UndefinedHint(
+        zh=(
+            f"变量未定义：vars.{old} {verb} vars.{new}（{since} 起旧写法停止支持）。"
+            f"请把 ${{vars.{old}.x}} 改成 ${{vars.{new}.x}} 再试。"
+        ),
+        en=(
+            f"Undefined variable: vars.{old} was {verb_en} vars.{new} "
+            f"(the old form has not been supported since {since}). "
+            f"Rewrite ${{vars.{old}.x}} as ${{vars.{new}.x}} and try again."
+        ),
     )
 
 
@@ -205,11 +228,15 @@ _UPSTREAM_TOKEN_RE = re.compile(
 )
 
 
-def friendly_undefined_error(expr: str, ctx: dict[str, Any] | None) -> str:
-    """把 jinja2 的 UndefinedError 换成点名到变量的纯中文文案。
+def undefined_hint(expr: str, ctx: dict[str, Any] | None) -> UndefinedHint:
+    """把 jinja2 的 UndefinedError 换成点名到变量的**双语**文案。
 
     绝不插值 e.message（那是 CPython 英文原文）。分类依据是 (expr, ctx)
     的结构化回溯，见模块顶部注释。
+
+    ⚠️ 每个分支必须**同时**给出 zh 与 en：分类判据只写一遍，翻译写在旁边。
+       另起一个 `friendly_undefined_error_en()` 照抄判据是**另一个缺陷源**——
+       两个分支一旦分开，修了中文那支、英文那支就开始指错方向。
     """
     ctx = ctx if isinstance(ctx, dict) else {}
     chain: list[str] = []
@@ -236,18 +263,34 @@ def friendly_undefined_error(expr: str, ctx: dict[str, Any] | None) -> str:
         token = _up.group(0)
         if len(token) > _MAX_HINT_CHARS:
             token = token[:_MAX_HINT_CHARS] + "…"
-        return (
-            f"变量未定义：{token}。"
-            "上游快照缺失（A 没调过 / 超过 30 分钟 / 会话不同）或字段名写错时"
-            "都会报这个错；请先用 default(...) 兜底，或先调用上游接口再调本接口。"
+        return UndefinedHint(
+            zh=(
+                f"变量未定义：{token}。"
+                "上游快照缺失（A 没调过 / 超过 30 分钟 / 会话不同）或字段名写错时"
+                "都会报这个错；请先用 default(...) 兜底，或先调用上游接口再调本接口。"
+            ),
+            en=(
+                f"Undefined variable: {token}. "
+                "This error appears when the upstream snapshot is missing (the upstream "
+                "was never called / it is older than 30 minutes / it belongs to another "
+                "session) or when the field name is wrong. Wrap the reference in "
+                "default(...), or call the upstream endpoint before this one."
+            ),
         )
 
     # 连一条变量链都识别不出来（或全通）：通用兜底，只报表达式本身
     if not chain or bad is None:
-        return (
-            f"变量未定义：{_expr_hint(expr)}。"
-            "实时预览用的是一份示例请求，请确认变量名拼写正确、"
-            "且在当前请求里确实存在。"
+        return UndefinedHint(
+            zh=(
+                f"变量未定义：{_expr_hint(expr)}。"
+                "实时预览用的是一份示例请求，请确认变量名拼写正确、"
+                "且在当前请求里确实存在。"
+            ),
+            en=(
+                f"Undefined variable: {_expr_hint(expr)}. "
+                "Live preview uses a sample request — check that the variable name is "
+                "spelled correctly and really exists in the current request."
+            ),
         )
 
     path = _display_path(chain)
@@ -264,24 +307,44 @@ def friendly_undefined_error(expr: str, ctx: dict[str, Any] | None) -> str:
                 # 请求体**就是合法的 JSON 字面量 `null`**：它没有字段可取，但请求体形态
                 # 没问题。上面那句"请确认请求体形态"在这个输入上是在说谎
                 # （2026-10-16 对抗验证实测 R6）。
-                return (
-                    f"变量未定义：{path}。"
-                    f"request.{chain[1]} 是合法的 JSON 字面量 `null` —— "
-                    "请求体没写成对象，所以没有字段可取。"
-                    "要按对象取值，请求体得是 `{...}` 形状。"
+                return UndefinedHint(
+                    zh=(
+                        f"变量未定义：{path}。"
+                        f"request.{chain[1]} 是合法的 JSON 字面量 `null` —— "
+                        "请求体没写成对象，所以没有字段可取。"
+                        "要按对象取值，请求体得是 `{...}` 形状。"
+                    ),
+                    en=(
+                        f"Undefined variable: {path}. "
+                        f"request.{chain[1]} is the literal JSON `null` — the request body "
+                        "is not written as an object, so there are no fields to read. "
+                        "To read fields, the body must be shaped like `{...}`."
+                    ),
                 )
-            return (
-                f"变量未定义：{path}。"
-                f"request.{chain[1]} 是 **null** —— 请求体为空串，或不是合法 JSON"
-                "（例如 application/x-www-form-urlencoded 表单体）。"
-                "表单字段请用 request.form.<name>；"
-                # ⚠️ 建议必须**照做就能解决**。原先写的是
-                # `default(request.json, {})`——实测照做之后拿到的是
-                # `变量未定义：a。请确认变量名拼写正确…`，**绕回本函数要消灭的那句
-                # 误导文案**（模型会去改字段名，白烧一轮修复）。2026-10-16 第十五轮审计实测。
-                f"取字段时用 default(request.{chain[1]}.<字段>, <兜底值>) —— "
-                f"例如 default(request.{chain[1]}.user, '')；"
-                f"直接对 request.{chain[1]} 套 default() 不管用（null 换成 {{}} 后字段照样取不到）。"
+            return UndefinedHint(
+                zh=(
+                    f"变量未定义：{path}。"
+                    f"request.{chain[1]} 是 **null** —— 请求体为空串，或不是合法 JSON"
+                    "（例如 application/x-www-form-urlencoded 表单体）。"
+                    "表单字段请用 request.form.<name>；"
+                    # ⚠️ 建议必须**照做就能解决**。原先写的是
+                    # `default(request.json, {})`——实测照做之后拿到的是
+                    # `变量未定义：a。请确认变量名拼写正确…`，**绕回本函数要消灭的那句
+                    # 误导文案**（模型会去改字段名，白烧一轮修复）。2026-10-16 第十五轮审计实测。
+                    f"取字段时用 default(request.{chain[1]}.<字段>, <兜底值>) —— "
+                    f"例如 default(request.{chain[1]}.user, '')；"
+                    f"直接对 request.{chain[1]} 套 default() 不管用（null 换成 {{}} 后字段照样取不到）。"
+                ),
+                en=(
+                    f"Undefined variable: {path}. "
+                    f"request.{chain[1]} is **null** — the request body is an empty string "
+                    "or not valid JSON (for example an application/x-www-form-urlencoded "
+                    "form body). Use request.form.<name> for form fields; to read a field, "
+                    f"write default(request.{chain[1]}.<field>, <fallback>) — for example "
+                    f"default(request.{chain[1]}.user, ''). Wrapping request.{chain[1]} "
+                    "itself in default() does not help (turning null into {} still leaves "
+                    "no fields to read)."
+                ),
             )
 
     # `faker.<被禁成员>` 不是"拼写错"：它是**平台主动禁掉的**（会改实例状态 /
@@ -289,19 +352,35 @@ def friendly_undefined_error(expr: str, ctx: dict[str, Any] | None) -> str:
     # **反复换名字**，而正确动作是**换写法** —— 白烧重试（2026-10-16）。
     if len(chain) >= 2 and chain[0] == "faker":
         from app.template.functions.faker_fns import BLOCKED as _FAKER_BLOCKED
+        from app.template.functions.faker_fns import BLOCKED_EN as _FAKER_BLOCKED_EN
 
         if chain[1] in _FAKER_BLOCKED:
-            return (
-                f"变量未定义：faker.{chain[1]}。"
-                f"这个成员**不能用于模板**：{_FAKER_BLOCKED[chain[1]]}。"
-                "换个写法，不用改名字。"
+            return UndefinedHint(
+                zh=(
+                    f"变量未定义：faker.{chain[1]}。"
+                    f"这个成员**不能用于模板**：{_FAKER_BLOCKED[chain[1]]}。"
+                    "换个写法，不用改名字。"
+                ),
+                en=(
+                    f"Undefined variable: faker.{chain[1]}. "
+                    f"This member **cannot be used in templates**: "
+                    f"{_FAKER_BLOCKED_EN.get(chain[1], _FAKER_BLOCKED[chain[1]])}. "
+                    "Use a different form — renaming will not help."
+                ),
             )
 
     if not chain[0] == "vars":
-        return (
-            f"变量未定义：{path}。"
-            "实时预览用的是一份示例请求，请确认变量名拼写正确、"
-            "且在当前请求里确实存在。"
+        return UndefinedHint(
+            zh=(
+                f"变量未定义：{path}。"
+                "实时预览用的是一份示例请求，请确认变量名拼写正确、"
+                "且在当前请求里确实存在。"
+            ),
+            en=(
+                f"Undefined variable: {path}. "
+                "Live preview uses a sample request — check that the variable name is "
+                "spelled correctly and really exists in the current request."
+            ),
         )
 
     # 缺的就是命名空间本身（vars / vars.interface / vars.global）
@@ -318,15 +397,31 @@ def friendly_undefined_error(expr: str, ctx: dict[str, Any] | None) -> str:
         if ns and ns not in _VARS_ROOTS:
             # ⚠️ 这段是**硬编码**的（不从 _VARS_ROOTS 派生）：命名空间改名时
             #    必须同步改这里，否则用户被告知一个已经不存在的写法。
-            return (
-                f"变量未定义：{where} 命名空间不存在。"
-                "受支持的是 vars.interface（当前接口的变量：本接口的持久值 + "
-                "本次请求期捕获）与 vars.global（项目级变量）；"
-                "自定义命名空间需要调用方显式塞进上下文才能用。"
+            return UndefinedHint(
+                zh=(
+                    f"变量未定义：{where} 命名空间不存在。"
+                    "受支持的是 vars.interface（当前接口的变量：本接口的持久值 + "
+                    "本次请求期捕获）与 vars.global（项目级变量）；"
+                    "自定义命名空间需要调用方显式塞进上下文才能用。"
+                ),
+                en=(
+                    f"Undefined variable: the {where} namespace does not exist. "
+                    "Supported namespaces are vars.interface (variables of the current "
+                    "endpoint: its persisted values plus anything captured during this "
+                    "request) and vars.global (project-level variables). A custom namespace "
+                    "only works when the caller explicitly puts it into the context."
+                ),
             )
-        return (
-            f"变量未定义：{where} 命名空间里没有任何变量。"
-            "实时预览不跑前置步骤，要「试一试 → 测试发送」后才有值。"
+        return UndefinedHint(
+            zh=(
+                f"变量未定义：{where} 命名空间里没有任何变量。"
+                "实时预览不跑前置步骤，要「试一试 → 测试发送」后才有值。"
+            ),
+            en=(
+                f"Undefined variable: the {where} namespace has no variables. "
+                "Live preview does not run prerequisite steps — values only exist after "
+                "Try it → Send test request."
+            ),
         )
 
     # 命名空间里有东西，只是没这个键
@@ -340,16 +435,38 @@ def friendly_undefined_error(expr: str, ctx: dict[str, Any] | None) -> str:
     if ns and _namespace_state(ctx, ns) == "empty":
         # 空 dict 与"键缺失"在用户看来都是取不到值，但归因完全不同：
         # 空 = 前置步骤还没跑（或没捕获到任何东西），不是拼错。
-        return (
-            f"变量未定义：{path}。"
-            "实时预览不跑前置步骤，要「试一试 → 测试发送」后才有值。"
+        return UndefinedHint(
+            zh=(
+                f"变量未定义：{path}。"
+                "实时预览不跑前置步骤，要「试一试 → 测试发送」后才有值。"
+            ),
+            en=(
+                f"Undefined variable: {path}. "
+                "Live preview does not run prerequisite steps — values only exist after "
+                "Try it → Send test request."
+            ),
         )
     where = f"vars.{ns}" if ns else "vars"
     leaf = _expr_hint(chain[-1])
-    return (
-        f"变量未定义：{where} 里没有名为「{leaf}」的变量"
-        "——可能是变量名拼错了，或捕获规则没有命中。"
+    return UndefinedHint(
+        zh=(
+            f"变量未定义：{where} 里没有名为「{leaf}」的变量"
+            "——可能是变量名拼错了，或捕获规则没有命中。"
+        ),
+        en=(
+            f'Undefined variable: {where} has no variable named "{leaf}" '
+            "— the name may be misspelled, or the capture rule did not match."
+        ),
     )
+
+
+def friendly_undefined_error(expr: str, ctx: dict[str, Any] | None) -> str:
+    """中文文案（历史入口，行为逐字不变）。
+
+    新调用方应改取 `undefined_hint(...)`，把 `en` 一起带给 `TemplateRenderError`
+    的 `message_en`：否则英文界面下这条提示会掉回中文。
+    """
+    return undefined_hint(expr, ctx).zh
 
 
 def _expr_hint(expr: str) -> str:
@@ -386,6 +503,30 @@ _JSON_ERR_CN: dict[str, tuple[str, str]] = {
     "Illegal trailing comma before end of object": ("trailing_comma", "最后一项后面多了一个逗号"),
     "Illegal trailing comma before end of array": ("trailing_comma", "最后一项后面多了一个逗号"),
 }
+
+
+#: `_JSON_ERR_CN` 的英文版，**按细分 code 索引**（不是按中文原文）——
+#: 中文措辞改了英文不会失配；`friendly_json_error_en_detail()` 复用同一套分类。
+_JSON_ERR_EN: dict[str, str] = {
+    "expecting_value": "a value is missing (extra comma, missing content, or an illegal character)",
+    "property_name_unquoted": "property names must be wrapped in double quotes",
+    "missing_comma": "missing comma separator",
+    "missing_colon": "missing colon",
+    "extra_data": "extra content after the JSON ends",
+    "unterminated_string": "unterminated string",
+    "invalid_control_char": "illegal control character inside a string",
+    "invalid_escape": "illegal escape sequence",
+    "not_json_object": "cannot be parsed as a JSON object",
+    "trailing_comma": "trailing comma before the closing bracket",
+}
+
+
+def friendly_json_error_en(e: json.JSONDecodeError) -> str:
+    """同 `friendly_json_error` 的英文版：按**同一套分类**取英文，无命中用 CPython 原文。"""
+    code, _ = friendly_json_error_detail(e)
+    if code:
+        return _JSON_ERR_EN.get(code, e.msg or "invalid JSON")
+    return e.msg or "invalid JSON"
 
 
 def friendly_json_error(e: json.JSONDecodeError) -> str:
@@ -426,12 +567,21 @@ class TemplateRenderError(Exception):
         code: str,
         message: str,
         *,
+        message_en: str = "",
         path: str | None = None,
         original: Exception | None = None,
         origin: str | None = None,
     ):
         self.code = code
         self.message = message
+        #: 英文同义文案。**中文 `message` 一个字都不能省**：`knowledge_for_error()`
+        #: 按中文关键词做归因，且没有 `message_en` 的老消费者仍只读 `message`。
+        #: 空串 = 没提供（前端按当前语言回落中文，与 `description_en` 同一条约定）。
+        #:
+        #: 为什么是「后端给英文」而不是「message_key + 前端目录」：这条链（
+        #: `/template/validate` · `/template/try` · mock 500）的文案带本次的变量名 /
+        #: 表达式片段 / 超时秒数，按键翻译会把细节丢掉（设计 §6.2 的既定分类）。
+        self.message_en = message_en
         self.path = path
         self.original = original
         #: **结构化的错误来源**（可选）：同一个 `code` 可能来自完全不同的原因，
@@ -451,9 +601,13 @@ class TemplateRenderError(Exception):
 
     def to_dict(self) -> dict[str, str | None]:
         """转字典，方便 mock 路由直接序列化成 500 响应体。"""
-        return {
+        out: dict[str, str | None] = {
             "error": "template_render_failed",
             "code": self.code,
             "message": self.message,
             "path": self.path,
         }
+        # 只在有值时出现：没有英文的调用点，响应形状与今天逐字节一致
+        if self.message_en:
+            out["message_en"] = self.message_en
+        return out

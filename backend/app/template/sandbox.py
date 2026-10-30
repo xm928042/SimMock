@@ -17,6 +17,7 @@ import functools
 import os
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
 
@@ -28,7 +29,7 @@ from jinja2.exceptions import (
 )
 from jinja2.sandbox import SandboxedEnvironment
 
-from app.template.errors import TemplateRenderError, friendly_undefined_error
+from app.template.errors import TemplateRenderError, undefined_hint
 
 
 #: 模板里允许在**可变内建容器**（list / set）上访问的属性：只读的那些。
@@ -395,6 +396,10 @@ def _reject_huge_format(fmt: object) -> None:
         raise TemplateRenderError(
             "expression_error",
             "格式串里的宽度太大（上千万级），会一次分配 GB 级字符串，已拒绝。",
+            message_en=(
+                "The width in the format string is too large (tens of millions); "
+                "it would allocate a gigabyte-scale string in one go, so it was rejected."
+            ),
         )
 
 
@@ -542,12 +547,16 @@ def clear_expression_cache() -> None:
 
 
 @lru_cache(maxsize=4096)
-def find_syntax_error(expr: str) -> str | None:
-    """表达式有没有**语法错**？有则返回 jinja 的消息，否则 None。
+def find_syntax_error(expr: str) -> tuple[str, str] | None:
+    """表达式有没有**语法错**？有则返回 `(中文, 英文)` 文案对，否则 None。
 
     供**静态校验**用：只 `compile_expression`、**不求值** —— 所以它 sound 且零副作用，
     能让静态侧与引擎的 `template_syntax_error` 同口径（2026-10-17 审计：
     引擎会报语法错而 lint/validate 一条都不报）。
+
+    ⚠️ **返回二元组而不是单条字符串**：诊断文案要中英双列，且分类判据只写一遍
+    （`_pow_bomb_reason` 的病因分幂 / 重复 / 格式串宽度，英文不能另抄一份分类）。
+    语法错分支：中文用原有的中文框，英文用 Jinja 的 `e.message` 原文。
 
     ⚠️ **带缓存**（2026-10-17 第 5 轮审计 N-9）：`compile_expression` 实测约
     0.16 ms/次，而模板里同一个表达式会重复很多次（`faker.name()` 出现在几十个字段），
@@ -567,12 +576,13 @@ def find_syntax_error(expr: str) -> str | None:
     # 闸是纯函数且带缓存，这里直接复用 —— 一处修完同时消掉"静态侧卡死"与"三处不一致"。
     _bomb = _pow_bomb_reason(expr)
     if _bomb:
-        return f"表达式被拒绝：{_bomb}"
+        return f"表达式被拒绝：{_bomb.zh}", f"Expression rejected: {_bomb.en}"
 
     try:
         _SAFE_ENV.compile_expression(expr)
     except TemplateSyntaxError as e:
-        return e.message
+        # 中文位保留原有措辞（中文框 + Jinja 原文），英文位只给 Jinja 原文。
+        return f"表达式语法错误：{e.message}", e.message
     except Exception:  # noqa: BLE001 —— 编译期的其它异常也算"静态判不了"，不误报
         return None
     return None
@@ -605,7 +615,15 @@ class _TooBig:
 _TOO_BIG = _TooBig()
 
 
-def _fmt_big(n: int) -> str:
+@dataclass(frozen=True)
+class _BigNum:
+    """大整数写进文案的**双语安全形式**：一次判据产出两半，英文位不带汉字。"""
+
+    zh: str
+    en: str
+
+
+def _fmt_big(n: int) -> _BigNum:
     """把可能**极大**的整数安全地写进文案。
 
     ⚠️ CPython 3.11+ 的 int→str 有 **4300 位**上限：`f"{10**10000}"` 会**在报错
@@ -614,11 +632,17 @@ def _fmt_big(n: int) -> str:
     → **裸 500 且 write_log 不执行**（第 15 轮第三轮对抗验证实测：8355 条组合里
     265 条抛同一个 ValueError）。
     `bit_length()` 是 O(1)（只读 size 字段），所以先看位数再决定怎么格式化。
+
+    ⚠️ 返回两半而不是一个字符串：`zh` 半与旧文案逐字一致（调用方原本就写「约」，
+    所以大数时会渲染成「约 约 10^N」——2026-10-30 已把调用方的「约」去掉，
+    改为空格分隔）；`en` 半不能带汉字，用 `about`。
     """
     bits = n.bit_length()
     if bits <= 128:                      # ≤ 39 位十进制，随便 str
-        return str(n)
-    return f"约 10^{int(bits * 0.30103)}"
+        s = str(n)
+        return _BigNum(s, s)
+    exp = int(bits * 0.30103)
+    return _BigNum(f"约 10^{exp}", f"about 10^{exp}")
 #: 重复闸：字符串按**字符数**、列表/元组按**元素数**（Jinja 会把字面量重复**常量折叠**
 #: 进生成源码，成本 ≈1 KB/元素，比字符串贵约三个数量级 —— 见 `_repeat_reason`）。
 _REPEAT_MAX_CHARS = 10_000_000
@@ -756,7 +780,19 @@ def _fold(node: ast.AST) -> int | float | None:
     return None
 
 
-def _pow_reason(node: ast.BinOp) -> str | None:
+@dataclass(frozen=True)
+class _Reason:
+    """规模闸命中的**双语原因**：分类判据只写一遍，`.zh` / `.en` 是同一次判断的两条文案。
+
+    为什么不是两个平行的 `_reason` / `_reason_en` 函数：病因分类有幂 / 序列重复 /
+    格式串宽度等多条分支，写两份必然漂移（中文侧修了、英文侧没修）。
+    """
+
+    zh: str
+    en: str
+
+
+def _pow_reason(node: ast.BinOp) -> _Reason | None:
     """一次 `a ** b` 的规模估算（按**结果位数上界**，不是指数大小）。
 
     ⚠️ 消息里**不能插值大整数**（2026-10-17 第 13 轮自查踩到）：CPython 3.11+ 的
@@ -767,7 +803,10 @@ def _pow_reason(node: ast.BinOp) -> str | None:
     if exp is _TOO_BIG or base is _TOO_BIG:
         # 操作数本身就是确凿的大数（如 `(1000000*1000001) ** 2`）→ 直接拒。
         # 不处理的话两者都落不进下面的 `isinstance(..., int)` 分支 → 放行。
-        return "幂运算的操作数是一个超过上限的大数，太大"
+        return _Reason(
+            "幂运算的操作数是一个超过上限的大数，太大",
+            "a power operand is a number beyond the limit, which is too large",
+        )
     if exp is not None and isinstance(exp, float):
         # 浮点幂会迅速溢出成 inf（`2.0**10**8` 立刻返回 inf），耗时与指数无关 → 无害
         # （第 13 轮审计实测：第一版把 `2 ** 0.5`（开平方）/ `2 ** 10.0` 都误伤了）
@@ -783,16 +822,29 @@ def _pow_reason(node: ast.BinOp) -> str | None:
             # 430 位整数）实测 **101.5 s**、`** 10000` 也是 103 s —— 等于没断。
             # 14276 bit × 64 ≈ 91 万 bit，落在 `_POW_MAX_RESULT_BITS`（1e6）之内。
             if exp > 64:
-                return "指数很大且底数不是常量，可能算出天文数字"
+                return _Reason(
+                    "指数很大且底数不是常量，可能算出天文数字",
+                    "the exponent is large and the base is not a constant; the result could be astronomically large",
+                )
             return None
         if isinstance(base, int) and abs(base) > 1:
             bits = exp * base.bit_length()
             if bits > _POW_MAX_RESULT_BITS:
                 # `bits` 可能是 10001 位整数（`10 ** (10**10000)`）→ 必须过 `_fmt_big`
-                return f"幂运算的结果约 {_fmt_big(bits // 3)} 位数字，太大"
+                _digits = _fmt_big(bits // 3)
+                # 不再写「约 {zh}」：`_fmt_big` 的大数半**自带**「约」
+                # （旧文案会渲染成「约 约 10^N 位数字」）。空格配合两半都成立：
+                # 精确值 →「的结果 123456 位数字」，大数 →「的结果 约 10^N 位数字」。
+                return _Reason(
+                    f"幂运算的结果 {_digits.zh} 位数字，太大",
+                    f"the power result would have {_digits.en} digits, which is too large",
+                )
         return None                     # 底数不增长（1/-1/0/浮点）或指数很小 → 无害
     if base is not None and isinstance(base, int) and abs(base) > 1:
-        return "整数底数配非常量指数，可能算出天文数字"
+        return _Reason(
+            "整数底数配非常量指数，可能算出天文数字",
+            "an integer base with a non-constant exponent could produce an astronomically large number",
+        )
     return None
 
 
@@ -826,7 +878,7 @@ def _seq_kind_and_len(node: ast.AST) -> tuple[str, int] | None:
 _UNKNOWN_SEQ_WORST = 1000
 
 
-def _repeat_reason_loose(node: ast.BinOp) -> str | None:
+def _repeat_reason_loose(node: ast.BinOp) -> _Reason | None:
     """`非字面量序列 * 大整数` 的兜底判据（第 14 轮审计 P0-4）。
 
     ⚠️ `_seq_kind_and_len` 只认字面量 —— 左操作数换成 Call/Filter/Subscript 就看不见：
@@ -839,7 +891,10 @@ def _repeat_reason_loose(node: ast.BinOp) -> str | None:
         n = _fold(n_node)
         if n is _TOO_BIG:
             # 重复次数本身就是确凿的大数（折得出但超界）→ 直接拒。
-            return f"重复次数是一个超过 {_FOLD_MAX_RESULT} 的大数，太大"
+            return _Reason(
+                f"重复次数是一个超过 {_FOLD_MAX_RESULT} 的大数，太大",
+                f"the repeat count is a number above {_FOLD_MAX_RESULT}, which is too large",
+            )
         if n is None or not isinstance(n, int) or n <= _REPEAT_MAX_ELEMS:
             continue
         # ⚠️ 另一侧折叠出来是**数字**（int/float）→ 这是数值乘法，结果是数字、
@@ -851,14 +906,17 @@ def _repeat_reason_loose(node: ast.BinOp) -> str | None:
             continue
         inner = _seq_kind_and_len(seq_node)
         if inner is None:
-            return (
-                f"把一个长度未知的序列重复 {_fmt_big(n)} 次，"
-                f"太大（上限 {_REPEAT_MAX_ELEMS}）"
+            _count = _fmt_big(n)
+            return _Reason(
+                f"把一个长度未知的序列重复 {_count.zh} 次，"
+                f"太大（上限 {_REPEAT_MAX_ELEMS}）",
+                f"repeating a sequence of unknown length {_count.en} times "
+                f"is too large (limit {_REPEAT_MAX_ELEMS})",
             )
     return None
 
 
-def _repeat_reason(node: ast.BinOp) -> str | None:
+def _repeat_reason(node: ast.BinOp) -> _Reason | None:
     """一次 `seq * n` 的规模估算。
 
     ⚠️ 字符串与列表/元组的**成本模型不同**（第 13 轮审计 P0-3）：Jinja 在 parse 阶段就把
@@ -871,15 +929,21 @@ def _repeat_reason(node: ast.BinOp) -> str | None:
         return None
     kind, total = info
     if kind == "str" and total > _REPEAT_MAX_CHARS:
-        return f"重复出的字符串约 {total} 个字符，太大（上限 {_REPEAT_MAX_CHARS}）"
+        return _Reason(
+            f"重复出的字符串约 {total} 个字符，太大（上限 {_REPEAT_MAX_CHARS}）",
+            f"the repeated string would be about {total} characters, which is too large (limit {_REPEAT_MAX_CHARS})",
+        )
     if kind == "seq" and total > _REPEAT_MAX_ELEMS:
-        return f"重复出的列表约 {total} 个元素，太大（上限 {_REPEAT_MAX_ELEMS}）"
+        return _Reason(
+            f"重复出的列表约 {total} 个元素，太大（上限 {_REPEAT_MAX_ELEMS}）",
+            f"the repeated list would be about {total} elements, which is too large (limit {_REPEAT_MAX_ELEMS})",
+        )
     return None
 
 
 @lru_cache(maxsize=4096)
-def _pow_bomb_reason(expr: object) -> str | None:
-    r"""表达式里有没有"会算很久**且持有 GIL**"的运算？有则返回原因。
+def _pow_bomb_reason(expr: object) -> _Reason | None:
+    r"""表达式里有没有"会算很久**且持有 GIL**"的运算？有则返回 `(中文, 英文)` 原因。
 
     ⚠️ 为什么必须有这道闸（2026-10-17 第 12 轮审计 F1 实测）：`budget.check_budget()`
     是**协作式**的，只在渲染循环里检查 —— **单条表达式内部没有检查点**。
@@ -910,10 +974,17 @@ def _pow_bomb_reason(expr: object) -> str | None:
         # ⚠️ 判据要**去掉字符串字面量**再扫（2026-10-17 第 14 轮审计 P2-1）：第一版直接
         # `"**" in expr`，于是 `'**' ~ 'x'`（字符串拼接）也被拒 —— 实测基线 OK、我这版 ERR。
         if "**" in _strip_str_literals(expr):
-            return "表达式含幂运算且用了模板专属语法，静态判不了规模（已拒绝）"
+            return _Reason(
+                "表达式含幂运算且用了模板专属语法，静态判不了规模（已拒绝）",
+                "the expression contains exponentiation together with template-only syntax, "
+                "so its size cannot be determined statically (rejected)",
+            )
         for m in _LEX_MUL_RE.finditer(expr):
             if int(m.group(1).replace("_", "")) > _REPEAT_MAX_CHARS:
-                return "重复次数太大（词法兜底）"
+                return _Reason(
+                    "重复次数太大（词法兜底）",
+                    "the repeat count is too large (lexical fallback)",
+                )
         return None
     for node in ast.walk(tree):
         if not isinstance(node, ast.BinOp):
@@ -927,7 +998,10 @@ def _pow_bomb_reason(expr: object) -> str | None:
             # 1742 MB）。这里只看**字面量格式串**，变量格式串交运行时。
             fmt = node.left
             reason = (
-                "格式串里的宽度太大"
+                _Reason(
+                    "格式串里的宽度太大",
+                    "the width in the format string is too large",
+                )
                 if isinstance(fmt, ast.Constant) and _format_width_too_big(fmt.value)
                 else None
             )
@@ -966,9 +1040,17 @@ def eval_expression(expr: str, ctx: dict[str, Any]) -> Any:
             # ⚠️ 前缀**不能**写死"幂运算"：`_bomb` 的病因有幂 / 序列重复 / 格式串宽度
             #    三种，全冠以"幂运算"会让 AI 照着去改一个模板里根本不存在的 `**`
             #    （第 15 轮实测文案："表达式里的幂运算被拒绝：把一个长度未知的序列重复 100000 次"）。
-            f"表达式被拒绝：{_bomb}。"
+            f"表达式被拒绝：{_bomb.zh}。"
             "（这类运算会在一次 C 调用里算很久并**占住整个服务**，所以直接拒绝；"
             "确实需要大数请改用字符串/查表。）",
+            # 英文用拼接而不用 f-string：中英两半取自同一个 `_Reason` 的不同语言字段
+            # （`_bomb.zh` / `_bomb.en`），f-string 同名插值守卫对孪生半没法比较。
+            message_en=(
+                "Expression rejected: " + _bomb.en + ". "
+                "(Such an operation can run for a very long time inside a single C call and "
+                "hold the entire service, so it is rejected outright; if you really need large "
+                "numbers, use strings or a lookup table instead.)"
+            ),
         )
     try:
         if _EXPR_CACHE_SIZE > 0:
@@ -978,32 +1060,38 @@ def eval_expression(expr: str, ctx: dict[str, Any]) -> Any:
         result = compiled(**ctx)
     except TemplateSyntaxError as e:
         message = f"表达式语法错误：{e.message}"
+        message_en = f"Expression syntax error: {e.message}"
         # 高频误用引导：$if / $switch 分支的条件里误包了 ${...}
         # （${} 只用于"值"位置；指令条件处直接写表达式本身）
         if expr.lstrip().startswith("$"):
             message += "；条件表达式里不要再包 ${...}——直接写表达式本身，"
             message += "例如 \"$if\": \"request.query.plan == 'pro'\""
+            message_en += "; do not wrap ${...} inside a condition expression — write the expression itself, "
+            message_en += "for example \"$if\": \"request.query.plan == 'pro'\""
         raise TemplateRenderError(
             "template_syntax_error",
             message,
+            message_en=message_en,
             original=e,
         ) from e
     except UndefinedError as e:
+        _uf = undefined_hint(expr, ctx)
         raise TemplateRenderError(
-            "undefined_variable",
-            friendly_undefined_error(expr, ctx),
-            original=e,
+            "undefined_variable", _uf.zh,
+            message_en=_uf.en, original=e,
         ) from e
     except SecurityError as e:
         raise TemplateRenderError(
             "sandbox_violation",
             f"沙箱拦截了不安全的访问：{e}",
+            message_en=f"The sandbox blocked an unsafe access: {e}",
             original=e,
         ) from e
     except Exception as e:  # 调用内置函数时的 ValueError / TypeError 等
         raise TemplateRenderError(
             "expression_error",
             f"表达式求值失败：{e}",
+            message_en=f"Expression evaluation failed: {e}",
             original=e,
         ) from e
 
@@ -1016,15 +1104,16 @@ def eval_expression(expr: str, ctx: dict[str, Any]) -> Any:
             # 任何强制操作都会触发 UndefinedError
             str(result)
         except UndefinedError as e:
+            _uf = undefined_hint(expr, ctx)
             raise TemplateRenderError(
-                "undefined_variable",
-                friendly_undefined_error(expr, ctx),
-                original=e,
+                "undefined_variable", _uf.zh,
+                message_en=_uf.en, original=e,
             ) from e
         except SecurityError as e:
             raise TemplateRenderError(
                 "sandbox_violation",
                 f"沙箱拦截了不安全的访问：{e}",
+                message_en=f"The sandbox blocked an unsafe access: {e}",
                 original=e,
             ) from e
     return result

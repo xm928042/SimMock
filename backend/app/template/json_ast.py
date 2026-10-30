@@ -38,7 +38,11 @@ from app.template.engine import (
     normalize_request_shorthand,
     render_text,
 )
-from app.template.errors import TemplateRenderError, friendly_json_error_detail
+from app.template.errors import (
+    TemplateRenderError,
+    friendly_json_error_detail,
+    friendly_json_error_en,
+)
 from app.template.sandbox import eval_expression
 
 
@@ -66,6 +70,18 @@ _DIRECTIVE_TYPOS = {
     "$swtich": "拼写应为 `$switch`",
     "$iff": "拼写应为 `$if`",
     "$raww": "拼写应为 `$raw`",
+}
+
+#: `_DIRECTIVE_TYPOS` 的英文版，**逐键对应**（同一张表的两列，加键要两处都加）。
+_DIRECTIVE_TYPOS_EN = {
+    "$repeat": (
+        'to loop over an array write ["${repeat(array, as=\'x\')}", element...] '
+        '(the first array element is ${repeat(...)}, not $repeat)'
+    ),
+    "$Repeat": "directive names are case-sensitive; see the user manual §7 for the correct form",
+    "$swtich": "the spelling is `$switch`",
+    "$iff": "the spelling is `$if`",
+    "$raww": "the spelling is `$raw`",
 }
 
 
@@ -340,13 +356,22 @@ def _reject_unknown_dollar_keys(obj: dict[str, Any], path: str) -> None:
             continue
         if not looks_like_directive_typo(k):
             continue          # 与任何指令都不像 → 当普通数据（$oid / $schema / $ref / $id …）
-        hint = _DIRECTIVE_TYPOS.get(k)
-        tail = f" {hint}" if hint else ""
+        hint_zh = _DIRECTIVE_TYPOS.get(k)
+        # `_zh` / `_en` 后缀是「同一动态片段的两种语言对应体」的约定，
+        # 守卫 `test_english_keeps_the_same_interpolations` 依赖它判断配对。
+        tail_zh = f" {hint_zh}" if hint_zh else ""
+        hint_en = _DIRECTIVE_TYPOS_EN.get(k)
+        tail_en = f" {hint_en}" if hint_en else ""
         raise TemplateRenderError(
             "unknown_directive",
             f"未知指令 {k!r}（像是指令名的笔误）。本平台支持的指令："
-            f"{'、'.join(sorted(_RESERVED_KEYS))}。{tail}"
-            "确实要原样输出这个 `$` 键，把它包进 `$raw`（`$raw` 的值不参与渲染）。",
+            f"{'、'.join(sorted(_RESERVED_KEYS))}。{tail_zh}"
+            "确实要原样输出这个 `$` 键，把它包进 `$raw`（`$raw` 的值不参与渲染）。", message_en=(
+                f"Unknown directive {k!r} (probably a typo in the directive name). "
+                f"Directives supported by this platform: {', '.join(sorted(_RESERVED_KEYS))}."
+                f"{tail_en}"
+                " To output this `$` key as-is, wrap it in `$raw` (the value of `$raw` is not rendered)."
+            ),
             path=f"{path}.{k}" if path else k,
         )
 
@@ -416,7 +441,7 @@ def _eval_repeat_args(
     value = eval_expression(expr, ctx)
     if isinstance(value, bool):
         raise TemplateRenderError(
-            "repeat_invalid_args", "repeat() 参数不能是布尔值"
+            "repeat_invalid_args", "repeat() 参数不能是布尔值", message_en="repeat() argument must not be a boolean"
         )
     # 容忍数字字符串（HTTP 请求体中数字常以字符串传输，如 {"num": "5"}）
     if isinstance(value, str) and re.fullmatch(r"-?\d+", value.strip()):
@@ -424,12 +449,12 @@ def _eval_repeat_args(
     if isinstance(value, int):
         if value < 0:
             raise TemplateRenderError(
-                "repeat_invalid_args", "repeat 次数不能为负数"
+                "repeat_invalid_args", "repeat 次数不能为负数", message_en="repeat count must not be negative"
             )
         if value > _REPEAT_MAX_ITEMS:
             raise TemplateRenderError(
                 "repeat_limit_exceeded",
-                f"repeat 次数超过上限 {_REPEAT_MAX_ITEMS}",
+                f"repeat 次数超过上限 {_REPEAT_MAX_ITEMS}", message_en=f"repeat count exceeds the limit of {_REPEAT_MAX_ITEMS}",
             )
         return value, None, None
     if isinstance(value, (list, tuple)):
@@ -437,12 +462,12 @@ def _eval_repeat_args(
         if len(items) > _REPEAT_MAX_ITEMS:
             raise TemplateRenderError(
                 "repeat_limit_exceeded",
-                f"repeat 数组长度超过上限 {_REPEAT_MAX_ITEMS}",
+                f"repeat 数组长度超过上限 {_REPEAT_MAX_ITEMS}", message_en=f"repeat array length exceeds the limit of {_REPEAT_MAX_ITEMS}",
             )
         return None, items, as_name
     raise TemplateRenderError(
         "repeat_invalid_args",
-        f"repeat 参数必须是整数或数组，收到 {type(value).__name__}",
+        f"repeat 参数必须是整数或数组，收到 {type(value).__name__}", message_en=f"repeat expects an integer or an array, got {type(value).__name__}",
     )
 
 
@@ -476,7 +501,7 @@ def _eval_node(
     if depth > _MAX_NEST_DEPTH:
         raise TemplateRenderError(
             "nesting_limit_exceeded",
-            f"模板嵌套超过上限 {_MAX_NEST_DEPTH} 层（防递归耗尽）",
+            f"模板嵌套超过上限 {_MAX_NEST_DEPTH} 层（防递归耗尽）", message_en=f"template nesting exceeds the limit of {_MAX_NEST_DEPTH} levels (guards against recursion exhaustion)",
             path=path,
         )
     check_budget()
@@ -510,7 +535,7 @@ def _eval_object(
         if not isinstance(set_def, dict):
             raise TemplateRenderError(
                 "set_invalid",
-                "$set 的值必须是对象（变量名→表达式映射）",
+                "$set 的值必须是对象（变量名→表达式映射）", message_en="$set must be an object (variable name → expression mapping)",
                 path=f"{path}.$set",
             )
         sub_ctx = dict(ctx)
@@ -525,7 +550,7 @@ def _eval_object(
         branches = obj["$switch"]
         if not isinstance(branches, list):
             raise TemplateRenderError(
-                "switch_invalid", "$switch 必须是数组", path=f"{path}.$switch"
+                "switch_invalid", "$switch 必须是数组", message_en="$switch must be an array", path=f"{path}.$switch"
             )
         for i, br in enumerate(branches):
             if not isinstance(br, dict):
@@ -590,7 +615,7 @@ def _expand_repeat(
     if len(arr) < 2:
         raise TemplateRenderError(
             "repeat_missing_template",
-            "${repeat(...)} 后面必须跟至少一个模板元素",
+            "${repeat(...)} 后面必须跟至少一个模板元素", message_en="${repeat(...)} must be followed by at least one template element",
             path=path,
         )
     count, items, as_name = _eval_repeat_args(args_expr, ctx)
@@ -932,12 +957,13 @@ def render_json(template_str: str, ctx: dict[str, Any]) -> str:
                 # 避免补引号绕过 `test_fallback_must_not_silently_emit_directive_keys`。
                 # 注意这里看的是**解析结果**，不是原文子串（见 `_tree_has_directive_keys`）。
                 if tree is None or _tree_has_directive_keys(tree):
-                    cn_code, cn_msg = friendly_json_error_detail(e)
+                    cn_code, msg_zh = friendly_json_error_detail(e)
+                    msg_en = friendly_json_error_en(e)
                     raise TemplateRenderError(
                         # 细分 code（2026-10-30 i18n）：`json_parse_error` 对应 9 种
                         # 中文，前端翻不了；详见 friendly_json_error_detail 的注释。
                         f"json_{cn_code}" if cn_code else "json_parse_error",
-                        f"第 {e.lineno} 行第 {e.colno} 列：{cn_msg}",
+                        f"第 {e.lineno} 行第 {e.colno} 列：{msg_zh}", message_en=f"Line {e.lineno}, column {e.colno}: {msg_en}",
                         original=e,
                     ) from e
 
@@ -953,7 +979,7 @@ def render_json(template_str: str, ctx: dict[str, Any]) -> str:
         if len(out) > _MAX_OUTPUT_CHARS:
             raise TemplateRenderError(
                 "output_too_large",
-                f"渲染输出超过上限 {_MAX_OUTPUT_CHARS} 字符",
+                f"渲染输出超过上限 {_MAX_OUTPUT_CHARS} 字符", message_en=f"rendered output exceeds the limit of {_MAX_OUTPUT_CHARS} characters",
             )
         if _is_static_tree(tree):
             _STATIC_CACHE.put(template_str, out, size=max(len(template_str), len(out)))
