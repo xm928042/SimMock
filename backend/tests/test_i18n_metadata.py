@@ -539,6 +539,25 @@ def _errors_map_keys() -> set[str]:
     return {e["key"] for e in data["entries"]}
 
 
+
+def _flat_catalog(locale: str, domain: str) -> dict[str, str]:
+    """读 `src/locales/<locale>/<domain>.ts` 这种**单层**目录（单引号值）。
+
+    与 `_catalog`（errors.ts 的两层嵌套 + 双引号）分开：两类文件由不同机制维护，
+    混用同一个解析器会让其中一类的格式变化静默吃掉另一类的内容。
+    """
+    root = pathlib.Path(_REPO_ROOT)
+    text = (root / f"frontend/src/locales/{locale}/{domain}.ts").read_text(encoding="utf-8")
+    out: dict[str, str] = {}
+    for line in text.split("\n"):
+        if line.lstrip().startswith("//"):
+            continue
+        m = re.match(r"^  ([A-Za-z_]\w*): '((?:[^'\\]|\\.)*)',?$", line)
+        if m:
+            out[m.group(1)] = m.group(2).replace("\\'", "'").replace("\\\\", "\\")
+    assert out, f"{domain}.ts 一条都没读到（格式变了？）"
+    return out
+
 def test_catalog_reader_sees_every_map_key():
     """哨兵：`_catalog` 必须读全 —— map 里的每条键都要在目录里读到。
 
@@ -609,3 +628,61 @@ async def test_setting_save_error_carries_key(session):
     assert body.get("params", {}).get("p1") == "Default outbound proxy for AI", body
     # 中文 message 一个字不动（知识库按它做关键词匹配）
     assert "「AI 全局默认出口代理」须以 http:// 或 https:// 开头" in body.get("message", ""), body
+
+
+def test_thinking_node_carries_note_key():
+    """AI 思考节点的 note 要带翻译键（`AiAssistDrawer` 的 `noteText` 按它渲染）。
+
+    思考面板的 `stage` 早就走 STAGE_KEY 映射了，只有 `note` 一直是裸中文：
+    英文界面下「思考过程」里出现「第 2 轮校验失败：…」。
+    """
+    import asyncio
+
+    from app.services import ai_assist as svc
+
+    svc._generation_status.clear()
+    svc._set_progress(
+        "k1", "validating", 2, 3,
+        note="第 2 轮生成结果（校验中）",
+        note_key="aiAssist.thinkRoundValidating",
+        note_params={"p1": 2},
+    )
+    node = svc._generation_status["k1"]["nodes"][-1]
+    assert node["note_key"] == "aiAssist.thinkRoundValidating", node
+    assert node["note_params"] == {"p1": 2}, node
+    # 中文原文必须保留（老客户端 / 日志读它）
+    assert node["note"] == "第 2 轮生成结果（校验中）", node
+    svc._generation_status.clear()
+
+    # 键必须真的在中英目录里 + 插值参数对得上
+    zh, en = _flat_catalog("zh-CN", "aiAssist"), _flat_catalog("en", "aiAssist")
+    for leaf, params in (
+        ("thinkRoundValidating", {"p1"}),
+        ("thinkRoundFailed", {"p1", "p2"}),
+    ):
+        assert leaf in zh and leaf in en, f"aiAssist.{leaf} 不在中英目录"
+        holes = set(re.findall(r"\{(\w+)\}", en[leaf]))
+        assert holes == params, f"aiAssist.{leaf} 的占位符 {holes} ≠ 调用点参数 {params}"
+    # ⚠️ 只断言 _set_progress 本身是不够的：把生产调用点的 note_key 拼错，上面
+    #    那段照旧绿（实测踩到）。这里再用 AST 钉住每个带 note= 的 _set_progress
+    #    调用必须同时带 note_key=，且它的键确实在目录里。
+    import ast
+
+    src = pathlib.Path("app/services/ai_assist.py").read_text(encoding="utf-8")
+    calls = []
+    for n in ast.walk(ast.parse(src)):
+        if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                and n.func.id == "_set_progress"):
+            continue
+        kws = {k.arg for k in n.keywords}
+        if "note" in kws:
+            calls.append((n.lineno, kws, n))
+    assert len(calls) == 2, f"带 note= 的 _set_progress 调用应为 2 处，实得 {len(calls)}"
+    for lineno, kws, n in calls:
+        assert "note_key" in kws, f"ai_assist.py:{lineno} 的 _set_progress 没带 note_key"
+        assert "note_params" in kws, f"ai_assist.py:{lineno} 的 _set_progress 没带 note_params"
+        key_kw = next(k for k in n.keywords if k.arg == "note_key")
+        assert isinstance(key_kw.value, ast.Constant), f"ai_assist.py:{lineno} 的 note_key 不是常量"
+        leaf = key_kw.value.value.split(".")[-1]
+        assert leaf in zh and leaf in en, f"ai_assist.py:{lineno} 的 {key_kw.value.value} 不在目录里"
+

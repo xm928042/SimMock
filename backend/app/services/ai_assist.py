@@ -102,7 +102,9 @@ _generation_status: dict[str, dict] = {}
 
 def _set_progress(key: str | None, stage: str, round_no: int | None = None,
                   max_rounds: int | None = None, note: str | None = None,
-                  output: str | None = None, reasoning: str | None = None) -> None:
+                  output: str | None = None, reasoning: str | None = None,
+                  note_key: str | None = None,
+                  note_params: dict[str, object] | None = None) -> None:
     if not key:
         return
     prev = _generation_status.get(key, {})
@@ -121,6 +123,11 @@ def _set_progress(key: str | None, stage: str, round_no: int | None = None,
             "round": round_no,
             "stage": stage,
             "note": note[:200],
+            # 2026-10-30 i18n：思考面板的 stage 早已走 STAGE_KEY，只有 note 是裸中文。
+            # note 仍是中文原文（老客户端与日志读它），前端有 note_key 且当前语言
+            # 真译了才按键渲染。
+            "note_key": note_key,
+            "note_params": note_params or None,
             # AI 的所有输出（完整 content + 思考 reasoning，不截断）
             "output": output or "",
             "reasoning": reasoning or "",
@@ -3473,6 +3480,8 @@ async def assist(
         last_syntax_notes = parsed.get("syntax_notes", [])
         _set_progress(status_key, "validating", attempts, max_attempts,
                       note=f"第 {attempts} 轮生成结果（校验中）",
+                      note_key="aiAssist.thinkRoundValidating",
+                      note_params={"p1": attempts},
                       output=_last_raw_output.get().get("content"),
                       reasoning=_last_raw_output.get().get("reasoning"))
         # 强校验：渲染前 lint 高发语法错误。双点号（request..）为确定性
@@ -3558,6 +3567,9 @@ async def assist(
         hint_block = ""
         _set_progress(status_key, "repairing", attempts, max_attempts,
                       note=f"第 {attempts} 轮校验失败：{err}",
+                      note_key="aiAssist.thinkRoundFailed",
+                      # p2 是引擎的渲染错误原文（中文诊断），与 note 的其余部分不同源
+                      note_params={"p1": attempts, "p2": err},
                       output=_last_raw_output.get().get("content"),
                       reasoning=_last_raw_output.get().get("reasoning"))
         if prompt_variant == "enhanced":

@@ -45,6 +45,9 @@ export default {
   stageTipValidating: 'Generation finished; validating with a real local render',
   stageTipRepairing: 'The previous round failed; feeding the errors back to the model',
   stageWithRound: '{label} (round {round}/{max}) — {tip}',
+  // Thinking-node note: the backend sends Chinese text + note_key; render by key
+  thinkRoundValidating: 'Round {p1} result (validating)',
+  thinkRoundFailed: 'Round {p1} failed validation: {p2}',
   stagePlain: '{label} — {tip}',
   generatingHint: 'AI is generating (multi-round local validation can take 1-2 minutes); closing the page does not lose progress',
   taskRunningHint: 'A generation task is running; you will be reminded to check the result when it finishes',

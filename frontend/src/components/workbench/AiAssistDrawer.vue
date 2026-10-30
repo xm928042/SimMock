@@ -123,7 +123,7 @@
             >
               <el-collapse-item :name="'thinking'" :title="t('aiAssist.thinkingProcess')">
                 <div v-for="(n, i) in m.meta.thinking_nodes" :key="i" class="aa-think-node">
-                  <div class="aa-think-note">{{ n.note }}</div>
+                  <div class="aa-think-note">{{ noteText(n) }}</div>
                   <template v-if="n.reasoning">
                     <div class="aa-think-label">{{ t('aiAssist.thinking') }}</div>
                     <body-preview-box :text="n.reasoning" format="text" max-height="200px" />
@@ -204,7 +204,7 @@
           <el-collapse-item v-for="n in progress.nodes" :key="n.round" :name="String(n.round)">
             <template #title>
               <el-tag size="small" type="danger">{{ t('aiAssist.roundFail', { n: n.round }) }}</el-tag>
-              <span class="aa-gen-node-note">{{ n.note }}</span>
+              <span class="aa-gen-node-note">{{ noteText(n) }}</span>
             </template>
             <body-preview-box v-if="n.preview" :text="n.preview" format="text" max-height="200px" />
           </el-collapse-item>
@@ -414,6 +414,16 @@ function errorText(m: ThreadMsg): string {
   return m.meta?.error ?? ''
 }
 
+/** 思考节点的 note 文案：有 note_key 且**当前语言**真译了 → 按键；否则回落后端原文。
+ *
+ *  同一个闸门坑（`fallbackLocale: 'zh-CN'` 下 `te()` 会为只在 zh 有的键返回 true），
+ *  见 errorText.ts 的 hasKeyInCurrentLocale。 */
+function noteText(n: { note?: string; note_key?: string | null; note_params?: Record<string, unknown> | null }): string {
+  const k = n.note_key
+  if (k && hasKeyInCurrentLocale(k)) return t(k, { ...(n.note_params ?? {}) })
+  return n.note ?? ''
+}
+
 /** 折叠/展开单条回复 */
 function toggleMsg(m: ThreadMsg) {
   m.expanded = !m.expanded
@@ -496,7 +506,15 @@ const progress = ref<{
   round?: number
   max_rounds?: number
   updated_at?: number
-  nodes?: { round?: number; stage?: string; note?: string; preview?: string }[]
+  nodes?: {
+    round?: number
+    stage?: string
+    note?: string
+    /** 后端给的翻译键 + 插值；note 仍是中文原文（老客户端与日志读它） */
+    note_key?: string | null
+    note_params?: Record<string, unknown> | null
+    preview?: string
+  }[]
 } | null>(null)
 
 let progressTimer: ReturnType<typeof setInterval> | null = null

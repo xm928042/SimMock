@@ -44,6 +44,9 @@ export default {
   stageTipValidating: '生成完成，正在本地真实渲染校验',
   stageTipRepairing: '上一轮未通过，正在把错误回喂给模型修复',
   stageWithRound: '{label}（第 {round}/{max} 轮） —— {tip}',
+  // 思考节点 note：后端给中文原文 + note_key，界面按键渲染
+  thinkRoundValidating: '第 {p1} 轮生成结果（校验中）',
+  thinkRoundFailed: '第 {p1} 轮校验失败：{p2}',
   stagePlain: '{label} —— {tip}',
   generatingHint: 'AI 正在生成（多轮本地校验可能需要 1-2 分钟），关闭页面也不会丢失进度',
   taskRunningHint: '生成任务进行中，完成后会自动提醒您查看结果',

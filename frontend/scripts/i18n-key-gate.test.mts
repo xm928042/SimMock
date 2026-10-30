@@ -69,5 +69,20 @@ for (const [file, label] of CASES) {
     teUses.map(([l, n]) => `${file}:${n} ${l.trim()}`).join('\n    '))
 }
 
+// ---- 3) 思考节点 note：第三个闸门消费点 ----
+// 后端 `_set_progress` 现在带 `note_key` / `note_params`（思考面板的 stage 早已走
+// STAGE_KEY，只有 note 是裸中文）。模板必须绑 `noteText(n)`，不能直接 `n.note`。
+{
+  const src = read('components/workbench/AiAssistDrawer.vue')
+  yes(/function noteText\([\s\S]{0,400}?hasKeyInCurrentLocale\(k\)/.test(src),
+    'AiAssistDrawer.noteText 用 hasKeyInCurrentLocale 判键', '')
+  yes(src.includes('{{ noteText(n) }}'), '思考节点模板绑 noteText(n)')
+  const bare = src.split('\n')
+    .map((line, i) => [line, i + 1] as const)
+    .filter(([line]) => /\{\{\s*n\.note\s*\}\}/.test(line))
+  yes(bare.length === 0, '模板里没有直出 n.note',
+    bare.map(([l, n]) => `AiAssistDrawer.vue:${n} ${l.trim()}`).join('\n    '))
+}
+
 console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)
 if (fails) process.exit(1)
