@@ -128,6 +128,41 @@ yes(gatedSqlOnly.length > 0,
   '试运行两态 / 前置步骤警告仍限定在 SQL 卡（C4 不跑 SQL、不挂前置步骤）')
 
 // ---------------------------------------------------------------------------
+// C5 前置步骤清单 + 生成说明的归属（审计 I-4）
+// ---------------------------------------------------------------------------
+// C5 的 after 是 `[{"op_id": 1}, ...]`——只有裸数字，用户没法核对
+// 「7 是不是查订单」。服务端下发 steps_detail（id→名字），卡片必须渲染。
+// 生成说明（explain）同理：C4/C5/C8 三种 diff 卡都该显示，只放在
+// SQL 分支里等于模板卡看不到「为什么这么改」。
+yes(render.includes('card.steps_detail'), '模板渲染 C5 前置步骤清单 card.steps_detail')
+
+// 只断言「字段访问出现在编译产物里」不够：把 v-if 改成字面量 false
+// （或任何恒假条件）时字段还在，卡片却永远不显示——这正是形状守卫
+// 最常见的假绿。改成钉**驱动条件**：那个元素的 v-if 必须引用 steps_detail。
+let stepsDetailDriven = false
+walk(ast, (n) => {
+  if (n.type !== 1) return
+  const drives = (n.props ?? []).some(
+    (p) => p.type === 7 && p.name === 'if'
+      && String(p.exp?.content ?? '').includes('steps_detail'),
+  )
+  if (drives) stepsDetailDriven = true
+})
+yes(stepsDetailDriven,
+  '前置步骤清单的 v-if 由 card.steps_detail 驱动（不是恒假）')
+
+let stepsInSqlOnly = false
+let explainInSqlOnly = false
+walk(ast, (n) => {
+  if (n.type !== 1 || !gatedByIsSqlCard(n)) return
+  const t = subtreeText(n)
+  if (t.includes('card.steps_detail')) stepsInSqlOnly = true
+  if (t.includes('card.explain')) explainInSqlOnly = true
+})
+yes(!stepsInSqlOnly, '前置步骤清单不在 SQL 专属条件内（C5 卡也要看到）')
+yes(!explainInSqlOnly, '生成说明不只属于 SQL 卡（C4/C5 也要能看到）')
+
+// ---------------------------------------------------------------------------
 // 通道判定与 dock 同源（审计 I-3 / 变异 B）
 // ---------------------------------------------------------------------------
 yes(/routeDiffCard\(\s*props\.card\s*\)/.test(setup),

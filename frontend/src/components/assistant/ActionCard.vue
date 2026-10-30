@@ -62,6 +62,19 @@
         <span class="ai-diff-label">{{ t('aiAssistant.actionSqlName') }}</span>
         <span>{{ card.name }}</span>
       </p>
+      <!-- C5 确认清单：顺序即执行顺序，名字来自服务端真值。
+           before/after 里只有裸 op_id，光看数字用户没法核对改了什么（审计 I-4）。 -->
+      <div v-if="card.steps_detail && card.steps_detail.length" class="ai-card-meta ai-steps">
+        <span class="ai-diff-label">{{ t('aiAssistant.actionPreStepsList') }}</span>
+        <ol class="ai-steps-list">
+          <li v-for="(s, i) in card.steps_detail" :key="s.op_id">
+            <span class="ai-steps-name">{{ i + 1 }}. {{ s.name || `#${s.op_id}` }}</span>
+            <span v-if="!s.required" class="ai-steps-optional">
+              {{ t('aiAssistant.actionPreStepsOptional') }}
+            </span>
+          </li>
+        </ol>
+      </div>
       <!-- 试运行两态与「必需前置步骤」是 C8 专属：C4 不跑 SQL、也不挂前置步骤 -->
       <template v-if="isSqlCard">
         <p v-if="card.run_ok === true" class="ai-card-meta ai-card-meta--ok">
@@ -84,8 +97,9 @@
           <pre class="ai-diff-code">{{ card.after }}</pre>
         </div>
       </div>
-      <p v-if="isSqlCard && card.explain" class="ai-card-meta">
-        <span class="ai-diff-label">{{ t('aiAssistant.actionSqlExplain') }}</span>
+      <!-- 生成说明：C4 是模板说明、C5 是排序理由、C8 是 SQL 说明——三种都该给 -->
+      <p v-if="card.explain" class="ai-card-meta">
+        <span class="ai-diff-label">{{ t('aiAssistant.actionExplain') }}</span>
         <span>{{ card.explain }}</span>
       </p>
       <div class="ai-card-acts">
@@ -282,6 +296,25 @@ const recoverText = computed(() =>
   display: flex;
   gap: 8px;
   margin-top: 8px;
+}
+/* C5 前置步骤清单：顺序有意义（执行顺序），用有序列表表达 */
+.ai-steps {
+  flex-direction: column;
+  gap: 2px;
+}
+.ai-steps-list {
+  margin: 0;
+  padding-left: 0;
+  list-style: none;
+  line-height: 1.7;
+}
+.ai-steps-name {
+  color: var(--mp-color-text-primary);
+}
+.ai-steps-optional {
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--mp-color-text-secondary);
 }
 .ai-btn {
   padding: 4px 12px;

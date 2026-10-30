@@ -1572,17 +1572,27 @@ def build_pre_steps_system_prompt(ui_lang: str = "zh") -> str:
 
 
 def _format_op_catalog(ops: list[Any]) -> str:
-    """把本项目的操作清单压成模型可读的短行（每行一个 op_id）。"""
+    """把本项目的操作清单压成模型可读的短行（每行一个 op_id）。
+
+    脱敏口径与数据银行列表页**同一套**（``routers/bank.py`` 的
+    ``_operation_for_list``）：正文里的口令/签名、URL 里的 query 都要掩码。
+    不脱敏就是权限倒置——只读成员在列表页看到的是 ``token='***'``，
+    让 AI 生成前置步骤却能把明文送进模型，还可能被回显到 explain 里
+    （审计 I-1）。
+    """
+    from app.utils.redact import redact_text, redact_url
+
     lines: list[str] = []
     for op in ops:
         name = getattr(op, "name", "") or ""
         op_type = getattr(op, "op_type", "") or ""
         if op_type == "db_query":
-            detail = re.sub(r"\s+", " ", getattr(op, "sql_text", None) or "")[:200]
+            masked = redact_text(getattr(op, "sql_text", None) or "") or ""
+            detail = re.sub(r"\s+", " ", masked)[:200]
         else:
             detail = (
                 f"{getattr(op, 'http_method', None) or 'GET'} "
-                f"{getattr(op, 'http_url', None) or ''}"
+                f"{redact_url(getattr(op, 'http_url', None) or '')}"
             )[:200]
         lines.append(f"- op_id={op.id}｜{name}｜{op_type}｜{detail}")
     return "\n".join(lines)
@@ -1619,8 +1629,12 @@ def _normalize_pre_steps(
         if not isinstance(item, dict):
             raise ReplyParseError("bad_shape", "每个前置步骤必须是 JSON 对象")
         op_id = item.get("op_id")
-        if isinstance(op_id, str) and op_id.strip().isdigit():
-            op_id = int(op_id.strip())
+        if isinstance(op_id, str):
+            # isdigit() 对 '²' 这类上标数字也返回 True，而 int('²') 抛
+            # ValueError——它不是 AppError，会一路逃逸成 500（审计 M-1）。
+            raw = op_id.strip()
+            if raw.isascii() and raw.isdigit():
+                op_id = int(raw)
         if isinstance(op_id, bool) or not isinstance(op_id, int):
             raise ReplyParseError("bad_shape", "前置步骤缺少整数 op_id")
         if op_id not in allowed_ids:
@@ -1797,6 +1811,7 @@ async def generate_sql(
     attempt_logger: Any = None,
     override: dict | None = None,
     user: Any | None = None,
+    current_sql: str | None = None,
 ) -> dict[str, Any]:
     """AI 生成只读 SQL 并在选定数据源上真实试运行校验（失败回喂修复）。
 
@@ -1839,6 +1854,11 @@ async def generate_sql(
             "content": (
                 f"用户需求：{intent}\n\n"
                 f"数据源「{datasource.name}」的表结构：\n{schema}"
+                + (
+                    f"\n\n现有 SQL（在此基础上按需求修改，不要从零重写）：\n"
+                    f"{current_sql}"
+                    if current_sql else ""
+                )
             ),
         }
     )

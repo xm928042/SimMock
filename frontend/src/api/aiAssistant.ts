@@ -389,6 +389,11 @@ export interface ActionCardState {
   /** C8 生成说明与试运行结果（只读展示，不参与载荷）。 */
   explain?: string | null
   run_ok?: boolean | null
+  /**
+   * C5 确认清单的可读形态（顺序即执行顺序）。`after` 里只有裸 op_id，
+   * 只给数字等于没披露——用户没法核对「7 是不是查订单」（审计 I-4）。
+   */
+  steps_detail?: { op_id: number; name: string; required: boolean }[]
   /** C8 目标披露：服务端查出的名称真值，让用户核对「挂到哪、用哪个库」。 */
   project_name?: string | null
   api_path?: string | null

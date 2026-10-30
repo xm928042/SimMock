@@ -144,6 +144,58 @@ async def _c8_target_example(
     return api, ex
 
 
+async def _c8_datasource_usable(session: AsyncSession, project, ds) -> bool:
+    """单个数据源能否用于 C8（启用 + 项目级准入）。判据的单一入口。
+
+    C8 的两条入口（create 选唯一源 / update 用操作绑定的源）必须过
+    **同一道**闸：只按 project_id + is_enabled 选源时，项目管理员在项目级
+    禁掉的预设仍会被拿去生成并试跑（审计 I-2）。抽成函数是为了让 update
+    分支不必复制一份判据——两处各写一份，将来必然漂移。
+    """
+    from app.errors import AppError
+    from app.services.step_runner import check_datasource_project_access
+
+    if not getattr(ds, "is_enabled", True):
+        return False
+    try:
+        await check_datasource_project_access(session, project, ds)
+    except AppError:
+        # 项目级未准入 = 预期结果，静默排除（不刷日志）
+        return False
+    except Exception:  # noqa: BLE001 — 闸本身故障：排除该源，但必须可查
+        logger.warning(
+            "数据源 %s「%s」准入检查异常，本次按不可用处理",
+            ds.id, getattr(ds, "name", ""), exc_info=True,
+        )
+        return False
+    return True
+
+
+async def _c8_target_operation(
+    session: AsyncSession, project_id: int, ctx_op_id: Any, keyword: str,
+):
+    """定位「要改的那个操作」：ctx.operation_id 优先，其次按名称唯一匹配。
+
+    ctx 是前端随手给的、不可信——给了 id 就必须回查归属；归属不符直接
+    返回 None，**不回落**关键词匹配（否则「指错 id 反而改到同名操作」，
+    比失败更难发现）。没给 id 时按名称唯一匹配，零个或多个都不猜。
+    """
+    from app.models.bank_operation import BankOperation
+
+    if ctx_op_id is not None:
+        if isinstance(ctx_op_id, bool) or not isinstance(ctx_op_id, int):
+            return None
+        op = await session.get(BankOperation, ctx_op_id)
+        if op is None or op.project_id != project_id:
+            return None
+        return op
+    rows = (await session.execute(
+        select(BankOperation).where(BankOperation.project_id == project_id)
+    )).scalars().all()
+    hits = [o for o in rows if o.name and o.name in (keyword or "")]
+    return hits[0] if len(hits) == 1 else None
+
+
 async def _c8_datasource(session: AsyncSession, project):
     """项目内**可用**数据源：唯一才用。
 
@@ -155,9 +207,7 @@ async def _c8_datasource(session: AsyncSession, project):
     人类路径（run/test/预览）走的是 check_datasource_project_access，
     C8 不能绕过同一道闸。过滤后再判唯一：被拒的源不参与「多源」计数。
     """
-    from app.errors import AppError
     from app.models.data_source import DataSource
-    from app.services.step_runner import check_datasource_project_access
 
     rows = (await session.execute(
         select(DataSource).where(
@@ -167,20 +217,8 @@ async def _c8_datasource(session: AsyncSession, project):
     )).scalars().all()
     usable = []
     for ds in rows:
-        try:
-            await check_datasource_project_access(session, project, ds)
-        except AppError:
-            # 项目级未准入 = 预期结果，静默排除（不刷日志）
-            continue
-        except Exception:  # noqa: BLE001 — 闸本身故障：排除该源，但必须可查
-            # 静默 `except Exception: continue` 的后果（审计 MIN-1）：源 A 因
-            # 故障被排除、系统改用源 B，而日志里查不到「为什么没用 A」。
-            logger.warning(
-                "数据源 %s「%s」准入检查异常，本次按不可用处理",
-                ds.id, getattr(ds, "name", ""), exc_info=True,
-            )
-            continue
-        usable.append(ds)
+        if await _c8_datasource_usable(session, project, ds):
+            usable.append(ds)
     return usable[0] if len(usable) == 1 else None
 
 
@@ -218,24 +256,54 @@ async def _sql_action(
     if found is None:
         return None
     api, ex = found
-    datasource = await _c8_datasource(session, project)
+    # create / update 之分（2026-10-30）：改已有操作时目标不是「新建一条」，
+    # 而是某个已存在的 BankOperation。授权键、载荷字段、before 全都跟着变。
+    sql_mode = plan.args.get("sql_mode") or "create"
+    target_op = None
+    if sql_mode == "update":
+        target_op = await _c8_target_operation(
+            session, project_id, ctx.get("operation_id"),
+            plan.args.get("keyword") or text,
+        )
+        if target_op is None:
+            # 指不到「唯一那个操作」就不猜：改错对象的代价比失败大。
+            return None
+    datasource = None
+    if target_op is not None and target_op.datasource_id:
+        from app.models.data_source import DataSource as _DS
+
+        bound = await session.get(_DS, target_op.datasource_id)
+        if (bound is not None and bound.project_id == project_id
+                and await _c8_datasource_usable(session, project, bound)):
+            datasource = bound
+    if datasource is None:
+        datasource = await _c8_datasource(session, project)
     if datasource is None:
         return None
 
+    grant_action = "update" if sql_mode == "update" else "create"
     if not await check_grant(
         session, user_id=user.id, conversation_id=conv.id,
-        project_id=project_id, capability="sql", action="create",
+        project_id=project_id, capability="sql", action=grant_action,
     ):
         # 先问授权再生成：生成要真连库试运行，没授权就跑是白烧 token 与连接。
         return {
-            "kind": "grant", "capability": "sql", "action": "create",
+            "kind": "grant", "capability": "sql", "action": grant_action,
             "example_id": ex.id, "project_id": project_id,
         }
 
     from app.services.ai_assist import generate_sql
 
+    # generate_sql 内部会 commit 释放连接，之后 ORM 可能过期——先取局部量。
+    before_sql = (target_op.sql_text or "") if target_op is not None else None
+    op_id = target_op.id if target_op is not None else None
+    op_name = (target_op.name or "") if target_op is not None else ""
+
     try:
-        result = await generate_sql(session, datasource, intent=text, user=user)
+        result = await generate_sql(
+            session, datasource, intent=text, user=user,
+            current_sql=before_sql or None,
+        )
     except Exception as exc:  # noqa: BLE001 — 生成层的错误一律降级为手册
         logger.warning("C8 生成失败，回落手册：%s", str(exc)[:200])
         return None
@@ -246,7 +314,7 @@ async def _sql_action(
         "kind": "diff",
         "capability": "sql",
         "payload_kind": "sql",
-        "action": "create",
+        "action": grant_action,
         "project_id": project_id,
         # 目标披露（审计 I-5）：卡片必须能让用户核对「确认的清单」=「要执行
         # 的清单」。只给 id 用户看不懂，这里给服务端查出的名称真值。
@@ -255,11 +323,12 @@ async def _sql_action(
         "example_name": ex.name,
         "datasource_name": datasource.name,
         "example_id": ex.id,
-        "operation_id": None,
+        "operation_id": op_id,
         "datasource_id": datasource.id,
-        # 操作名取用户原话（人类 name 限 100，这里取前 50 留余量）
-        "name": (text.strip()[:50] or "AI 生成的 SQL 操作"),
-        "before": None,
+        # 操作名：改已有操作时用它的现名（改名不是本能力的意图）；
+        # 新建时取用户原话（人类 name 限 100，这里取前 50 留余量）。
+        "name": op_name or (text.strip()[:50] or "AI 生成的 SQL 操作"),
+        "before": before_sql,
         "after": sql,
         "explain": (result or {}).get("explain"),
         "run_ok": (result or {}).get("run_ok"),
@@ -408,18 +477,23 @@ async def _template_action(
 
     from app.services.ai_assist import assist
 
-    result = await assist(
-        session, project_id,
-        intent=text,
-        mode="json",
-        context={
-            "method": api_method, "path": api_path,
-            "query": {}, "headers": {}, "body": None, "path_params": {},
-        },
-        current_template=before_body,
-        ui_lang="en" if str(locale).lower().startswith("en") else "zh",
-        user=user,
-    )
+    try:
+        result = await assist(
+            session, project_id,
+            intent=text,
+            mode="json",
+            context={
+                "method": api_method, "path": api_path,
+                "query": {}, "headers": {}, "body": None, "path_params": {},
+            },
+            current_template=before_body,
+            ui_lang="en" if str(locale).lower().startswith("en") else "zh",
+            user=user,
+        )
+    except Exception as exc:  # noqa: BLE001 — 生成层异常一律降级到手册
+        # 与 C8 同口径（审计 M-1）：assist 抛非 AppError 时不能把整轮打成 500。
+        logger.warning("C4 生成失败，回落手册：%s", str(exc)[:200])
+        return None
     template = result.get("template") or ""
     if not template:
         # 生成失败（模型 / 解析 / 试运行全挂）：不造一张空 diff 卡让用户
@@ -495,6 +569,10 @@ async def _pre_steps_action(
         return None
     allowed_ids = {op.id for op in ops}
     catalog = _format_op_catalog(list(ops))
+    # 披露用：op_id → 名字。卡片上只给裸数字等于没披露（C4/C8 同口径，
+    # 审计 I-4）——用户无法核对「7 是不是查订单」。必须在 commit 前取，
+    # generate_pre_steps 内部会 commit 让 ORM 过期。
+    step_names = {op.id: (op.name or "") for op in ops}
 
     granted = await check_grant(
         session, user_id=user.id, conversation_id=conv.id,
@@ -516,16 +594,22 @@ async def _pre_steps_action(
     api_method, api_path = api.method, api.path
     project_name = project.name
 
-    result = await generate_pre_steps(
-        session, project_id,
-        intent=text,
-        allowed_ids=allowed_ids,
-        catalog=catalog,
-        current_steps=before_steps,
-        target=f"{api_method} {api_path}｜示例 {example_name}",
-        ui_lang="en" if str(locale).lower().startswith("en") else "zh",
-        user=user,
-    )
+    try:
+        result = await generate_pre_steps(
+            session, project_id,
+            intent=text,
+            allowed_ids=allowed_ids,
+            catalog=catalog,
+            current_steps=before_steps,
+            target=f"{api_method} {api_path}｜示例 {example_name}",
+            ui_lang="en" if str(locale).lower().startswith("en") else "zh",
+            user=user,
+        )
+    except Exception as exc:  # noqa: BLE001 — 生成层异常一律降级到手册
+        # 与 C8 同口径：模型/解析层的意外不能把整轮打成 500。C4/C5 此前
+        # 都没有这层兜底（审计 M-1），一个非 AppError 就能穿透到 SSE。
+        logger.warning("C5 生成失败，回落手册：%s", str(exc)[:200])
+        return None
     # 落卡前最后一道门：模型输出是 untrusted 的，op_id 必须回查本项目真值。
     # 与 generate_pre_steps 内部共用同一个纯函数（判据单一入口），
     # 但这里不能省——测试桩/将来的新调用方都绕过第一道。
@@ -552,6 +636,12 @@ async def _pre_steps_action(
         "example_name": example_name,
         "before": json.dumps(before_steps, ensure_ascii=False, indent=2),
         "after": json.dumps(steps, ensure_ascii=False, indent=2),
+        # 确认清单的可读形态：顺序即执行顺序，名字让用户能核对。
+        "steps_detail": [
+            {"op_id": s["op_id"], "name": step_names.get(s["op_id"], ""),
+             "required": s.get("required", True)}
+            for s in steps
+        ],
         "explain": result.get("explain") or "",
     }
 

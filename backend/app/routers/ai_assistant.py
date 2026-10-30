@@ -365,22 +365,63 @@ def _template_payload_kind(
     return "pre_steps" if has_steps else "response_template"
 
 
-def _build_pre_steps_or_400(
-    *, example_id: int, project_id: int, pre_steps: list[dict] | None,
+async def _build_pre_steps_or_400(
+    *, session: AsyncSession, example_id: int, project_id: int,
+    pre_steps: list[dict] | None,
 ) -> dict:
-    """build_pre_steps_payload 的 400 口径包装（审计 Important 2）。
+    """build_pre_steps_payload 的 400 口径包装 + **归属闸**（审计 C-1）。
 
     服务层抛 ValueError 是既定契约（纯函数好单测），端点必须转 400——
     此前三处直接调用，>10 步时未捕获 → 500 internal_error。
+
+    归属闸（2026-10-30 审计 C-1）：生成侧的白名单只保护「模型产出」那
+    一份载荷；preview / 签票 / apply 收的是**客户端 HTTP body**。此前它们
+    只查步数，于是项目 A 的成员能直接 POST 项目 B 的操作 id——三道门全过
+    （RBAC/授权/票据都只看 A），落库后 A 的公开 mock 执行前置步骤时按
+    (id, project_id=A) 查不到 → 永久 500，而他从没有过 B 的任何权限。
+
+    「不存在」与「不属于本项目」合并成同一个 400 文案：分开报就变成
+    跨项目 id 的存在性 oracle。
     """
+    from sqlalchemy import select as _sel
+
+    from app.models.bank_operation import BankOperation
+
+    steps = pre_steps or []
+    # 形状先钉死：op_id 非正整数会静默落进 JSON 列，执行时才 500。
+    ids: set[int] = set()
+    for s in steps:
+        if not isinstance(s, dict):
+            raise AppError(ErrorCode.BAD_REQUEST, "前置步骤元素必须是对象",
+                           key="errors.aiAssistant.invalidForm")
+        op_id = s.get("op_id")
+        if isinstance(op_id, bool) or not isinstance(op_id, int) or op_id <= 0:
+            raise AppError(ErrorCode.BAD_REQUEST,
+                           "前置步骤的 op_id 必须是正整数",
+                           key="errors.aiAssistant.invalidForm")
+        ids.add(op_id)
     try:
-        return build_pre_steps_payload(
+        built = build_pre_steps_payload(
             example_id=example_id, project_id=project_id,
-            pre_steps=pre_steps or [],
+            pre_steps=steps,
         )
     except ValueError as exc:
         raise AppError(ErrorCode.BAD_REQUEST, str(exc),
                        key="errors.aiAssistant.invalidForm") from exc
+    if ids:
+        rows = (await session.execute(
+            _sel(BankOperation.id).where(
+                BankOperation.project_id == project_id,
+                BankOperation.id.in_(ids),
+            )
+        )).scalars().all()
+        if set(rows) != ids:
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "前置步骤引用的操作不存在或不属于当前项目",
+                key="errors.aiAssistant.invalidForm",
+            )
+    return built
 
 
 def _build_sql_payload_from_request(payload) -> dict:
@@ -648,7 +689,8 @@ async def issue_confirm_token(
             raise AppError(ErrorCode.FORBIDDEN, "本会话未获得修改授权",
                            key="errors.aiAssistant.grantRejected")
         if kind == "pre_steps":
-            built = _build_pre_steps_or_400(
+            built = await _build_pre_steps_or_400(
+                session=session,
                 example_id=ex.id, project_id=project.id,
                 pre_steps=payload.pre_steps,
             )
@@ -1109,7 +1151,8 @@ async def preview_template_apply(
     if not granted:
         return {"requires_grant": True}
     if kind == "pre_steps":
-        built = _build_pre_steps_or_400(
+        built = await _build_pre_steps_or_400(
+            session=session,
             example_id=ex.id, project_id=project.id,
             pre_steps=payload.pre_steps,
         )
@@ -1172,7 +1215,8 @@ async def apply_template(
 
     kind = _template_payload_kind(payload.response_body, payload.pre_steps)
     if kind == "pre_steps":
-        built = _build_pre_steps_or_400(
+        built = await _build_pre_steps_or_400(
+            session=session,
             example_id=ex.id, project_id=project.id,
             pre_steps=payload.pre_steps,
         )

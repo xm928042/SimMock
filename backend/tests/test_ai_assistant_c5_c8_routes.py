@@ -93,13 +93,21 @@ PRE_STEPS = [{"op_id": 1, "order": 0, "continue_on_error": False}]
 async def test_c5_preview_confirm_apply_and_undo(session):
     """C5 接线：preview(pre_steps) → 签票 → apply → 真写入 → 撤销恢复。"""
     owner, proj, api, ex, ds = await _seed(session, "t8c5")
+    # 归属闸（审计 C-1）之后，载荷里的 op_id 必须是本项目真实存在的操作——
+    # 旧用例写死 op_id=1，项目里并没有这条操作，它固化的正是被修掉的那个洞。
+    op = BankOperation(project_id=proj.id, name="查订单", op_type="db_query",
+                       sql_text="SELECT 1")
+    session.add(op)
+    await session.commit()
+    await session.refresh(op)
+    pre_steps = [{"op_id": op.id, "order": 0, "continue_on_error": False}]
     conv = await _conv(session, owner, proj.id)
     async with _client() as c:
         await _grant(c, "t8c5", conv.id, proj.id, "pre_steps", "update")
 
         r_prev = await c.post(
             f"/api/v1/ai/assistant/actions/examples/{ex.id}/preview",
-            json={"conversation_id": conv.id, "pre_steps": PRE_STEPS},
+            json={"conversation_id": conv.id, "pre_steps": pre_steps},
             headers=_bearer("t8c5"),
         )
         assert r_prev.status_code == 200, r_prev.text[:300]
@@ -111,7 +119,7 @@ async def test_c5_preview_confirm_apply_and_undo(session):
         r_tok = await c.post(
             "/api/v1/ai/assistant/actions/confirm-token",
             json={"conversation_id": conv.id, "kind": "template",
-                  "example_id": ex.id, "pre_steps": PRE_STEPS,
+                  "example_id": ex.id, "pre_steps": pre_steps,
                   "payload_digest": prev["payload_digest"]},
             headers=_bearer("t8c5"),
         )
@@ -120,7 +128,7 @@ async def test_c5_preview_confirm_apply_and_undo(session):
 
         r_app = await c.post(
             f"/api/v1/ai/assistant/actions/examples/{ex.id}/apply",
-            json={"conversation_id": conv.id, "pre_steps": PRE_STEPS,
+            json={"conversation_id": conv.id, "pre_steps": pre_steps,
                   "confirm_token": token},
             headers=_bearer("t8c5"),
         )
@@ -129,7 +137,7 @@ async def test_c5_preview_confirm_apply_and_undo(session):
         action_id = r_app.json()["action_id"]
 
     await session.refresh(ex)
-    assert ex.pre_steps == PRE_STEPS, "C5 写入必须落到示例 pre_steps"
+    assert ex.pre_steps == pre_steps, "C5 写入必须落到示例 pre_steps"
     action = await session.get(AIAction, action_id)
     assert action is not None and action.capability == "pre_steps", (
         f"capability 必须按载荷路由为 pre_steps，实际 {action.capability}"
@@ -300,3 +308,153 @@ async def test_c8_preview_rejects_write_sql(session):
             headers=_bearer("t8c8w"),
         )
         assert r.status_code == 400, r.text[:300]
+
+
+# ---------------------------------------------------------------------------
+# 写入侧归属闸（审计 C-1 / C-2，2026-10-30）
+# ---------------------------------------------------------------------------
+# 生成侧的白名单只保护「模型产出」那一份载荷；preview / 签票 / apply
+# 三处收的是**客户端 HTTP body** 里的 pre_steps。此前它们只查步数上限，
+# 于是项目 A 的成员可以直接 POST 一个项目 B 的操作 id：
+#   - 三道门全过（RBAC 查 A、授权查 A、票据绑定的是这份已含跨项目 id 的载荷）；
+#   - 落库后 A 的公开 mock 执行前置步骤时按 (id, project_id=A) 查不到 → 500。
+# 一个项目成员能让另一个项目的模板永久 500，而他从没有过 B 的任何权限。
+#
+# 修法与 C8 的 assert_c8_datasource 同口径：合并「不存在」与「不属于本项目」
+# 为同一个 400 文案——分开报会变成跨项目 id 的存在性 oracle。
+
+async def _seed_foreign_operation(session, tag: str):
+    """在**另一个用户的另一个项目**里建一条操作，返回其 id。"""
+    other = User(username=f"{tag}o", password_hash=hash_password("p"))
+    session.add(other)
+    await session.commit()
+    await session.refresh(other)
+    op_proj = Project(code=f"{tag}op", name=f"{tag}-other", owner_id=other.id)
+    session.add(op_proj)
+    await session.commit()
+    await session.refresh(op_proj)
+    op = BankOperation(
+        project_id=op_proj.id, name="别人的查询", op_type="db_query",
+        sql_text="SELECT secret FROM other",
+    )
+    session.add(op)
+    await session.commit()
+    await session.refresh(op)
+    return op
+
+
+async def test_c5_preview_rejects_foreign_operation_id(session):
+    """跨项目的 op_id → preview 400（不是 200 也不是 500）。"""
+    owner, proj, api, ex, ds = await _seed(session, "c5f1")
+    foreign = await _seed_foreign_operation(session, "c5f1")
+    conv = await _conv(session, owner, proj.id)
+    async with _client() as c:
+        await _grant(c, "c5f1", conv.id, proj.id, "pre_steps", "update")
+        r = await c.post(
+            f"/api/v1/ai/assistant/actions/examples/{ex.id}/preview",
+            json={"conversation_id": conv.id,
+                  "pre_steps": [{"op_id": foreign.id}]},
+            headers=_bearer("c5f1"),
+        )
+    assert r.status_code == 400, r.text[:300]
+    assert "op_id" in r.text or "操作" in r.text, r.text[:300]
+
+
+async def test_c5_preview_rejects_missing_operation_id(session):
+    """不存在的 op_id 与跨项目同一个答复——不泄露存在性。"""
+    owner, proj, api, ex, ds = await _seed(session, "c5f2")
+    conv = await _conv(session, owner, proj.id)
+    async with _client() as c:
+        await _grant(c, "c5f2", conv.id, proj.id, "pre_steps", "update")
+        r_missing = await c.post(
+            f"/api/v1/ai/assistant/actions/examples/{ex.id}/preview",
+            json={"conversation_id": conv.id,
+                  "pre_steps": [{"op_id": 987654}]},
+            headers=_bearer("c5f2"),
+        )
+    assert r_missing.status_code == 400, r_missing.text[:300]
+
+
+async def test_c5_apply_rechecks_operation_ownership(session):
+    """生成后、apply 前操作被删：apply 必须拒（C-2 的 race 面）。
+
+    卡片生成时 op 存在，用户确认前被删——写入侧每次都要回查，
+    不能只在 preview 查一次（preview 与 apply 是两个请求）。
+    """
+    owner, proj, api, ex, ds = await _seed(session, "c5f3")
+    op = BankOperation(
+        project_id=proj.id, name="查订单", op_type="db_query",
+        sql_text="SELECT 1",
+    )
+    session.add(op)
+    await session.commit()
+    await session.refresh(op)
+    conv = await _conv(session, owner, proj.id)
+    steps = [{"op_id": op.id}]
+    async with _client() as c:
+        await _grant(c, "c5f3", conv.id, proj.id, "pre_steps", "update")
+        r_prev = await c.post(
+            f"/api/v1/ai/assistant/actions/examples/{ex.id}/preview",
+            json={"conversation_id": conv.id, "pre_steps": steps},
+            headers=_bearer("c5f3"),
+        )
+        assert r_prev.status_code == 200, r_prev.text[:300]
+        digest = r_prev.json()["payload_digest"]
+        r_tok = await c.post(
+            "/api/v1/ai/assistant/actions/confirm-token",
+            json={"conversation_id": conv.id, "kind": "template",
+                  "example_id": ex.id, "pre_steps": steps,
+                  "payload_digest": digest},
+            headers=_bearer("c5f3"),
+        )
+        assert r_tok.status_code == 200, r_tok.text[:300]
+        token = r_tok.json()["token"]
+
+        # 用户确认前，另一个成员删掉了这条操作
+        await session.delete(op)
+        await session.commit()
+
+        r_apply = await c.post(
+            f"/api/v1/ai/assistant/actions/examples/{ex.id}/apply",
+            json={"example_id": ex.id, "conversation_id": conv.id,
+                  "pre_steps": steps, "confirm_token": token},
+            headers=_bearer("c5f3"),
+        )
+    assert r_apply.status_code == 400, r_apply.text[:300]
+
+
+async def test_c5_preview_rejects_malformed_op_id(session):
+    """op_id 非正整数 → 400（形状闸）。
+
+    没有这道闸时，`{"op_id": "1"}` / `{"op_id": 0}` / `{"op_id": null}` 会
+    静默落进 JSON 列，直到公开 mock 执行前置步骤才 500——错误离现场太远。
+    """
+    owner, proj, api, ex, ds = await _seed(session, "c5f4")
+    # 建一条**真实**操作：这样「归属闸」会放行，形状闸是唯一防线。
+    # （没有这条时，非法 op_id 会被归属闸的集合比较顺带拦住，形状闸
+    #  失效也看不出来——第一版变异正是这样假绿的。）
+    op = BankOperation(project_id=proj.id, name="查订单", op_type="db_query",
+                       sql_text="SELECT 1")
+    session.add(op)
+    await session.commit()
+    await session.refresh(op)
+    conv = await _conv(session, owner, proj.id)
+    async with _client() as c:
+        await _grant(c, "c5f4", conv.id, proj.id, "pre_steps", "update")
+        # float(op.id) == op.id 在 Python 里成立，归属闸的 set 比较会放行
+        for bad in ({"op_id": "1"}, {"op_id": 0}, {"op_id": True},
+                    {"op_id": None}, {"op_id": 1.5},
+                    {"op_id": float(op.id)}):
+            r = await c.post(
+                f"/api/v1/ai/assistant/actions/examples/{ex.id}/preview",
+                json={"conversation_id": conv.id, "pre_steps": [bad]},
+                headers=_bearer("c5f4"),
+            )
+            assert r.status_code == 400, (bad, r.text[:200])
+        # 元素根本不是对象：Pydantic schema 先拦（422），同样是拒绝
+        r_schema = await c.post(
+            f"/api/v1/ai/assistant/actions/examples/{ex.id}/preview",
+            json={"conversation_id": conv.id, "pre_steps": ["not-an-object"]},
+            headers=_bearer("c5f4"),
+        )
+        assert r_schema.status_code in (400, 422), r_schema.text[:200]

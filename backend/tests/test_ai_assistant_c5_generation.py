@@ -167,6 +167,11 @@ async def test_c5_generates_diff_card_when_granted(session, monkeypatch):
     assert a["api_path"] == "GET /c5"
     assert a["example_name"] == "ex"
     assert a["explain"] == "先查订单，后查用户"
+    # 确认清单的可读形态（审计 I-4）：只给裸 op_id 用户没法核对
+    assert a["steps_detail"] == [
+        {"op_id": ids[0], "name": "查订单", "required": True},
+        {"op_id": ids[1], "name": "查用户", "required": False},
+    ]
     assert calls["n"] == 1
     assert calls["intent"] == "给这个接口加前置步骤"
     assert calls["allowed"] == ids, "只把本项目的操作 id 交给模型"
@@ -303,3 +308,56 @@ def test_c5_intent_noun_and_verb():
         "删除前置步骤", ctx).capability != "generate_pre_steps"
     # 没有 api_id：不猜目标，回落手册
     assert plan_capability("加前置步骤", {}).capability == "manual_answer"
+    # 含 SQL 名词时让给 C8（审计 I-3）：「银行操作」这个名词太宽，
+    # 不排掉就会把「改一下银行操作的 SQL」吞成 C5——而 C5 改不了 SQL。
+    for text in ("生成银行操作的SQL", "改一下银行操作的SQL",
+                 "优化银行操作" + "的SQL"):
+        plan = plan_capability(text, ctx)
+        assert plan.capability != "generate_pre_steps", (text, plan)
+
+
+def test_c5_catalog_masks_secrets_before_leaving():
+    """操作清单进模型前必须脱敏（审计 I-1）。
+
+    数据银行列表页对同一份数据做掩码（token='***'），AI 路径不掩码就是
+    权限倒置：只读成员看不到明文，却能让模型看到并回显到 explain。
+    """
+    from types import SimpleNamespace
+
+    from app.services.ai_assist import _format_op_catalog
+
+    ops = [
+        SimpleNamespace(
+            id=1, name="查用户", op_type="db_query",
+            sql_text="SELECT * FROM users WHERE token='sk-abc123' AND password='p@ss'",
+        ),
+        SimpleNamespace(
+            id=2, name="回调", op_type="http_request", http_method="GET",
+            http_url="https://x.test/a?signature=abcdef&page=1",
+        ),
+    ]
+    text = _format_op_catalog(ops)
+    assert "sk-abc123" not in text, "SQL 里的口令必须掩码"
+    assert "p@ss" not in text, "SQL 里的口令必须掩码"
+    assert "abcdef" not in text, "URL query 里的签名必须掩码"
+    # 清单本身仍可用：id / 名字 / 类型 / 非敏感部分都在
+    assert "op_id=1" in text and "op_id=2" in text
+    assert "查用户" in text and "db_query" in text
+    assert "page=1" in text
+
+
+def test_c5_normalize_does_not_crash_on_unicode_digits():
+    """'²'.isdigit() 为真但 int() 抛 ValueError（审计 M-1）。
+
+    那个 ValueError 不是 AppError，会穿透 generate_pre_steps 的
+    ``except ReplyParseError`` 一路打到 SSE 端点 → 500。必须归成可回喂错误。
+    """
+    import pytest
+
+    from app.errors import AppError
+    from app.services.ai_assist import _normalize_pre_steps
+
+    with pytest.raises(AppError):
+        _normalize_pre_steps([{"op_id": "²"}], {1})
+    with pytest.raises(AppError):
+        _normalize_pre_steps([{"op_id": "５"}], {5})  # 全角数字同理

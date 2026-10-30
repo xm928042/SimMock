@@ -40,7 +40,15 @@ _PRE_STEP_VERBS = ("生成", "写", "修复", "改", "优化", "补", "做",
 # C8 意图（M-3 后续）：名词 + 动词**同时**出现才算，且问句已在上面排掉。
 # 单看「SQL」会把「SQL 怎么写」也吞掉（那是问手册，不是让我改）。
 _SQL_NOUNS = ("sql", "查询语句")
-_SQL_VERBS = ("生成", "写", "修复", "改", "优化", "补")
+# 「调整/更新」也算 SQL 动词：它们只在 update 语境里出现，缺了会让
+# 「调整 SQL 让它只返回一列」掉进手册问答（实测）。
+_SQL_VERBS = ("生成", "写", "修复", "改", "优化", "补", "调整", "更新")
+# C8 的 create / update 之分（2026-10-30）：同样命中 SQL 意图时，
+# 「把…改成」「修改一下」是**改已有操作**，「生成/写一个」是新建。
+# 判错的代价很实：用户说改，助手给 create 卡，确认后多出第二条操作，
+# 原来那条没动——「确认 A 实际执行 B」。
+_SQL_UPDATE_HINTS = ("改成", "改为", "修改", "调整", "更新",
+                     "换个写法", "优化一下")
 
 
 @dataclass(frozen=True)
@@ -76,7 +84,12 @@ def plan_capability(message: str, context: dict[str, Any] | None = None) -> Plan
         if any(verb in text for verb in _CREATE_VERBS):
             return Plan("create_project", extract_project_form(text))
         if (any(n in text for n in _PRE_STEP_NOUNS)
-                and any(v in text for v in _PRE_STEP_VERBS)):
+                and any(v in text for v in _PRE_STEP_VERBS)
+                # 含 SQL 名词时让给 C8：「生成银行操作的 SQL」「改一下银行
+                # 操作的 SQL」说的是改 SQL 内容，不是挑前置步骤。C5 只能
+                # 选 op_id，被劫持时用户会拿到一张毫无意义的前置步骤卡
+                # （审计 I-3，实测三句全被吞）。
+                and not any(n in lowered for n in _SQL_NOUNS)):
             if ctx.get("api_id"):
                 return Plan("generate_pre_steps", {"api_id": ctx["api_id"]})
             return Plan("manual_answer", {"query": text})
@@ -91,7 +104,12 @@ def plan_capability(message: str, context: dict[str, Any] | None = None) -> Plan
         # 在枚举里（项目/接口/变量/示例），与 SQL 不重叠。
         if (any(n in lowered for n in _SQL_NOUNS)
                 and any(v in lowered for v in _SQL_VERBS)):
-            return Plan("generate_sql", {"keyword": text})
+            sql_mode = (
+                "update"
+                if any(h in text for h in _SQL_UPDATE_HINTS)
+                else "create"
+            )
+            return Plan("generate_sql", {"keyword": text, "sql_mode": sql_mode})
         if any(v in text for v in _DELETE_VERBS) and any(o in text or o in lowered
                                                         for o in _DELETE_OBJECTS):
             # 从消息里推断对象类型与定位关键词（Task 8 C7 接线）：

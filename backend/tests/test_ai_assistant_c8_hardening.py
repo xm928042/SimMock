@@ -230,9 +230,20 @@ async def test_c5_apply_rejects_more_than_10_steps(session):
 async def test_c5_ten_steps_is_allowed(session):
     """I2 反向穷举：恰好 10 条必须放行（上限是 10 不是 9）。"""
     owner, proj, api, ex, ds = await _seed(session, "h8c5ten")
+    # 归属闸（审计 C-1）之后，载荷里的 op_id 必须是本项目真实操作——
+    # 旧用例用 op_id=0..9，项目里并没有这些操作，它固化的正是被修掉的洞。
+    ops = [
+        BankOperation(project_id=proj.id, name=f"op{i}", op_type="db_query",
+                      sql_text="SELECT 1")
+        for i in range(10)
+    ]
+    session.add_all(ops)
+    await session.commit()
+    for op in ops:
+        await session.refresh(op)
     conv = await _conv(session, owner, proj.id)
-    steps = [{"op_id": i, "order": i, "continue_on_error": False}
-             for i in range(10)]
+    steps = [{"op_id": op.id, "order": i, "continue_on_error": False}
+             for i, op in enumerate(ops)]
     async with _client() as c:
         await _grant(c, "h8c5ten", conv.id, proj.id, "pre_steps", "update")
         r = await c.post(
