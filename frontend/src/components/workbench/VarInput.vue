@@ -28,6 +28,7 @@ let hoverCopyCmdRegistered = false
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { templateErrorText } from '@/utils/errorText'
 import { fnDescriptionOf, fnNameOf, fnSignatureOf } from '@/utils/fnText'
 import type * as MonacoType from 'monaco-editor/esm/vs/editor/editor.api'
 // editor.api 不含任何 contribution（hover/suggest 全缺），需显式引入 hover 注册，
@@ -242,8 +243,13 @@ function previewEntry(
           text = t('varInput.previewType', { type: data.type ?? 'unknown', value: v })
           copyText = v ?? ''
         } else {
-          // 错误态保留单行（含 code），只浮层显示
-          text = `${data.error?.code ?? 'ERROR'}：${data.error?.message ?? t('varInput.unknownError')}`
+          // 错误态保留单行（含 code），只浮层显示。
+          // ⚠️ 不能直接读 `data.error.message`：英文界面要的是 `message_en`
+          // （带变量名/表达式片段的文案由后端随错误发）。取法统一走
+          // `templateErrorText`（目录键 → message_en → 中文），
+          // 与 errorText.ts 的契约一致（2026-10-30 审计 P1）。
+          text = `${data.error?.code ?? 'ERROR'}${t('common.sep.label')}`
+            + (templateErrorText(data.error) || t('varInput.unknownError'))
           copyText = text
         }
         hoverCacheSet(key, { t: Date.now(), ttl: data.ok ? HOVER_OK_TTL : HOVER_FAIL_TTL, text, copyText })

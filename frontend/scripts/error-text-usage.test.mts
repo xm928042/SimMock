@@ -67,6 +67,13 @@ function walk(dir: string, out: string[] = []): string[] {
    "没有绕过真源的错误文案取值（0 处）"—— **假绿**，而那行真的有 e?.message 兜底。
    所以除了行级正则，还要在文件内跟踪「谁被赋成了错误响应体的别名」。 */
 const RAW_RE = /(?:response\??\.data\??\.message|(?:^|[^\w.])data\??\.message)(?!\w)/g
+/* 形态：`data.error?.message` / `result.error?.message` —— `/template/try` 的形状
+   （`{ok:false, error:{code,message,message_en}}`）。
+   ⚠️ 2026-10-30 审计 P1：RAW_RE 只认 `.data.message`，这两处（VarInput 的悬浮
+   试运行、FunctionLibrary 的试运行告警）一直直接渲染 `message`，英文界面掉中文，
+   而守卫报 0 违规。容器名限定为已知的响应包装名，避免把 JS 的 `e.error.message`
+   或普通业务对象误伤。 */
+const NESTED_ERR_RE = /(?:data|result|resp|response)\s*\??\.\s*error\s*\??\.\s*message(?!\w)/g
 /** `const d = e?.response?.data` 一类：记下别名，它后面就是错误响应体。 */
 const ALIAS_RE =
   /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*[^=]*?\b(?:response|res|err|error|e)\s*\??\.\s*data\b(?!\s*[.[])/
@@ -92,6 +99,13 @@ for (const abs of walk(SRC).sort()) {
     if (RAW_RE.test(line)) {
       RAW_RE.lastIndex = 0
       if (!(key in ALLOW)) hits.push(`${key}  ${line.trim().slice(0, 80)}`)
+      return
+    }
+    // ①b 响应体里的嵌套错误对象：`data.error?.message`
+    NESTED_ERR_RE.lastIndex = 0
+    if (NESTED_ERR_RE.test(line)) {
+      NESTED_ERR_RE.lastIndex = 0
+      if (!(key in ALLOW)) hits.push(`${key}（嵌套 error）  ${line.trim().slice(0, 80)}`)
       return
     }
     // ② 别名形态：`d?.message` / `d.message`，其中 d 是本文件收过的别名

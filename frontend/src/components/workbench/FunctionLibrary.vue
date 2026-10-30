@@ -110,7 +110,9 @@
             <body-preview-box :text="formatResult(result.value)" format="auto" max-height="180px" />
           </div>
           <el-alert v-else type="error" show-icon :closable="false">
-            <template #title>{{ result.error?.code }}{{ t('common.sep.label') }}{{ result.error?.message }}</template>
+            <!-- 英文界面读 message_en（目录键 → message_en → 中文），
+                 不能直接渲染 message（2026-10-30 审计 P1）。 -->
+            <template #title>{{ result.error?.code }}{{ t('common.sep.label') }}{{ templateErrorText(result.error) }}</template>
           </el-alert>
         </template>
       </section>
@@ -133,7 +135,7 @@ import {
 import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
 import { renderInlineMarkdown } from '@/utils/markdown'
 import { fnDescriptionOf, fnNameOf, fnSignatureOf, localizedText } from '@/utils/fnText'
-import { userFacingErrorText } from '@/utils/errorText'
+import { templateErrorText, userFacingErrorText } from '@/utils/errorText'
 
 const { t } = useI18n()
 
