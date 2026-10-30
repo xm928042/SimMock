@@ -388,8 +388,9 @@ def _build_sql_payload_from_request(payload) -> dict:
             raise AppError(ErrorCode.BAD_REQUEST, f"缺少 {field}",
                            key="errors.aiAssistant.invalidForm",
                            # f-string 有 1 个插槽 → 守卫要求 p1..pN
-                           # 一一对应，缺了英文模板会漏出 {p1} 原文。
-                           params={"p1": field})
+                           # 一一对应，缺了英文模板会漏出 {p1} 原文；
+                           # 值必须 str/repr 包装，否则非字符串会 500。
+                           params={"p1": str(field)})
     try:
         return build_sql_operation_payload(
             project_id=payload.project_id,
