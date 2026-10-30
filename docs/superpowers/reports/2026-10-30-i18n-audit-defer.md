@@ -44,8 +44,13 @@ CSS content / index.html / document.title）—— 全部 0 处，无漏扫形�
 
 ### 明确不翻译（有意为之）
 - `LoginView.vue:32` 「易摹」：`v-if="isZh"` 已做语言分支，产品名只在中文界面出现。
-- `ApiDetailView.vue:1078` `{"code":40001,"message":"参数错误"}`：新建示例的**响应体内容**。
-- `SnippetMenu.vue` 片段正文：设计 §173「代码示例不翻译」，label/description 已走 i18n。
+- ~~`ApiDetailView.vue:1078` `{"code":40001,"message":"参数错误"}`：新建示例的**响应体内容**。~~
+  **2026-10-30 晚推翻**（用户实测截图）：示例载荷里的**人类可读文案**要跟界面语言走，
+  英文界面新建 Error body 得到中文正文会被当成漏翻。已改为 `utils/stubTemplates.ts`
+  按语言取，守卫 `sample-payload-i18n.test.mts`。
+- ~~`SnippetMenu.vue` 片段正文：设计 §173「代码示例不翻译」。~~ **同日推翻**：
+  键名/指令/占位符仍不翻，但示例载荷文案跟语言走（`snippetEn` + `utils/snippetBody.ts`），
+  守卫同上 + 后端 `test_frontend_snippet_menu_english_variants_render`。
 - `TemplateEditor.vue` `console.warn`、`client.ts` `console.warn`、`LoginBg3D.vue` shader 注释、`harness.ts` dev 夹具：均不进界面。
 
 ---
@@ -475,3 +480,50 @@ sandbox 的规模闸用 `_Reason(zh, en)` / `_BigNum(zh, en)`，分类只判一�
 | `error-text.test.mts` / `error-text-usage` / `function-description-i18n` / `user-manual-markdown` | 166 / 10 / 52 / 25 条全过 |
 | Playwright 手册实测（英文 1024×768） | 语言表 `clientWidth=401 / scrollWidth=640`，右列滚动前 `+239px`、滚到最右 `0`；另一张 Aspect 表 438>401 同样可滚 |
 | ★视觉复测（修复后，两语言 × 两视口） | 英文 1024×768：2 张表溢出、`overflow-x=auto`、右列 `+239→0`；英文 768×1024：1 张 `+144→-1`；中文两视口：47 张全 0 溢出（无新增横滚）。`.table-scroll` 无 `tabindex`（D17 不变） |
+
+---
+
+# 2026-10-30 晚：示例载荷 i18n（用户截图）+ 两轮独立审计
+
+**触发**：英文界面点「+ → Error body」新建响应模板，正文是
+`{ "code": 40001, "message": "参数错误" }`；「Insert snippet → Error response」插入
+`"message": "缺少必填参数"`；「HTML page」片段整页中文。
+
+**本轮已修**（推翻旧裁定「代码示例不翻译」，见上文删除线）：
+
+| 注入点 | 修法 | 守卫 |
+|---|---|---|
+| 新建响应模板三选一 | 中文示例值移出 `ApiDetailView.vue` → `utils/stubTemplates.ts`，按 `locale.value === 'en'` 取 | `scripts/sample-payload-i18n.test.mts`（行为 + TS AST 接线） |
+| 一键插入片段（error / html_page） | `Snippet` 加 `snippetEn?`；`onPick` 走 `utils/snippetBody.ts`，**点击时**取语言 | 同上 + 后端 `test_frontend_snippet_menu_english_variants_render` 真渲染 |
+| AI 助手语言源 | `AiAssistDrawer.vue` 的 `ui_lang` 从 `navigator.language` 改为 `locale.value === 'en' ? 'en' : 'zh'` | 同上（第 5 组断言） |
+
+**守卫加固**（两轮独立审计发现的两条假绿路径，均已变异验证）：
+
+- **M1 正向不变量**：中文正文含汉字的片段**必须**有 `snippetEn`。原先只遍历「已有英文
+  变体的那几条」，新加中文片段却忘写英文时前后端守卫全绿。变异：给 `echo` 加
+  `"message": "回显成功"` → 前端 rc=1、后端 `AssertionError: ['echo']`。
+- **M2 注释假绿**：正则抽取器不剥注释，把 `snippetEn` 整块 `/* */` 注释掉仍能抽出渲染。
+  改为前端用 `@vue/compiler-sfc` + TypeScript AST 读**活的** `SNIPPETS`（注释天然排除），
+  接线断言也从 `includes` 换成 AST 调用检查。变异：注释掉 error 的 `snippetEn` →
+  前端 rc=1（后端仍绿，边界已写进后端测试 docstring）。
+
+### 本轮 defer（诚实记录，未做）
+
+| # | 项 | 为什么 / 下一步 |
+|---|---|---|
+| D20 | **英文模式的 AI 提示词仍含中文示例载荷** | ① `_protocol_section` 的"可运行示例"：`欢迎贵宾`/`欢迎新客` 在 `backend/app/services/ai_assist.py:1029`；② `_mode_note_section('text')` 的登录页示例（`:1063-1071`：`欢迎回来`/`用户名`/`请输入账号密码`）。实测 `ui_lang='en'` 的 system prompt 仍含 200+ 个连续 CJK 片段（审计口径：空 `knowledge_text`，json 模式 225 / text 模式 235）。修法：按 `ui_lang` 分支提供英文示例载荷；**必须同步更新 `backend/benchmark/tests/golden_prompts.json` 的 en 条目并复跑 `backend/benchmark/tests/test_variants.py`**（`ai_assist.py:1118-1120` 与 `:1127` 的注释写明 few-shot 的文本与位置是基准实测锁定的，`:1166` 附近是组装顺序，不是 few-shot 注释）。本轮未做：属独立工作流且需基准重跑，避免与并行会话的 AI 助手主线冲突 |
+| D21 | 导入路径的默认示例名写死中文 | `backend/app/routers/port.py:902` 是硬编码字面量 `name=ex_validated.name or "默认响应"`，`:1104` 是 `default_example_name("zh-CN")` 调用（该函数定义在 `models/example.py:59-60`）；`schemas/example.py:95` 同源默认值。英文界面 OpenAPI 导入后示例名仍是「默认响应」。修法：按 `Accept-Language` 或前端 locale 传入 |
+| D22 | 新项目 `faker_locale` 默认 `zh_CN` | `backend/app/models/project.py:78`、`backend/app/template/faker_locales.py:62`。英文界面新建项目后 `faker.name()` 仍产中文姓名。现有守卫把 faker 生成值当**数据**不判（`test_manual_consistency.py` 已注明），是否随 UI 语言默认需产品裁决 |
+| D23 | 英文 `html_page` 片段渲染出中文人名 | 同上：`faker.name()` 是数据不是文案。若产品要求"英文界面不出现中文数据"，需给 `faker.name()` 加语言参数（影响引擎契约，非本轮范围） |
+
+### 本轮实测
+
+| 命令 | 结果 |
+|---|---|
+| `npm test` | EXIT=0，0 个 ✗ |
+| `npm run build` | EXIT=0 |
+| `pytest tests/test_manual_consistency.py -q --noconftest` | 49 passed |
+| `node scripts/sample-payload-i18n.test.mts` | 43/43（AST 版，原 23 条） |
+| 变异 6 条（M1 / M2 / S1 结构漂移 / S2 注释伪装 / S5 空白变体 / A1 语言源） | 全部按预期红，还原 cmp 一致 |
+| Playwright 英文界面 | 新建 Error body → `"Invalid parameters"`；插入 error 片段 → `"Missing required parameter"` |
+| Playwright 中文界面 | 插入 error 片段 → `"缺少必填参数"`（英文变体没有顶掉中文） |

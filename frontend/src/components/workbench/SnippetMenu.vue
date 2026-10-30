@@ -5,8 +5,11 @@
   - 一组手工挑选的"高频"模板段（分页、循环、分支、随机对象等），
     点中后通过 @insert 抛回父组件（ExampleEditor 调 editorRef.insert）
     把片段写到光标位置。
-  - 标签/描述走语言目录（snippetMenu）；片段正文是**代码示例**，按设计 §173
-    不翻译（snippet 本身保持 ASCII 标点，避免 JSON 里出现中文引号导致解析失败）。
+  - 标签/描述走语言目录（snippetMenu）；片段正文是**代码示例**，
+    键名 / 指令 / 占位符不翻译，但示例载荷里的**人类可读文案**（错误提示、
+    HTML 页文字）跟界面语言走 —— 英文界面插入 error 片段得到
+    `"message": "缺少必填参数"` 会被当成 i18n 漏翻（2026-10-30 用户实测）。
+    需要换语言的片段写 `snippetEn`，其余两种语言共用 `snippet`。
   - 这里**不**走后端：片段是 UI 资产，纯前端常量；用户不需要登录
     也能浏览。
 -->
@@ -42,12 +45,18 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { DocumentAdd } from '@element-plus/icons-vue'
+import { pickSnippetBody } from '@/utils/snippetBody'
 
 interface Snippet {
   key: string
   labelKey: string
   descriptionKey: string
   snippet: string
+  /** 英文界面插入的正文（可选）：示例载荷里的**人类可读文案**（错误提示、HTML
+   *  页文字）跟界面语言走；纯结构片段（键名、指令、占位符）不需要这一项。
+   *  缺省回落到 `snippet`。守卫：后端
+   *  `test_frontend_snippet_menu_english_variants_render` 逐个真渲染。 */
+  snippetEn?: string
 }
 
 /**
@@ -55,8 +64,10 @@ interface Snippet {
  * 用户拿到后再按自己接口字段调整。
  *
  * ⚠️ snippet 正文里的中文是**示例载荷内容**（插进用户模板里的假数据），
- * 不是界面文案，故意不进 locale 目录：翻译后用户粘进模板得到的是英文样例行，
- * 与他在页面里看到的中文假数据对不上。标签/说明走 labelKey/descriptionKey。
+ * 不是界面文案，不进 locale 目录（vue-i18n 的 `{}` 会被当插值）；但示例载荷
+ * 里的文案跟界面语言走：需要英文的片段写 `snippetEn`，其余共用 `snippet`。
+ * 2026-10-30 用户实测推翻了旧的「一律不翻译」：英文界面插入 error 片段得到
+ * `"message": "缺少必填参数"`，用户会当成漏翻。标签/说明走 labelKey/descriptionKey。
  */
 const SNIPPETS: Snippet[] = [
   {
@@ -186,6 +197,20 @@ const SNIPPETS: Snippet[] = [
       `  <p>追踪 ID：\${uuid_short()}</p>\n` +
       `</body>\n` +
       `</html>`,
+    snippetEn:
+      `<!DOCTYPE html>\n` +
+      `<html lang="en">\n` +
+      `<head>\n` +
+      `  <meta charset="UTF-8" />\n` +
+      `  <title>\${faker.name()}'s homepage</title>\n` +
+      `  <style>body{font-family:sans-serif;padding:24px}h1{color:#333}</style>\n` +
+      `</head>\n` +
+      `<body>\n` +
+      `  <h1>Hello, \${faker.name()}!</h1>\n` +
+      `  <p>Current time: \${now_iso()}</p>\n` +
+      `  <p>Trace ID: \${uuid_short()}</p>\n` +
+      `</body>\n` +
+      `</html>`,
   },
   {
     key: 'error',
@@ -198,10 +223,17 @@ const SNIPPETS: Snippet[] = [
       `  "message": "缺少必填参数",\n` +
       `  "trace_id": "\${uuid_short()}"\n` +
       `}`,
+    snippetEn:
+      `{\n` +
+      `  "code": 400,\n` +
+      `  "error": "bad_request",\n` +
+      `  "message": "Missing required parameter",\n` +
+      `  "trace_id": "\${uuid_short()}"\n` +
+      `}`,
   },
 ]
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 /** 标签/描述在**渲染时**才取目录：常量里调 t() 会在 import 时把语言冻住 */
 const items = computed(() =>
@@ -212,7 +244,12 @@ const emit = defineEmits<{ (e: 'insert', snippet: string): void }>()
 
 function onPick(key: string) {
   const s = SNIPPETS.find((x) => x.key === key)
-  if (s) emit('insert', s.snippet)
+  if (!s) return
+  /* 示例载荷里的中文文案（错误提示、HTML 页文字）跟界面语言走；纯结构片段
+     没有 snippetEn，两种语言共用。取值点必须在**点击时**——进 items 的
+     computed 会把语言冻在首次渲染。选择逻辑在 utils/snippetBody.ts，
+     守卫 `sample-payload-i18n.test.mts` 直接 import 真跑三档。 */
+  emit('insert', pickSnippetBody(s, locale.value === 'en'))
 }
 </script>
 

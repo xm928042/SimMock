@@ -1055,6 +1055,125 @@ def test_snippet_extractor_accepts_both_quote_styles() -> None:
     assert got == {"a": '{"x": 1}', "b": "L1\nL2${vars.global.t}"}, got
 
 
+def _extract_vue_snippet_en(src: str) -> dict[str, str]:
+    """抠出声明了 `snippetEn` 的片段：key → 英文界面实际插入的正文。
+
+    ⚠️ 与 `_extract_vue_snippets` 分开抽，**不能**用「`snippet:` 后面接着
+    `snippetEn:`」这种形状假设：`snippetEn` 是可选的，跨条目 `.*?` 会把
+    下一条的正文错配给上一条 key。这里的键控正则要求 `snippetEn:` 出现在
+    同一个 `key:` 条目内 —— 用「条目边界」切块更稳。
+    """
+    import re
+
+    # 以 `key: '...'` 为条目起点切块，块内找 `snippetEn:` 的模板串。
+    blocks = re.split(r"(?=\bkey:\s*['\"])", src)
+    out: dict[str, str] = {}
+    for block in blocks:
+        km = re.match(r"""key:\s*['"]([^'"]+)['"]""", block)
+        if not km:
+            continue
+        em = re.search(r"snippetEn:\s*((?:`(?:[^`\\]|\\.)*`\s*\+?\s*)+)", block, re.S)
+        if not em:
+            continue
+        parts = re.findall(r"`((?:[^`\\]|\\.)*)`", em.group(1))
+        out[km.group(1)] = "".join(parts).replace("\\n", "\n").replace("\\${", "${")
+    return out
+
+
+def test_snippet_en_extractor_self_check() -> None:
+    """`_extract_vue_snippet_en` 的正样本 / 负样本 / **跨条目不错配**。
+
+    ⚠️ 负样本是关键：没有这条，抽取器写成 `.*?snippetEn:` 跨条目扫时，
+    「上一条没写 snippetEn、下一条写了」会把下一条的英文正文错记到上一条上，
+    而所有断言仍然全绿（键集合没变、正文也渲染得出来）。
+    """
+    src = (
+        "  {\n    key: 'a',\n    snippet: `A`,\n  },\n"
+        "  {\n    key: 'b',\n    snippet: `B`,\n    snippetEn: `B-en` + `\\n!`,\n  },\n"
+        "  {\n    key: 'c',\n    snippet: `C`,\n  },\n"
+    )
+    got = _extract_vue_snippet_en(src)
+    assert got == {"b": "B-en\n!"}, got
+
+
+def test_frontend_snippet_menu_english_variants_render():
+    """英文界面插入的片段正文，不许夹**中文示例载荷**，且必须真能被引擎渲染。
+
+    ⚠️ 2026-10-30 用户实测（截图）：英文界面点「Error body」新建响应模板，
+    正文是 `"message": "参数错误"`；「HTML page」片段标题/正文也是中文。
+    旧裁定「代码示例不翻译」（设计 §173）本意是别翻 JSON 键名与指令，
+    但示例**文案**跟着界面语言走，否则用户会当成 i18n 漏翻。
+
+    判据分四层：
+      1) `snippetEn` 里**没有汉字**（示例文案翻干净了）；
+      2) 每个 `snippetEn` 都能走真实渲染入口（与中文正文同一入口）；
+      3) 反过来：有 `snippetEn` 的片段，其中文正文里**确实有**汉字 ——
+         否则这条英文变体是多余的（防止给纯结构片段复制一份，两边漂移）；
+      4) **正向不变量**：中文正文含汉字的片段**必须**有 `snippetEn` ——
+         只遍历 `en` 的话，新加中文载荷却忘写英文变体时本守卫全绿。
+
+    ⚠️ 本守卫的边界：抽取器是**正则**，不剥注释 —— 把 `snippetEn` 整块注释掉时，
+    它仍会把注释里的正文抽出来渲染（2026-10-30 审计 M2 实测：本测试 rc=0）。
+    这条路径由前端 `scripts/sample-payload-i18n.test.mts` 的 TypeScript AST 判据
+    关掉（同一变异下前端 rc=1）。两层各管一段，删任何一层都留缺口。
+    """
+    import re as _re
+
+    from app.routers.mock import render_body_with_fallback
+    from app.template.context import build_default_context
+
+    src = _frontend_src("components/workbench/SnippetMenu.vue")
+    zh = dict(_extract_vue_snippets(src))
+    en = _extract_vue_snippet_en(src)
+
+    # 前置：确实抽到了东西（正则坏了会让下面全部空转）
+    assert en, "没有从 SnippetMenu.vue 抽到任何 snippetEn —— 抽取器坏了"
+    # 已知的两条示例载荷片段（删掉/改名都会红，逼着同步更新这条清单）
+    assert set(en) == {"html_page", "error"}, sorted(en)
+
+    # 与 `no-hardcoded-cjk.test.mts` 同一范围：Ext A（U+3400-4DBF）+ 基本区
+    # （U+4E00-9FFF）+ 兼容区（U+F900-FAFF）；窄范围 `[一-鿿]` 会漏掉 `㐀`、`豈`
+    # 这类汉字（2026-10-30 审计实测）。⚠️ 不含部首补充与 astral Ext B+。
+    cjk = _re.compile(r"[㐀-䶿一-鿿豈-﫿]")
+
+    # ★正向不变量（2026-10-30 审计 M1）：中文正文**含汉字**的片段必须有 `snippetEn`。
+    # 只遍历 `en` 的话，「新加一条中文载荷片段但忘写 snippetEn」时本守卫全绿 ——
+    # 英文界面照样插入中文，而这正是用户报的那个 bug 的同一形态。
+    missing = sorted(k for k, body in zh.items() if cjk.search(body) and k not in en)
+    assert not missing, f"这些片段的中文正文含汉字但没有 snippetEn：{missing}"
+
+    bad: list[str] = []
+    for key, body in en.items():
+        if cjk.search(body):
+            bad.append(f"{key}: 英文正文里还有汉字 —— {body[:60]!r}")
+        if key not in zh:
+            # 与"多余的英文变体"分开报：抽取错配时这条诊断才指得准（2026-10-30 审计）
+            bad.append(f"{key}: 抽取器在中文片段里找不到同名 key（是抽取错配，不是多余变体）")
+        elif not cjk.search(zh[key]):
+            bad.append(f"{key}: 中文正文里没有汉字，这条 snippetEn 是多余的")
+    assert not bad, "；".join(bad)
+
+    ctx = build_default_context(
+        method="POST", path="/x", headers={"X-User-Role": "admin"},
+        query={"type": "a", "page": "2", "size": "5"}, body='{"a": 1}',
+    )
+    for key, body in en.items():
+        is_json = body.lstrip()[:1] in ("{", "[")
+        try:
+            out = render_body_with_fallback(body, ctx, is_json_mode=is_json)
+        except Exception as e:  # noqa: BLE001
+            bad.append(f"{key}: 英文正文渲染失败 {getattr(e, 'code', type(e).__name__)}")
+            continue
+        # ⚠️ 不判「渲染结果里没有汉字」：`faker.name()` 生成的是中文姓名，
+        # 那是**数据**不是片段文案；把数据也判进来会逼着给数据函数加语言参数，
+        # 超出本守卫的职权。判源码即可 —— 示例文案是作者写的，数据是引擎产的。
+        # `strip()` 而不是 `not out`：纯空白也是"空模板"，用户点一下得到一片空白
+        # （2026-10-30 审计实测：`snippetEn: '   '` 渲染出 `'   '`，真值判据放过）
+        if not out.strip():
+            bad.append(f"{key}: 英文正文渲染为空（或只有空白）")
+    assert not bad, "snippetEn 有问题：\n  " + "\n  ".join(bad)
+
+
 def test_frontend_snippet_menu_snippets_all_render():
     """编辑器「片段」菜单里**一键插入**的模板，必须真的能被引擎渲染。
 

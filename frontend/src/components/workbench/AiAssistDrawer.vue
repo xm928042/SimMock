@@ -347,6 +347,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { uiLangFor } from '@/utils/uiLang'
 import { hasKeyInCurrentLocale } from '@/utils/errorText'
 import { ElMessage, ElNotification } from 'element-plus'
 import { confirmAction } from '@/utils/confirm'
@@ -439,7 +440,7 @@ function foldAllButLast() {
   })
 }
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const props = defineProps<{
   visible: boolean
@@ -1375,7 +1376,12 @@ async function onGenerate() {
         current_template: props.currentTemplate || undefined,
         sample_vars: { interface: ifaceSampleVars.value, global: globalSampleVars.value },
         conversation_id: conversationId.value || undefined,
-        ui_lang: navigator.language?.startsWith('zh') ? 'zh' : 'en',
+        // ⚠️ 取**界面语言**，不是浏览器语言（2026-10-30 审计实测）：原来用
+        // `navigator.language` 时，英文界面 + 中文浏览器会发 'zh'，后端提示词第 4 行
+        // 变成"全程使用简体中文"，AI 的说明与示例载荷整段中文 —— 与界面相反。
+        // ⚠️ 也不能直接传 `currentLocaleTag()`：'zh-CN' 会被后端 `ui_lang == "zh"`
+        // 判成英文（实测）。这里只发归一化后的 'zh' | 'en'。
+        ui_lang: uiLangFor(locale.value),
         // 源切换器（default 不传，后端走正常链路；温度/上限走服务端缺省）
         source: sourceSel.value.kind === 'default'
           ? undefined

@@ -1,8 +1,11 @@
 /**
  * Snippet menu (components/workbench/SnippetMenu.vue).
  *
- * Only the labels and descriptions are translated; the snippet bodies are code
- * examples and stay as authored (design §173).
+ * Only labels and descriptions live here; snippet bodies cannot (vue-i18n would
+ * parse JSON `{}` as interpolation). Human-readable payload copy (error text,
+ * HTML page words) follows the UI language via an optional `snippetEn` field in
+ * the .vue — the selection logic is `utils/snippetBody.ts` (2026-10-30: the old
+ * "never translate bodies" rule was overturned by an English-UI screenshot).
  */
 export default {
   tooltip: 'Snippets: insert a common template fragment at the cursor',

@@ -314,6 +314,7 @@ import {
 } from '@/api/examples'
 import ExampleEditor from '@/components/workbench/ExampleEditor.vue'
 import { buildMockUrl, buildMockBaseUrl } from '@/utils/mockUrl'
+import { stubTemplates, type StubTemplateKind } from '@/utils/stubTemplates'
 import { copyToClipboard } from '@/utils/clipboard'
 import { useCtxMenu } from '@/utils/ctxMenu'
 import { writeSelection, clearSelection } from '@/utils/workbenchMemory'
@@ -329,7 +330,7 @@ const METHODS: HttpMethod[] = [
 ]
 
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const apiId = computed(() => Number(route.params.apiId))
@@ -1065,22 +1066,14 @@ async function onSaveAll() {
 }
 
 /** REQ-006：新建三选一（空 JSON / 列表分页 / 错误体）。
- *  这里的 message 是**仿后端响应体**的示例数据（不是界面文案），
- *  后端错误码文案由 P3 的 message_key 契约统一，故不走 locale 目录。 */
-const STUB_TEMPLATES: Record<string, { status_code: number; body: string }> = {
-  blank: { status_code: 200, body: '{\n  "ok": true\n}' },
-  page: {
-    status_code: 200,
-    body: '{\n  "code": 0,\n  "message": "ok",\n  "data": {\n    "list": [],\n    "total": 0,\n    "page": 1,\n    "page_size": 20\n  }\n}',
-  },
-  error: {
-    status_code: 400,
-    body: '{\n  "code": 40001,\n  "message": "参数错误"\n}',
-  },
-}
+ *  正文是**仿后端响应体**的示例数据（不是界面文案），但示例值跟界面语言走
+ *  —— 英文界面新建 Error body 却拿到「参数错误」是个假 bug 信号
+ *  （2026-10-30 用户实测）。两个语言的常量都维护在 utils/stubTemplates.ts，
+ *  守卫直接 import 真跑，不在 .vue 里堆三元表达式。 */
 async function onCreateExample(kind: string = 'blank') {
   if (!canEdit.value) return
-  const tpl = STUB_TEMPLATES[kind] || STUB_TEMPLATES.blank
+  const templates = stubTemplates(locale.value === 'en')
+  const tpl = templates[kind as StubTemplateKind] || templates.blank
   const { data } = await createExample(apiId.value, {
     name: t('apiDetail.stubName', { n: examples.value.length + 1 }),
     status_code: tpl.status_code,

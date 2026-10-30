@@ -12,7 +12,7 @@ npm test
 ```
 
 CI（`.github/workflows/ci.yml` 的 frontend job）跑的就是这条。
-`npm test` 依次跑下面 72 个脚本（**数法**：`package.json` 的 `test` 里 `&&` 分段数），任一条红则整条退出码非 0。
+`npm test` 依次跑 83 个脚本（**数法**：`package.json` 的 `test` 里 `&&` 分段数；`scripts/` 下的 `.test.mts` 有 85 个，多出的几个走单独的 `test:*` 脚本），任一条红则整条退出码非 0。
 想单跑某一个，就用「逐个跑法」里的命令。
 
 ⚠️ **这个数字已经漂过六次**（21 → 29 → 31 → 39 → 38 → 39 → 72）。
@@ -98,60 +98,61 @@ node --experimental-strip-types scripts/json-tree-pickable.test.mts
 （matchOps）、`状态机推理：N 条全部通过`（log-asset-state-machine）与
 `全部通过（<脚本名>：N 条断言）`，退出码都 0。
 
-**现行基线（node v24，2026-10-30 机械重数，81 段全绿）**：
+**现行基线（node v24，2026-10-30 机械重数，83 段全绿）**：
 
 > 跑 `node scripts/recount-assertions.mjs --write` 重生成下表。手填过一版，39 段撑到 81 段就烂了 —— 别再手改数字。
 
 <!-- recount:begin -->
 | # | 脚本 | 断言 | # | 脚本 | 断言 |
 |---|---|---|---|---|---|
-| 1 | bank-write-guard.placeholder | 31 | 42 | function-library-snippet | 116 |
-| 2 | bank-write-guard.parse | 30 | 43 | function-description-i18n | 52 |
-| 3 | bank-write-guard.table-name | 51 | 44 | datetime-timezone | 21 |
-| 4 | match-ops | 55 | 45 | code-format | 119 |
-| 5 | pick-rule | 210 | 46 | json-pretty | 98 |
-| 6 | capture-targets | 156 | 47 | data-bank-drawer-filters | 120 |
-| 7 | ai-panel-shell | 265 | 48 | editor-overflow-widgets | 9 |
-| 8 | json-tree-pickable | 34 | 49 | suggest-contrib-loaded | 7 |
-| 9 | sql-format | 74 | 50 | editor-float-zindex | 14 |
-| 10 | op-capture-rules | 131 | 51 | tpl-completion | 72 |
-| 11 | http-body-format | 88 | 52 | var-tokens | 22 |
-| 12 | try-request-card-shape | 61 | 53 | bank-var-names | 14 |
-| 13 | try-request-card | 45 | 54 | tpl-vars-completion-wiring | 96 |
-| 14 | ai-sql-panel | 128 | 55 | bank-op-run-api-id | 46 |
-| 15 | asset-library | 460 | 56 | preview-vars-api-id-wiring | 30 |
-| 16 | asset-id-filter | 41 | 57 | preview-abort-wiring | 42 |
-| 17 | asset-library-edit | 214 | 58 | tpl-completion-provider | 55 |
-| 18 | asset-picker-cols | 48 | 59 | user-manual-markdown | 25 |
-| 19 | asset-delivery-toggle | 60 | 60 | preview-markers | 22 |
-| 20 | log-asset-state-machine | 8 | 61 | icon-imports | 230 |
-| 21 | error-text | 166 | 62 | query-bar-responsive | 17 |
-| 22 | error-text-usage | 10 | 63 | pager-xs-overflow | 9 |
-| 23 | i18n-key-gate | 10 | 64 | mp-ops | 94 |
-| 24 | system-settings-draft | 58 | 65 | visible-cjk-scope | 3 |
-| 25 | system-settings-i18n | 9 | 66 | locales-parity | 16 |
-| 26 | global-search-i18n | 10 | 67 | error-key-coverage | 5 |
-| 27 | bank-op-edit-read | 24 | 68 | diagnostics-key-coverage | 5 |
-| 28 | bank-op-http-tabs | 36 | 69 | user-manual-i18n | 12 |
-| 29 | page-style | 136 | 70 | glossary-bans | 20 |
-| 30 | chip-contrast | 133 | 71 | i18n-key-usage | 3 |
-| 31 | header-grid-overflow | 17 | 72 | no-hardcoded-cjk | 3 |
-| 32 | mock-endpoint-button | 23 | 73 | assistant-intents | 10 |
-| 33 | guards-registered | 5 | 74 | ai-assistant-sse | 23 |
-| 34 | alert-contrast | 47 | 75 | manual-provider | 16 |
-| 35 | drawer-size | 35 | 76 | ai-assistant-dock | 34 |
-| 36 | token-drift | 17 | 77 | ai-assistant-settings | 16 |
-| 37 | scroll-hint | 29 | 78 | ai-assistant-actions | 46 |
-| 38 | heading-hierarchy | 17 | 79 | action-card-render | 12 |
-| 39 | reduced-motion | 6 | 80 | assistant-route | 23 |
-| 40 | login-reflow | 18 | 81 | ai-personal-flag | 10 |
-| 41 | project-vars | 144 |  |  |  |
-| | | | | **合计** | **4727** |
+| 1 | bank-write-guard.placeholder | 31 | 43 | function-description-i18n | 52 |
+| 2 | bank-write-guard.parse | 30 | 44 | datetime-timezone | 21 |
+| 3 | bank-write-guard.table-name | 51 | 45 | code-format | 119 |
+| 4 | match-ops | 55 | 46 | json-pretty | 98 |
+| 5 | pick-rule | 210 | 47 | data-bank-drawer-filters | 120 |
+| 6 | capture-targets | 156 | 48 | editor-overflow-widgets | 9 |
+| 7 | ai-panel-shell | 265 | 49 | suggest-contrib-loaded | 7 |
+| 8 | json-tree-pickable | 34 | 50 | editor-float-zindex | 14 |
+| 9 | sql-format | 74 | 51 | tpl-completion | 72 |
+| 10 | op-capture-rules | 131 | 52 | var-tokens | 22 |
+| 11 | http-body-format | 88 | 53 | bank-var-names | 14 |
+| 12 | try-request-card-shape | 61 | 54 | tpl-vars-completion-wiring | 96 |
+| 13 | try-request-card | 45 | 55 | bank-op-run-api-id | 46 |
+| 14 | ai-sql-panel | 128 | 56 | preview-vars-api-id-wiring | 30 |
+| 15 | asset-library | 460 | 57 | preview-abort-wiring | 42 |
+| 16 | asset-id-filter | 41 | 58 | tpl-completion-provider | 55 |
+| 17 | asset-library-edit | 214 | 59 | user-manual-markdown | 25 |
+| 18 | asset-picker-cols | 48 | 60 | preview-markers | 22 |
+| 19 | asset-delivery-toggle | 60 | 61 | icon-imports | 230 |
+| 20 | log-asset-state-machine | 8 | 62 | query-bar-responsive | 17 |
+| 21 | error-text | 166 | 63 | pager-xs-overflow | 9 |
+| 22 | error-text-usage | 10 | 64 | mp-ops | 94 |
+| 23 | i18n-key-gate | 10 | 65 | visible-cjk-scope | 3 |
+| 24 | system-settings-draft | 58 | 66 | locales-parity | 16 |
+| 25 | system-settings-i18n | 9 | 67 | error-key-coverage | 5 |
+| 26 | global-search-i18n | 10 | 68 | diagnostics-key-coverage | 5 |
+| 27 | bank-op-edit-read | 24 | 69 | user-manual-i18n | 12 |
+| 28 | bank-op-http-tabs | 36 | 70 | glossary-bans | 20 |
+| 29 | page-style | 136 | 71 | i18n-key-usage | 3 |
+| 30 | chip-contrast | 133 | 72 | no-hardcoded-cjk | 3 |
+| 31 | header-grid-overflow | 17 | 73 | sample-payload-i18n | 49 |
+| 32 | mock-endpoint-button | 23 | 74 | assistant-intents | 10 |
+| 33 | guards-registered | 5 | 75 | ai-assistant-sse | 23 |
+| 34 | alert-contrast | 47 | 76 | manual-provider | 16 |
+| 35 | drawer-size | 35 | 77 | ai-assistant-dock | 34 |
+| 36 | token-drift | 17 | 78 | ai-assistant-settings | 16 |
+| 37 | scroll-hint | 29 | 79 | ai-assistant-actions | 51 |
+| 38 | heading-hierarchy | 17 | 80 | action-card-render | 18 |
+| 39 | reduced-motion | 6 | 81 | assistant-notice | 8 |
+| 40 | login-reflow | 18 | 82 | assistant-route | 32 |
+| 41 | project-vars | 144 | 83 | ai-personal-flag | 10 |
+| 42 | function-library-snippet | 116 |  |  |  |
+| | | | | **合计** | **4804** |
 <!-- recount:end -->
 
 > 2026-10-30 这次是**脚本重数**（`scripts/recount-assertions.mjs`：把 `package.json`
-> 的 test 链拆成 81 段逐个真跑、解析末行数字，末行不带数字的按 ✓ 行数）。它同时暴露
-> 了上一版手工表的腐烂速度：2026-10-14 手工填的 39 段，两周后仓库已有 81 段，
+> 的 test 链拆成 83 段逐个真跑、解析末行数字，末行不带数字的按 ✓ 行数）。它同时暴露
+> 了上一版手工表的腐烂速度：2026-10-14 手工填的 39 段，两周后仓库已有 83 段，
 > 另外 42 段从未进表 —— 而这张表唯一的价值就是「覆盖范围」。所以数字改由脚本写，
 > 人手只维护上面那句日期。
 >
