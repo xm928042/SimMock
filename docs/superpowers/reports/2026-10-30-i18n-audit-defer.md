@@ -90,3 +90,39 @@ $ python3 -c "...normalize_db_type('oracle')..."   # try: except ValueError
 |---|---|
 | `/impeccable typeset` 的**渲染侧**排版（`.markdown-body` 的 max-width / 段落节奏） | 落点在 `ManualDrawer.vue:443-467`，该文件正被并行会话做**主题色令牌化**（硬编码色 → `--mp-color-*`，+18/-16 行），两处改造在同一区块相邻行。现在动会把我的排版改动并进他们的 diff，且违反「脏文件可能是写到一半中间态」的纪律。**Markdown 源侧排版已完成**（`72a0504`：3 处 blockquote 拆行 + 2 个代码块补语言标注）。 |
 | `template_tools.py:1516` 的 `output_too_large` 建 i18n 键 | 诊断码清单把它标为 **dynamic**（3 处站点文案各异：engine.py 两处带 `{_MAX_OUTPUT_CHARS}`、template_tools 一处写死数字），`diagnostics-key-coverage` 守卫的口径是「dynamic 不许建键」（建了会用泛泛英文盖掉带细节的中文）。本轮只修了「写死数字与常量双真相」这一半。 |
+
+---
+
+## 第二批：设置页与校验错误的收尾（2026-10-30 晚）
+
+### 已关闭
+
+| # | 面 | 证据 |
+|---|---|---|
+| A | 设置页 `placeholder` 无英文（双语字段族第 4 个漏项） | 后端 5 条 `placeholder_en` + 出口带出；前端 `placeholderOf()`；`test_setting_placeholder_has_en` + 出口断言 + `system-settings-i18n.test.mts` |
+| B | `set_setting` 15 处裸 `ValueError`（`AppError(BAD_REQUEST, str(e))` 丢键） | 全部转 `I18nValueError`；4 个路由改走 `app_error_from_value_error`；`test_setting_save_error_carries_key` 端到端验 `message_key` + 英文 `p1` |
+| C | `I18nValueError` 的键在目录里不存在**没有任何守卫** | `test_i18n_value_error_keys_exist`（§ 下） |
+| D | `I18nValueError` 漏传插值参数无人管 | `test_i18n_value_error_params_cover_placeholders` |
+
+守卫口径说明：`errors_map.json` 不能当口径 —— 4 个 `validate.matchRegex*` 用
+`{field}` 具名占位符，`_named()` 会把花括号当语法字符转义，结构上进不了 map。
+改用**前端目录**（用户真正看到的那份），并用 `test_catalog_reader_sees_every_map_key`
+（map ⊆ 目录）自证行式读取器没漏读。
+
+### 本轮守卫抓到我自己的两处错（记账，免得当成一次就写对）
+
+1. `errors.setting.rateUnit` 的 `|` 被 vue-i18n 当复数分隔符 → 中文渲染成 `minute`。
+   根因是我第一版生成脚本**绕过了 `_named()`**（它本来会把 `|` 转成 `{'|'}`）。
+   改用模块里的真函数重新生成。
+2. `errors.setting.tableUnavailable` 用了直撇号，违反英文目录的弯引号规范。
+
+### 新增 defer（本轮新发现，附精确清单）
+
+| # | 项 | 规模 | 为什么不现在做 |
+|---|---|---|---|
+| D1 | **AI 连通性探测的 `detail` 全中文**（`app/services/ai_assist.py` 3140–3318） | 16 处返回点 / 14 条不同文案，展示在 `SystemSettingsView.vue:764` 与 `ProjectAiDataTab.vue:617` 的弹窗 | **组合式文案**：`models_note`（「网络错误（…）：请求 … 失败」/「{url} 返回 {status}：{摘要}」）被当成参数嵌进外层消息（L3258 的 `p1`、L3309 的 `\n/models 探测：{p1}`）。只译外层会得到「英文句式 + 中文子句」，比整句中文更像 bug。正确修法要先有**嵌套键渲染约定**（`detail_key` 的某个 param 本身是 `{key, params}`），前端递归解析 —— 这是新机制，风险大于收益，单独一轮做。**不要只挑两条成功的译**：半译的界面比全中文更让人困惑。 |
+| D2 | `scripts/i18n_errors.py gen` **会删掉 16 个手写键** | `errors.ai.envNotConfigured/envSourceName/keyInvalid/sourceDisabled/systemRowUnusable`、`bankVar.notFoundShort`、`capture.ruleRegexBacktrack/Rejected`、`mock.pre/postStepFailedGeneric`、`template.json_parse_error/scanTruncatedRefs`、`validate.matchRegexBacktrack/Invalid/TooLong`、`matchTooMany` | 这 16 条在生成区里但不在 `chunks/`。**实测**：跑 `gen --map scripts/i18n/errors_map.json` 后 `zh-CN/errors.ts` −31/+8、`en/errors.ts` −76/+56 行（已 `cp` 还原，`git status` 干净）。修法有两条，都不小：4 个 `validate.matchRegex*` 与 `template.json_parse_error` 含 `{field}`/`{'|'}` 形态，`_named()` 现在会二次转义；其余是 dict 值不是 `AppError` 入参，进 map 后 `check` 看不到但也不冲突。**在修好之前，不要跑 `gen`**（`build_map` 是幂等的，可以跑）。 |
+| D3 | `openapi_export.py` 的 `"Mock 响应"` / `"未配置响应模板"` | 2 条 | 导出产物的 description，不是界面渲染；属内容而非错误文案。 |
+| D4 | `faker_doc.py` 的描述文案 | **355 条**中文字符串常量（AST 实测；字段级描述以函数名为 key，如 `phone_number`/`email`/`text`） | Faker 辅助面板的文档内容，与 `FunctionMeta.description_en`（407 条）同一类**内容翻译**，不属于「错误信息 i18n」。 |
+| D5 | `manual.py` 的内置手册正文 | **92 条**中文字符串常量（AST 实测；其中 `description` 59、`signature` 9）。tab 的 `label`/`label_en` 已是双语（`list_manual_tabs`） | 同上：图文内容翻译，不是错误文案。真正的「用户手册 typeset」是另一条线（`docs/user-manual`，已提交 `72a0504`）。 |
+| D6 | `ai_knowledge.py` 的 14 条 `title` | 14 条 | 喂给模型的提示词内容，用户看不到。 |
