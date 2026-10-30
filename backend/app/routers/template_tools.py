@@ -1669,6 +1669,12 @@ def _try_expression_sync(expression: str, ctx: dict) -> dict[str, Any]:
             return {"ok": False, "error": {
                 "code": "output_too_large",
                 "message": f"试运行输出超过上限 {_MAX_OUTPUT_CHARS} 字符",
+                # 同一类「手拼 dict」出口（不走 _err_dict）：英文必须一起给，
+                # 否则英文界面在 try 抽屉 / 悬浮试运行里看到中文（审计 P1）。
+                "message_en": (
+                    f"The try output exceeds the limit of "
+                    f"{_MAX_OUTPUT_CHARS} characters"
+                ),
                 "path": None,
             }}
         return {"ok": True, "value": serialized, "type": type(value).__name__}

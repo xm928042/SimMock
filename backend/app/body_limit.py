@@ -189,6 +189,13 @@ class BodyLimitMiddleware:
                     f"请求体超过上限 {BodyLimitMiddleware._limit_text(limit)}，"
                     "已拒绝（请在服务端配置 MOCKAPI_TEMPLATE_MAX_BODY_MB 调整）"
                 ),
+                # 英文同义体（2026-10-30 i18n 第六批）：413 是免认证入口，
+                # 英文界面读 `message_en`（utils/errorText.fallbackMessage）。
+                "message_en": (
+                    f"The request body exceeds the limit of "
+                    f"{BodyLimitMiddleware._limit_text(limit)}; rejected "
+                    "(adjust MOCKAPI_TEMPLATE_MAX_BODY_MB on the server)"
+                ),
             },
             ensure_ascii=False,
         ).encode("utf-8")

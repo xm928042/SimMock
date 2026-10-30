@@ -464,3 +464,71 @@ def test_dynamic_message_is_seen_as_unknown():
     ).body
     assert _static_text(_message_arg(ok)) is not None
     assert not _has_cjk(_message_arg(ok))
+
+
+# ---------------------------------------------------------------------------
+# 手拼 dict 出口：不走 `TemplateRenderError` / `ValidateIssue` 的那批
+# ---------------------------------------------------------------------------
+
+def _raw_message_dicts() -> list[tuple[str, int, ast.Dict]]:
+    """扫 `{"error"/"code": ..., "message": ...}` 形态的响应字典。"""
+    out: list[tuple[str, int, ast.Dict]] = []
+    for path in sorted((ROOT / "app").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Dict):
+                continue
+            keys = {
+                k.value for k in node.keys
+                if isinstance(k, ast.Constant) and isinstance(k.value, str)
+            }
+            if "message" in keys and ("error" in keys or "code" in keys):
+                out.append((str(path.relative_to(ROOT)), node.lineno, node))
+    return out
+
+
+def test_raw_response_dicts_have_english():
+    """手拼的响应字典（不出自两个构造器）也必须带 `message_en` / `message_key`。
+
+    2026-10-30 审计 P1 实测：`_try_expression_sync` 的 `output_too_large` 直接
+    `return {"ok": False, "error": {...}}`，没有 message_en —— 上面那些按
+    `ast.Name` 扫构造点的守卫**一个都看不到它**。同一轮还扫出 413 的
+    `payload_too_large`（body_limit.py）。这里按字典形态兜住这一类；
+    文案是纯英文/符号的（无汉字）不要求同义体。
+    """
+    bad: list[str] = []
+    for f, line, node in _raw_message_dicts():
+        keys = {
+            k.value for k in node.keys
+            if isinstance(k, ast.Constant) and isinstance(k.value, str)
+        }
+        if "message_en" in keys or "message_key" in keys:
+            continue
+        msg = None
+        for k, v in zip(node.keys, node.values):
+            if isinstance(k, ast.Constant) and k.value == "message":
+                msg = v
+        if msg is None or not _has_cjk(msg):
+            continue
+        bad.append(f"{f}:{line}")
+    assert not bad, (
+        "手拼响应字典带中文 message 但没有 message_en/message_key：\n  "
+        + "\n  ".join(bad)
+    )
+
+
+def test_raw_dict_scanner_self_check():
+    """自证：扫描器要放过带英文的、放过纯英文文案，且抓得住漏译的那一个。"""
+    def scan(src: str) -> bool:
+        node = ast.parse(src, mode="eval").body
+        assert isinstance(node, ast.Dict)
+        keys = {k.value for k in node.keys if isinstance(k, ast.Constant)}
+        if "message_en" in keys or "message_key" in keys:
+            return False
+        msg = next(v for k, v in zip(node.keys, node.values)
+                   if isinstance(k, ast.Constant) and k.value == "message")
+        return _has_cjk(msg)
+
+    assert scan('{"error": "x", "message": f"中文 {n}"}') is True
+    assert scan('{"error": "x", "message": f"中文 {n}", "message_en": "English"}') is False
+    assert scan('{"error": "x", "message": "already english"}') is False
