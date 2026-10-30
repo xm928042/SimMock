@@ -27,6 +27,7 @@ from app.services.ai_assistant.write_actions import (
     confirm_and_apply_template,
     confirm_and_apply_sql_operation,
     c4_payload_digest,
+    template_payload_digest,
     undo_template_apply,
 )
 from app.services.confirm_token import issue as issue_token
@@ -110,7 +111,7 @@ async def test_c5_apply_updates_pre_steps_and_undo(session):
     steps = [{"op_id": 1, "order": 0, "continue_on_error": False}]
     payload = build_pre_steps_payload(
         example_id=ex.id, project_id=proj.id, pre_steps=steps)
-    token = issue_token(c4_payload_digest(payload), None,
+    token = issue_token(template_payload_digest(payload, ex), None,
                         {"example_id": ex.id, "project_id": proj.id}, True)
     ok, err, action_id = await confirm_and_apply_template(
         session, user=user, conversation_id=conv.id,
@@ -140,7 +141,7 @@ async def test_c5_apply_without_pre_steps_grant_rejected(session):
     payload = build_pre_steps_payload(
         example_id=ex.id, project_id=proj.id,
         pre_steps=[{"op_id": 1}])
-    token = issue_token(c4_payload_digest(payload), None,
+    token = issue_token(template_payload_digest(payload, ex), None,
                         {"example_id": ex.id, "project_id": proj.id}, True)
     ok, err, _ = await confirm_and_apply_template(
         session, user=user, conversation_id=conv.id,

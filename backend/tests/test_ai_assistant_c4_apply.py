@@ -22,6 +22,7 @@ from app.services.ai_assistant.authorize import authorize_grant, check_grant
 from app.services.ai_assistant.write_actions import (
     build_template_payload,
     c4_payload_digest,
+    template_payload_digest,
     confirm_and_apply_template,
     load_action_for_undo,
     undo_template_apply,
@@ -94,7 +95,7 @@ async def test_apply_requires_grant(session):
     conv = await _conversation(session, user, proj.id)
     payload = build_template_payload(
         example_id=ex.id, project_id=proj.id, response_body='{"new": 1}')
-    token = issue_token(c4_payload_digest(payload), None,
+    token = issue_token(template_payload_digest(payload, ex), None,
                         {"example_id": ex.id, "project_id": proj.id}, True)
     ok, err, _ = await confirm_and_apply_template(
         session, user=user, conversation_id=conv.id,
@@ -132,7 +133,7 @@ async def test_apply_rejects_tampered_payload(session):
     )
     signed = build_template_payload(
         example_id=ex.id, project_id=proj.id, response_body='{"new": 1}')
-    token = issue_token(c4_payload_digest(signed), None,
+    token = issue_token(template_payload_digest(signed, ex), None,
                         {"example_id": ex.id, "project_id": proj.id}, True)
     # 确认后偷改内容：模板 A 确认、模板 B 执行
     submitted = build_template_payload(
@@ -155,7 +156,7 @@ async def test_apply_rejects_replay(session):
     )
     payload = build_template_payload(
         example_id=ex.id, project_id=proj.id, response_body='{"new": 1}')
-    token = issue_token(c4_payload_digest(payload), None,
+    token = issue_token(template_payload_digest(payload, ex), None,
                         {"example_id": ex.id, "project_id": proj.id}, True)
     ok1, err1, _ = await confirm_and_apply_template(
         session, user=user, conversation_id=conv.id,
@@ -184,7 +185,7 @@ async def test_apply_rejects_cross_project(session):
     # 载荷写的是 B 项目的模板：授权是 A 的 → 拒
     payload = build_template_payload(
         example_id=ex_b.id, project_id=proj_b.id, response_body='{"x": 1}')
-    token = issue_token(c4_payload_digest(payload), None,
+    token = issue_token(template_payload_digest(payload, ex_b), None,
                         {"example_id": ex_b.id, "project_id": proj_b.id}, True)
     ok, err, _ = await confirm_and_apply_template(
         session, user=user, conversation_id=conv.id,
@@ -206,7 +207,7 @@ async def test_apply_rejects_mismatched_target(session):
     # 载荷声称写 A 项目，但 example_id 指向 B 项目的模板
     payload = build_template_payload(
         example_id=ex_b.id, project_id=proj_a.id, response_body='{"x": 1}')
-    token = issue_token(c4_payload_digest(payload), None,
+    token = issue_token(template_payload_digest(payload, ex_b), None,
                         {"example_id": ex_b.id, "project_id": proj_a.id}, True)
     ok, err, _ = await confirm_and_apply_template(
         session, user=user, conversation_id=conv.id,
@@ -226,7 +227,7 @@ async def test_apply_writes_via_example_update_semantics(session):
     )
     payload = build_template_payload(
         example_id=ex.id, project_id=proj.id, response_body='{"new": 1}')
-    token = issue_token(c4_payload_digest(payload), None,
+    token = issue_token(template_payload_digest(payload, ex), None,
                         {"example_id": ex.id, "project_id": proj.id}, True)
     ok, err, action_id = await confirm_and_apply_template(
         session, user=user, conversation_id=conv.id,
@@ -240,7 +241,11 @@ async def test_apply_writes_via_example_update_semantics(session):
     assert row.target_type == "example" and row.target_id == ex.id
     assert row.snapshot_before["response_body"] == '{"old": 1}'
     assert row.snapshot_after["response_body"] == '{"new": 1}'
-    assert row.payload_digest == c4_payload_digest(payload)
+    # 审计 I-4：落库的摘要与票据同口径——含 pre-image（旧正文 + 旧 headers，
+    # 后者决定 upstream_refs），审计对账时才复原得出「这一版是基于哪一版改的」。
+    assert row.payload_digest == c4_payload_digest(
+        payload, before={"response_body": '{"old": 1}',
+                         "response_headers": None})
 
 
 # ---------------------------------------------------------------------------
@@ -258,7 +263,7 @@ async def test_undo_restores_before_once(session):
     )
     payload = build_template_payload(
         example_id=ex.id, project_id=proj.id, response_body='{"new": 1}')
-    token = issue_token(c4_payload_digest(payload), None,
+    token = issue_token(template_payload_digest(payload, ex), None,
                         {"example_id": ex.id, "project_id": proj.id}, True)
     ok, _, action_id = await confirm_and_apply_template(
         session, user=user, conversation_id=conv.id,
@@ -291,7 +296,7 @@ async def test_undo_rejects_if_human_changed_after_apply(session):
     )
     payload = build_template_payload(
         example_id=ex.id, project_id=proj.id, response_body='{"new": 1}')
-    token = issue_token(c4_payload_digest(payload), None,
+    token = issue_token(template_payload_digest(payload, ex), None,
                         {"example_id": ex.id, "project_id": proj.id}, True)
     ok, _, action_id = await confirm_and_apply_template(
         session, user=user, conversation_id=conv.id,
@@ -321,7 +326,7 @@ async def test_undo_rejects_cross_user_and_cross_conversation(session):
     )
     payload = build_template_payload(
         example_id=ex.id, project_id=proj.id, response_body='{"new": 1}')
-    token = issue_token(c4_payload_digest(payload), None,
+    token = issue_token(template_payload_digest(payload, ex), None,
                         {"example_id": ex.id, "project_id": proj.id}, True)
     ok, _, action_id = await confirm_and_apply_template(
         session, user=user, conversation_id=conv.id,
@@ -356,7 +361,7 @@ async def test_undo_rejects_cross_project_action(session):
     )
     payload = build_template_payload(
         example_id=ex_a.id, project_id=proj_a.id, response_body='{"new": 1}')
-    token = issue_token(c4_payload_digest(payload), None,
+    token = issue_token(template_payload_digest(payload, ex_a), None,
                         {"example_id": ex_a.id, "project_id": proj_a.id}, True)
     ok, _, action_id = await confirm_and_apply_template(
         session, user=user, conversation_id=conv.id,
@@ -404,7 +409,7 @@ async def test_apply_recomputes_upstream_refs(session):
         session, user_id=user.id, conversation_id=conv.id,
         project_id=proj.id, capability="response_template", action="update",
     )
-    token = issue_token(c4_payload_digest(payload), None,
+    token = issue_token(template_payload_digest(payload, ex), None,
                         {"example_id": ex.id, "project_id": proj.id}, True)
     ok, err, _ = await confirm_and_apply_template(
         session, user=user, conversation_id=conv.id,
@@ -432,7 +437,7 @@ async def test_apply_strict_rejects_truncated_refs(session):
         session, user_id=user.id, conversation_id=conv.id,
         project_id=proj.id, capability="response_template", action="update",
     )
-    token = issue_token(c4_payload_digest(payload), None,
+    token = issue_token(template_payload_digest(payload, ex), None,
                         {"example_id": ex.id, "project_id": proj.id}, True)
     ok, err, _ = await confirm_and_apply_template(
         session, user=user, conversation_id=conv.id,

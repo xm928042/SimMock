@@ -37,6 +37,7 @@ from app.services.ai_assistant.write_actions import (
     c4_payload_digest,
     confirm_and_apply_sql_operation,
     confirm_and_apply_template,
+    template_payload_digest,
     undo_template_apply,
 )
 from app.services.ai_assistant.write_actions import MAX_PRE_STEPS
@@ -701,7 +702,9 @@ async def issue_confirm_token(
                 example_id=ex.id, project_id=project.id,
                 response_body=payload.response_body or "",
             )
-        digest = c4_payload_digest(built)
+        # 摘要含 pre-image（审计 I-4）：预览之后有人改过这条模板，
+        # 重算的摘要就对不上 → 400「请重新预览」，而不是拿旧卡去覆盖。
+        digest = template_payload_digest(built, ex)
         if digest != payload.payload_digest:
             raise AppError(
                 ErrorCode.BAD_REQUEST,
@@ -1169,7 +1172,9 @@ async def preview_template_apply(
         after = payload.response_body
     return {
         "requires_grant": False,
-        "payload_digest": c4_payload_digest(built),
+        # 与签票/apply 同一口径（含 pre-image）：客户端把这份摘要原样回传，
+        # 服务端三次重算都带上当时的库内旧值，任一窗口内的并发修改都会露馅。
+        "payload_digest": template_payload_digest(built, ex),
         "target": {"example_id": ex.id, "name": ex.name,
                    "project_id": project.id},
         "before": before,

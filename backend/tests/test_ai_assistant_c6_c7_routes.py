@@ -552,6 +552,7 @@ async def test_undo_template_apply_writes_audit(session):
     from app.services.ai_assistant.write_actions import (
         build_template_payload,
         c4_payload_digest,
+        template_payload_digest,
         confirm_and_apply_template,
         undo_template_apply,
     )
@@ -565,8 +566,7 @@ async def test_undo_template_apply_writes_audit(session):
     payload = build_template_payload(
         example_id=ex.id, project_id=proj.id, response_body='{"v":2}',
     )
-    token = issue_token(
-        c4_payload_digest(payload), None,
+    token = issue_token(template_payload_digest(payload, ex), None,
         {"example_id": ex.id, "project_id": proj.id}, True,
     )
     ok, err, action_id = await confirm_and_apply_template(
@@ -611,6 +611,7 @@ async def test_undo_rejected_for_removed_member(session):
     from app.services.ai_assistant.write_actions import (
         build_template_payload,
         c4_payload_digest,
+        template_payload_digest,
         confirm_and_apply_template,
     )
     from app.services.confirm_token import issue as issue_token
@@ -628,8 +629,7 @@ async def test_undo_rejected_for_removed_member(session):
     payload = build_template_payload(
         example_id=ex.id, project_id=proj.id, response_body='{"v":2}',
     )
-    token = issue_token(
-        c4_payload_digest(payload), None,
+    token = issue_token(template_payload_digest(payload, ex), None,
         {"example_id": ex.id, "project_id": proj.id}, True,
     )
     ok, err, action_id = await confirm_and_apply_template(
@@ -1015,6 +1015,7 @@ async def test_undo_audit_records_pre_steps_restore_and_name(session):
     from app.services.ai_assistant.write_actions import (
         build_pre_steps_payload,
         c4_payload_digest,
+        template_payload_digest,
         confirm_and_apply_template,
     )
     from app.services.confirm_token import issue as issue_token
@@ -1026,8 +1027,7 @@ async def test_undo_audit_records_pre_steps_restore_and_name(session):
     payload = build_pre_steps_payload(
         example_id=ex.id, project_id=proj.id, pre_steps=new_steps,
     )
-    token = issue_token(
-        c4_payload_digest(payload), None,
+    token = issue_token(template_payload_digest(payload, ex), None,
         {"example_id": ex.id, "project_id": proj.id}, True,
     )
     ok, err, action_id = await confirm_and_apply_template(
@@ -1075,6 +1075,7 @@ async def test_c4_apply_audit_before_is_pre_change_value(session):
     from app.services.ai_assistant.write_actions import (
         build_template_payload,
         c4_payload_digest,
+        template_payload_digest,
     )
     from app.services.confirm_token import issue as issue_token
 
@@ -1085,7 +1086,7 @@ async def test_c4_apply_audit_before_is_pre_change_value(session):
         example_id=ex.id, project_id=proj.id, response_body='{"new": 2}',
     )
     token = issue_token(
-        c4_payload_digest(payload), None,
+        template_payload_digest(payload, ex), None,
         {"example_id": ex.id, "project_id": proj.id}, True,
     )
     async with _client() as c:

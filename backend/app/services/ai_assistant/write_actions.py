@@ -57,14 +57,62 @@ def build_template_payload(
     return filter_payload({**(extra or {}), **base}, set(_C4_PAYLOAD_FIELDS))
 
 
-def c4_payload_digest(payload: dict[str, Any]) -> str:
+def c4_payload_digest(
+    payload: dict[str, Any], *, before: dict[str, Any] | None = None,
+) -> str:
     """载荷摘要：sort_keys 序列化后 sha256 前 32 位（与 sql_digest 同形）。
 
     sort_keys 是承重的：``{"a":1,"b":2}`` 与 ``{"b":2,"a":1}`` 语义相同，
     键序不同就换摘要会让票据在无意义的地方失效。
+
+    ``before`` 是**被覆盖的那一版**（审计 I-4）。不传 = 只绑新载荷（C6/C7
+    沿用旧口径）；C4/C5 必须传，否则票据只绑了「要写成什么」，没绑
+    「基于什么改」——用户在卡上确认的是 `X → Y`，中间有人把库改成 `Z`，
+    apply 仍会写 `Y` 并静默丢掉 `Z`，正是「确认 A 实际执行 B」。
     """
-    blob = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+    blob_src: Any = payload if before is None else {"payload": payload, "before": before}
+    blob = json.dumps(blob_src, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:32]
+
+
+#: 摘要失配的文案按能力分开写：主语与「下一步做什么」都是该能力自己的。
+#: 原先写死「SQL 已变更，请重新试运行」，于是模板用户被告知 SQL 变了（他
+#: 没写过 SQL），建项目的用户被叫去「重新试运行」（没有这个动作）。
+#: 每个 ``verify_token`` 调用点都必须显式传，见 tests/.../confirm_toctou 的 AST 守卫。
+_TEMPLATE_CHANGED = "模板已变更，请重新预览"
+_TEMPLATE_CONTEXT_CHANGED = "项目或目标模板已变更，请重新预览"
+_TEMPLATE_RETRY = "请重新预览"
+_SQL_CHANGED = "SQL 已变更，请重新试运行"
+_SQL_CONTEXT_CHANGED = "数据源或绑定参数已变更，请重新试运行"
+_SQL_RETRY = "请重新试运行"
+_CONTENT_CHANGED = "内容已变更，请重新确认"
+_CONTENT_RETRY = "请重新确认"
+
+
+def template_pre_image(ex: Any, kind: str) -> dict[str, Any]:
+    """C4/C5 载荷的「被覆盖的那一版」，取 apply 前一刻的库内真值。
+
+    ``response_template`` 还绑 ``response_headers``：``upstream_refs`` 是拿
+    headers 算出来的派生列，headers 在窗口内被改掉时，只绑正文的摘要会放行
+    一次「用确认时没看到的 headers 重算引用」——数据库里 headers 是新值、
+    refs 却按旧值算，运行时按列路由就漂了。
+    """
+    if kind == "pre_steps":
+        return {"pre_steps": ex.pre_steps}
+    return {
+        "response_body": ex.response_body,
+        "response_headers": ex.response_headers,
+    }
+
+
+def template_payload_digest(payload: dict[str, Any], ex: Any) -> str:
+    """C4/C5 的摘要口径**唯一入口**：新载荷 + 当前库内旧值。
+
+    preview / 签票 / apply 三处都走它——任何一处另写一份（哪怕只是漏传
+    ``before``）都会让三者的摘要对不上或悄悄放过并发修改。C6/C7 不走这里。
+    """
+    kind = "pre_steps" if "pre_steps" in payload else "response_template"
+    return c4_payload_digest(payload, before=template_pre_image(ex, kind))
 
 
 def _token_context(payload: dict[str, Any]) -> dict[str, Any]:
@@ -144,24 +192,17 @@ async def confirm_and_apply_template(
     if ex is None:
         return False, why or "目标不可用", None
 
-    # 门 2：确认票据（载荷摘要 + 上下文摘要）
-    ok, why = await verify_token(
-        session, token, c4_payload_digest(payload),
-        None, _token_context(payload), True,
-    )
-    if not ok:
-        return False, why, None
-
-    # 写入（与 PUT /examples/{id} 同语义：只改 response_body；
-    # AI 审计经 AIAction 行 + 调用方的 audit_writer 承担）。
-    # 与人类保存路径同口径（审计 I4）：正文变化时 strict 扫描（截断抛错，
-    # 不落残缺引用）+ 重算 upstream_refs——运行时按列路由上游快照，
-    # AI 绕过重算会让引用漂移。
-    if capability == "pre_steps":
-        before = {"pre_steps": ex.pre_steps}
-        after = {"pre_steps": payload["pre_steps"]}
-        ex.pre_steps = payload["pre_steps"]
-    else:
+    # 门 2：确认票据（载荷摘要 + 上下文摘要）。
+    # 摘要里带上**此刻库里的旧值**（审计 I-4）：票据签出之后若有人改过这条
+    # 模板，重算的摘要与票据对不上 → 拒执行、零写入。少这一项，用户确认的
+    # 「X → Y」会变成「Z → Y」，Z 静默丢失。
+    _pre_image = template_pre_image(ex, capability)
+    _digest = template_payload_digest(payload, ex)
+    # 写入前的**纯校验**全部放在消费票据之前：票据一旦消费就作废
+    # （见 confirm_token._consume_row 的注释），正文里有未闭合的占位符会让
+    # 用户「改完再点一次」时被告知「该确认已用过」，白跑一轮预览。
+    _refs: Any = None
+    if capability != "pre_steps":
         from app.errors import I18nValueError
         from app.services.upstream_snapshots import (
             refs_for_save_template,
@@ -175,6 +216,45 @@ async def confirm_and_apply_template(
             )
         except I18nValueError as e:
             return False, str(e), None
+    ok, why = await verify_token(
+        session, token, _digest,
+        None, _token_context(payload), True,
+        mismatch_message=_TEMPLATE_CHANGED,
+        context_mismatch_message=_TEMPLATE_CONTEXT_CHANGED,
+        retry_hint=_TEMPLATE_RETRY,
+    )
+    if not ok:
+        return False, why, None
+
+    # 票据消费会 commit（_consume_row），那次 commit 结束了上一个事务；而
+    # 路由早在进入本函数之前就把 ex 读进了 identity map，expire_on_commit=False
+    # 下它不会过期，_load_target 再查拿到的还是同一个旧实例。于是「路由
+    # SELECT」到「下面 UPDATE」之间别人提交的修改会被静默覆盖，AIAction 的
+    # snapshot_before 还会写成旧值（审计 I-4 的残留窗口）。
+    # 锁内重读 + 复核 pre-image：对不上就拒执行、零写入；行锁一直持有到
+    # 调用方 commit，窗口就此关闭。populate_existing 是关键——没有它，这条
+    # SELECT 又会被 identity map 挡回去，读到还是旧值。
+    locked = (await session.execute(
+        select(ApiExample)
+        .where(ApiExample.id == ex.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )).scalars().first()
+    if locked is None:
+        return False, "目标模板不存在，可能已被删除，请重新生成", None
+    if template_pre_image(locked, capability) != _pre_image:
+        return False, _TEMPLATE_CHANGED, None
+
+    # 写入（与 PUT /examples/{id} 同语义：只改 response_body；
+    # AI 审计经 AIAction 行 + 调用方的 audit_writer 承担）。
+    # 与人类保存路径同口径（审计 I4）：正文变化时 strict 扫描（截断抛错，
+    # 不落残缺引用）+ 重算 upstream_refs——运行时按列路由上游快照，
+    # AI 绕过重算会让引用漂移。
+    if capability == "pre_steps":
+        before = {"pre_steps": ex.pre_steps}
+        after = {"pre_steps": payload["pre_steps"]}
+        ex.pre_steps = payload["pre_steps"]
+    else:
         before = {"response_body": ex.response_body}
         after = {"response_body": payload["response_body"]}
         ex.response_body = payload["response_body"]
@@ -193,7 +273,8 @@ async def confirm_and_apply_template(
         status="applied",
         target_type="example",
         target_id=ex.id,
-        payload_digest=c4_payload_digest(payload),
+        # 与票据同一口径（含 pre-image）：审计对账时能复原「基于哪一版改的」
+        payload_digest=_digest,
         payload=filter_payload(payload, set(_C4_PAYLOAD_FIELDS)),
         snapshot_before=before,
         snapshot_after=after,
@@ -481,6 +562,9 @@ async def confirm_and_apply_sql_operation(
         token_ok, why = await verify_token(
             session, token, c4_payload_digest(payload), None,
             {"project_id": project_id, "bind_example_id": bind_example_id}, True,
+            mismatch_message=_SQL_CHANGED,
+            context_mismatch_message=_SQL_CONTEXT_CHANGED,
+            retry_hint=_SQL_RETRY,
         )
         if not token_ok:
             return False, why, None
@@ -567,6 +651,9 @@ async def confirm_and_apply_sql_operation(
     token_ok, why = await verify_token(
         session, token, c4_payload_digest(payload), None,
         {"project_id": project_id, "operation_id": op_id}, True,
+        mismatch_message=_SQL_CHANGED,
+        context_mismatch_message=_SQL_CONTEXT_CHANGED,
+        retry_hint=_SQL_RETRY,
     )
     if not token_ok:
         return False, why, None
@@ -732,6 +819,9 @@ async def confirm_and_create_project(
     token_ok, why = await verify_token(
         session, token, c4_payload_digest(payload), None,
         {"account": user.id}, True,
+        mismatch_message=_CONTENT_CHANGED,
+        context_mismatch_message="账号信息已变更，请重新确认",
+        retry_hint=_CONTENT_RETRY,
     )
     if not token_ok:
         return False, why, None
@@ -1033,6 +1123,9 @@ async def confirm_and_delete_targets(
     token_ok, why = await verify_token(
         session, token, c4_payload_digest(payload), None,
         {"project_id": project_id, "impact": payload["impact_digest"]}, True,
+        mismatch_message=_CONTENT_CHANGED,
+        context_mismatch_message="删除目标已变更，请重新确认",
+        retry_hint=_CONTENT_RETRY,
     )
     if not token_ok:
         return False, why, None

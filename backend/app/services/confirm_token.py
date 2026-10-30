@@ -191,6 +191,9 @@ def check_shape(
     datasource_id: int | None = None,
     request_ctx: dict[str, Any] | None = None,
     is_write: bool = False,
+    mismatch_message: str = "内容已变更，请重新确认",
+    context_mismatch_message: str = "数据源或绑定参数已变更，请重新确认",
+    retry_hint: str = "请重新确认",
 ) -> tuple[bool, str]:
     """只做**无副作用**的校验：格式 / 签名 / 过期 / SQL 摘要 / 上下文摘要。
 
@@ -198,6 +201,12 @@ def check_shape(
     由调用方拼进 AppError 文案 —— 不含任何英文异常类名（规格 §8 硬性条款）。
 
     消费态**不在这里**（它要写库）：见 :func:`verify`。
+
+    文案按能力参数化（审计 I-4）：原先三处都写死 C8 的口径——「SQL 已变更」
+    「请重新试运行」——于是模板用户被告知 SQL 变了（他没写过 SQL），建项目的
+    用户被叫去「重新试运行」（没有这个动作）。现在每个调用点显式给出
+    「变的是什么」和「下一步做什么」；不传时用中性措辞。默认值只是兜底，
+    ``write_actions`` 里的调用点由测试的 AST 守卫强制全部显式传。
     """
     if not token:
         return False, "缺少确认票据"
@@ -215,17 +224,19 @@ def check_shape(
     except ValueError:
         return False, "确认票据格式不正确"
     if time.time() > exp_i:
-        return False, "确认已过期，请重新试运行"
+        return False, f"确认已过期，{retry_hint}"
     # 先比 SQL 摘要再比上下文摘要：反过来的话「确认过之后改了 SQL」会报
     # 「数据源已变更」，掩盖了「SQL 已变更」这个更有信息量、也更可操作的原因
     if d != sql_digest(sql):
-        return False, "SQL 已变更，请重新试运行"
+        return False, mismatch_message
     if c != context_digest(datasource_id, request_ctx, is_write):
-        return False, "数据源或绑定参数已变更，请重新试运行"
+        return False, context_mismatch_message
     return True, ""
 
 
-async def _consume_row(session: AsyncSession, token: str) -> tuple[bool, str]:
+async def _consume_row(
+    session: AsyncSession, token: str, retry_hint: str = "请重新确认",
+) -> tuple[bool, str]:
     """插入消费记录。唯一索引冲突 = 已用过。
 
     消费与业务写**分开提交**是承重的：若与业务写同事务，业务失败回滚会把
@@ -242,7 +253,7 @@ async def _consume_row(session: AsyncSession, token: str) -> tuple[bool, str]:
         await session.commit()
     except IntegrityError:
         await session.rollback()
-        return False, "该确认已用过，请重新试运行"
+        return False, f"该确认已用过，{retry_hint}"
     _gc_ticks += 1
     if _gc_ticks % _GC_EVERY == 0:
         await _gc(session)
@@ -267,14 +278,24 @@ async def verify(
     datasource_id: int | None = None,
     request_ctx: dict[str, Any] | None = None,
     is_write: bool = False,
+    mismatch_message: str = "内容已变更，请重新确认",
+    context_mismatch_message: str = "数据源或绑定参数已变更，请重新确认",
+    retry_hint: str = "请重新确认",
 ) -> tuple[bool, str]:
     """校验并**消费**票据。通过返回 ``(True, "")``，否则 ``(False, 中文短语)``。
 
     次序刻意固定：形状/签名/过期 → SQL 摘要 → 上下文摘要 → 消费态。
     前三步都是无副作用的，**只有最后一步写库** —— 签名不匹配的票据
     绝不会在库里留下一行垃圾。
+
+    文案参数（``mismatch_message`` / ``context_mismatch_message`` /
+    ``retry_hint``）原样透传给 :func:`check_shape` 与 :func:`_consume_row`：
+    「下一步做什么」是各能力自己的动作，见 ``check_shape`` 的说明。
     """
-    ok, why = check_shape(token, sql, datasource_id, request_ctx, is_write)
+    ok, why = check_shape(
+        token, sql, datasource_id, request_ctx, is_write,
+        mismatch_message, context_mismatch_message, retry_hint,
+    )
     if not ok:
         return False, why
-    return await _consume_row(session, token or "")
+    return await _consume_row(session, token or "", retry_hint)
