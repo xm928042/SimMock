@@ -26,11 +26,15 @@ from app.services.ai_assistant import conversations as conv_service
 from sqlalchemy import select as _sa_select
 
 from app.services.ai_assistant.authorize import authorize_grant, check_grant
+from app.models.bank_operation import BankOperation
 from app.services.ai_assistant.write_actions import (
     build_delete_payload,
+    build_pre_steps_payload,
     build_project_payload,
+    build_sql_operation_payload,
     build_template_payload,
     c4_payload_digest,
+    confirm_and_apply_sql_operation,
     confirm_and_apply_template,
     undo_template_apply,
 )
@@ -257,6 +261,13 @@ class ConfirmTokenRequest(BaseModel):
     target_type: str | None = None
     target_ids: list[int] | None = None
     names: list[str] | None = None
+    # C5（M-3 接线）：pre_steps 载荷与 response_body 二选一。
+    pre_steps: list[dict] | None = None
+    # C8（M-3 接线）：SQL 操作签票。
+    sql_text: str | None = None
+    datasource_id: int | None = None
+    bind_example_id: int | None = None
+    operation_id: int | None = None
     payload_digest: str
 
 
@@ -289,12 +300,76 @@ class DeleteApplyRequest(DeletePreviewRequest):
 
 class TemplateApplyRequest(BaseModel):
     conversation_id: int
-    response_body: str = Field(min_length=1, max_length=2_000_000)
+    # C4/C5 二选一（M-3 接线）：response_body → 模板改正文，pre_steps
+    # → 前置步骤。同时给或都不给由端点校验拒绝（不猜）。
+    response_body: str | None = Field(default=None, max_length=2_000_000)
+    pre_steps: list[dict] | None = None
+    confirm_token: str | None = None
+
+
+class SqlPreviewRequest(BaseModel):
+    """C8 预览：operation_id 有 → update；否则 create（必须 bind_example_id）。"""
+
+    conversation_id: int
+    project_id: int
+    name: str
+    datasource_id: int
+    sql_text: str = Field(min_length=1, max_length=100_000)
+    bind_example_id: int | None = None
+    operation_id: int | None = None
+
+
+class SqlApplyRequest(SqlPreviewRequest):
     confirm_token: str | None = None
 
 
 class UndoRequest(BaseModel):
     conversation_id: int
+
+
+def _template_payload_kind(
+    response_body: str | None, pre_steps: list[dict] | None,
+) -> str:
+    """C4/C5 载荷类型：恰好一个非空，返回对应 capability（与
+    confirm_and_apply_template 的「按载荷内容路由」同口径）。"""
+    has_body = response_body is not None
+    has_steps = pre_steps is not None
+    if has_body == has_steps:
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "response_body 与 pre_steps 必须且只能提供一个",
+            key="errors.aiAssistant.invalidForm",
+        )
+    return "pre_steps" if has_steps else "response_template"
+
+
+def _build_sql_payload_from_request(payload) -> dict:
+    """C8 载荷构造（签票与 preview 共用；字段缺失显式 400 不猜）。
+
+    operation_id 有 → update；否则 create（必须 bind_example_id，
+    不允许建孤儿操作——brief 明文）。只读闸门在 build 内部
+    （validate_readonly_sql 同源）。
+    """
+    if payload.project_id is None:
+        raise AppError(ErrorCode.BAD_REQUEST, "缺少项目 ID",
+                       key="errors.aiAssistant.invalidForm")
+    for field in ("name", "sql_text", "datasource_id"):
+        if getattr(payload, field, None) is None:
+            raise AppError(ErrorCode.BAD_REQUEST, f"缺少 {field}",
+                           key="errors.aiAssistant.invalidForm")
+    try:
+        return build_sql_operation_payload(
+            project_id=payload.project_id,
+            name=payload.name,
+            datasource_id=payload.datasource_id,
+            sql_text=payload.sql_text,
+            bind_example_id=payload.bind_example_id,
+            operation_id=payload.operation_id,
+            creating=payload.operation_id is None,
+        )
+    except ValueError as exc:
+        raise AppError(ErrorCode.BAD_REQUEST, str(exc),
+                       key="errors.aiAssistant.invalidForm") from exc
 
 
 async def _delete_target_names(
@@ -510,17 +585,28 @@ async def issue_confirm_token(
                            key="errors.api.notFound")
         project = await load_project_or_404(session, api.project_id)
         await assert_member_strict(session, project, current_user)
+        # C4/C5 载荷类型按内容路由（M-3 接线）：授权键与载荷摘要都跟着
+        # capability 走——response_template 的授权不能给 pre_steps 签票。
+        kind = _template_payload_kind(
+            payload.response_body, payload.pre_steps,
+        )
         if not await check_grant(
             session, user_id=current_user.id, conversation_id=conv.id,
-            project_id=project.id, capability="response_template",
+            project_id=project.id, capability=kind,
             action="update",
         ):
-            raise AppError(ErrorCode.FORBIDDEN, "本会话未获得模板修改授权",
+            raise AppError(ErrorCode.FORBIDDEN, "本会话未获得修改授权",
                            key="errors.aiAssistant.grantRejected")
-        built = build_template_payload(
-            example_id=ex.id, project_id=project.id,
-            response_body=payload.response_body or "",
-        )
+        if kind == "pre_steps":
+            built = build_pre_steps_payload(
+                example_id=ex.id, project_id=project.id,
+                pre_steps=payload.pre_steps or [],
+            )
+        else:
+            built = build_template_payload(
+                example_id=ex.id, project_id=project.id,
+                response_body=payload.response_body or "",
+            )
         digest = c4_payload_digest(built)
         if digest != payload.payload_digest:
             raise AppError(
@@ -613,6 +699,34 @@ async def issue_confirm_token(
              "impact": built["impact_digest"]},
             True,
         )
+        return {"token": token, "expires_in": _TTL_SECONDS}
+
+    if payload.kind == "sql":
+        # C8 签票（M-3 接线）：载荷由服务端按入参重建，摘要与 preview 比对。
+        # 授权键跟 create/update 分开（spec D7 能力×动作分开授权）。
+        built = _build_sql_payload_from_request(payload)
+        project = await load_project_or_404(session, built["project_id"])
+        await assert_member_strict(session, project, current_user)
+        action_kind = "create" if built["creating"] else "update"
+        if not await check_grant(
+            session, user_id=current_user.id, conversation_id=conv.id,
+            project_id=project.id, capability="sql", action=action_kind,
+        ):
+            raise AppError(
+                ErrorCode.FORBIDDEN, "本会话未获得 SQL 操作授权",
+                key="errors.aiAssistant.grantRejected")
+        digest = c4_payload_digest(built)
+        if digest != payload.payload_digest:
+            raise AppError(
+                ErrorCode.BAD_REQUEST, "载荷与预览不一致，请重新预览",
+                key="errors.aiAssistant.actionExpired",
+            )
+        ctx = ({"project_id": project.id,
+                "bind_example_id": built["bind_example_id"]}
+               if built["creating"]
+               else {"project_id": project.id,
+                     "operation_id": built["operation_id"]})
+        token = issue_token(digest, None, ctx, True)
         return {"token": token, "expires_in": _TTL_SECONDS}
 
     raise AppError(ErrorCode.BAD_REQUEST, "未知动作类型",
@@ -730,6 +844,99 @@ async def apply_delete(
             "target_type": payload.target_type}
 
 
+@router.post("/actions/sql/preview")
+async def preview_sql_operation(
+    payload: SqlPreviewRequest,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> dict:
+    """C8 预览（M-3 接线）：算载荷摘要 + 更新时的 before SQL；未授权返回
+    requires_grant。只读约束由 build_sql_operation_payload 内的真闸门
+    （validate_readonly_sql）承担。"""
+    conv = await _conversation_of(session, payload.conversation_id, current_user)
+    built = _build_sql_payload_from_request(payload)
+    project = await load_project_or_404(session, built["project_id"])
+    await assert_member_strict(session, project, current_user)
+    action_kind = "create" if built["creating"] else "update"
+    granted = await check_grant(
+        session, user_id=current_user.id, conversation_id=conv.id,
+        project_id=project.id, capability="sql", action=action_kind,
+    )
+    if not granted:
+        return {"requires_grant": True}
+    before = None
+    if not built["creating"]:
+        op = (await session.execute(
+            _sa_select(BankOperation).where(
+                BankOperation.id == built["operation_id"],
+                BankOperation.project_id == project.id,
+            ).limit(1)
+        )).scalars().first()
+        if op is None:
+            raise AppError(ErrorCode.NOT_FOUND, "目标操作不存在",
+                           key="errors.aiAssistant.deleteTargetNotFound")
+        before = op.sql_text
+    return {
+        "requires_grant": False,
+        "payload_digest": c4_payload_digest(built),
+        "creating": bool(built["creating"]),
+        "target": {"project_id": project.id,
+                   "operation_id": built["operation_id"],
+                   "bind_example_id": built["bind_example_id"]},
+        "before": before,
+        "after": built["sql_text"],
+    }
+
+
+@router.post("/actions/sql/apply")
+async def apply_sql_operation(
+    payload: SqlApplyRequest,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> dict:
+    """C8 执行（M-3 接线）：RBAC → 服务层（授权 → 票据 → 建/改）→ 审计。"""
+    conv = await _conversation_of(session, payload.conversation_id, current_user)
+    built = _build_sql_payload_from_request(payload)
+    project = await load_project_or_404(session, built["project_id"])
+    await assert_member_strict(session, project, current_user)
+    ok, err, action_id = await confirm_and_apply_sql_operation(
+        session, user=current_user, conversation_id=conv.id,
+        project_id=project.id, payload=built,
+        token=payload.confirm_token,
+    )
+    if not ok:
+        raise AppError(
+            ErrorCode.BAD_REQUEST, err or "执行被拒绝",
+            key="errors.aiAssistant.applyRejected",
+        )
+    # 业务审计（同人类路径一张表）：before/after 从 AIAction 行取——
+    # 服务层写库后 ORM 已污染，与 M-2 同一教训。
+    from app.models.ai_action import AIAction as _AA
+    from app.services.audit_writer import write_audit
+
+    _act = await session.get(_AA, action_id)
+    _snap_b = dict((_act.snapshot_before if _act is not None else None) or {})
+    _snap_a = dict((_act.snapshot_after if _act is not None else None) or {})
+    await write_audit(
+        session,
+        project_id=project.id,
+        user=f"ai:{current_user.username}"[:50],
+        action="update",
+        resource_type="bank_operation",
+        resource_id=_act.target_id if _act is not None else 0,
+        resource_name=str(built.get("name") or ""),
+        snapshot_before={"sql_text": _snap_b.get("sql_text"),
+                         "via": "ai_assistant"},
+        snapshot_after={"sql_text": _snap_a.get("sql_text"),
+                        "via": "ai_assistant"},
+    )
+    await session.commit()
+    op_id = (built.get("operation_id") if not built["creating"]
+             else built.get("operation_id_out"))
+    return {"action_id": action_id, "applied": True,
+            "operation_id": op_id}
+
+
 @router.post("/actions/examples/{example_id}/preview")
 async def preview_template_apply(
     example_id: int,
@@ -737,12 +944,13 @@ async def preview_template_apply(
     session: Annotated[AsyncSession, Depends(get_session)],
     current_user: Annotated[User, Depends(get_current_user)],
 ) -> dict:
-    """C4 预览：算载荷摘要 + diff 材料；未授权返回 requires_grant。"""
+    """C4/C5 预览：算载荷摘要 + diff 材料；未授权返回 requires_grant。
+
+    M-3 接线：载荷类型按 response_body / pre_steps 二选一路由（C5 从这里
+    起走与 C4 同一条 preview → 签票 → apply 链），授权键跟着 capability 走。
+    """
     conv = await _conversation_of(session, payload.conversation_id, current_user)
-    ex = (await session.execute(
-        text("SELECT api_id FROM mockplat_api_examples WHERE id = :id"),
-        {"id": example_id},
-    )).first() if False else None
+    kind = _template_payload_kind(payload.response_body, payload.pre_steps)
     from app.models.example import ApiExample as _Ex
     from sqlalchemy import select as _select
 
@@ -773,21 +981,32 @@ async def preview_template_apply(
 
     granted = await check_grant(
         session, user_id=current_user.id, conversation_id=conv.id,
-        project_id=project.id, capability="response_template", action="update",
+        project_id=project.id, capability=kind, action="update",
     )
     if not granted:
         return {"requires_grant": True}
-    built = build_template_payload(
-        example_id=ex.id, project_id=project.id,
-        response_body=payload.response_body,
-    )
+    if kind == "pre_steps":
+        built = build_pre_steps_payload(
+            example_id=ex.id, project_id=project.id,
+            pre_steps=payload.pre_steps or [],
+        )
+        before = ex.pre_steps
+        after = payload.pre_steps
+    else:
+        built = build_template_payload(
+            example_id=ex.id, project_id=project.id,
+            response_body=payload.response_body or "",
+        )
+        before = ex.response_body
+        after = payload.response_body
     return {
         "requires_grant": False,
         "payload_digest": c4_payload_digest(built),
         "target": {"example_id": ex.id, "name": ex.name,
                    "project_id": project.id},
-        "before": ex.response_body,
-        "after": payload.response_body,
+        "before": before,
+        "after": after,
+        "kind": kind,
     }
 
 
@@ -826,10 +1045,17 @@ async def apply_template(
     project = await load_project_or_404(session, api.project_id)
     await assert_member_strict(session, project, current_user)
 
-    built = build_template_payload(
-        example_id=ex.id, project_id=project.id,
-        response_body=payload.response_body,
-    )
+    kind = _template_payload_kind(payload.response_body, payload.pre_steps)
+    if kind == "pre_steps":
+        built = build_pre_steps_payload(
+            example_id=ex.id, project_id=project.id,
+            pre_steps=payload.pre_steps or [],
+        )
+    else:
+        built = build_template_payload(
+            example_id=ex.id, project_id=project.id,
+            response_body=payload.response_body or "",
+        )
     ok, err, action_id = await confirm_and_apply_template(
         session, user=current_user, conversation_id=conv.id,
         project_id=project.id, payload=built, token=payload.confirm_token,
@@ -851,6 +1077,8 @@ async def apply_template(
     _act = await session.get(_AA, action_id)
     _snap_b = dict((_act.snapshot_before if _act is not None else None) or {})
     _snap_a = dict((_act.snapshot_after if _act is not None else None) or {})
+    # 快照键跟着 capability 走（M-3 接线）：pre_steps 动作没有 response_body。
+    _key = "pre_steps" if kind == "pre_steps" else "response_body"
     await write_audit(
         session,
         project_id=project.id,
@@ -859,10 +1087,8 @@ async def apply_template(
         resource_type="example",
         resource_id=ex.id,
         resource_name=ex.name,
-        snapshot_before={"response_body": _snap_b.get("response_body"),
-                         "via": "ai_assistant"},
-        snapshot_after={"response_body": _snap_a.get("response_body"),
-                        "via": "ai_assistant"},
+        snapshot_before={_key: _snap_b.get(_key), "via": "ai_assistant"},
+        snapshot_after={_key: _snap_a.get(_key), "via": "ai_assistant"},
     )
     await session.commit()
     return {"action_id": action_id, "applied": True}

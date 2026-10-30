@@ -424,7 +424,9 @@ async def confirm_and_apply_sql_operation(
         op = BankOperation(
             project_id=project_id,
             name=payload["name"],
-            op_type="sql",
+            # M-1：合法枚举只有 db_query / http_request（bank 路由 Literal
+            # 与执行分派都认这两个）——"sql" 进不了执行链，接线后必 500。
+            op_type="db_query",
             datasource_id=payload["datasource_id"],
             sql_text=payload["sql_text"],
         )
