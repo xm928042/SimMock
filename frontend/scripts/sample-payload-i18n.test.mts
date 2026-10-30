@@ -435,6 +435,14 @@ console.log('== 7. 新建项目的 faker_locale ==')
     sf.statements.find(
       (s): s is ts.FunctionDeclaration => ts.isFunctionDeclaration(s) && s.name?.text === name,
     )
+  // ★同名顶层函数唯一（第三轮审计）：在文件末尾追加一个硬编码的
+  // `createProject`，`find` 仍取第一个，守卫 66/0 全绿。
+  const declCount = (name: string) =>
+    sf.statements.filter(
+      (s) => ts.isFunctionDeclaration(s) && s.name?.text === name,
+    ).length
+  yes(declCount('defaultFakerLocale') === 1, '★defaultFakerLocale 顶层定义唯一（防同名诱饵）')
+  yes(declCount('createProject') === 1, '★createProject 顶层定义唯一（防同名诱饵）')
 
   const ret = fnNamed('defaultFakerLocale')?.body?.statements.find(
     (s): s is ts.ReturnStatement => ts.isReturnStatement(s),
@@ -472,6 +480,9 @@ console.log('== 7. 新建项目的 faker_locale ==')
     const make = new Function('defaultFakerLocale', 'payload', `return (${objText})`) as
       (d: () => string, p: Record<string, unknown>) => Record<string, unknown>
     yes(make(() => 'en', { name: 'x' }).faker_locale === 'en', '创建载荷带 faker_locale 默认值')
+    // ★中文界面同样要跟默认函数走：只传 en 时，调用点写死 'en' 也全绿
+    // （第三轮审计：把兜底改成字面量 'en'，守卫 66/0 通过）。
+    yes(make(() => 'zh_CN', { name: 'x' }).faker_locale === 'zh_CN', '★中文界面默认 zh_CN（防调用点写死 en）')
     yes(
       make(() => 'en', { name: 'x', faker_locale: 'ja_JP' }).faker_locale === 'ja_JP',
       '★显式 faker_locale 覆盖默认值',
@@ -479,8 +490,9 @@ console.log('== 7. 新建项目的 faker_locale ==')
     // ★调用方字段必须原样保留：只断言 faker_locale 时，删掉 `...payload`
     // 守卫仍绿，而 createProject 会只发 faker_locale（后端 422 缺 code）。
     yes(
-      make(() => 'en', { code: 'c1', name: 'x' }).code === 'c1',
-      '★payload 的其它字段仍被 spread 进载荷（删掉 ...payload 要红）',
+      make(() => 'en', { code: 'c1', name: 'x', description: 'd' }).code === 'c1' &&
+        make(() => 'en', { code: 'c1', name: 'x', description: 'd' }).description === 'd',
+      '★payload 的其它字段仍被 spread 进载荷（删掉 ...payload / 只挑 code+name 都要红）',
     )
     // ★对象 spread 会连显式 undefined / null 一起覆盖进来；兜底必须放在
     // spread 之后，否则「表单整体 spread」时默认值会被静默打掉。
@@ -497,6 +509,11 @@ console.log('== 7. 新建项目的 faker_locale ==')
     yes(
       make(() => 'en', { name: 'x', faker_locale: '' }).faker_locale === 'en',
       '★空串回落默认值（`||` 而非 `??`）',
+    )
+    // ★纯空白也是「没选」：`||` 只认 falsy，'  ' 是 truthy（第三轮审计）。
+    yes(
+      make(() => 'en', { name: 'x', faker_locale: '   ' }).faker_locale === 'en',
+      '★纯空白回落默认值（trim）',
     )
   }
 }

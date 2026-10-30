@@ -564,11 +564,41 @@ async def test_create_project_faker_locale_follows_ui_language(session):
         )
         assert r_bad.status_code == 400, r_bad.text
 
-        # 两个字段同时非法时保持旧的 409 优先级（2026-10-31 审计 P3）：
-        # 新增字段的校验不能改变老客户端看到的错误码。
+        # **路由级**非法值（格式合法但不在 Faker 支持集）与重复 code 同时
+        # 出现时保持旧的 409 优先级（2026-10-31 审计 P3）：新增字段的校验
+        # 不能改变老客户端看到的错误码。schema 级非法（空串/超长/非字符串）
+        # 在 Pydantic 层已经 422，到不了路由。
         r_dup = await c.post(
             "/api/v1/projects",
             headers=_bearer("alice"),
             json={"code": "loc-en", "name": "DUP", "faker_locale": "xx_YY"},
         )
         assert r_dup.status_code == 409, r_dup.text
+
+        # 纯空白 = 「没选」，落默认而不是 400；带空白的合法值要 trim 后落库
+        # （第三轮审计：`||` 只兜 falsy，'  ' 会原样发后端）。
+        r_blank = await c.post(
+            "/api/v1/projects",
+            headers=_bearer("alice"),
+            json={"code": "loc-blank", "name": "BLANK", "faker_locale": "   "},
+        )
+        assert r_blank.status_code == 201, r_blank.text
+        assert r_blank.json()["faker_locale"] == "zh_CN"
+
+        r_trim = await c.post(
+            "/api/v1/projects",
+            headers=_bearer("alice"),
+            json={"code": "loc-trim", "name": "TRIM", "faker_locale": "  en  "},
+        )
+        assert r_trim.status_code == 201, r_trim.text
+        assert r_trim.json()["faker_locale"] == "en"
+
+        # 更新入口同口径：trim 后再校验/落库
+        pid = r_en.json()["id"]
+        r_upd = await c.put(
+            f"/api/v1/projects/{pid}",
+            headers=_bearer("alice"),
+            json={"faker_locale": "  zh_CN  "},
+        )
+        assert r_upd.status_code == 200, r_upd.text
+        assert r_upd.json()["faker_locale"] == "zh_CN"

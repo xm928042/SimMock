@@ -93,10 +93,11 @@ export function createProject(payload: Partial<Project>) {
   // 用 `||` 而不是 `??`（2026-10-31 审计 P3）：合法的 locale 一定是非空字符串，
   // 空串只可能来自表单占位值 —— 用 `??` 会把它原样发给后端换来 422，
   // 而用户的本意是「没选，用默认」。
+  // `.trim()` 兜纯空白（第三轮审计）：`||` 只认 falsy，'  ' 是 truthy。
   // 后端 ProjectCreate 已接收该字段；缺省（老客户端）落 zh_CN。
   return api.post<Project>('/api/v1/projects', {
     ...payload,
-    faker_locale: payload.faker_locale || defaultFakerLocale(),
+    faker_locale: (payload.faker_locale || '').trim() || defaultFakerLocale(),
   })
 }
 

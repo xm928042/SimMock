@@ -280,11 +280,21 @@ async def dump_project_full(session: AsyncSession, project) -> dict[str, Any]:
 def _restored_faker_locale(value: Any) -> str:
     """快照里的假数据语言 → 可落库的值；非法/缺失退回默认。
 
-    快照是历史数据：可能是 null、非字符串（TypeError → 500）、或上游 Faker
+    快照是历史数据：可能是 null、非字符串（TypeError → 500）、上游 Faker
     已删掉 / 超长的 locale（MySQL 1406 → 500）。就算落进去，更新接口也会
     拒绝这个值，用户再也改不回去 —— 一律在还原时收敛成受支持的值。
+
+    长度上限**从列定义取**而不是抄字面量 10：将来加宽列时这里自动跟上，
+    反过来也不会出现「sanitizer 放行、DB 拒收」的裂缝。
     """
-    if isinstance(value, str) and faker_locales.is_supported(value):
+    from app.models.project import Project
+
+    max_len = Project.__table__.c.faker_locale.type.length or 0
+    if (
+        isinstance(value, str)
+        and len(value) <= max_len
+        and faker_locales.is_supported(value)
+    ):
         return value
     return faker_locales.DEFAULT_LOCALE
 

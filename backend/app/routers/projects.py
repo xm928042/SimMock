@@ -65,10 +65,14 @@ async def create_project(
             key="errors.project.codeExists",
             params={"p1": str(body.code)},
         )
-    # 放在 code 冲突检查**之后**（2026-10-31 审计 P3）：两个字段同时非法时
-    # 保持旧的 409 优先级，不让新增字段改变老客户端看到的错误码。
-    if body.faker_locale is not None:
-        _require_supported_faker_locale(body.faker_locale)
+    # 放在 code 冲突检查**之后**（2026-10-31 审计 P3）：**路由级**非法值
+    # （格式合法但不在 Faker 支持集，如 xx_YY）与重复 code 同时出现时，保持
+    # 旧的 409 优先级。schema 级非法（空串/超长/非字符串）在 Pydantic 层
+    # 已经 422，到不了这里 —— 不承诺那种组合也 409。
+    # strip：纯空白是「没选」，不是非法值（前端 `||` 只兜 falsy，兜不住 '  '）。
+    loc = (body.faker_locale or "").strip()
+    if loc:
+        _require_supported_faker_locale(loc)
 
     project = Project(
         code=body.code,
@@ -81,7 +85,7 @@ async def create_project(
         record_misses=body.record_misses,
         is_public=body.is_public,
         # 前端按界面语言传（D22）；缺省落中文，老客户端不变。
-        faker_locale=body.faker_locale or faker_locales.DEFAULT_LOCALE,
+        faker_locale=loc or faker_locales.DEFAULT_LOCALE,
         # schema 里已 default=30；这里仍显式传，避免「漏传字段 → NULL=永久保留」
         # 与「新建默认 30」两条语义在 create 上打架（用户新建即永久保留，违背预期）
         log_retention_days=body.log_retention_days,
@@ -287,7 +291,13 @@ async def update_project(
     snapshot_before = ProjectRead.model_validate(project).model_dump(mode="json")
     update_data = body.model_dump(exclude_unset=True)
     if "faker_locale" in update_data:
-        _require_supported_faker_locale(update_data["faker_locale"])
+        loc = update_data["faker_locale"]
+        # 显式 null 在这里仍是非法值（创建侧把 null 当缺省；两侧语义不同，
+        # 但当前没有任何入口发 null，保持拒绝而不是静默重置成默认）。
+        if isinstance(loc, str):
+            loc = loc.strip()
+            update_data["faker_locale"] = loc
+        _require_supported_faker_locale(loc)
     if "default_ai_binding_id" in update_data:
         bid = update_data["default_ai_binding_id"]
         if bid is not None:

@@ -584,3 +584,34 @@ sandbox 的规模闸用 `_Reason(zh, en)` / `_BigNum(zh, en)`，分类只判一�
 | `npm test` | EXIT=0 |
 | `node scripts/recount-assertions.mjs --write` | 83 段全绿，断言 4818 → 4821 |
 | 变异 8 条 | B1 AnnAssign 二次绑定 → `test_default_stub_name_assigned_once` 红（被赋值 2 次）；B2 is_default_stub 二次绑定 → 同名守卫红；B3 负向控制（`x[var] = 1`）→ 16 passed 保持绿；B4 还原不校验 → `'xx_YY' == 'zh_CN'` 红；B5 校验顺序回退 → `400 == 409` 红；F1 删 `...payload` → spread 断言红；F2 `\|\|`→`??` → 空串断言红；F3 去掉 `uiLangFor` → en-US 断言红。8/8 符合预期，还原 cmp 一致 |
+
+### 第三轮审计修复（守卫绕过 + 验收口径）
+
+第三轮审计未发现当前生产路径的 P0/P1，但确认 4 个 P2（3 个守卫绕过 + 1 个验收不可复现）与若干 P3。逐条修掉：
+
+| # | 问题 | 修法 |
+|---|---|---|
+| P2-1 | `_assignments` 漏掉 with / except / match / import / def / class / type / del 等绑定形态，`with ... as default_stub_name` 可绕过「只赋一次」 | 换成作用域感知的 `_binding_nodes()`：按 AST 节点穷举绑定形态；不进嵌套函数 / 类体，推导式目标不算（海象仍算） |
+| P2-2 | `_func` 取第一个同名函数，前置诱饵可让全部静态守卫盯着假函数 | 同名定义必须唯一，否则判据失效（红） |
+| P2-3 | 前端守卫只传 `defaultFakerLocale=()=>'en'`，调用点写死 `'en'` 全绿 | 增加 zh 默认用例；另加 `createProject` / `defaultFakerLocale` 顶层定义唯一断言 |
+| P2-4 | 干净检出（`git archive`）不可构建：已提交源码 import 未跟踪的 `@/composables/*`，7 个守卫脚本也未跟踪 | **非本 diff 引入**（`b436d03` 同样失败，属并行会话未提交文件）。按约束不提交他人文件；验收数字注明「来自工作树」 |
+| P3 | 收集器误伤：仅注解、嵌套函数局部、类体、推导式目标 | 已随 P2-1 的作用域感知修掉；新增 23 条参数化自证（该抓的抓、该放的放） |
+| P3 | `default_stub_name` 改成手写三元，两条求值守卫仍绿 | 新增结构断言：必须是 `default_example_name(locale)` 调用 |
+| P3 | 还原测试缺 dict / list 用例，去掉 `isinstance` 仍绿；缺正样本 | 增加 dict / list / keep-en 用例，断言用字面量 `zh_CN` / `en` |
+| P3 | 未来 Faker 新增 >String(10) 的 locale，还原仍 500 | `_restored_faker_locale` 的长度上限从列定义取（不抄字面量） |
+| P3 | `'  '` 纯空白透传（`\|\|` 只兜 falsy） | 前端 `.trim()`；后端创建 / 更新都 strip 后再校验与落库 |
+| P3 | 409 注释过宽（schema 级非法先 422） | 注释 / 测试限定为「路由级非法」 |
+| P3 | create 把 null 当缺省、update 把 null 当非法 | 记录为有意差异（当前无入口发 null），在更新处注释说明 |
+
+实测：
+
+| 命令 | 结果 |
+|---|---|
+| `pytest tests/test_import_locale.py --noconftest` | 40 passed（含 23 条绑定形态自证） |
+| `pytest tests/test_port.py tests/test_projects.py tests/test_recycle.py`（真实 MySQL） | 57 passed |
+| `npm run build` | EXIT=0 |
+| `npm test` | EXIT=0 |
+| `node scripts/recount-assertions.mjs --write` | 83 段全绿，断言 4821 → 4825 |
+| 变异 12 条 | C1 with-as 二次绑定→只赋一次红；C2 收集器丢 with 分支→自证红；C3 仅注解误算→自证红；C4 同名诱饵→`定义了 2 次` 红；C5 手写三元→helper 结构断言红；C6 去列宽→`'xxxxxxxxxxx' == 'zh_CN'` 红；C7 创建不 strip→`400 == 201` 红；C8 更新不 strip→`400 == 200` 红；F4 写死 en→zh 默认红；F5 去 trim→空白红；F6 同名诱饵→唯一性红；F7 只挑两字段→spread 红。12/12 符合预期，还原 cmp 一致 |
+
+> 干净检出说明：上述 `npm run build` / `npm test` 数字来自当前工作树（含并行会话的未跟踪 `frontend/src/composables/` 与守卫脚本）。`git archive f5ec0e9` 的干净检出构建失败早于本 diff（`b436d03` 同样失败），按「不提交并行会话文件」约束未处理。

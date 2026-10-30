@@ -29,6 +29,8 @@ from __future__ import annotations
 import ast
 import copy
 import pathlib
+import sys
+import textwrap
 
 import pytest
 from pydantic import ValidationError
@@ -117,10 +119,20 @@ def test_import_requests_accept_locale_and_default_to_zh(model, kw):
 
 
 def _func(name: str) -> ast.AST:
-    for node in ast.walk(TREE):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
-            return node
-    raise AssertionError(f"port.py 里找不到函数 {name}")
+    """按名字取唯一函数定义。
+
+    2026-10-31 第三轮审计：同名顶层诱饵函数放在真实函数之前时，旧版取第一个
+    —— 所有静态守卫都盯着诱饵，真实函数随便改都绿。重名一律视为判据失效。
+    """
+    nodes = [
+        node for node in ast.walk(TREE)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name
+    ]
+    assert len(nodes) == 1, (
+        f"port.py 里 {name} 定义了 {len(nodes)} 次（行号 {[n.lineno for n in nodes]}）"
+        " —— 守卫无法确定在看哪个函数"
+    )
+    return nodes[0]
 
 
 def _eval_expr(node: ast.AST, names: dict) -> object:
@@ -129,36 +141,108 @@ def _eval_expr(node: ast.AST, names: dict) -> object:
     return eval(compile(expr, str(PORT), "eval"), {"__builtins__": __builtins__}, names)
 
 
-def _assignments(fn_name: str, var: str) -> list[ast.AST]:
-    """所有把 `var` **重新绑定**的语句节点，不只 `x = …`。
+_TYPE_ALIAS = getattr(ast, "TypeAlias", ())
 
-    2026-10-31 审计 P3：旧版只认 `ast.Assign` + `Name` 目标 —— 分支里写
-    `default_stub_name: str = "默认响应"`（AnnAssign）、`a = default_stub_name = …`
-    （多目标）或 `for default_stub_name in …` 都能绕过「只允许一处赋值」。
-    只认 `Store` 上下文的 Name：`d[default_stub_name] = x` 是读不是绑定。
+
+def _binding_nodes(fn: ast.AST, var: str) -> list[ast.AST]:
+    """收集在 `fn` **本作用域**里绑定 / 解绑 `var` 的语句节点。
+
+    覆盖的绑定形态（2026-10-31 第三轮审计）：Assign（含解包/多目标）、
+    AnnAssign（**仅带值**；`x: int` 不绑定）、AugAssign、for、海象、
+    with/except 的 `as`、import 的 `as`、def/class 名、type 别名、del、
+    match 捕获。
+
+    不进入嵌套函数 / 类体（那是另一个作用域），也不把推导式目标算进来
+    （Python 3 推导式有独立作用域）；推导式里的海象仍绑定到外层。
     """
 
-    def binds(node: ast.AST) -> bool:
+    def target_binds(t: ast.AST, ctxs: tuple = (ast.Store,)) -> bool:
         return any(
-            isinstance(n, ast.Name) and n.id == var and isinstance(n.ctx, ast.Store)
-            for n in ast.walk(node)
+            isinstance(n, ast.Name) and n.id == var and isinstance(n.ctx, ctxs)
+            for n in ast.walk(t)
         )
 
     out: list[ast.AST] = []
-    for node in ast.walk(_func(fn_name)):
-        if isinstance(node, ast.Assign):
-            if any(binds(t) for t in node.targets):
+
+    def visit(node: ast.AST) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.name == var:
                 out.append(node)
-        elif isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
-            if binds(node.target):
+            # 装饰器 / 默认参数仍在外层作用域求值
+            for child in node.decorator_list:
+                visit(child)
+            for child in node.args.defaults + [d for d in node.args.kw_defaults if d]:
+                visit(child)
+            return
+        if isinstance(node, ast.ClassDef):
+            if node.name == var:
+                out.append(node)
+            # 装饰器 / 基类仍在外层作用域求值
+            for child in node.decorator_list + node.bases + [
+                k.value for k in node.keywords
+            ]:
+                visit(child)
+            return
+        if isinstance(node, ast.Lambda):
+            for child in node.args.defaults + [d for d in node.args.kw_defaults if d]:
+                visit(child)
+            return
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            # 推导式独立作用域：目标不泄漏；只有海象绑定到外层
+            for child in ast.walk(node):
+                if isinstance(child, ast.NamedExpr) and target_binds(child.target):
+                    out.append(child)
+            return
+        if isinstance(node, ast.Assign):
+            if any(target_binds(t) for t in node.targets):
+                out.append(node)
+        elif isinstance(node, ast.AnnAssign):
+            # 仅注解（`x: int`）不绑定值，不是「第二处赋值」
+            if node.value is not None and target_binds(node.target):
+                out.append(node)
+        elif isinstance(node, (ast.AugAssign, ast.NamedExpr)):
+            if target_binds(node.target):
                 out.append(node)
         elif isinstance(node, (ast.For, ast.AsyncFor)):
-            if binds(node.target):
+            if target_binds(node.target):
                 out.append(node)
-        elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-            if any(binds(g.target) for g in node.generators):
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            if any(
+                item.optional_vars is not None and target_binds(item.optional_vars)
+                for item in node.items
+            ):
                 out.append(node)
+        elif isinstance(node, ast.ExceptHandler):
+            if node.name == var:
+                out.append(node)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            if any((a.asname or a.name.split(".")[0]) == var for a in node.names):
+                out.append(node)
+        elif isinstance(node, ast.Delete):
+            if any(target_binds(t, (ast.Del,)) for t in node.targets):
+                out.append(node)
+        elif isinstance(node, ast.MatchAs):
+            if node.name == var:
+                out.append(node)
+        elif isinstance(node, ast.MatchStar):
+            if node.name == var:
+                out.append(node)
+        elif isinstance(node, ast.MatchMapping):
+            if node.rest == var:
+                out.append(node)
+        elif _TYPE_ALIAS and isinstance(node, _TYPE_ALIAS):
+            if isinstance(node.name, ast.Name) and node.name.id == var:
+                out.append(node)
+        for child in ast.iter_child_nodes(node):
+            visit(child)
+
+    for child in getattr(fn, "body", []):
+        visit(child)
     return out
+
+
+def _assignments(fn_name: str, var: str) -> list[ast.AST]:
+    return _binding_nodes(_func(fn_name), var)
 
 
 def _assignment_value(fn_name: str, var: str) -> ast.AST:
@@ -178,6 +262,70 @@ def test_default_stub_name_assignment_is_locale_driven():
     env = {"default_example_name": default_example_name}
     assert _eval_expr(value, {**env, "locale": "en"}) == "Untitled"
     assert _eval_expr(value, {**env, "locale": "zh"}) == "默认响应"
+
+
+def test_default_stub_name_uses_shared_helper():
+    """必须是 `default_example_name(locale)`，不是「两种语言各写一个字面量」。
+
+    2026-10-31 第三轮审计：改成
+    `"Untitled" if locale == "en" else "默认响应"` 时，上面两条求值守卫
+    （只看两个输出值）全绿 —— 语言源就从 i18n 模块漂移成了手写三元。
+    """
+    value = _assignment_value("_execute_import", "default_stub_name")
+    assert isinstance(value, ast.Call), ast.dump(value)[:200]
+    assert isinstance(value.func, ast.Name) and value.func.id == "default_example_name", (
+        ast.dump(value)[:200]
+    )
+    assert (
+        len(value.args) == 1
+        and isinstance(value.args[0], ast.Name)
+        and value.args[0].id == "locale"
+        and not value.keywords
+    ), ast.dump(value)[:200]
+
+
+_BIND_FORMS = [
+    ("target = 1", 1),
+    ("a, target = 1, 2", 1),
+    ("x = target = 1", 1),
+    ("target: int = 2", 1),
+    ("target += 1", 1),
+    ("for target in []:\n    pass", 1),
+    ('with open("x") as target:\n    pass', 1),
+    ("try:\n    pass\nexcept Exception as target:\n    pass", 1),
+    ("import os as target", 1),
+    ("from os import path as target", 1),
+    ("def target():\n    pass", 1),
+    ("class target:\n    pass", 1),
+    ("del target", 1),
+    ("match x:\n    case target:\n        pass", 1),
+    ("(target := 1)", 1),
+    ("[target := i for i in range(3)]", 1),
+]
+if sys.version_info >= (3, 12):
+    _BIND_FORMS.append(("type target = int", 1))
+
+_NON_BIND_FORMS = [
+    ("target: int", 0),  # 仅注解：不绑定值
+    ("def g():\n    target = 1", 0),  # 嵌套函数是另一个作用域
+    ("class C:\n    target = 1", 0),  # 类体是另一个作用域
+    ("[target for target in range(3)]", 0),  # 推导式目标不泄漏
+    ("d[target] = 1", 0),  # 读，不是绑定
+    ("obj.target = 1", 0),  # 属性，不是名字
+]
+
+
+@pytest.mark.parametrize("body,count", _BIND_FORMS + _NON_BIND_FORMS)
+def test_binding_collector_covers_python_binding_forms(body, count):
+    """绑定收集器的自证：该抓的抓、该放的放（穷举 Python 的绑定形态）。
+
+    2026-10-31 第三轮审计用 `with ... as default_stub_name` 等形态绕过了
+    旧版「只认 Assign」的守卫；负向用例防止把读 / 别的作业域误算进来。
+    """
+    src = "def f():\n" + textwrap.indent(body, "    ") + "\n"
+    tree = ast.parse(src)
+    fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef))
+    assert len(_binding_nodes(fn, "target")) == count
 
 
 def _badstub_p3() -> ast.AST:

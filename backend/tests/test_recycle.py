@@ -228,7 +228,6 @@ async def test_restore_old_snapshot_without_faker_locale_falls_back(session):
     """
     from app.db import SessionLocal as _SL
     from app.models.audit_log import AuditLog
-    from app.template import faker_locales
 
     admin = User(username="admin", password_hash=hash_password("p"), is_admin=True)
     session.add(admin)
@@ -275,14 +274,37 @@ async def test_restore_old_snapshot_without_faker_locale_falls_back(session):
             return rows[0]
 
     cases = [
-        ("old-nokey", lambda s: s.pop("faker_locale", None)),
-        ("old-null", lambda s: s.__setitem__("faker_locale", None)),
-        ("old-bogus", lambda s: s.__setitem__("faker_locale", "xx_YY")),
-        ("old-long", lambda s: s.__setitem__("faker_locale", "x" * 40)),
-        ("old-int", lambda s: s.__setitem__("faker_locale", 42)),
+        ("old-nokey", lambda s: s.pop("faker_locale", None), "zh_CN"),
+        ("old-null", lambda s: s.__setitem__("faker_locale", None), "zh_CN"),
+        ("old-bogus", lambda s: s.__setitem__("faker_locale", "xx_YY"), "zh_CN"),
+        ("old-long", lambda s: s.__setitem__("faker_locale", "x" * 40), "zh_CN"),
+        ("old-int", lambda s: s.__setitem__("faker_locale", 42), "zh_CN"),
+        # 非字符串容器：`is_supported` 对 dict/list 会 TypeError，必须被
+        # isinstance 挡住（第三轮审计：去掉 isinstance 时原 5 个 case 仍绿）
+        ("old-dict", lambda s: s.__setitem__("faker_locale", {"x": 1}), "zh_CN"),
+        ("old-list", lambda s: s.__setitem__("faker_locale", [1, 2]), "zh_CN"),
+        # 正样本：合法值必须原样保留（否则「一律返回默认」也能全绿）
+        ("old-keep-en", lambda s: s.__setitem__("faker_locale", "en"), "en"),
     ]
-    for code, mutate in cases:
+    for code, mutate, expected in cases:
         lid = await _delete_and_get_log(code)
         await _rewrite_snapshot(lid, mutate)
         row = await _restore(lid, code)
-        assert row.faker_locale == faker_locales.DEFAULT_LOCALE, (code, row.faker_locale)
+        # 用字面量钉住默认值：常量改名/改值不能带着断言一起漂
+        assert row.faker_locale == expected, (code, row.faker_locale)
+
+
+def test_restored_faker_locale_caps_at_db_column_length(monkeypatch):
+    """未来 Faker 新增超过列宽（String(10)）的 locale 时，还原仍不能 500。
+
+    第三轮审计实测：monkeypatch 出一个 11 字符的「受支持」locale 后，
+    直接落库触发 MySQL 1406。长度上限必须从列定义取，和 DB 同口径。
+    """
+    from app.services import recycle
+    from app.template import faker_locales
+
+    max_len = Project.__table__.c.faker_locale.type.length
+    monkeypatch.setattr(faker_locales, "is_supported", lambda v: True)
+    assert recycle._restored_faker_locale("x" * max_len) == "x" * max_len
+    assert recycle._restored_faker_locale("x" * (max_len + 1)) == "zh_CN"
+    assert recycle._restored_faker_locale({"x": 1}) == "zh_CN"
