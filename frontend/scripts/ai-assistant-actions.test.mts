@@ -108,6 +108,15 @@ yes(/route === 'template'[\s\S]{0,80}applyTemplateCard/.test(dockCode),
 // 审计 D 面：卡片字段全部走插值，一旦有人加 v-html 就是 XSS 面
 yes(!/v-html/.test(cardRaw + bubbleCode), '助手卡片不使用 v-html')
 
+console.log('\n== 面板配置按项目解析（审计 I-6 / MIN-6 变异 C）==')
+// 丢掉 project_id 后，只配了项目级模型的用户会看到「发送被禁用」，
+// 而同一项目的 C8 生成其实能工作（功能不可达）。变异锚点：把两处
+// getAssistantConfig(...) 改成 getAssistantConfig() → 下面两条都红。
+const cfgCalls = storeCode.match(/getAssistantConfig\([^)]*\)/g) ?? []
+yes(cfgCalls.length >= 2, `配置读取出现在 ensure/refresh 两处（${cfgCalls.length}）`)
+yes(cfgCalls.length > 0 && cfgCalls.every((s) => s.includes('project_id')),
+  '每次读取配置都带当前项目 id（I-6 接线）')
+
 console.log('\n== ActionCard 组件契约 ==')
 yes(cardCode.includes("defineProps"), 'ActionCard 接收 props')
 yes(cardCode.includes("defineEmits"), 'ActionCard 派发事件（confirm/cancel/undo 交上层）')

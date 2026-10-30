@@ -419,6 +419,26 @@ def _resolve_privileged(user: Any | None, proj: Any | None) -> bool:
     return proj is not None and getattr(proj, "owner_id", None) == user.id
 
 
+async def _is_project_member(
+    session: AsyncSession, project_id: int, user_id: int,
+) -> bool:
+    """当前用户是否是项目成员（只读成员也算）。
+
+    判的是「能不能用项目级 Key」，不是「能不能写」——写入口另有
+    ``deps.assert_member_strict``。公开项目的访客能**读**接口，但不该
+    消耗该项目的 AI 配额（审计 IMP-1：公开项目的 project-scope Key 曾被
+    非成员直接用掉，出站 Authorization 就是项目 Key，用量还记在项目账上）。
+    """
+    from app.models.project import ProjectMember
+
+    return (await session.execute(
+        select(ProjectMember.id).where(
+            ProjectMember.project_id == project_id,
+            ProjectMember.user_id == user_id,
+        ).limit(1)
+    )).scalar_one_or_none() is not None
+
+
 async def _system_row_usable(
     session: AsyncSession, row: "AIConfig", project_id: int,
     user: Any | None = None,
@@ -515,6 +535,28 @@ async def resolve_ai_settings(
                 temperature=override.get("temperature"),
                 max_tokens=override.get("max_tokens"),
             )
+
+    # ---- 第 0.5 层：项目作用域只对「有权用这个项目的人」开放 ----
+    # 可见性（query._visible_clause 含 is_public）是**读**口径：公开项目的接口
+    # 人人可看。项目级 Key / 被授系统行是**用**口径：只有 owner / 成员 / admin。
+    # 不收敛的话，任何登录用户拿公开项目 id 就能用该项目的 Key 出站、把用量
+    # 记到项目账上（审计 IMP-1 实测：出站 Authorization 即项目 Key）。
+    # 非成员按「没有项目目标」处理 → 落到个人系统行 / 环境变量层，拿不到项目 Key。
+    # 注意 user=None（无身份上下文）保持既有行为：内部调用照旧解析项目行。
+    if project_id is not None and user is not None:
+        from app.models.project import Project as _Project
+
+        _proj = (await session.execute(
+            select(_Project).where(_Project.id == project_id)
+        )).scalar_one_or_none()
+        if (_proj is not None
+                and not _resolve_privileged(user, _proj)
+                and not await _is_project_member(session, project_id, user.id)):
+            logger.info(
+                "用户 %s 不是项目 %s 的成员，跳过项目作用域 AI 配置",
+                user.id, project_id,
+            )
+            project_id = None
 
     # ---- 第一层：项目默认源 > 本项目队列 > 被授系统行 ----
     # 默认源失效（被删/禁用/授权失效）→ 回落队列 + warning，不抛错（可用性优先）

@@ -154,6 +154,7 @@ async def _c8_datasource(session: AsyncSession, project):
     人类路径（run/test/预览）走的是 check_datasource_project_access，
     C8 不能绕过同一道闸。过滤后再判唯一：被拒的源不参与「多源」计数。
     """
+    from app.errors import AppError
     from app.models.data_source import DataSource
     from app.services.step_runner import check_datasource_project_access
 
@@ -167,7 +168,16 @@ async def _c8_datasource(session: AsyncSession, project):
     for ds in rows:
         try:
             await check_datasource_project_access(session, project, ds)
-        except Exception:  # noqa: BLE001 — 未准入的项目级预设直接排除
+        except AppError:
+            # 项目级未准入 = 预期结果，静默排除（不刷日志）
+            continue
+        except Exception:  # noqa: BLE001 — 闸本身故障：排除该源，但必须可查
+            # 静默 `except Exception: continue` 的后果（审计 MIN-1）：源 A 因
+            # 故障被排除、系统改用源 B，而日志里查不到「为什么没用 A」。
+            logger.warning(
+                "数据源 %s「%s」准入检查异常，本次按不可用处理",
+                ds.id, getattr(ds, "name", ""), exc_info=True,
+            )
             continue
         usable.append(ds)
     return usable[0] if len(usable) == 1 else None
