@@ -208,7 +208,12 @@ function onSelectConversation(id: number) {
 async function onActionConfirm(card: ActionCardState, msg: { action: ActionCardState | null }): Promise<void> {
   const kind = card.kind
   if (kind === 'diff') {
-    await store.applyTemplateCard(card)
+    // diff 卡被三条能力共用：C8 走 SQL 载荷通道，其余（C4/C5）走模板。
+    if (card.capability === 'sql' || card.payload_kind === 'sql') {
+      await store.applySqlCard(card)
+    } else {
+      await store.applyTemplateCard(card)
+    }
   } else if (kind === 'delete') {
     await store.applyDeleteCard(card)
   } else if (kind === 'project') {

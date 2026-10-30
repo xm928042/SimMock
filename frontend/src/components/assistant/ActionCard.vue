@@ -30,11 +30,24 @@
       </div>
     </template>
 
-    <!-- diff 卡（C4/C5 模板变更） -->
+    <!-- diff 卡（C4/C5 模板变更 / C8 SQL 操作） -->
     <template v-else-if="card.kind === 'diff'">
       <p class="ai-card-title">
-        <el-icon><Document /></el-icon>{{ t('aiAssistant.actionDiffTitle') }}
+        <el-icon><Document /></el-icon>{{ isSqlCard ? t('aiAssistant.actionSqlDiffTitle') : t('aiAssistant.actionDiffTitle') }}
       </p>
+      <template v-if="isSqlCard">
+        <p class="ai-card-body">{{ t('aiAssistant.actionSqlSaveHint') }}</p>
+        <p v-if="card.name" class="ai-card-meta">
+          <span class="ai-diff-label">{{ t('aiAssistant.actionSqlName') }}</span>
+          <span>{{ card.name }}</span>
+        </p>
+        <p v-if="card.run_ok === true" class="ai-card-meta ai-card-meta--ok">
+          {{ t('aiAssistant.actionSqlRunOk') }}
+        </p>
+        <p v-else-if="card.run_ok === false" class="ai-card-warning">
+          {{ t('aiAssistant.actionSqlRunFailed') }}
+        </p>
+      </template>
       <div class="ai-diff">
         <div class="ai-diff-pane">
           <span class="ai-diff-label">{{ t('aiAssistant.actionBefore') }}</span>
@@ -45,6 +58,10 @@
           <pre class="ai-diff-code">{{ card.after }}</pre>
         </div>
       </div>
+      <p v-if="isSqlCard && card.explain" class="ai-card-meta">
+        <span class="ai-diff-label">{{ t('aiAssistant.actionSqlExplain') }}</span>
+        <span>{{ card.explain }}</span>
+      </p>
       <div class="ai-card-acts">
         <button type="button" class="ai-btn ai-btn--primary" @click="emit('confirm')">
           {{ t('aiAssistant.actionConfirm') }}
@@ -136,13 +153,21 @@ import { CircleCheck, Document, Key, WarningFilled } from '@element-plus/icons-v
 export interface ActionCardModel {
   kind: 'grant' | 'diff' | 'delete' | 'project' | 'applied'
   capability?: string
+  /** diff 卡的载荷通道：sql = C8，其余按模板（C4/C5）。 */
+  payload_kind?: 'response_body' | 'pre_steps' | 'sql'
   action?: string
   example_id?: number
+  operation_id?: number | null
+  datasource_id?: number | null
+  /** C8 只读展示：生成说明与试运行结果（不进载荷）。 */
+  explain?: string | null
+  run_ok?: boolean | null
   code?: string
   name?: string
   description?: string | null
   before?: string | null
   after?: string | null
+  project_id?: number | null
   targets?: { id: number; type: string; name: string; example_count?: number; variable_count?: number; api_count?: number }[]
   recoverable?: boolean
   action_id?: number
@@ -157,6 +182,11 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+
+/** C8 的 diff 卡（SQL 操作）：标题、说明与试运行结果按能力切换。 */
+const isSqlCard = computed(() =>
+  props.card.capability === 'sql' || props.card.payload_kind === 'sql',
+)
 
 /** 删除卡单行影响摘要：示例数 / 变量数 / 接口数（有多少报多少）。 */
 function impactLine(tg: NonNullable<ActionCardModel['targets']>[number]): string {
@@ -201,6 +231,19 @@ const recoverText = computed(() =>
   margin: 0 0 8px;
   color: var(--mp-color-text-regular);
   line-height: 1.6;
+}
+/* C8：执行清单里的名称/说明/试运行结果（只读，不是可编辑表单）。 */
+.ai-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 6px;
+  color: var(--mp-color-text-regular);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.ai-card-meta--ok {
+  color: var(--mp-color-success);
 }
 .ai-card-acts {
   display: flex;

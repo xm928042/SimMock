@@ -49,6 +49,8 @@ const PATHS = [
   ['${BASE}/actions/projects/apply`', 'C6 apply 封装'],
   ['${BASE}/actions/delete/preview`', 'C7 preview 封装'],
   ['${BASE}/actions/delete/apply`', 'C7 apply 封装'],
+  ['${BASE}/actions/sql/preview`', 'C8 preview 封装'],
+  ['${BASE}/actions/sql/apply`', 'C8 apply 封装'],
   ['${BASE}/actions/examples/${', 'C4 preview/apply 封装（Task 3 已有）'],
   ['${BASE}/actions/${args.action_id}/undo`', 'undo 端点封装'],
   ['${BASE}/actions/confirm-token`', '票据签发端点封装'],
@@ -63,8 +65,28 @@ yes(/grantAction/.test(storeCode), 'store 有授权签发方法（grantAction）
 yes(/applyTemplateCard|applyProjectCard|applyDeleteCard/.test(storeCode), 'store 有三类确认执行方法')
 yes(/undoAction/.test(storeCode), 'store 有撤销方法（undoAction）')
 yes(/attachAction/.test(storeCode), 'store 有卡片挂载方法（attachAction）')
+// C8 载荷通道（M-3 接线）：三处调用缺一不可 —— preview 拿摘要 / 票据按
+// kind='sql' 签 / apply 带 token。少任何一处，SQL 卡要么永远失败，要么
+// 悄悄回落到模板通道（把 SQL 当 response_body 提交）。
+// 变异锚点：删任一处调用 → 对应断言红。
+yes(/async function applySqlCard/.test(storeCode), 'store 有 SQL 卡执行方法（applySqlCard）')
+yes(/applySqlCard[\s\S]{0,1200}previewSqlOperation\(/.test(storeCode),
+  'SQL 卡执行先调 previewSqlOperation（摘要来自服务端）')
+yes(/applySqlCard[\s\S]{0,1600}kind: 'sql'/.test(storeCode),
+  'SQL 卡票据按 kind=sql 签发（授权键不串到模板）')
+yes(/applySqlCard[\s\S]{0,2000}applySqlAction\(/.test(storeCode),
+  'SQL 卡执行调 applySqlAction（不回落到模板 apply）')
 // 变异锚点：把 conversation_id 从 grant 调用里删掉 → 此断言红
 yes(/grantAction[\s\S]{0,400}conversation_id/.test(storeCode), '授权签发带 conversation_id（授权按会话隔离 M5）')
+
+console.log('\n== C8 SQL 卡派发（M-3 接线）==')
+// diff 卡被三条能力共用（C4 模板 / C5 前置步骤 / C8 SQL）。SQL 必须走
+// 自己的载荷通道，否则卡片显示的是 SQL、提交的却是 response_body。
+// 变异锚点：删掉 dock 里的 applySqlCard 调用 → 第一条红；把条件改成
+// 恒假（如 === 'sqlx'）→ 第二条红。
+yes(/applySqlCard/.test(dockCode), 'dock 把 SQL diff 卡派发到 applySqlCard')
+yes(/capability === 'sql'|payload_kind === 'sql'/.test(dockCode),
+  'dock 按能力/载荷通道分流（SQL 与模板不共用一条）')
 
 console.log('\n== ActionCard 组件契约 ==')
 yes(cardCode.includes("defineProps"), 'ActionCard 接收 props')
@@ -79,6 +101,10 @@ yes(cardCode.includes("t('aiAssistant.actionCancel')"), '取消按钮走 i18n（
 yes(cardCode.includes("t('aiAssistant.actionIrrecoverable')"), '删除卡带不可恢复提示（D10）')
 // diff 展示 before/after
 yes(cardCode.includes('before') && cardCode.includes('after'), 'diff 卡展示 before/after')
+// C8：SQL 卡标题/试运行结果与模板卡分开（用户要知道自己确认的是「保存
+// 一条查询操作」，不是「改一个响应模板」）。
+yes(cardCode.includes("t('aiAssistant.actionSqlDiffTitle')"), 'SQL 卡标题走独立 i18n 键')
+yes(cardCode.includes("t('aiAssistant.actionSqlRunFailed')"), 'SQL 卡展示试运行未通过')
 // 变异锚点：把影响范围渲染删掉 → 此断言红
 yes(cardCode.includes("t('aiAssistant.actionImpact')"), '删除卡渲染影响范围标签（actionImpact）')
 
@@ -97,6 +123,9 @@ const required = [
   'actionGrantBody', 'actionDiffTitle', 'actionDeleteTitle',
   'actionIrrecoverable', 'actionImpact', 'actionApplied', 'actionApplyFailed',
   'actionUndone', 'actionUndoFailed', 'actionExpired', 'actionManualHint',
+  // C8 SQL 卡（M-3 接线）：标题、保存说明、名称、试运行两态、生成说明
+  'actionSqlDiffTitle', 'actionSqlSaveHint', 'actionSqlName',
+  'actionSqlRunOk', 'actionSqlRunFailed', 'actionSqlExplain',
 ]
 const missing = required.filter((k) => !zhKeys.includes(k))
 yes(missing.length === 0, missing.length === 0 ? '确认卡必备键齐全' : `缺键：${missing.join(', ')}`)

@@ -17,6 +17,8 @@ from starlette.concurrency import run_in_threadpool
 
 from app.models.ai_config import AIConfig
 from app.models.ai_conversation import AIConversation, AIMessage
+from app.models.api import Api
+from app.models.example import ApiExample
 from app.models.user import User
 from app.services.ai_assist import (
     _call_llm, get_last_usage, resolve_ai_settings,
@@ -114,6 +116,109 @@ async def _recent_history(
         picked.append({"role": row.role, "content": body})
     picked.reverse()
     return picked
+
+
+async def _c8_target_example(
+    session: AsyncSession, api_id: Any, project_id: int,
+) -> ApiExample | None:
+    """上下文 api_id → 该接口的示例（按 id 升序取第一个）。
+
+    不猜多个：C8 的写入必须挂到**一个确定**的示例上（孤儿操作是禁的），
+    接口下有多个示例时取最早的那个，其余留给后续交互选择。
+    """
+    if not isinstance(api_id, int):
+        return None
+    api = (await session.execute(
+        select(Api).where(Api.id == api_id, Api.project_id == project_id).limit(1)
+    )).scalars().first()
+    if api is None:
+        return None
+    return (await session.execute(
+        select(ApiExample).where(ApiExample.api_id == api.id)
+        .order_by(ApiExample.id).limit(1)
+    )).scalars().first()
+
+
+async def _c8_datasource(session: AsyncSession, project_id: int):
+    """项目内可用数据源：**唯一**才用。
+
+    多个不猜（用户没说是哪个库）→ 返回 None 让上层回落手册引导。
+    C8 生成要真连库试运行，选错源的代价是用户拿到一份跑不通的 SQL。
+    """
+    from app.models.data_source import DataSource
+
+    rows = (await session.execute(
+        select(DataSource).where(
+            DataSource.project_id == project_id,
+            DataSource.is_enabled.is_(True),
+        ).limit(2)
+    )).scalars().all()
+    return rows[0] if len(rows) == 1 else None
+
+
+async def _sql_action(
+    session: AsyncSession, user: User, conv, plan, text: str, ctx: dict[str, Any],
+) -> dict[str, Any] | None:
+    """C8 接线：解析目标 → 授权 → 生成 SQL → diff 卡。
+
+    返回 None = 前提不满足（无项目/无接口/无示例/无唯一数据源）→ 上层回落
+    手册，与 C4/C5 的「缺目标不猜」同口径。生成失败同样回落：不写库。
+
+    卡片带 payload_kind="sql"：前端据此走 /actions/sql/preview|apply
+    （C4/C5 走 /actions/examples/{id}/preview|apply），三条能力不共用一条
+    载荷通道——审计 Minor「确认 A 执行 B」的结构性前提。
+    """
+    from app.services.ai_assistant.authorize import check_grant
+
+    # 可见性闸返回的是「用户真的看得见的 project_id」（不是 ORM 对象）
+    project_id = await resolve_visible_project(
+        session, user, ctx.get("project_id"),
+    )
+    if project_id is None:
+        return None
+    ex = await _c8_target_example(session, ctx.get("api_id"), project_id)
+    if ex is None:
+        return None
+    datasource = await _c8_datasource(session, project_id)
+    if datasource is None:
+        return None
+
+    if not await check_grant(
+        session, user_id=user.id, conversation_id=conv.id,
+        project_id=project_id, capability="sql", action="create",
+    ):
+        # 先问授权再生成：生成要真连库试运行，没授权就跑是白烧 token 与连接。
+        return {
+            "kind": "grant", "capability": "sql", "action": "create",
+            "example_id": ex.id, "project_id": project_id,
+        }
+
+    from app.services.ai_assist import generate_sql
+
+    try:
+        result = await generate_sql(session, datasource, intent=text, user=user)
+    except Exception as exc:  # noqa: BLE001 — 生成层的错误一律降级为手册
+        logger.warning("C8 生成失败，回落手册：%s", str(exc)[:200])
+        return None
+    sql = str((result or {}).get("sql") or "").strip()
+    if not sql:
+        return None
+    return {
+        "kind": "diff",
+        "capability": "sql",
+        "payload_kind": "sql",
+        "action": "create",
+        "project_id": project_id,
+        "example_id": ex.id,
+        "operation_id": None,
+        "datasource_id": datasource.id,
+        # 操作名取用户原话（人类 name 限 100，这里取前 50 留余量）
+        "name": (text.strip()[:50] or "AI 生成的 SQL 操作"),
+        "before": None,
+        "after": sql,
+        "explain": (result or {}).get("explain"),
+        "run_ok": (result or {}).get("run_ok"),
+    }
 
 
 async def _write_action(
@@ -321,6 +426,13 @@ async def run_assistant_turn(
             return AssistantTurn(conversation_id=conv.id, action=action)
         # action 为 None：意图命中但目标不可用 → 回落手册问答引导
         sections = await _manual_sections(plan.args.get("query", text), locale)
+    elif plan.capability == "generate_sql":
+        # C8 与上面三个不同：生成要调模型（并真连库试运行），所以单独一条。
+        action = await _sql_action(session, user, conv, plan, text, ctx)
+        if action is not None:
+            await _persist(session, conv, answer="", meta={"action": action})
+            return AssistantTurn(conversation_id=conv.id, action=action)
+        sections = await _manual_sections(text, locale)
 
     turn = AssistantTurn(conversation_id=conv.id, navigate=navigate)
 

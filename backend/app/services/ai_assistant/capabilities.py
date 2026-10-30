@@ -27,6 +27,10 @@ _DELETE_OBJECTS = ("项目", "接口", "变量", "api", "示例")
 _DELETE_FILLERS = ("这个", "那个", "一下", "把", "的", "这个变量", "个")
 _TEMPLATE_VERBS = ("生成响应模板", "生成模板", "修复响应模板", "修复模板",
                    "写个模板", "改模板")
+# C8 意图（M-3 后续）：名词 + 动词**同时**出现才算，且问句已在上面排掉。
+# 单看「SQL」会把「SQL 怎么写」也吞掉（那是问手册，不是让我改）。
+_SQL_NOUNS = ("sql", "查询语句")
+_SQL_VERBS = ("生成", "写", "修复", "改", "优化", "补")
 
 
 @dataclass(frozen=True)
@@ -66,6 +70,12 @@ def plan_capability(message: str, context: dict[str, Any] | None = None) -> Plan
                 return Plan("generate_template", {"api_id": ctx["api_id"]})
             # 缺目标：回落手册（给候选/引导到接口页，不猜——Task 3 口径）
             return Plan("manual_answer", {"query": text})
+        # C8：SQL 名词 + 动词同时出现。问句已在上面的 is_question 排掉，
+        # 所以「SQL 怎么写」不会到这里。放在删除之前：删除分支要求对象
+        # 在枚举里（项目/接口/变量/示例），与 SQL 不重叠。
+        if (any(n in lowered for n in _SQL_NOUNS)
+                and any(v in lowered for v in _SQL_VERBS)):
+            return Plan("generate_sql", {"keyword": text})
         if any(v in text for v in _DELETE_VERBS) and any(o in text or o in lowered
                                                         for o in _DELETE_OBJECTS):
             # 从消息里推断对象类型与定位关键词（Task 8 C7 接线）：

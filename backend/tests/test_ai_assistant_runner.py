@@ -239,3 +239,114 @@ async def test_ambiguous_project_name_is_not_guessed(session, _mock_llm):
     )
     sent = "\n".join(m["content"] for m in _mock_llm.messages)
     assert "/orders" not in sent, "同名项目命中多个时仍然猜了一个"
+
+
+# ---------------------------------------------------------------------------
+# C8 接线（M-3 后续）：generate_sql 意图 → 授权卡 / diff 卡
+# ---------------------------------------------------------------------------
+
+
+async def _seed_c8(session, username="bob"):
+    """项目 + 接口 + 示例 + 唯一数据源（C8 的解析前提）。"""
+    from app.models.data_source import DataSource
+    from app.models.example import ApiExample
+
+    u = User(username=username, password_hash="x")
+    session.add(u)
+    await session.commit()
+    await session.refresh(u)
+    proj = Project(code=f"c8{username}", name=username, owner_id=u.id)
+    session.add(proj)
+    await session.commit()
+    await session.refresh(proj)
+    api = Api(project_id=proj.id, directory_id=0, method="GET", path="/c8")
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    ex = ApiExample(api_id=api.id, name="ex", response_body="{}")
+    session.add(ex)
+    await session.commit()
+    await session.refresh(ex)
+    ds = DataSource(project_id=proj.id, name="ds", db_type="mysql",
+                    host="127.0.0.1", port=3306, database_name="demo",
+                    username="u", password_enc="enc")
+    session.add(ds)
+    await session.commit()
+    await session.refresh(ds)
+    return u, proj, api, ex, ds
+
+
+async def _grant_sql(session, user, project, conv_id, action="create"):
+    from app.models.ai_capability_grant import AICapabilityGrant
+
+    session.add(AICapabilityGrant(
+        user_id=user.id, conversation_id=conv_id, project_id=project.id,
+        capability="sql", action=action,
+    ))
+    await session.commit()
+
+
+async def test_sql_intent_without_grant_returns_grant_card(session, _mock_llm):
+    """C8 无授权：给授权卡（不让模型白跑一趟再拒）。"""
+    u, proj, api, ex, ds = await _seed_c8(session, "c8g")
+    turn = await run_assistant_turn(
+        session, u, conversation_id=None,
+        message="生成一条查询订单的 SQL", locale="zh-CN",
+        context={"route": "/api", "project_id": proj.id, "api_id": api.id},
+    )
+    assert turn.action is not None, "未授权应给授权卡而不是回落手册"
+    assert turn.action["kind"] == "grant"
+    assert turn.action["capability"] == "sql"
+    assert turn.action["action"] == "create"
+
+
+async def test_sql_intent_generates_diff_card(session, _mock_llm, monkeypatch):
+    """C8 有授权：调 generate_sql（mock）→ diff 卡带 payload_kind=sql。"""
+    import app.services.ai_assist as ai_assist_mod
+    from app.services.ai_assistant.conversations import create_global_conversation
+
+    u, proj, api, ex, ds = await _seed_c8(session, "c8d")
+    conv = await create_global_conversation(session, user_id=u.id, title="t")
+    await _grant_sql(session, u, proj, conv.id)
+
+    calls = {}
+
+    async def fake_generate(session_, datasource, intent, **kw):
+        calls["datasource_id"] = datasource.id
+        calls["intent"] = intent
+        return {"sql": "SELECT * FROM orders", "explain": "查订单",
+                "run_ok": True, "sample_rows": [], "error": None,
+                "capture_suggestions": []}
+
+    monkeypatch.setattr(ai_assist_mod, "generate_sql", fake_generate)
+
+    turn = await run_assistant_turn(
+        session, u, conversation_id=conv.id,
+        message="生成一条查询订单的 SQL", locale="zh-CN",
+        context={"route": "/api", "project_id": proj.id, "api_id": api.id},
+    )
+    assert turn.action is not None, "有授权应出 diff 卡"
+    card = turn.action
+    assert card["kind"] == "diff"
+    assert card["capability"] == "sql"
+    assert card["payload_kind"] == "sql"
+    assert card["after"] == "SELECT * FROM orders"
+    assert card["datasource_id"] == ds.id
+    assert card["example_id"] == ex.id
+    assert calls["datasource_id"] == ds.id, "必须用解析出的数据源生成"
+
+
+async def test_sql_intent_without_example_falls_back_to_manual(session, _mock_llm):
+    """没有可挂接的示例 → 不猜，回落手册。"""
+    from app.models.example import ApiExample
+    from sqlalchemy import delete
+
+    u, proj, api, ex, ds = await _seed_c8(session, "c8n")
+    await session.execute(delete(ApiExample).where(ApiExample.api_id == api.id))
+    await session.commit()
+    turn = await run_assistant_turn(
+        session, u, conversation_id=None,
+        message="生成一条查询订单的 SQL", locale="zh-CN",
+        context={"route": "/api", "project_id": proj.id, "api_id": api.id},
+    )
+    assert turn.action is None

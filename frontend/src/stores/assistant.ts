@@ -14,6 +14,7 @@ import { reactive, ref } from 'vue'
 import {
   applyDeleteAction,
   applyProjectAction,
+  applySqlAction,
   applyTemplateAction,
   fetchAssistantMessages,
   getAssistantConfig,
@@ -22,6 +23,7 @@ import {
   listAssistantConversations,
   previewDeleteTargets,
   previewProjectCreate,
+  previewSqlOperation,
   previewTemplateApply,
   streamAssistant,
   undoAssistantAction,
@@ -299,6 +301,49 @@ export const useAssistantStore = defineStore('assistant', () => {
     }
   }
 
+  /**
+   * C8 diff 卡「确认执行」：preview 拿摘要 → 票据（kind='sql'）→ apply。
+   *
+   * 卡片上的 after 是模型生成的 SQL，但载荷三处（preview/签票/apply）用
+   * **同一组入参**由服务端重建，摘要对不上就拒签——卡片只负责展示与
+   * 发起，不承担「载荷真相」。
+   */
+  async function applySqlCard(card: ActionCardState): Promise<'applied' | 'expired' | 'failed'> {
+    const convId = conversationId.value
+    const projectId = card.project_id
+    const sqlText = card.after ?? ''
+    const operationId = card.operation_id ?? null
+    if (convId === null || !projectId || !sqlText) return 'failed'
+    // create 必须带非空名称（人类 schema 1..100）；update 不带 name 表示
+    // 「不声明改名的意图」，服务端跳过一致性比对。
+    const name = operationId === null ? (card.name ?? '').trim() : null
+    if (operationId === null && !name) return 'failed'
+    const base = {
+      conversation_id: convId,
+      project_id: projectId,
+      sql_text: sqlText,
+      name,
+      datasource_id: card.datasource_id ?? null,
+      bind_example_id: operationId === null ? (card.example_id ?? null) : null,
+      operation_id: operationId,
+    }
+    try {
+      const prev = await previewSqlOperation(base)
+      if (prev.requires_grant) return 'failed'
+      const tokenRes = await issueConfirmToken({
+        ...base,
+        kind: 'sql',
+        payload_digest: prev.payload_digest ?? '',
+      })
+      const res = await applySqlAction({ ...base, confirm_token: tokenRes.token })
+      card.kind = 'applied'
+      card.action_id = res.action_id
+      return 'applied'
+    } catch {
+      return 'failed'
+    }
+  }
+
   /** C6 确认卡「确认」：preview → 票据 → apply。 */
   async function applyProjectCard(card: ActionCardState): Promise<'applied' | 'expired' | 'failed'> {
     if (conversationId.value === null || !card.code) return 'failed'
@@ -400,6 +445,7 @@ export const useAssistantStore = defineStore('assistant', () => {
     attachAction,
     grantAction,
     applyTemplateCard,
+    applySqlCard,
     applyProjectCard,
     applyDeleteCard,
     undoAction,

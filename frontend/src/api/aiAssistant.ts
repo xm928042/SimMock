@@ -220,21 +220,59 @@ export async function applyDeleteAction(args: {
 }
 
 /**
+ * C8 预览：算载荷摘要 + update 时的 before SQL；未授权返回 requires_grant。
+ * `name`/`datasource_id` 在 update 时可省，声明了就必须与库中当前值一致。
+ */
+export async function previewSqlOperation(args: {
+  conversation_id: number
+  project_id: number
+  sql_text: string
+  name?: string | null
+  datasource_id?: number | null
+  bind_example_id?: number | null
+  operation_id?: number | null
+}): Promise<SqlPreview> {
+  const res = await api.post(`${BASE}/actions/sql/preview`, args)
+  return res.data
+}
+
+/** C8 apply：服务端重建载荷 + confirm_token。 */
+export async function applySqlAction(args: {
+  conversation_id: number
+  project_id: number
+  sql_text: string
+  name?: string | null
+  datasource_id?: number | null
+  bind_example_id?: number | null
+  operation_id?: number | null
+  confirm_token: string
+}): Promise<ActionApplyResult & { operation_id: number | null }> {
+  const res = await api.post(`${BASE}/actions/sql/apply`, args)
+  return res.data
+}
+
+/**
  * 签发确认票据：客户端只传载荷标识 + preview 给的摘要；服务端重构载荷
  * 比对后签发（摘要不一致拒签——票据只绑定服务端确认过的载荷）。
  */
 export async function issueConfirmToken(args: {
   conversation_id: number
-  kind: 'template' | 'project' | 'delete'
+  kind: 'template' | 'project' | 'delete' | 'sql'
   example_id?: number
   response_body?: string
   code?: string
-  name?: string
+  /** C8 update 时可为 null（= 不声明改名意图），后端 schema 同为 str | None。 */
+  name?: string | null
   description?: string | null
   project_id?: number | null
   target_type?: string
   target_ids?: number[]
   names?: string[] | null
+  /** C8：SQL 操作载荷（与 preview 完全同形，服务端据此重建摘要）。 */
+  sql_text?: string
+  datasource_id?: number | null
+  bind_example_id?: number | null
+  operation_id?: number | null
   payload_digest: string
 }): Promise<{ token: string; expires_in: number }> {
   const res = await api.post(`${BASE}/actions/confirm-token`, args)
@@ -268,6 +306,23 @@ export interface ProjectPreview {
   form?: { code: string; name: string; description?: string | null }
 }
 
+/** C8 预览响应：creating=true → 新建；false → 改某条既有操作的 SQL。 */
+export interface SqlPreview {
+  requires_grant: boolean
+  payload_digest?: string
+  creating?: boolean
+  /** 执行清单：全部来自服务端真值（客户端请求体不作数）。 */
+  target?: {
+    project_id: number
+    operation_id: number | null
+    bind_example_id: number | null
+    name: string | null
+    datasource_id: number | null
+  }
+  before?: string | null
+  after?: string | null
+}
+
 /** C7 影响范围（与后端 deletion_impact_preview 同形）。 */
 export interface DeleteImpact {
   /** 服务端构造的载荷摘要：签票时原样回传，服务端重构比对。 */
@@ -292,12 +347,25 @@ export interface ActionApplyResult {
 /**
  * 消息上挂的确认卡状态（store 层持有，ActionCard 按 kind 渲染）。
  * grant/diff/delete 三种待确认形态 + applied 收尾态。
+ *
+ * diff 卡被三条能力共用（C4 响应模板 / C5 前置步骤 / C8 SQL 操作），
+ * 靠 `payload_kind` 区分载荷通道：确认执行时回到**各自**的 payload 字段，
+ * 不能共用一条（否则「确认 A 实际执行 B」——审计结构性前提）。
  */
 export interface ActionCardState {
   kind: 'grant' | 'diff' | 'delete' | 'project' | 'applied'
   capability?: string
+  /** diff 卡的载荷通道：默认按 response_body（C4）走。 */
+  payload_kind?: 'response_body' | 'pre_steps' | 'sql'
   action?: string
+  /** C4/C5：既是模板示例 id；C8：create 时的 bind_example_id。 */
   example_id?: number
+  /** C8：非空 = update 该操作；null/undefined = create。 */
+  operation_id?: number | null
+  datasource_id?: number | null
+  /** C8 生成说明与试运行结果（只读展示，不参与载荷）。 */
+  explain?: string | null
+  run_ok?: boolean | null
   code?: string
   name?: string
   description?: string | null
