@@ -208,8 +208,9 @@ class ProjectUpdate(BaseModel):
     is_disabled: bool | None = None
     log_retention_days: int | None = Field(default=None, ge=1, le=3650)
     # 假数据语言（0045）。合法值由 `faker_locales.is_supported` 在路由层校验，
-    # 非法值 422 —— 与 `page: int = Query(1, ge=1)` 同一哲学：宁可报错也不
-    # 静默忽略（静默忽略会让用户以为改生效了，实际拿到全量列表）。
+    # 路由级非法值 400（schema 级格式错误——空串/单字符/超长——在 Pydantic 层
+    # 先 422，到不了路由）；与 `page: int = Query(1, ge=1)` 同一哲学：宁可报错
+    # 也不静默忽略（静默忽略会让用户以为改生效了，实际拿到全量列表）。
     faker_locale: str | None = Field(default=None, min_length=2, max_length=10)
     # 授权模型（0032）：仅 owner 可改；归属/可用性由 update_project 校验
     default_ai_binding_id: int | None = Field(default=None, description="项目默认 AI 源；NULL=清除")

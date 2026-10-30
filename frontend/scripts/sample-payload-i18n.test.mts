@@ -557,7 +557,7 @@ console.log('== 7. 新建项目的 faker_locale ==')
     )
     // ★运行时非字符串：42.trim() 会抛 TypeError，`String(...)` 包一层后
     // 变成 '42' 交给后端（路由级校验回 400，不是 422：'42' 满足
-    // min_length=2，第五轮审计 P3-3 更正）。回退成 `(payload.faker_locale || '')`
+    // min_length=2，第六轮审计 P3-3 更正）。回退成 `(payload.faker_locale || '')`
     // 时这里抛错，而其余断言全绿 —— 自证只对 `String` 这一层敏感（第五轮审计）。
     yes(
       make(() => 'en', { name: 'x', faker_locale: 42 }).faker_locale === '42',

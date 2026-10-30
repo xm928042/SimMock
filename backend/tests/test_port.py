@@ -1100,7 +1100,7 @@ async def test_import_bad_regex_where_uses_locale_default_name(session):
         )
     assert r_en.status_code == 400, r_en.text
     assert "Untitled" in r_en.text, r_en.text
-    # 负向断言（第五轮审计 P3-1）：只验「有 Untitled」时，en 文案里同时混入
+    # 负向断言（第六轮审计 P3-1）：只验「有 Untitled」时，en 文案里同时混入
     # 「默认响应」仍绿。后端 message 是原始契约，不承诺与 UI 渲染一致。
     assert "默认响应" not in r_en.text, r_en.text
     assert r_zh.status_code == 400, r_zh.text

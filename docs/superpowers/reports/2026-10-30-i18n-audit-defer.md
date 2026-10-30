@@ -716,5 +716,7 @@ sandbox 的规模闸用 `_Reason(zh, en)` / `_BigNum(zh, en)`，分类只判一�
 |---|---|---|
 | D31 | 模块级单绑守卫对「同对象重复 import」误报，对「函数内 `global` 重绑并在模块级调用」漏报 | 前者是合法写法却红，后者属故意绕过；区分「同一对象」需做导入语义解析，收益低 |
 | D32 | `collectReturns` 会计入嵌套函数的 return，合法 IIFE 重构会假红「createProject 只有一个 return」 | 收集器未区分函数作用域；真实源码无嵌套 return，保留现状并记录 |
-| D33 | zh 错误模板混入英文 params：`badExampleField` 的 p1/p2、`badStub` 的 p3/p4（`port.py:890` / `966` + `zh-CN/errors.ts`） | **既有裁定**：params 必须语言中立，p3/p4 固定 `untitled example` / `import_error_reason_en`；代码处已有注释说明 |
-| D34 | 项目 `faker_locale` 单空格（`" "`/`"\t"`）先被 schema `min_length=2` 拒成 422，双空格才进路由 strip 成默认 | schema 先于路由；现有 UI 都会 trim，仅第三方客户端边界 |
+| D33 | zh 错误模板混入英文 params：`badExampleField` 的 p1/p2（`port.py:890`）、`badStub` 的 p3（`port.py:966`）/ p4（`port.py:974`）+ `zh-CN/errors.ts:235,240` | **既有裁定**：params 必须语言中立；p3 仅在自动名时固定 `untitled example`（用户命名保留原名），p4 固定 `import_error_reason_en`；代码处已有注释说明 |
+| D34 | 项目 `faker_locale` 单空格（`" "`/`"\t"`）先被 schema `min_length=2` 拒成 422，双空格才进路由 strip 成默认 | schema 先于路由；新建走 `createProject` 的 `.trim()`，更新页是固定选项 `el-select`（无 allow-create），实际不会发空白；仅第三方客户端边界 |
+
+> `094d14a` 的复核审计（2026-10-31）：负向断言经变异实测有效（只有它红）；400 注释与实际一致；D31-D34 属实（D33 行号 / D34 措辞已按复核意见修正）；提交只含测试 / 注释 / 文档，**未引入生产可达缺陷**。至此本线收口：不再新增守卫，只处理生产可达缺陷。
