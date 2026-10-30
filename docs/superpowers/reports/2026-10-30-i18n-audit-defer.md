@@ -126,3 +126,41 @@ $ python3 -c "...normalize_db_type('oracle')..."   # try: except ValueError
 | D4 | `faker_doc.py` 的描述文案 | **355 条**中文字符串常量（AST 实测；字段级描述以函数名为 key，如 `phone_number`/`email`/`text`） | Faker 辅助面板的文档内容，与 `FunctionMeta.description_en`（407 条）同一类**内容翻译**，不属于「错误信息 i18n」。 |
 | D5 | `manual.py` 的内置手册正文 | **92 条**中文字符串常量（AST 实测；其中 `description` 59、`signature` 9）。tab 的 `label`/`label_en` 已是双语（`list_manual_tabs`） | 同上：图文内容翻译，不是错误文案。真正的「用户手册 typeset」是另一条线（`docs/user-manual`，已提交 `72a0504`）。 |
 | D6 | `ai_knowledge.py` 的 14 条 `title` | 14 条 | 喂给模型的提示词内容，用户看不到。 |
+
+---
+
+## 第三批：AI 思考面板 note + 手册排印（2026-10-30 夜）
+
+### 已关闭
+
+| # | 面 | 证据 |
+|---|---|---|
+| E | AI 思考节点的 `note`（`_set_progress` 的 note 参数） | `note_key`/`note_params` + 前端 `noteText()`；两个渲染面都改（折叠思考区 L126、实时进度区 L207） |
+| F | 用户手册中文正文排印 | 34 对直引号 → 弯引号、3 处半角/间距例外、英文版补 2 处围栏语言（提交 `42da74d`） |
+
+### 不是缺陷（已核实，不要重复排查）
+
+| 面 | 结论 |
+|---|---|
+| `mock_router.suggest_apis` 的 `hint`（`method 相同，路径最接近`） | 它进的是 **mock 404 响应体**（给调用方开发者），不是平台 UI 渲染 —— `frontend/src` 里没有任何 `.hint` 消费者。 |
+| AI 助手 SSE 的 `turn.error` | 它是**错误码**（`ai_not_configured` / `llm_failed`），前端 `AssistantMessage.vue` 已有 code → i18n 映射表。 |
+| SSE 帧载荷 | `grep` 扫描 `ai_assist/ai_assistant/logs/audit` 四个流式模块，`yield`/`data:`/`event:` 行内无中文字面量。 |
+| WebSocket | 全仓无 WebSocket 实现。 |
+| `path_guard` / `errors.py` 的 400/500 | 早已带 `message_key`（`errors.path.controlChars` / `errors.internal.unexpected`）。 |
+| `SETTING_DEFS` 的 `label`/`description`/`group` | 早已双语；本轮补的是漏掉的第 4 个字段 `placeholder`。 |
+| 文档中部的 `# 项目配置示例` | 在 ```bash 围栏内，是 shell 注释不是标题；全文中英各只有 1 个 H1。 |
+
+### 前端中文泄漏基线（`i18n-cjk-baseline.json`，真实 TS AST 扫描）
+
+15 个文件 / 85 条：`FunctionLibrary.vue` 18、`KvEditor.vue` 10、`GlobalSearch.vue` 9、
+`ImagePreviewCard.vue` 8、`ManualDrawer.vue` 8、`WorkbenchHome.vue` 8、
+`CodeExpandDialog.vue` 5、`FallbackKvList.vue` 4、`SnippetMenu.vue` 4、`api/client.ts` 3、
+`TemplateEditor.vue` 3、`LoginBg3D.vue` 2、`harness.ts` 1、`ApiDetailView.vue` 1、`LoginView.vue` 1。
+其中 8 个是并行会话正在改的文件（按约束不碰），其余见下方 defer。
+
+### 新增 defer
+
+| # | 项 | 为什么不现在做 |
+|---|---|---|
+| D7 | 上表 7 个**非脏**文件的中文泄漏（`SnippetMenu.vue` 4、`TemplateEditor.vue` 3、`LoginBg3D.vue` 2、`harness.ts` 1、`ApiDetailView.vue` 1、`LoginView.vue` 1，另 `api/client.ts` 3） | 都是**前端兜底文案**，要逐条判断是否有后端键可回落；`harness.ts` 那条是测试桩不是用户文案。与已 defer 的 8 个脏文件同一批处理更省事，避免同一模块改两轮。 |
+| D8 | 手册渲染器版式（`.markdown-body` 的 measure / 段距 / 行高） | `ManualDrawer.vue` 与 `theme.css` 带并行会话未提交改动，按约束不碰。文档侧排印已完成。 |
