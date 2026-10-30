@@ -484,7 +484,7 @@ Stub config: Path condition → name `id`, operator `Equals`, value `123`
 Stub config: Body matching → path `username`, operator `Equals`, value `alice`
 
 Request Body (`Content-Type: application/x-www-form-urlencoded`):
-```
+```text
 username=alice&password=123
 ```
 → ✅ match (form values are read by key)
@@ -494,7 +494,7 @@ username=alice&password=123
 Stub config: Body matching → path `$raw`, operator `Contains`, value `ERROR`
 
 Request Body (plain text):
-```
+```text
 2024-01-01 INFO start
 2024-01-01 ERROR boom
 ```
