@@ -624,13 +624,15 @@ async def issue_confirm_token(
         )).scalars().first()
         if ex is None:
             raise AppError(ErrorCode.NOT_FOUND, "目标模板不存在",
-                           key="errors.example.notFound")
+                           key="errors.example.notFound",
+                           params={"p1": payload.example_id})
         api = (await session.execute(
             _sa_select(_ApiModel).where(_ApiModel.id == ex.api_id).limit(1)
         )).scalars().first()
         if api is None:
             raise AppError(ErrorCode.NOT_FOUND, "目标接口不存在",
-                           key="errors.api.notFound")
+                           key="errors.api.notFound",
+                           params={"p1": ex.api_id})
         project = await load_project_or_404(session, api.project_id)
         await assert_member_strict(session, project, current_user)
         # C4/C5 载荷类型按内容路由（M-3 接线）：授权键与载荷摘要都跟着
@@ -1081,6 +1083,7 @@ async def preview_template_apply(
             ErrorCode.NOT_FOUND,
             "目标模板不存在",
             key="errors.example.notFound",
+            params={"p1": example_id},
         )
     from sqlalchemy import select as _sel
 
@@ -1094,6 +1097,7 @@ async def preview_template_apply(
             ErrorCode.NOT_FOUND,
             "目标接口不存在",
             key="errors.api.notFound",
+            params={"p1": ex.api_id},
         )
     project = await load_project_or_404(session, api.project_id)
     await assert_member_strict(session, project, current_user)
@@ -1151,6 +1155,7 @@ async def apply_template(
             ErrorCode.NOT_FOUND,
             "目标模板不存在",
             key="errors.example.notFound",
+            params={"p1": example_id},
         )
     api = (await session.execute(
         _sel(_Api).where(_Api.id == ex.api_id).limit(1)
@@ -1160,6 +1165,7 @@ async def apply_template(
             ErrorCode.NOT_FOUND,
             "目标接口不存在",
             key="errors.api.notFound",
+            params={"p1": ex.api_id},
         )
     project = await load_project_or_404(session, api.project_id)
     await assert_member_strict(session, project, current_user)

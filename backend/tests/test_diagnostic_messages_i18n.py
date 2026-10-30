@@ -813,3 +813,83 @@ def test_schema_validators_are_bilingual():
         assert CJK.search(str(err)), f"{bad}: 中文原文丢了"
         assert getattr(err, "en", "").strip(), f"{bad}: 没有英文半"
         assert not CJK.search(err.en), f"{bad}: 英文半里混入汉字"
+
+
+# ---------------------------------------------------------------------------
+# AppError 的 key 模板与 params 必须配套
+#
+# 形态（2026-10-30 前端审计 P1）：`errors.api.notFound` 的模板是
+# 「API {p1} 不存在」/「API {p1} does not exist」，而 ai_assistant 的 6 个抛出点
+# 只给了 key 不给 params → 两种语言都渲染出**双空格残句**
+# （`API  不存在` / `API  does not exist`）。前端 `appErrorText` 在 params 为空时
+# 会把占位符替换成空串，看不出是"漏传"还是"本该没有"。
+#
+# 反向也要拦：给了 params 但模板里没有占位符 = 参数白传（多半是抄错 key）。
+#
+# 判据的数据源是 `scripts/i18n/errors_map.json`（后端侧唯一的键目录，由
+# build_map.py 从 locale 生成），所以新增 key 不需要动这条测试。
+# ---------------------------------------------------------------------------
+_CATALOG_PATH = ROOT / "scripts/i18n/errors_map.json"
+# 只认**标识符形态**的占位符（`{}` / `{p1}` / `{count}`）。
+# 第一版写成 `\{[^{}]*\}`，当场把 `http_headers 必须是对象（{"头名": "值"}）`
+# 里的字面 JSON 当成占位符 → 误报 step_runner。模板里的示例文本不是参数位。
+_PLACEHOLDER = re.compile(r"\{\}|\{[A-Za-z_][A-Za-z0-9_]*\}")
+
+
+def _app_error_calls(src: str):
+    """产出 (key, has_params)：只看 `AppError(..., key="errors.x")` 的常量键。"""
+    tree = ast.parse(src)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or _callee(node) != "AppError":
+            continue
+        kw = {k.arg: k.value for k in node.keywords if k.arg}
+        key = kw.get("key")
+        if not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
+            continue
+        yield key.value, "params" in kw
+
+
+def _params_template_mismatch(src: str, catalog: dict[str, str]) -> list[str]:
+    """返回不配套的 (key, 原因) 列表 —— 抽成函数是为了能自证。"""
+    bad: list[str] = []
+    for key, has_params in _app_error_calls(src):
+        tpl = catalog.get(key)
+        if tpl is None:
+            continue
+        needs = bool(_PLACEHOLDER.search(tpl))
+        if needs and not has_params:
+            bad.append(f"{key}: 模板 {tpl!r} 要占位符，调用没给 params")
+        elif has_params and not needs:
+            bad.append(f"{key}: 模板 {tpl!r} 没有占位符，却传了 params")
+    return bad
+
+
+def test_app_error_params_match_key_template():
+    import json
+
+    catalog = {
+        e["key"]: e["template"]
+        for e in json.loads(_CATALOG_PATH.read_text(encoding="utf-8"))["entries"]
+    }
+    assert catalog, "errors_map.json 读出来是空的（生成脚本没跑？）"
+
+    problems: list[str] = []
+    for path in sorted((ROOT / "app").rglob("*.py")):
+        src = _code_only(path.read_text(encoding="utf-8"))
+        for msg in _params_template_mismatch(src, catalog):
+            problems.append(f"{path.relative_to(ROOT)}: {msg}")
+    assert not problems, "key 模板与 params 不配套：\n" + "\n".join(problems)
+
+
+def test_params_detector_self_check():
+    """自证：漏传 params 会被抓，配套的不会被冤枉（否则这条守卫恒绿）。"""
+    catalog = {
+        "errors.api.notFound": "API {p1} 不存在",
+        "errors.plain": "没有占位符",
+    }
+    missing = 'raise AppError(ErrorCode.NOT_FOUND, "x", key="errors.api.notFound")'
+    ok = 'raise AppError(ErrorCode.NOT_FOUND, "x", key="errors.api.notFound", params={"p1": 1})'
+    extra = 'raise AppError(ErrorCode.BAD_REQUEST, "x", key="errors.plain", params={"p1": 1})'
+    assert _params_template_mismatch(missing, catalog), "漏传 params 没被抓到"
+    assert not _params_template_mismatch(ok, catalog), "配套的调用被冤枉了"
+    assert _params_template_mismatch(extra, catalog), "白传 params 没被抓到"
