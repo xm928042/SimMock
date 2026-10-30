@@ -432,11 +432,15 @@ async def _account_generation_failure(
     ``failure`` 为空表示前提不满足（无项目/无示例/无数据源/未授权）——
     那是正常的「不猜」，模型根本没被调用，不该给用户弹降级说明。
 
+    判据必须是 ``is None`` 而不是真值：``raise asyncio.TimeoutError()`` 这类
+    无消息异常 ``str(exc) == ""``，按真值判会把「模型调过但失败」重新当成
+    「前提不满足」——I-5 修的洞原样回来（不入账、不提示）。
+
     此前这两件事都没做：模型被调用最多 3 轮、token 一条不记，用户只看到
     一段手册问答，以为助手"答非所问"（spec §10 / Review Focus 5 要求
     「生成失败 → 给手动路径，不假装已生成」）。
     """
-    if not outcome.failure:
+    if outcome.failure is None:
         return notice
     await _record_action_usage(
         session, user, outcome.project_id, usage=outcome.usage or None,

@@ -192,8 +192,8 @@ async def test_c8_failure_sets_notice(session, monkeypatch):
 async def test_no_notice_when_prerequisite_missing(session, monkeypatch):
     """前提不满足（没有数据源）→ 不调模型，也不给降级说明。
 
-    变异验证：把 _account_generation_failure 开头的 `if not outcome.failure`
-    删掉 → notice 变成"生成未完成："（空原因），断言红。
+    变异验证：把 _account_generation_failure 开头的 `if outcome.failure is None`
+    删掉 → notice 变成"生成未完成，已改为手册指引"（前提不满足也提示），断言红。
     """
     u, proj, api, ex = await _seed(session, "nod", datasource=False)
     conv = await create_global_conversation(session, user_id=u.id, title="t")
@@ -381,3 +381,38 @@ async def test_generation_failure_log_is_redacted(session, monkeypatch, caplog):
     text = "\n".join(r.getMessage() for r in caplog.records)
     assert "生成失败" in text, "回落必须留日志，否则失败无从归因"
     assert "sk-live-ABC123" not in text, f"日志泄露凭据：{text}"
+
+
+async def test_empty_exception_message_still_counts_as_failure(session, monkeypatch):
+    """无消息异常（`raise TimeoutError()`）也要入账 + 提示。
+
+    审计 I-5 自查发现的回归：判据写成 `if not outcome.failure` 时，
+    `str(exc) == ""` 会被当成「前提不满足」——模型调过、token 烧了，却
+    既不入账也不提示，I-5 修的洞原样回来。判据必须是 `is None`。
+    """
+    u, proj, api, ex = await _seed(session, "empty")
+    conv = await create_global_conversation(session, user_id=u.id, title="t")
+    await _grant(session, u, proj, conv.id, "pre_steps")
+
+    async def boom(*_a, **_kw):
+        ai_mod._accumulate_usage({"prompt_tokens": 8, "completion_tokens": 2})
+        raise TimeoutError()  # 无消息：str(exc) == ""
+
+    monkeypatch.setattr(ai_mod, "generate_pre_steps", boom)
+
+    async def fake_call(_settings, _messages):
+        return "手册答案"
+
+    monkeypatch.setattr(runner_mod, "_call_llm", fake_call)
+
+    turn = await run_assistant_turn(
+        session, u, conversation_id=conv.id, message=C5_MSG, locale="zh-CN",
+        context=_ctx(proj, api),
+    )
+    assert turn.action is None
+    assert turn.notice, "模型调过就该告诉用户为什么没生成"
+    assert "生成未完成" in turn.notice
+
+    rows = await _usage_rows(session, proj.id)
+    assert len(rows) == 1, "无消息异常同样要入账"
+    assert rows[0].total_tokens == 10
