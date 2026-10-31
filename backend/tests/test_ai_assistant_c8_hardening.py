@@ -639,7 +639,7 @@ async def test_c8_undo_create_still_works_when_untouched(session):
 def _payload_and_token(proj, ds, ex, sql=SQL):
     from app.services.ai_assistant.write_actions import (
         build_sql_operation_payload,
-        c4_payload_digest,
+        sql_payload_digest,
     )
     from app.services.confirm_token import issue as issue_token
 
@@ -648,7 +648,7 @@ def _payload_and_token(proj, ds, ex, sql=SQL):
         bind_example_id=ex.id, operation_id=None, creating=True,
     )
     token = issue_token(
-        c4_payload_digest(payload), None,
+        sql_payload_digest(payload, ex=ex), None,
         {"project_id": proj.id, "bind_example_id": ex.id}, True,
     )
     return payload, token

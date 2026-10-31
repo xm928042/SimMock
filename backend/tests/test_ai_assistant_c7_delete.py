@@ -23,8 +23,9 @@ from app.models.project import Project
 from app.models.user import User
 from app.services.ai_assistant.write_actions import (
     build_delete_payload,
-    c4_payload_digest,
     confirm_and_delete_targets,
+    delete_impact_snapshot,
+    delete_payload_digest,
     deletion_impact_preview,
 )
 from app.config import get_settings
@@ -134,7 +135,8 @@ async def test_delete_api_happy_and_audit(session):
     payload = build_delete_payload(
         target_type="api", target_ids=[api1.id], project_id=proj.id)
     token = issue_token(
-        c4_payload_digest(payload), None,
+        delete_payload_digest(
+            payload, await delete_impact_snapshot(session, payload)), None,
         {"project_id": proj.id, "impact": payload["impact_digest"]}, True,
     )
     ok, err, action_id = await confirm_and_delete_targets(
@@ -159,7 +161,8 @@ async def test_delete_rejects_confirmed_a_execute_b(session):
     signed = build_delete_payload(
         target_type="api", target_ids=[api1.id], project_id=proj.id)
     token = issue_token(
-        c4_payload_digest(signed), None,
+        delete_payload_digest(
+            signed, await delete_impact_snapshot(session, signed)), None,
         {"project_id": proj.id, "impact": signed["impact_digest"]}, True,
     )
     submitted = build_delete_payload(
@@ -178,7 +181,8 @@ async def test_delete_rejects_replay(session):
     payload = build_delete_payload(
         target_type="bank_variable", target_ids=[v1.id], project_id=proj.id)
     token = issue_token(
-        c4_payload_digest(payload), None,
+        delete_payload_digest(
+            payload, await delete_impact_snapshot(session, payload)), None,
         {"project_id": proj.id, "impact": payload["impact_digest"]}, True,
     )
     ok1, err1, _ = await confirm_and_delete_targets(
@@ -202,7 +206,8 @@ async def test_delete_rejects_name_changed_after_confirm(session):
         names=[api1.path],
     )
     token = issue_token(
-        c4_payload_digest(payload), None,
+        delete_payload_digest(
+            payload, await delete_impact_snapshot(session, payload)), None,
         {"project_id": proj.id, "impact": payload["impact_digest"]}, True,
     )
     # 确认后人改名
@@ -236,7 +241,8 @@ async def test_delete_batch_all_or_nothing_on_unknown_id(session):
         target_type="bank_variable", target_ids=[v1.id, 999999],
         project_id=proj.id)
     token = issue_token(
-        c4_payload_digest(payload), None,
+        delete_payload_digest(
+            payload, await delete_impact_snapshot(session, payload)), None,
         {"project_id": proj.id, "impact": payload["impact_digest"]}, True,
     )
     ok, err, _ = await confirm_and_delete_targets(
@@ -256,7 +262,8 @@ async def test_delete_rowcount_mismatch_rejected(session):
     payload = build_delete_payload(
         target_type="bank_variable", target_ids=[v1.id], project_id=proj.id)
     token = issue_token(
-        c4_payload_digest(payload), None,
+        delete_payload_digest(
+            payload, await delete_impact_snapshot(session, payload)), None,
         {"project_id": proj.id, "impact": payload["impact_digest"]}, True,
     )
     from sqlalchemy import delete as _del
@@ -293,8 +300,12 @@ async def test_delete_rowcount_mismatch_rejected(session):
         await rr_session.close()
         await other.dispose()
         await rr_engine.dispose()
+    # 2026-10-31 起 verify 之后还要在行锁内重读目标：并发删除会被
+    # 「目标不存在」提前拦下；DELETE 的 rowcount 对账仍在（锁内理论上
+    # 不可达，留给级联/驱动差异）。两条拒绝文案都算合格。
     assert ok is False and err is not None, f"并发删走后必须拒绝，实际 ok={ok} err={err}"
-    assert "不一致" in (err or ""), f"应报 rowcount 对账失败，实际: {err}"
+    assert "目标不存在" in (err or "") or "不一致" in (err or ""), (
+        f"应报目标已消失或 rowcount 对账失败，实际: {err}")
 
 
 async def test_delete_unknown_target_type_rejected(session):

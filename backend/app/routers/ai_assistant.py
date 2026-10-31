@@ -37,6 +37,9 @@ from app.services.ai_assistant.write_actions import (
     c4_payload_digest,
     confirm_and_apply_sql_operation,
     confirm_and_apply_template,
+    delete_impact_snapshot,
+    delete_payload_digest,
+    sql_payload_digest,
     template_payload_digest,
     undo_template_apply,
 )
@@ -784,7 +787,10 @@ async def issue_confirm_token(
             project_id=payload.project_id,
             names=live_names,
         )
-        digest = c4_payload_digest(built)
+        # 摘要绑级联子项身份（审计 P0-1）：只绑目标 id 时，预览后新增的
+        # 示例会被一起删掉，用户确认的是「1 个示例」实际删了 2 个。
+        _impact = await delete_impact_snapshot(session, built)
+        digest = delete_payload_digest(built, _impact)
         if digest != payload.payload_digest:
             raise AppError(
                 ErrorCode.BAD_REQUEST, "载荷与预览不一致，请重新预览",
@@ -812,7 +818,28 @@ async def issue_confirm_token(
             raise AppError(
                 ErrorCode.FORBIDDEN, "本会话未获得 SQL 操作授权",
                 key="errors.aiAssistant.grantRejected")
-        digest = c4_payload_digest(built)
+        # 摘要含 pre-image（审计 P0-2/P0-3）：签票时就要绑定「被覆盖的
+        # 那一版」，否则签票后并发改成 C，apply 会写回 B、C 静默丢失。
+        if built["creating"]:
+            ex_row, why = await _load_example_target(
+                session, built["bind_example_id"], project.id)
+            if ex_row is None:
+                raise AppError(
+                    ErrorCode.BAD_REQUEST, why or "挂接目标不可用",
+                    key="errors.aiAssistant.invalidForm")
+            digest = sql_payload_digest(built, ex=ex_row)
+        else:
+            op = (await session.execute(
+                _sa_select(BankOperation).where(
+                    BankOperation.id == built["operation_id"],
+                    BankOperation.project_id == project.id,
+                ).limit(1)
+            )).scalars().first()
+            if op is None:
+                raise AppError(
+                    ErrorCode.NOT_FOUND, "目标操作不存在",
+                    key="errors.aiAssistant.deleteTargetNotFound")
+            digest = sql_payload_digest(built, op=op)
         if digest != payload.payload_digest:
             raise AppError(
                 ErrorCode.BAD_REQUEST, "载荷与预览不一致，请重新预览",
@@ -868,7 +895,8 @@ async def preview_delete(
         names=[t["name"] for t in
                sorted(impact["targets"], key=lambda x: x["id"])],
     )
-    impact["payload_digest"] = c4_payload_digest(built)
+    impact["payload_digest"] = delete_payload_digest(
+        built, await delete_impact_snapshot(session, built))
     return impact
 
 
@@ -969,6 +997,8 @@ async def preview_sql_operation(
         "name": built.get("name"),
         "datasource_id": built.get("datasource_id"),
     }
+    op = None
+    ex_row = None
     effective_ds_id = built.get("datasource_id")
     if not built["creating"]:
         op = (await session.execute(
@@ -1041,7 +1071,11 @@ async def preview_sql_operation(
         await assert_c8_datasource(session, project, effective_ds_id, current_user)
     return {
         "requires_grant": False,
-        "payload_digest": c4_payload_digest(built),
+        # 摘要含 pre-image（审计 P0-2/P0-3）：与签票/apply 同一入口。
+        "payload_digest": (
+            sql_payload_digest(built, op=op) if not built["creating"]
+            else sql_payload_digest(built, ex=ex_row)
+        ),
         "creating": bool(built["creating"]),
         "target": target,
         "before": before,

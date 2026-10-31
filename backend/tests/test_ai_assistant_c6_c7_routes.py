@@ -346,7 +346,8 @@ async def test_c7_apply_deletes_with_token(session):
     conv = await _conv(session, owner, proj.id)
     from app.services.ai_assistant.write_actions import (
         build_delete_payload,
-        c4_payload_digest,
+        delete_impact_snapshot,
+        delete_payload_digest,
     )
     from app.services.confirm_token import issue as issue_token
 
@@ -355,7 +356,9 @@ async def test_c7_apply_deletes_with_token(session):
         names=[v.name],
     )
     token = issue_token(
-        c4_payload_digest(payload), None,
+        delete_payload_digest(
+            payload, await delete_impact_snapshot(session, payload)),
+        None,
         {"project_id": proj.id, "impact": payload["impact_digest"]}, True,
     )
     async with _client() as c:
@@ -714,7 +717,8 @@ async def test_c7_project_target_ownership_enforced_end_to_end(session):
         # 3) apply：即便伪造票据也不得删 B
         from app.services.ai_assistant.write_actions import (
             build_delete_payload,
-            c4_payload_digest,
+            delete_impact_snapshot,
+            delete_payload_digest,
         )
         from app.services.confirm_token import issue as issue_token
 
@@ -723,7 +727,9 @@ async def test_c7_project_target_ownership_enforced_end_to_end(session):
             project_id=proj_a.id,
         )
         token = issue_token(
-            c4_payload_digest(payload), None,
+            delete_payload_digest(
+                payload, await delete_impact_snapshot(session, payload)),
+            None,
             {"project_id": proj_a.id, "impact": payload["impact_digest"]},
             True,
         )
@@ -767,7 +773,8 @@ async def test_c7_apply_rejected_for_removed_member_with_valid_token(session):
     await session.refresh(v)
     from app.services.ai_assistant.write_actions import (
         build_delete_payload,
-        c4_payload_digest,
+        delete_impact_snapshot,
+        delete_payload_digest,
     )
     from app.services.confirm_token import issue as issue_token
 
@@ -776,7 +783,9 @@ async def test_c7_apply_rejected_for_removed_member_with_valid_token(session):
         names=[v.name],
     )
     token = issue_token(
-        c4_payload_digest(payload), None,
+        delete_payload_digest(
+            payload, await delete_impact_snapshot(session, payload)),
+        None,
         {"project_id": proj.id, "impact": payload["impact_digest"]}, True,
     )
     # 模拟移出：删成员行 + owner 转给别人（owner_id 也算写权限）
@@ -885,7 +894,8 @@ async def test_c7_apply_audit_uses_server_side_ids_and_names(session):
     await session.refresh(v1)
     from app.services.ai_assistant.write_actions import (
         build_delete_payload,
-        c4_payload_digest,
+        delete_impact_snapshot,
+        delete_payload_digest,
     )
     from app.services.confirm_token import issue as issue_token
 
@@ -896,7 +906,9 @@ async def test_c7_apply_audit_uses_server_side_ids_and_names(session):
         names=[v1.name],
     )
     token = issue_token(
-        c4_payload_digest(payload), None,
+        delete_payload_digest(
+            payload, await delete_impact_snapshot(session, payload)),
+        None,
         {"project_id": proj.id, "impact": payload["impact_digest"]}, True,
     )
     async with _client() as c:
@@ -937,8 +949,8 @@ async def test_undo_sql_action_dispatches_to_sql_undo(session):
     from app.services.ai_assistant.authorize import authorize_grant
     from app.services.ai_assistant.write_actions import (
         build_sql_operation_payload,
-        c4_payload_digest,
         confirm_and_apply_sql_operation,
+        sql_payload_digest,
     )
     from app.services.confirm_token import issue as issue_token
 
@@ -960,7 +972,7 @@ async def test_undo_sql_action_dispatches_to_sql_undo(session):
         sql_text="SELECT 1", bind_example_id=ex.id, creating=True,
     )
     token = issue_token(
-        c4_payload_digest(payload), None,
+        sql_payload_digest(payload, ex=ex), None,
         {"project_id": proj.id, "bind_example_id": ex.id}, True,
     )
     ok, err, action_id = await confirm_and_apply_sql_operation(

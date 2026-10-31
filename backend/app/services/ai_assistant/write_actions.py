@@ -21,6 +21,7 @@ import json
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.errors import AppError, ErrorCode
@@ -65,10 +66,11 @@ def c4_payload_digest(
     sort_keys 是承重的：``{"a":1,"b":2}`` 与 ``{"b":2,"a":1}`` 语义相同，
     键序不同就换摘要会让票据在无意义的地方失效。
 
-    ``before`` 是**被覆盖的那一版**（审计 I-4）。不传 = 只绑新载荷（C6/C7
-    沿用旧口径）；C4/C5 必须传，否则票据只绑了「要写成什么」，没绑
-    「基于什么改」——用户在卡上确认的是 `X → Y`，中间有人把库改成 `Z`，
-    apply 仍会写 `Y` 并静默丢掉 `Z`，正是「确认 A 实际执行 B」。
+    ``before`` 是**被覆盖的那一版**（审计 I-4）。不传 = 只绑新载荷；
+    C4/C5/C7/C8 必须传，否则票据只绑了「要写成什么」，没绑「基于什么改」
+    ——用户在卡上确认的是 `X → Y`，中间有人把库改成 `Z`，apply 仍会写
+    `Y` 并静默丢掉 `Z`，正是「确认 A 实际执行 B」。C6 的 create 不覆盖
+    既有行（并发同 code 由唯一索引兜底），沿用不传的旧口径。
     """
     blob_src: Any = payload if before is None else {"payload": payload, "before": before}
     blob = json.dumps(blob_src, sort_keys=True, ensure_ascii=False, default=str)
@@ -113,6 +115,37 @@ def template_payload_digest(payload: dict[str, Any], ex: Any) -> str:
     """
     kind = "pre_steps" if "pre_steps" in payload else "response_template"
     return c4_payload_digest(payload, before=template_pre_image(ex, kind))
+
+
+def sql_operation_pre_image(op: Any = None, ex: Any = None) -> dict[str, Any]:
+    """C8 的「被覆盖的那一版」：update 绑操作行，create 绑挂接示例。
+
+    update 虽然只改 ``sql_text``，但审计卡与撤销判据都覆盖 name /
+    datasource_id——pre-image 必须与「AI 会写/会用于判定」的列同口径，
+    否则并发换源后 SQL 仍会写进一条用户没确认的操作。
+    create 不覆盖既有行，但会把新步骤 append 进示例的 ``pre_steps``：
+    并发追加的步骤会被整体赋值覆盖，所以 ``pre_steps`` 就是它的 pre-image。
+    """
+    if op is not None:
+        return {
+            "sql_text": op.sql_text,
+            "name": op.name,
+            "datasource_id": op.datasource_id,
+        }
+    if ex is not None:
+        return {"bind_example_id": ex.id, "pre_steps": ex.pre_steps}
+    return {}
+
+
+def sql_payload_digest(
+    payload: dict[str, Any], *, op: Any = None, ex: Any = None,
+) -> str:
+    """C8 摘要口径**唯一入口**：新载荷 + 被覆盖的那一版。
+
+    preview / 签票 / apply 三处都走它。不传 pre-image 时票据只绑「要写成
+    什么」，并发改成 C 后再 apply 会写回 B、C 静默丢失（审计 P0-2/P0-3）。
+    """
+    return c4_payload_digest(payload, before=sql_operation_pre_image(op, ex))
 
 
 def _token_context(payload: dict[str, Any]) -> dict[str, Any]:
@@ -333,8 +366,12 @@ async def undo_template_apply(
         return False, why
 
     example_id = action.target_id
+    # 行锁 + populate_existing：判据与写入必须在同一把锁内。identity map
+    # （expire_on_commit=False）会返回旧实例，check-then-write 之间并发
+    # 提交的修改会被下面的赋值静默覆盖（审计 P0-4）。
     ex = (await session.execute(
-        select(ApiExample).where(ApiExample.id == example_id).limit(1)
+        select(ApiExample).where(ApiExample.id == example_id)
+        .with_for_update().execution_options(populate_existing=True)
     )).scalars().first()
     if ex is None:
         # 模板已被删除：无处恢复，标记 undone（动作闭环）但不能写回
@@ -543,6 +580,8 @@ async def confirm_and_apply_sql_operation(
         ex, why = await _load_target(session, bind_example_id, project_id)
         if ex is None:
             return False, why or "挂接目标不可用", None
+        # 被覆盖的那一版：示例现有的 pre_steps（并发追加会被整体赋值覆盖）
+        _pre_image = sql_operation_pre_image(ex=ex)
 
         # 挂接不得绕过 10 步上限（审计 Important 5）：人类侧上限来自
         # ExampleUpdate.pre_steps 的 max_length=10，防的正是公开 mock 端点
@@ -560,7 +599,7 @@ async def confirm_and_apply_sql_operation(
         )
 
         token_ok, why = await verify_token(
-            session, token, c4_payload_digest(payload), None,
+            session, token, sql_payload_digest(payload, ex=ex), None,
             {"project_id": project_id, "bind_example_id": bind_example_id}, True,
             mismatch_message=_SQL_CHANGED,
             context_mismatch_message=_SQL_CONTEXT_CHANGED,
@@ -568,6 +607,29 @@ async def confirm_and_apply_sql_operation(
         )
         if not token_ok:
             return False, why, None
+
+        # verify 会 commit 消费记录（结束事务、释放锁）：之后必须在行锁内
+        # 重读并复核 pre-image，否则「签票后别人追加了一步」仍会被下面的
+        # 整体赋值覆盖（审计 P0-3）。FOR UPDATE 同时挡住新步骤的并发插入。
+        from app.models.api import Api
+
+        locked_ex = (await session.execute(
+            select(ApiExample)
+            .join(Api, ApiExample.api_id == Api.id)
+            .where(ApiExample.id == bind_example_id,
+                   Api.project_id == project_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )).scalars().first()
+        if locked_ex is None:
+            return False, "挂接目标不存在或已移出当前项目，请重新预览", None
+        if sql_operation_pre_image(ex=locked_ex) != _pre_image:
+            return False, "示例的前置步骤已变更，请重新预览", None
+        if len(list(locked_ex.pre_steps or [])) >= MAX_PRE_STEPS:
+            return False, (
+                f"该示例的前置步骤已达上限（{MAX_PRE_STEPS} 条），无法再挂接；"
+                "请先移除部分前置步骤"
+            ), None
 
         op = BankOperation(
             project_id=project_id,
@@ -583,11 +645,12 @@ async def confirm_and_apply_sql_operation(
         )
         session.add(op)
         await session.flush()  # 拿 op.id
-        # 挂接：写进示例 pre_steps（同一事务，孤儿不可能存在）
-        steps = existing_steps
+        # 挂接：写进示例 pre_steps（同一事务，孤儿不可能存在）。
+        # 列表来自锁内重读（见上），不能再用 verify 前那份旧列表。
+        steps = list(locked_ex.pre_steps or [])
         steps.append({"op_id": op.id, "order": len(steps),
                       "continue_on_error": False})
-        ex.pre_steps = steps
+        locked_ex.pre_steps = steps
         action = AIAction(
             user_id=user.id, conversation_id=conversation_id,
             project_id=project_id, capability="sql",
@@ -648,8 +711,12 @@ async def confirm_and_apply_sql_operation(
     if effective_ds_id is not None:
         await assert_c8_datasource(session, project, effective_ds_id, user)
 
+    # 被覆盖的那一版：update 只改 SQL，但换源/改名同样改变运行语义，
+    # pre-image 与审计/撤销判据同口径（sql_text + name + datasource_id）。
+    _pre_image = sql_operation_pre_image(op=op)
+
     token_ok, why = await verify_token(
-        session, token, c4_payload_digest(payload), None,
+        session, token, sql_payload_digest(payload, op=op), None,
         {"project_id": project_id, "operation_id": op_id}, True,
         mismatch_message=_SQL_CHANGED,
         context_mismatch_message=_SQL_CONTEXT_CHANGED,
@@ -658,8 +725,23 @@ async def confirm_and_apply_sql_operation(
     if not token_ok:
         return False, why, None
 
-    before_sql = op.sql_text
-    op.sql_text = payload["sql_text"]
+    # verify 的消费记录 commit 会结束事务、释放锁：锁内重读复核 pre-image
+    # （审计 P0-2）。否则「签票后别人把 SQL 改成 C」仍会被写回 B，C 静默丢失。
+    locked_op = (await session.execute(
+        select(BankOperation).where(
+            BankOperation.id == op_id,
+            BankOperation.project_id == project_id,
+        ).with_for_update().execution_options(populate_existing=True)
+    )).scalars().first()
+    if locked_op is None:
+        return False, "目标操作不存在，可能已被删除，请重新预览", None
+    if sql_operation_pre_image(op=locked_op) != _pre_image:
+        return False, _SQL_CHANGED, None
+    if locked_op.op_type != "db_query":
+        return False, "更新只支持 SQL 查询操作（db_query）", None
+
+    before_sql = locked_op.sql_text
+    locked_op.sql_text = payload["sql_text"]
     action = AIAction(
         user_id=user.id, conversation_id=conversation_id,
         project_id=project_id, capability="sql",
@@ -668,8 +750,8 @@ async def confirm_and_apply_sql_operation(
         payload_digest=c4_payload_digest(payload),
         payload=filter_payload(payload, set(_C8_CREATE_FIELDS)),
         snapshot_before={"sql_text": before_sql},
-        snapshot_after={"sql_text": payload["sql_text"], "name": op.name,
-                        "datasource_id": op.datasource_id},
+        snapshot_after={"sql_text": payload["sql_text"], "name": locked_op.name,
+                        "datasource_id": locked_op.datasource_id},
     )
     session.add(action)
     await session.flush()
@@ -692,11 +774,12 @@ async def undo_sql_operation(
     if action is None:
         return False, why
     op_id = action.target_id
+    # 同 undo_template_apply：内容判据与写入在行锁内（审计 P0-4 同族）
     op = (await session.execute(
         select(BankOperation).where(
             BankOperation.id == op_id,
             BankOperation.project_id == project_id,
-        ).limit(1)
+        ).with_for_update().execution_options(populate_existing=True)
     )).scalars().first()
 
     if action.payload and action.payload.get("creating"):
@@ -727,7 +810,8 @@ async def undo_sql_operation(
         bound = (action.snapshot_after or {}).get("bound_example_id")
         if isinstance(bound, int):
             ex = (await session.execute(
-                select(ApiExample).where(ApiExample.id == bound).limit(1)
+                select(ApiExample).where(ApiExample.id == bound)
+                .with_for_update().execution_options(populate_existing=True)
             )).scalars().first()
             if ex is not None and ex.pre_steps:
                 ex.pre_steps = [s for s in ex.pre_steps if s.get("op_id") != op_id]
@@ -834,7 +918,13 @@ async def confirm_and_create_project(
         owner_id=user.id,
     )
     session.add(project)
-    await session.flush()
+    try:
+        await session.flush()
+    except IntegrityError:
+        # 查重与插入之间的并发窗口（审计 P2-6）：唯一索引是最后一道。
+        # 票据已消费，文案要告诉用户「重新生成」而不是让 500 裸奔。
+        await session.rollback()
+        return False, f"项目编码 {code} 已被占用，请重新生成", None
     action = AIAction(
         user_id=user.id, conversation_id=conversation_id,
         project_id=None, capability="project",
@@ -949,6 +1039,70 @@ def build_delete_payload(
                     sort_keys=True).encode()
     ).hexdigest()[:32]
     return payload
+
+
+async def delete_impact_snapshot(
+    session: AsyncSession, payload: dict[str, Any], *, lock: bool = False,
+) -> dict[str, Any]:
+    """删除会级联的子项身份快照（票据必须绑住「到底删哪些数据」）。
+
+    只绑计数不够（审计 P0-1）：并发「删 1 加 1」计数不变，但删的是用户
+    没确认的那一行。所以绑子项 id 集合，任何增删都会让摘要对不上。
+
+    ``lock=True`` 用于 verify 之后：``FOR UPDATE`` 是当前读，能看到并发
+    已提交的行，同时挡住新的子项插入（子行插入需要父行 FK 锁）。
+    """
+    target_type = payload["target_type"]
+    ids: list[int] = payload["target_ids"]
+
+    if target_type == "api":
+        stmt = select(ApiExample.api_id, ApiExample.id).where(
+            ApiExample.api_id.in_(ids))
+        if lock:
+            stmt = stmt.with_for_update()
+        examples: dict[int, list[int]] = {i: [] for i in ids}
+        for api_id, ex_id in (await session.execute(stmt)).all():
+            examples[int(api_id)].append(int(ex_id))
+        stmt = select(BankVariable.api_id, BankVariable.id).where(
+            BankVariable.api_id.in_(ids))
+        if lock:
+            stmt = stmt.with_for_update()
+        variables: dict[int, list[int]] = {i: [] for i in ids}
+        for api_id, var_id in (await session.execute(stmt)).all():
+            variables[int(api_id)].append(int(var_id))
+        return {"apis": {
+            str(i): {"examples": sorted(examples[i]),
+                     "variables": sorted(variables[i])}
+            for i in sorted(ids)
+        }}
+
+    if target_type == "project":
+        stmt = select(Api.project_id, Api.id).where(Api.project_id.in_(ids))
+        if lock:
+            stmt = stmt.with_for_update()
+        apis: dict[int, list[int]] = {i: [] for i in ids}
+        for pid, api_id in (await session.execute(stmt)).all():
+            apis[int(pid)].append(int(api_id))
+        stmt = select(BankVariable.project_id, BankVariable.id).where(
+            BankVariable.project_id.in_(ids))
+        if lock:
+            stmt = stmt.with_for_update()
+        variables = {i: [] for i in ids}
+        for pid, var_id in (await session.execute(stmt)).all():
+            variables[int(pid)].append(int(var_id))
+        return {"projects": {
+            str(i): {"apis": sorted(apis[i]), "variables": sorted(variables[i])}
+            for i in sorted(ids)
+        }}
+
+    return {"variables": sorted(ids)}
+
+
+def delete_payload_digest(
+    payload: dict[str, Any], snapshot: dict[str, Any],
+) -> str:
+    """C7 摘要口径**唯一入口**：载荷 + 级联子项身份。"""
+    return c4_payload_digest(payload, before=snapshot)
 
 
 async def deletion_impact_preview(
@@ -1119,9 +1273,11 @@ async def confirm_and_delete_targets(
         if list(names_in_payload) != current:
             return False, "目标与确认时不一致（名称已变化），请重新确认", None
 
-    # 票据（C7 没有 grant 落库——每次删除都要一张新票）
+    # 票据（C7 没有 grant 落库——每次删除都要一张新票）。
+    # 摘要绑级联子项身份（审计 P0-1）：预览后有人给接口加了示例，票就作废。
+    _impact = await delete_impact_snapshot(session, payload)
     token_ok, why = await verify_token(
-        session, token, c4_payload_digest(payload), None,
+        session, token, delete_payload_digest(payload, _impact), None,
         {"project_id": project_id, "impact": payload["impact_digest"]}, True,
         mismatch_message=_CONTENT_CHANGED,
         context_mismatch_message="删除目标已变更，请重新确认",
@@ -1129,6 +1285,30 @@ async def confirm_and_delete_targets(
     )
     if not token_ok:
         return False, why, None
+
+    # verify 的消费记录 commit 释放了锁：锁父行（子行新插入需要父行 FK 锁）
+    # 后重读子项身份，与票据里的快照逐项相等才继续（审计 P0-1）。
+    if target_type == "api":
+        locked_rows = (await session.execute(
+            select(Api).where(Api.id.in_(ids), Api.project_id == project_id)
+            .with_for_update().execution_options(populate_existing=True)
+        )).scalars().all()
+    elif target_type == "bank_variable":
+        locked_rows = (await session.execute(
+            select(BankVariable).where(
+                BankVariable.id.in_(ids), BankVariable.project_id == project_id)
+            .with_for_update().execution_options(populate_existing=True)
+        )).scalars().all()
+    else:
+        locked_rows = (await session.execute(
+            select(Project).where(Project.id.in_(ids),
+                                  Project.owner_id == user.id)
+            .with_for_update().execution_options(populate_existing=True)
+        )).scalars().all()
+    if len(locked_rows) != len(ids):
+        return False, "目标不存在或已被删除，请重新确认", None
+    if await delete_impact_snapshot(session, payload, lock=True) != _impact:
+        return False, "影响范围已变更（关联数据有增删），请重新确认", None
 
     # 执行（同一事务；调用方 commit 前异常全回滚）。
     # 对账（D15 第 5 道）用 DELETE 的 rowcount：它是当前读、与删除原子，

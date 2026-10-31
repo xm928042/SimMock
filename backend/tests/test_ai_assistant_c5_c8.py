@@ -27,6 +27,7 @@ from app.services.ai_assistant.write_actions import (
     confirm_and_apply_template,
     confirm_and_apply_sql_operation,
     c4_payload_digest,
+    sql_payload_digest,
     template_payload_digest,
     undo_template_apply,
 )
@@ -218,7 +219,7 @@ async def test_c8_create_operation_with_binding(session):
         creating=True,
     )
     token = issue_token(
-        c4_payload_digest(payload), None,
+        sql_payload_digest(payload, ex=ex), None,
         {"project_id": proj.id, "bind_example_id": ex.id}, True,
     )
     ok, err, action_id = await confirm_and_apply_sql_operation(
@@ -266,7 +267,7 @@ async def test_c8_update_operation_sql(session):
         operation_id=op.id, bind_example_id=None, creating=False,
     )
     token = issue_token(
-        c4_payload_digest(payload), None,
+        sql_payload_digest(payload, op=op), None,
         {"project_id": proj.id, "operation_id": op.id}, True,
     )
     ok, err, action_id = await confirm_and_apply_sql_operation(
@@ -297,7 +298,7 @@ async def test_c8_rejects_non_readonly_grant_paths(session):
         sql_text="SELECT 1", bind_example_id=ex.id, creating=True,
     )
     token = issue_token(
-        c4_payload_digest(payload), None,
+        sql_payload_digest(payload, ex=ex), None,
         {"project_id": proj.id, "bind_example_id": ex.id}, True,
     )
     ok, err, _ = await confirm_and_apply_sql_operation(
