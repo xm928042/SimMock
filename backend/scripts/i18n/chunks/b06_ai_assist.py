@@ -60,4 +60,18 @@ ENTRIES = [
      "The AI output fell into a repetition loop (the same passage generated over and over), so it "
      "was stopped. This usually means the requirement is ambiguous or triggered degenerate "
      "generation — describe the requirement more concretely, or generate in steps"),
+
+    # ---- 客户端构造 / 上游错误尾巴 ----
+    ("创建 HTTP 客户端失败：{}: {}", "errors.ai.clientCreateFailed",
+     "Failed to create the HTTP client: {p1}: {p2}"),
+    ("{}；该错误重试不会好转，请先在「项目设置 → AI 与数据」修正",
+     "errors.ai.upstreamNotRetryableProject",
+     "{p1}; retrying will not help — fix it under Project Settings → AI & Data"),
+    ("{}；该错误重试不会好转，请先在「数据银行 → AI 配置」修正",
+     "errors.ai.upstreamNotRetryableBank",
+     "{p1}; retrying will not help — fix it under Data Bank → AI configuration"),
+    ("{}不能包含控制字符（换行、制表符等）", "errors.ai.fieldHasControlChars",
+     "{p1} cannot contain control characters (newlines, tabs, etc.)"),
+    ("{}格式不合法：{}", "errors.ai.fieldMalformedUrl",
+     "Invalid format for {p1}: {p2}"),
 ]

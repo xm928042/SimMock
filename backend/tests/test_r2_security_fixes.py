@@ -558,7 +558,10 @@ async def test_pinned_post_pins_https_with_sni_and_http(monkeypatch):
         def __init__(self, via_proxy=False):
             self.urls = []
             self.kwargs = []
+            # _url_uses_proxy 的判据是 mode（explicit/env/None），旧布尔标记只
+            # 表示「环境里有代理变量」，无法区分 HTTPS 目标是否真走代理。
             self._mockapi_via_proxy = via_proxy
+            self._mockapi_proxy_mode = "explicit" if via_proxy else None
 
         async def post(self, url, **kwargs):
             self.urls.append(url)

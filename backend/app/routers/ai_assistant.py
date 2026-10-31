@@ -670,16 +670,18 @@ async def issue_confirm_token(
                 _ApiExampleModel.id == payload.example_id).limit(1)
         )).scalars().first()
         if ex is None:
-            raise AppError(ErrorCode.NOT_FOUND, "目标模板不存在",
+            raise AppError(ErrorCode.NOT_FOUND,
+                           f"响应模板 {payload.example_id} 不存在",
                            key="errors.example.notFound",
-                           params={"p1": payload.example_id})
+                           params={"p1": str(payload.example_id)})
         api = (await session.execute(
             _sa_select(_ApiModel).where(_ApiModel.id == ex.api_id).limit(1)
         )).scalars().first()
         if api is None:
-            raise AppError(ErrorCode.NOT_FOUND, "目标接口不存在",
+            raise AppError(ErrorCode.NOT_FOUND,
+                           f"API {ex.api_id} 不存在",
                            key="errors.api.notFound",
-                           params={"p1": ex.api_id})
+                           params={"p1": str(ex.api_id)})
         project = await load_project_or_404(session, api.project_id)
         await assert_member_strict(session, project, current_user)
         # C4/C5 载荷类型按内容路由（M-3 接线）：授权键与载荷摘要都跟着
@@ -864,7 +866,8 @@ async def preview_delete(
     current_user: Annotated[User, Depends(get_current_user)],
 ) -> dict:
     """C7 影响范围预览（D10）：目标 + 关联计数 + 可恢复性。"""
-    conv = await _conversation_of(session, payload.conversation_id, current_user)
+    # 只为校验会话归属与存在性；返回值本端点用不到。
+    await _conversation_of(session, payload.conversation_id, current_user)
     try:
         impact = await _deletion_impact_preview(
             session, user=current_user, project_id=payload.project_id,
@@ -1168,9 +1171,9 @@ async def preview_template_apply(
     if ex is None:
         raise AppError(
             ErrorCode.NOT_FOUND,
-            "目标模板不存在",
+            f"响应模板 {example_id} 不存在",
             key="errors.example.notFound",
-            params={"p1": example_id},
+            params={"p1": str(example_id)},
         )
     from sqlalchemy import select as _sel
 
@@ -1182,9 +1185,9 @@ async def preview_template_apply(
     if api is None:
         raise AppError(
             ErrorCode.NOT_FOUND,
-            "目标接口不存在",
+            f"API {ex.api_id} 不存在",
             key="errors.api.notFound",
-            params={"p1": ex.api_id},
+            params={"p1": str(ex.api_id)},
         )
     project = await load_project_or_404(session, api.project_id)
     await assert_member_strict(session, project, current_user)
@@ -1243,9 +1246,9 @@ async def apply_template(
     if ex is None:
         raise AppError(
             ErrorCode.NOT_FOUND,
-            "目标模板不存在",
+            f"响应模板 {example_id} 不存在",
             key="errors.example.notFound",
-            params={"p1": example_id},
+            params={"p1": str(example_id)},
         )
     api = (await session.execute(
         _sel(_Api).where(_Api.id == ex.api_id).limit(1)
@@ -1253,9 +1256,9 @@ async def apply_template(
     if api is None:
         raise AppError(
             ErrorCode.NOT_FOUND,
-            "目标接口不存在",
+            f"API {ex.api_id} 不存在",
             key="errors.api.notFound",
-            params={"p1": ex.api_id},
+            params={"p1": str(ex.api_id)},
         )
     project = await load_project_or_404(session, api.project_id)
     await assert_member_strict(session, project, current_user)

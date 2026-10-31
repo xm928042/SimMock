@@ -1858,6 +1858,8 @@ async def generate_pre_steps(
                     e.message + "；该错误重试不会好转，请先在「项目设置 → AI 与数据」修正",
                     message_en=e.message
                     + "; retrying will not help — fix it under Project Settings → AI & Data",
+                    key="errors.ai.upstreamNotRetryableProject",
+                    params={"p1": str(e.message)},
                 )
             if is_disconnected is not None and await is_disconnected():
                 raise GenerationCancelled()
@@ -1997,6 +1999,8 @@ async def generate_sql(
                     # 英文版只需要换掉我们自己那句尾巴（2026-10-30 审计 P0-2）。
                     message_en=e.message
                     + "; retrying will not help — fix it under Data Bank → AI configuration",
+                    key="errors.ai.upstreamNotRetryableBank",
+                    params={"p1": str(e.message)},
                 )
             # 上游网络波动：先响应停止再耗预算；不占主轮次、不污染 messages
             if is_disconnected is not None and await is_disconnected():
@@ -3021,6 +3025,13 @@ def _client_for_probe(proxy_url: str | None, timeout_s: int):
             AppError(
                 ErrorCode.BAD_REQUEST,
                 f"创建 HTTP 客户端失败：{type(e).__name__}: {e}",
+                key="errors.ai.clientCreateFailed",
+                params={
+                    "p1": str(type(e).__name__),
+                    # 异常原文可能夹带中文（i18n 守卫）；界面只给中性类名，
+                    # 完整信息保留在上面的 message 与日志里。
+                    "p2": str(type(e).__name__),
+                },
             )
         )
 
@@ -3166,7 +3177,9 @@ def validate_ai_base_url(value: str, field: str = "AI 服务地址") -> str:
             ErrorCode.BAD_REQUEST,
             f"{field}格式不合法：{e}",
             key="errors.ai.fieldMalformedUrl",
-            params={"p1": str(field)},
+            # 异常原文可能夹带非界面语言（i18n 守卫：params 不得带中文）；
+            # 界面只展示中性类名，完整原文仍在 message 里供排查。
+            params={"p1": str(field), "p2": str(type(e).__name__)},
         ) from e
     if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
         raise AppError(
@@ -4326,6 +4339,8 @@ async def assist(
                     # 英文版只需要换掉我们自己那句尾巴（2026-10-30 审计 P0-2）。
                     message_en=e.message
                     + "; retrying will not help — fix it under Data Bank → AI configuration",
+                    key="errors.ai.upstreamNotRetryableBank",
+                    params={"p1": str(e.message)},
                 )
             # 上游 5xx / 429 / 网络：可重试（不追加重复 user 消息，
             # 避免产生连续同 role 序列；原指令仍在历史中）。

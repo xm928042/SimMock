@@ -31,6 +31,11 @@
    "en": "Unexpected AI service response format: the body is not a JSON object"
   },
   {
+   "template": "创建 HTTP 客户端失败：{}: {}",
+   "key": "errors.ai.clientCreateFailed",
+   "en": "Failed to create the HTTP client: {p1}: {p2}"
+  },
+  {
    "template": "AI 配置「{}」密文无效（加密密钥已变更？），请复制新建并填写 Key",
    "key": "errors.ai.configCipherInvalid",
    "en": "The stored secret of AI configuration “{p1}” cannot be decrypted (has the encryption key changed?); copy it into a new configuration and enter the key again"
@@ -96,9 +101,19 @@
    "en": "The AI service endpoint is unavailable: {p1} (base_url={p2})"
   },
   {
+   "template": "{}不能包含控制字符（换行、制表符等）",
+   "key": "errors.ai.fieldHasControlChars",
+   "en": "{p1} cannot contain control characters (newlines, tabs, etc.)"
+  },
+  {
    "template": "{}不能包含账号密码",
    "key": "errors.ai.fieldHasCredentials",
    "en": "{p1} cannot contain a username or password"
+  },
+  {
+   "template": "{}格式不合法：{}",
+   "key": "errors.ai.fieldMalformedUrl",
+   "en": "Invalid format for {p1}: {p2}"
   },
   {
    "template": "{}必须是 http(s) URL",
@@ -184,6 +199,16 @@
    "template": "AI 回复因 max_tokens 上限被截断（finish_reason=length），无法构成完整 JSON——当前预算：{}。可在 AI 配置里调大该配置的 token 预算，或简化需求/分步生成",
    "key": "errors.ai.truncatedByMaxTokens",
    "en": "The AI reply was truncated by the max_tokens limit (finish_reason=length) and cannot form complete JSON — current budget: {p1}. Raise this configuration's token budget, or simplify the requirement / generate in steps"
+  },
+  {
+   "template": "{}；该错误重试不会好转，请先在「数据银行 → AI 配置」修正",
+   "key": "errors.ai.upstreamNotRetryableBank",
+   "en": "{p1}; retrying will not help — fix it under Data Bank → AI configuration"
+  },
+  {
+   "template": "{}；该错误重试不会好转，请先在「项目设置 → AI 与数据」修正",
+   "key": "errors.ai.upstreamNotRetryableProject",
+   "en": "{p1}; retrying will not help — fix it under Project Settings → AI & Data"
   },
   {
    "template": "API {} 不存在",
