@@ -340,6 +340,39 @@ async def test_c7_preview_returns_impact(session):
         assert body["recoverable"] is False
 
 
+async def test_c7_preview_empty_targets_is_400(session):
+    """空目标 preview → 400，不是 500（第四轮审计 P1-3）。
+
+    build_delete_payload 的 ValueError 此前在 try 外；脚本/客户端可直接
+    构造 target_ids=[] 把端点打成 500。
+    """
+    owner, proj, api, v = await _seed_delete_target(session, "t7c7empty")
+    conv = await _conv(session, owner, proj.id)
+    async with _client() as c:
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/delete/preview",
+            json={"conversation_id": conv.id, "project_id": proj.id,
+                  "target_type": "api", "target_ids": []},
+            headers=_bearer("t7c7empty"),
+        )
+        assert r.status_code == 400, r.text[:300]
+
+
+async def test_confirm_token_unknown_delete_type_is_400(session):
+    """未知删除类型签票 → 400，不是 500（第四轮审计 P1-3）。"""
+    owner, proj, api, v = await _seed_delete_target(session, "t7c7type")
+    conv = await _conv(session, owner, proj.id)
+    async with _client() as c:
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/confirm-token",
+            json={"conversation_id": conv.id, "kind": "delete",
+                  "project_id": proj.id, "target_type": "not_a_table",
+                  "target_ids": [api.id], "payload_digest": "x"},
+            headers=_bearer("t7c7type"),
+        )
+        assert r.status_code == 400, r.text[:300]
+
+
 async def test_c7_apply_deletes_with_token(session):
     """C7 apply：票据 → 删除 → 返回 action_id。"""
     owner, proj, api, v = await _seed_delete_target(session, "t7c7apply")
@@ -392,6 +425,54 @@ async def test_c7_apply_deletes_with_token(session):
         assert audit is not None, "C7 apply 必须写审计（ai: 前缀）"
         assert audit[2] == "delete" and audit[3] == "bank_variable"
         assert audit[4] == v.id
+
+
+async def test_c7_apply_api_audit_has_restorable_snapshot(session):
+    """AI 删接口的审计快照必须是真快照（第四轮审计 P1-2）。
+
+    审计页「还原」只认非空 snapshot_before；占位字典会让按钮出现，
+    点下去 restore_api_from_snapshot 读 method/path 直接 KeyError。
+    """
+    owner, proj, api, v = await _seed_delete_target(session, "t7c7snap")
+    conv = await _conv(session, owner, proj.id)
+    from app.services.ai_assistant.write_actions import (
+        build_delete_payload,
+        delete_impact_snapshot,
+        delete_payload_digest,
+    )
+    from app.services.confirm_token import issue as issue_token
+
+    payload = build_delete_payload(
+        target_type="api", target_ids=[api.id], project_id=proj.id,
+        names=[api.path],
+    )
+    token = issue_token(
+        delete_payload_digest(
+            payload, await delete_impact_snapshot(session, payload)),
+        None,
+        {"project_id": proj.id, "impact": payload["impact_digest"]}, True,
+    )
+    async with _client() as c:
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/delete/apply",
+            json={"conversation_id": conv.id, "project_id": proj.id,
+                  "target_type": "api", "target_ids": [api.id],
+                  "names": [api.path], "confirm_token": token},
+            headers=_bearer("t7c7snap"),
+        )
+        assert r.status_code == 200, r.text[:300]
+    from sqlalchemy import select
+
+    from app.models.audit_log import AuditLog
+
+    audit = (await session.execute(
+        select(AuditLog).where(AuditLog.username == "ai:t7c7snap")
+        .order_by(AuditLog.id.desc()).limit(1)
+    )).scalar_one()
+    snap = audit.snapshot_before
+    assert isinstance(snap, dict), "审计快照不能是占位/空值"
+    assert snap["method"] == "GET" and snap["path"] == "/del"
+    assert [e["name"] for e in snap["examples"]] == ["ex"]
 
 
 async def test_c7_apply_without_token_rejected(session):

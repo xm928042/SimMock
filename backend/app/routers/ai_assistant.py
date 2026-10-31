@@ -783,12 +783,20 @@ async def issue_confirm_token(
             )
         else:
             live_names = []
-        built = build_delete_payload(
-            target_type=payload.target_type,
-            target_ids=payload.target_ids,
-            project_id=payload.project_id,
-            names=live_names,
-        )
+        # 载荷校验（第四轮审计 P1-3）：类型不在白名单时 build_delete_payload
+        # 抛 ValueError；此前在 try 外 → 500 而不是 400。
+        try:
+            built = build_delete_payload(
+                target_type=payload.target_type,
+                target_ids=payload.target_ids,
+                project_id=payload.project_id,
+                names=live_names,
+            )
+        except ValueError as exc:
+            raise AppError(
+                ErrorCode.BAD_REQUEST, str(exc),
+                key="errors.aiAssistant.deleteTypeRejected",
+            ) from exc
         # 摘要绑级联子项身份（审计 P0-1）：只绑目标 id 时，预览后新增的
         # 示例会被一起删掉，用户确认的是「1 个示例」实际删了 2 个。
         _impact = await delete_impact_snapshot(session, built)
@@ -888,16 +896,24 @@ async def preview_delete(
     # 进 digest，确认时点与执行时点才绑定同一份名称（改名后旧票作废，
     # 名称比对这道 D15 第 3 道才真的转起来）。签票与 apply 的 names 都
     # 由服务端重查，客户端传不传都不参与（不可信输入）。
-    built = build_delete_payload(
-        target_type=payload.target_type,
-        target_ids=payload.target_ids,
-        project_id=payload.project_id,
-        # 名称按 target_id 升序对齐（I-5 补遗）：build_delete_payload 去重排序
-        # ids，names 必须与 sorted(ids) 一一对应（targets 是 SQL 行序，多目标
-        # 时不保证；按 id 排后两边 digest 输入才是同一份）。
-        names=[t["name"] for t in
-               sorted(impact["targets"], key=lambda x: x["id"])],
-    )
+    # 载荷校验（第四轮审计 P1-3）：target_ids 为空 / 类型不在白名单时
+    # build_delete_payload 抛 ValueError；此前不在 try 内 → 500。
+    try:
+        built = build_delete_payload(
+            target_type=payload.target_type,
+            target_ids=payload.target_ids,
+            project_id=payload.project_id,
+            # 名称按 target_id 升序对齐（I-5 补遗）：build_delete_payload 去重排序
+            # ids，names 必须与 sorted(ids) 一一对应（targets 是 SQL 行序，多目标
+            # 时不保证；按 id 排后两边 digest 输入才是同一份）。
+            names=[t["name"] for t in
+                   sorted(impact["targets"], key=lambda x: x["id"])],
+        )
+    except ValueError as exc:
+        raise AppError(
+            ErrorCode.BAD_REQUEST, str(exc),
+            key="errors.aiAssistant.deleteTypeRejected",
+        ) from exc
     impact["payload_digest"] = delete_payload_digest(
         built, await delete_impact_snapshot(session, built))
     return impact
@@ -958,6 +974,15 @@ async def apply_delete(
                                             payload.target_type)
     deleted = (action_row.snapshot_after or {}).get("deleted") or [] \
         if action_row is not None else []
+    # 删除前全量快照（第四轮审计 P1-2）：值来自 AIAction.snapshot_before，
+    # 由服务层在持锁时用 dump_project_full / dump_api_full 生成。审计页的
+    # 「还原」只认非空 snapshot_before —— 写占位字典会让按钮出现，点下去
+    # 项目变空壳、接口 500（占位不再是「可还原」的信号）。
+    snapshots_before: dict[int, dict | None] = {}
+    if action_row is not None and isinstance(action_row.snapshot_before, dict):
+        for entry in action_row.snapshot_before.get("items") or []:
+            if isinstance(entry, dict) and "id" in entry:
+                snapshots_before[int(entry["id"])] = entry.get("snapshot")
     # 删项目时项目行已不存在：带 project_id 插入会让 FK 部署（开发/维护库）
     # 报 1452，整个删除回滚成 500（审计 P0-2）。审计行本身保留，项目身份
     # 在 resource_name / snapshot 里可追溯。
@@ -970,7 +995,7 @@ async def apply_delete(
             user=f"ai:{current_user.username}"[:50], action="delete",
             resource_type=audit_type, resource_id=item["id"],
             resource_name=str(item.get("name") or ""),
-            snapshot_before={"via": "ai_assistant", "confirm": "token"},
+            snapshot_before=snapshots_before.get(item["id"]),
             snapshot_after=None,
         )
     await session.commit()

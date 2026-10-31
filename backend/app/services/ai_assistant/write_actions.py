@@ -1632,6 +1632,23 @@ async def confirm_and_delete_targets(
     if await delete_impact_snapshot(session, payload, lock=True) != _impact:
         return False, "影响范围已变更（关联数据有增删），请重新确认", None
 
+    # 删除前全量快照（第四轮审计 P1-2）：审计页的「还原」只看
+    # snapshot_before 是否非空。此前写的是占位字典 —— 按钮出现，点下去
+    # 项目变空壳、接口 500。这里在持锁状态下用人工删除同一套 dump 函数
+    # 取真快照；bank_variable 没有还原实现，保持 None（按钮不出现），
+    # 不写一个会被误判为可还原的占位。
+    snapshots_before: dict[int, dict[str, Any]] = {}
+    if target_type == "api":
+        from app.services.recycle import dump_api_full
+
+        for row in locked_rows:
+            snapshots_before[row.id] = await dump_api_full(session, row)
+    elif target_type == "project":
+        from app.services.recycle import dump_project_full
+
+        for row in locked_rows:
+            snapshots_before[row.id] = await dump_project_full(session, row)
+
     # 执行（同一事务；调用方 commit 前异常全回滚）。
     # 对账（D15 第 5 道）用 DELETE 的 rowcount：它是当前读、与删除原子，
     # 而删后 SELECT 在 REPEATABLE READ 快照下仍看到已删的行（实测假报
@@ -1684,7 +1701,14 @@ async def confirm_and_delete_targets(
         payload=filter_payload(payload, {
             "target_type", "target_ids", "project_id", "names", "impact_digest",
         }),
-        snapshot_before=None,
+        # 删除前全量快照（P1-2）：审计页的「还原」按它重建目标。
+        snapshot_before=(
+            {"items": [
+                {"id": tid, "type": target_type,
+                 "snapshot": snapshots_before[tid]}
+                for tid in sorted(snapshots_before)
+            ]} if snapshots_before else None
+        ),
         # 实时名称快照（审计 I-1）：来自执行前重读的 ORM 行，不是客户端
         # names——业务审计表（人查的主表）用它回答「删了哪些数据」。
         snapshot_after={"deleted_ids": sorted(ids),

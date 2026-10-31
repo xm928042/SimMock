@@ -439,6 +439,16 @@ export interface ActionCardState {
   targets?: DeleteImpact['targets']
   recoverable?: boolean
   action_id?: number
+  /**
+   * 卡片生成时 preview 服务端算出的摘要（P0：确认卡与执行载荷必须同源）。
+   *
+   * 确认执行只用这个摘要签票，**不再点击时重算**——重算会把「用户看到的
+   * 卡片」和「实际执行基线」脱钩：卡片展示后目标被改，点击时 preview 拿到
+   * 的是新状态，旧卡片就被静默按新基线执行（C4/C5/C8 覆盖未展示的新版本，
+   * C7 删掉卡片上未展示的新增子项）。摘要过期时服务端拒票，卡片重新
+   * hydrate 后要求用户再看一眼。
+   */
+  payload_digest?: string
 }
 
 /**

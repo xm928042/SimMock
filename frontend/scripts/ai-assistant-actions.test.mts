@@ -81,14 +81,12 @@ const sqlCardBody = (() => {
   return next < 0 ? rest : rest.slice(0, next)
 })()
 yes(sqlCardBody.length > 0, 'store 有 SQL 卡执行方法（applySqlCard）')
-yes(/buildSqlCardRequest\(card, conversationId\.value\)/.test(sqlCardBody),
-  'SQL 卡载荷由共享纯函数构造（三处同一个对象）')
-yes(/previewSqlOperation\(base\)/.test(sqlCardBody),
-  'SQL 卡执行先调 previewSqlOperation（摘要来自服务端）')
+yes(/buildSqlCardRequest\(card, cid\)/.test(sqlCardBody),
+  'SQL 卡载荷由共享纯函数构造（确认时重建同一份）')
 yes(/kind: 'sql'/.test(sqlCardBody),
   'SQL 卡票据按 kind=sql 签发（授权键不串到模板）')
-yes(/payload_digest: prev\.payload_digest/.test(sqlCardBody),
-  '签票带上 preview 的摘要（传空串 = 票据与载荷脱钩）')
+yes(/payload_digest: card\.payload_digest/.test(sqlCardBody),
+  '签票只用卡片上的摘要（点击时不重算，P0）')
 yes(/applySqlAction\(\{ \.\.\.base, confirm_token/.test(sqlCardBody),
   'SQL 卡执行把同一组载荷原样交给 applySqlAction')
 // 变异锚点：把 conversation_id 从 grant 调用里删掉 → 此断言红
@@ -97,9 +95,21 @@ yes(/grantAction[\s\S]{0,400}conversation_id/.test(storeCode), '授权签发带 
 // ---------------------------------------------------------------------------
 // C5：前置步骤卡按 payload_kind 分流（不能复用 C4 的 response_body 字段）
 // ---------------------------------------------------------------------------
-// 同样是函数体切片：C5 的 after 是 pre_steps 的 JSON 文本，按 C4 的
-// response_body 发出去等于把 JSON 数组写进响应模板——与 I-3 同源的错配，
-// 只是方向反过来。解析失败必须整体失败（不部分采纳）。
+// C5 的 after 是 pre_steps 的 JSON 文本，按 C4 的 response_body 发出去等于
+// 把 JSON 数组写进响应模板——与 I-3 同源的错配，只是方向反过来。解析失败
+// 必须整体失败（不部分采纳）。分流逻辑在共享小函数里，hydrate 与 apply
+// 都只能通过它取载荷。
+const payloadFnBody = (() => {
+  const start = storeCode.indexOf('function templatePayloadOf')
+  if (start < 0) return ''
+  const rest = storeCode.slice(start)
+  const next = rest.indexOf('\n  /**', 1)
+  return next < 0 ? rest : rest.slice(0, next)
+})()
+yes(/card\.payload_kind === 'pre_steps'/.test(payloadFnBody),
+  'C5 卡按 payload_kind 分流（不把 JSON 数组写进响应模板）')
+yes(/parsePreSteps\(card\.after\)/.test(payloadFnBody),
+  'C5 载荷由共享纯函数解析（解析失败整体失败）')
 const templateCardBody = (() => {
   const start = storeCode.indexOf('async function applyTemplateCard')
   if (start < 0) return ''
@@ -108,13 +118,11 @@ const templateCardBody = (() => {
   return next < 0 ? rest : rest.slice(0, next)
 })()
 yes(templateCardBody.length > 0, 'store 有模板卡执行方法（applyTemplateCard）')
-yes(/card\.payload_kind === 'pre_steps'/.test(templateCardBody),
-  'C5 卡按 payload_kind 分流（不把 JSON 数组写进响应模板）')
-yes(/parsePreSteps\(card\.after\)/.test(templateCardBody),
-  'C5 载荷由共享纯函数解析（解析失败整体失败）')
+yes(/templatePayloadOf\(card\)/.test(templateCardBody),
+  'applyTemplateCard 用同一份载荷构造（不在执行时另解一遍）')
 const spreadCount = (templateCardBody.match(/\.\.\.payload/g) ?? []).length
-yes(spreadCount === 3,
-  `preview / 签票 / apply 三处用同一组载荷（实测 ${spreadCount} 处）`)
+yes(spreadCount === 2,
+  `签票 / apply 两处用同一组载荷（实测 ${spreadCount} 处；preview 在卡片出现时已跑）`)
 yes(/kind: 'template'/.test(templateCardBody),
   'C5 票据仍按 kind=template 签发（服务端按载荷类型路由授权键）')
 
@@ -140,6 +148,39 @@ const cfgCalls = storeCode.match(/getAssistantConfig\([^)]*\)/g) ?? []
 yes(cfgCalls.length >= 2, `配置读取出现在 ensure/refresh 两处（${cfgCalls.length}）`)
 yes(cfgCalls.length > 0 && cfgCalls.every((s) => s.includes('project_id')),
   '每次读取配置都带当前项目 id（I-6 接线）')
+
+console.log('\n== 确认卡与执行载荷同源（第四轮审计 P0/P1）==')
+// 卡片出现时 preview 一次，把服务端摘要与执行清单写进卡片；点击确认只用
+// 卡片上的摘要签票。点击时现调 preview 会让「用户看到的旧卡」按
+// 「点击时刻的新基线」执行（C4/C5/C8 覆盖未展示版本，C7 多删子项）。
+yes(/async function runHydrate\(card: ActionCardState, cid: number\)/.test(storeCode),
+  '卡片出现时执行 preview（runHydrate）')
+yes(/card\.targets = prev\.targets/.test(storeCode),
+  'C7 卡片回填服务端影响范围计数（runner 只给 id/type/name）')
+yes(/card\.payload_digest = prev\.payload_digest/.test(storeCode),
+  'preview 摘要写回卡片')
+// SQL 卡同样在卡片出现时取服务端摘要；点击时不再 preview。
+yes(/previewSqlOperation\(base\)/.test(storeCode),
+  'SQL 摘要来自服务端 preview（卡片出现时算一次）')
+const sliceFn = (name: string) => {
+  const start = storeCode.indexOf(`async function ${name}`)
+  if (start < 0) return ''
+  const rest = storeCode.slice(start)
+  const next = rest.indexOf('\n  async function ', 1)
+  return next < 0 ? rest : rest.slice(0, next)
+}
+for (const [fn, previewCall] of [
+  ['applyTemplateCard', 'previewTemplateApply('],
+  ['applySqlCard', 'previewSqlOperation('],
+  ['applyProjectCard', 'previewProjectCreate('],
+  ['applyDeleteCard', 'previewDeleteTargets('],
+] as const) {
+  const body = sliceFn(fn)
+  yes(body.length > 0 && !body.includes(previewCall),
+    `${fn} 点击时不再重算 preview（旧卡不能按新基线执行）`)
+  yes(body.includes('hydrateActionCard(card'),
+    `${fn} 先等卡片完成 preview（拿到与展示同源的摘要）`)
+}
 
 console.log('\n== ActionCard 组件契约 ==')
 yes(cardCode.includes("defineProps"), 'ActionCard 接收 props')

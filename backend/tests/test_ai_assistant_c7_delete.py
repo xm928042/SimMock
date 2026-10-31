@@ -145,6 +145,16 @@ async def test_delete_api_happy_and_audit(session):
     )
     assert ok is True, err
     assert (await session.get(Api, api1.id)) is None
+    # 删除前全量快照（第四轮审计 P1-2）：审计页「还原」依赖它。占位字典会
+    # 让还原按钮出现，点下去却抛 KeyError / 建空壳。
+    from app.models.ai_action import AIAction
+
+    row = await session.get(AIAction, action_id)
+    items = (row.snapshot_before or {}).get("items") or []
+    assert len(items) == 1 and items[0]["id"] == api1.id
+    snap = items[0]["snapshot"]
+    assert snap["method"] == "GET" and snap["path"] == "/a"
+    assert [e["name"] for e in snap["examples"]] == ["ex1"]
     # 级联：interface 变量行也没了（cascade_delete_apis）
     gone_var = (await session.execute(
         BankVariable.__table__.select().where(BankVariable.id == v1.id)
@@ -436,6 +446,13 @@ async def test_delete_project_action_keeps_ownership_keys_null(session):
     assert row is not None
     assert row.project_id is None
     assert row.conversation_id is None
+    # 项目删除也留全量快照（P1-2）：还原走 restore_project_from_snapshot，
+    # 需要 code/name/root_apis；占位字典只会建出一个名为 restored 的空壳。
+    items = (row.snapshot_before or {}).get("items") or []
+    assert len(items) == 1 and items[0]["id"] == proj.id
+    snap = items[0]["snapshot"]
+    assert snap["code"] == proj.code and snap["name"] == proj.name
+    assert len(snap["root_apis"]) == 2
 
 
 async def _add_cascade_rows(session, user, proj, api1, ex, conv_id):
