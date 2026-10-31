@@ -365,6 +365,26 @@ export interface DeleteImpact {
     example_count?: number
     variable_count?: number
     api_count?: number
+    /** 以下计数与后端 deletion_impact_preview 同形（删项目/接口的级联删除面）。
+     *  卡片必须逐个展示：用户看不到的计数 = 确认清单漏项。 */
+    operation_count?: number
+    directory_count?: number
+    asset_count?: number
+    comment_count?: number
+    member_count?: number
+    token_count?: number
+    conversation_count?: number
+    datasource_count?: number
+    upstream_snapshot_count?: number
+    ai_config_count?: number
+    ai_config_grant_count?: number
+    ai_config_user_grant_count?: number
+    datasource_preset_grant_count?: number
+    datasource_user_grant_count?: number
+    ai_capability_grant_count?: number
+    /** 接口删除：示例历史版本数；项目删除：所有示例的历史版本数。 */
+    version_count?: number
+    example_version_count?: number
   }[]
   recoverable: boolean
 }

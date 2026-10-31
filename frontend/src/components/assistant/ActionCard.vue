@@ -165,12 +165,13 @@
       </div>
     </template>
 
-    <!-- 已执行：一次性撤销 -->
+    <!-- 已执行：一次性撤销（删除没有撤销实现，M15：C7 依赖回收站，
+         卡片不摆一个点了必失败的按钮） -->
     <template v-else-if="card.kind === 'applied'">
       <p class="ai-card-ok">
         <el-icon><CircleCheck /></el-icon>{{ t('aiAssistant.actionApplied') }}
       </p>
-      <button type="button" class="ai-btn" @click="emit('undo')">
+      <button v-if="undoable" type="button" class="ai-btn" @click="emit('undo')">
         {{ t('aiAssistant.actionUndo') }}
       </button>
     </template>
@@ -184,6 +185,7 @@ import { CircleCheck, Document, Key, WarningFilled } from '@element-plus/icons-v
 
 import type { ActionCardState } from '@/api/aiAssistant'
 import { routeDiffCard } from '@/utils/assistantActionRoute'
+import { impactParts } from './impactParts'
 
 /**
  * 确认卡的三种形态 + 已执行态。字段与后端 preview 响应同形：
@@ -205,6 +207,9 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+
+/** 删除动作没有撤销实现（M15），不显示必失败的「撤销」。 */
+const undoable = computed(() => props.card.capability !== 'delete')
 
 /**
  * C8 的 diff 卡（SQL 操作）。判定走与 dock 完全相同的纯函数——
@@ -235,13 +240,10 @@ const grantScopeText = computed(() => {
   })
 })
 
-/** 删除卡单行影响摘要：示例数 / 变量数 / 接口数（有多少报多少）。 */
+/** 删除卡单行影响摘要：后端给多少类计数就展示多少类（含级联删除面）。
+ *  逻辑在 impactParts.ts 里，守卫可直接调用；这里只负责拼成一行。 */
 function impactLine(tg: NonNullable<ActionCardState['targets']>[number]): string {
-  const parts: string[] = []
-  if (tg.example_count) parts.push(t('aiAssistant.actionExamples', { n: tg.example_count }))
-  if (tg.variable_count) parts.push(t('aiAssistant.actionVariables', { n: tg.variable_count }))
-  if (tg.api_count) parts.push(t('aiAssistant.actionApis', { n: tg.api_count }))
-  return parts.join(' · ')
+  return impactParts(tg, t).join(' · ')
 }
 
 const recoverText = computed(() =>
