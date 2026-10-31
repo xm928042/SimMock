@@ -413,3 +413,40 @@ def test_secret_is_shared_reflects_env(monkeypatch):
     assert ct.secret_is_shared() is False
     monkeypatch.setenv("MOCKAPI_CONFIRM_SECRET", "a" * 64)
     assert ct.secret_is_shared() is True
+
+
+def test_confirm_token_binds_extra_dimension():
+    """extra 必须在签发与比对**两侧**都参与摘要。
+
+    只把它拼进 issue 而不在 check 侧比较时，带 extra 的票会永远以
+    「数据源或绑定参数已变更」被拒——预览→确认的正常路径直接断掉；
+    而「预览后行数变了也 409」的测试会因为**错误的原因**变绿（同一句
+    文案），掩盖真正的行数绑定是否生效。
+    """
+    from app.services import confirm_token as ct
+
+    tok = ct.issue(_SQL_A, _DS, _CTX, True, extra="rows:3")
+    ok, why = ct.check_shape(
+        tok, _SQL_A, _DS, _CTX, True, extra="rows:3")
+    assert ok, why
+    ok2, why2 = ct.check_shape(
+        tok, _SQL_A, _DS, _CTX, True, extra="rows:4")
+    assert not ok2
+    assert "变更" in why2
+
+
+def test_confirm_token_extra_mismatch_uses_caller_message():
+    """extra 失配时透传调用方的上下文文案（bank 用它点明「影响行数」）。"""
+    from app.services import confirm_token as ct
+
+    tok = ct.issue(_SQL_A, _DS, _CTX, True, extra="rows:3")
+    ok, why = ct.check_shape(
+        tok, _SQL_A, _DS, _CTX, True, extra="rows:4",
+        context_mismatch_message="影响行数已变更（当前 4 行），请重新预览",
+    )
+    assert not ok
+    assert "影响行数" in why
+    # 默认文案保持旧行为，调用方无需全部改签名
+    ok2, why2 = ct.check_shape(tok, _SQL_A, _DS, _CTX, True, extra="rows:4")
+    assert not ok2
+    assert "变更" in why2

@@ -241,3 +241,23 @@ def test_alembic_version_write_is_scoped(schema_sql: str) -> None:
         + repr([" ".join(s.split()) for s in unscoped])
         + "。共享库里这样写会把别的应用的 alembic 版本记录一起抹掉。"
     )
+
+
+def test_ai_actions_conversation_nullable_matches_model(schema_sql: str) -> None:
+    """删项目动作会把 conversation_id 置空（0071）：脚本必须允许 NULL。
+
+    两侧都断：脚本的建表块、ORM 模型声明。只查一侧会漏掉「模型改了、
+    脚本没改」的漂移——按脚本新建的库上，删项目会在置空这一步 1048 → 500。
+    """
+    block = _table_blocks(schema_sql)["mockplat_ai_actions"]
+    m = re.search(
+        r"\bconversation_id\s+INT\s+(NOT\s+NULL|NULL)\b", block, re.IGNORECASE)
+    assert m, "找不到 mockplat_ai_actions.conversation_id 的列定义"
+    assert "NOT" not in m.group(1).upper(), (
+        "mockapi_schema.sql 的 conversation_id 仍是 NOT NULL；"
+        "删项目动作写 NULL 会 1048 → 500")
+
+    from app.models.ai_action import AIAction
+
+    assert AIAction.__table__.c.conversation_id.nullable is True, (
+        "模型侧 conversation_id 不是可空，与代码里删项目置空的写法矛盾")

@@ -20,17 +20,31 @@ import hashlib
 import json
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.errors import AppError, ErrorCode
 from app.models.ai_action import AIAction
+from app.models.ai_capability_grant import AICapabilityGrant
+from app.models.ai_config import AIConfig
+from app.models.ai_config_user_grant import AIConfigUserGrant
+from app.models.ai_conversation import AIConversation
+from app.models.ai_usage import AIUsage
 from app.models.api import Api
+from app.models.asset import Asset
 from app.models.bank_operation import BankOperation
 from app.models.bank_variable import BankVariable
+from app.models.comment import Comment
+from app.models.data_source import DataSource
+from app.models.datasource_user_grant import DataSourceUserGrant
+from app.models.directory import Directory
 from app.models.example import ApiExample
-from app.models.project import Project
+from app.models.example_version import ExampleVersion
+from app.models.preset_grant import AIConfigGrant, DataSourcePresetGrant
+from app.models.project import Project, ProjectMember
+from app.models.project_token import ProjectApiToken
+from app.models.upstream_snapshot import UpstreamSnapshot
 from app.services.ai_assistant.authorize import check_grant, filter_payload
 from app.services.confirm_token import verify as verify_token
 
@@ -277,6 +291,26 @@ async def confirm_and_apply_template(
         return False, "目标模板不存在，可能已被删除，请重新生成", None
     if template_pre_image(locked, capability) != _pre_image:
         return False, _TEMPLATE_CHANGED, None
+
+    if capability == "pre_steps":
+        # 前置步骤引用的操作也要在锁内复核：确认时它们还在，票据落库后
+        # 可能被删或移到别的项目，写入就会留下悬空引用（审计 P2-1）。
+        steps = payload.get("pre_steps") or []
+        op_ids: set[int] = set()
+        for step in steps:
+            if not isinstance(step, dict) or not isinstance(step.get("op_id"), int):
+                return False, "前置步骤格式不正确，请重新生成", None
+            op_ids.add(int(step["op_id"]))
+        if op_ids:
+            locked_ops = (await session.execute(
+                select(BankOperation)
+                .where(BankOperation.id.in_(sorted(op_ids)),
+                       BankOperation.project_id == project_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )).scalars().all()
+            if len(locked_ops) != len(op_ids):
+                return False, "前置步骤引用的操作已被删除或不属于本项目，请重新生成", None
 
     # 写入（与 PUT /examples/{id} 同语义：只改 response_body；
     # AI 审计经 AIAction 行 + 调用方的 audit_writer 承担）。
@@ -774,6 +808,17 @@ async def undo_sql_operation(
     if action is None:
         return False, why
     op_id = action.target_id
+    creating = bool(action.payload and action.payload.get("creating"))
+    bound = (action.snapshot_after or {}).get("bound_example_id")
+    # 锁序与 C5（confirm_and_apply_template 的 pre_steps 分支）统一：
+    # **先 ApiExample 再 BankOperation**。反向锁序在两端并发时实测 1213
+    # 死锁（审计 P1-B）；应用层没有重试，用户侧就是 500。
+    ex = None
+    if creating and isinstance(bound, int):
+        ex = (await session.execute(
+            select(ApiExample).where(ApiExample.id == bound)
+            .with_for_update().execution_options(populate_existing=True)
+        )).scalars().first()
     # 同 undo_template_apply：内容判据与写入在行锁内（审计 P0-4 同族）
     op = (await session.execute(
         select(BankOperation).where(
@@ -782,7 +827,7 @@ async def undo_sql_operation(
         ).with_for_update().execution_options(populate_existing=True)
     )).scalars().first()
 
-    if action.payload and action.payload.get("creating"):
+    if creating:
         # create 的撤销：操作行删除 + 示例 pre_steps 摘掉挂接。
         # 「人改过」判据同 C4/C5（审计 Important 3）：内容 != snapshot_after
         # 即第三只手碰过，此时删行会把人的改动一并抹掉。判据是内容不是
@@ -807,14 +852,8 @@ async def undo_sql_operation(
                     "撤销会连同你的改动一起删除；请手动处理"
                 )
             await session.delete(op)
-        bound = (action.snapshot_after or {}).get("bound_example_id")
-        if isinstance(bound, int):
-            ex = (await session.execute(
-                select(ApiExample).where(ApiExample.id == bound)
-                .with_for_update().execution_options(populate_existing=True)
-            )).scalars().first()
-            if ex is not None and ex.pre_steps:
-                ex.pre_steps = [s for s in ex.pre_steps if s.get("op_id") != op_id]
+        if ex is not None and ex.pre_steps:
+            ex.pre_steps = [s for s in ex.pre_steps if s.get("op_id") != op_id]
     else:
         if op is None:
             return False, "目标操作已被删除，无法撤销"
@@ -952,8 +991,9 @@ async def undo_project_create(
 
     归属校验同 load_action_for_undo，但项目级动作 project_id=None，
     用 (user, conversation) 二元组定位。项目被建后有人往里加了数据
-    （接口/成员）→ 仍可撤销（项目是本次动作创建的整对象），但通过
-    cascade 删除走正规清理，不是裸 DELETE。
+    （接口/成员/AI 会话……）→ **拒绝撤销**，交给人手动处理；没有新增
+    数据时通过 cascade 删除走正规清理，不是裸 DELETE。撤销前还要确认
+    项目仍归动作发起人所有（转让后不得跨用户删除）。
     """
     action, why = await load_action_for_undo(
         session, user=user, conversation_id=conversation_id,
@@ -968,20 +1008,79 @@ async def undo_project_create(
     from app.services.cascade import cascade_delete_projects
 
     project_id = action.target_id
+    if project_id is None:
+        return False, "撤销目标缺少项目 ID，无法定位"
+    # 与人工删项目同锁序：先按 id 升序锁接口行，再锁项目行。反序时
+    # 「项目里已有接口」的检查会在持有 Project 锁后再去锁 Api，与人工
+    # 路径（Api → Project）成环，实测 1213（第三轮审计 P2-3）。
+    from app.services.example_defaults import lock_apis_for_delete
+
+    api_ids = list((await session.execute(
+        select(Api.id).where(Api.project_id == project_id)
+    )).scalars().all())
+    await lock_apis_for_delete(session, api_ids)
     project = (await session.execute(
         select(Project).where(Project.id == project_id).limit(1)
+        .with_for_update().execution_options(populate_existing=True)
     )).scalars().first()
     if project is None:
         action.status = "undone"
         return False, "项目已被删除，无需再次撤销"
-    # 已有真实数据（别人开始用了）→ 不静默清掉，交给人处理
-    from app.models.api import Api
-
-    n_apis = (await session.execute(
-        select(func.count()).select_from(Api).where(Api.project_id == project_id)
-    )).scalar_one()
-    if n_apis > 0:
-        return False, "项目已有接口数据，请手动确认后删除（避免误删）"
+    # 归属校验（第三轮审计 P1-2）：撤销 = 删整个项目，必须仍由动作发起人
+    # 持有。转让给他人后再撤销会把别人的项目删掉——路由层的成员校验对
+    # project 级动作（project_id=NULL）是跳过的，这里补上唯一有效的一道。
+    if project.owner_id != user.id:
+        return False, "项目归属已变更，无法撤销，请由当前负责人处理"
+    # ID 复用防御：动作只记 target_id，删库重建/手工改库后同 id 可能已是
+    # 另一个项目。以签发时的 code/name 快照为准，不一致就拒绝（名字被改
+    # 过也拒绝——宁可让人手动删，不能删错对象）。
+    snap = action.snapshot_after or {}
+    if snap.get("code") and (
+        project.code != snap["code"] or project.name != snap.get("name")
+    ):
+        return False, "项目已不是当初创建的那个（编码或名称已变更），无法撤销"
+    # 已有真实数据（别人开始用了）→ 不静默清掉，交给人处理。
+    # 检查集合必须与 cascade_delete_projects 的删除集合一致：少一张表，
+    # 撤销就会把「建项目后新增的该类数据」静默级联删掉（审计 P1-1）。
+    # 逐表看一眼并加行锁，尽量在「检查后马上插入」的窗口里挡住后来者
+    # （子行插入需要父项目行的 FK 锁，上面已 FOR UPDATE 住项目行）。
+    checks: tuple[tuple[str, Any], ...] = (
+        ("接口", Api.project_id),
+        ("变量", BankVariable.project_id),
+        ("数据银行操作", BankOperation.project_id),
+        ("目录", Directory.project_id),
+        ("附件", Asset.project_id),
+        ("数据源", DataSource.project_id),
+        ("评论", Comment.project_id),
+        ("项目成员", ProjectMember.project_id),
+        ("API Token", ProjectApiToken.project_id),
+        ("AI 会话", AIConversation.project_id),
+        ("项目 AI 配置", AIConfig.project_id),
+        ("AI 配置授权", AIConfigGrant.project_id),
+        ("AI 配置用户授权", AIConfigUserGrant.project_id),
+        ("数据源授权", DataSourceUserGrant.project_id),
+        ("数据源预设授权", DataSourcePresetGrant.project_id),
+        ("上游快照", UpstreamSnapshot.project_id),
+        ("AI 用量", AIUsage.project_id),
+    )
+    for label, column in checks:
+        exists = (await session.execute(
+            select(column).where(column == project_id).limit(1)
+            .with_for_update()
+        )).first()
+        if exists is not None:
+            return False, f"项目已有{label}数据，请手动确认后删除（避免误删）"
+    # 能力授权有两种归属（project_id / 会话），不能用上面的单列谓词。
+    grant_exists = (await session.execute(
+        select(AICapabilityGrant.id).where(or_(
+            AICapabilityGrant.project_id == project_id,
+            AICapabilityGrant.conversation_id.in_(
+                select(AIConversation.id).where(
+                    AIConversation.project_id == project_id)),
+        )).limit(1).with_for_update()
+    )).first()
+    if grant_exists is not None:
+        return False, "项目已有 AI 能力授权数据，请手动确认后删除（避免误删）"
     await cascade_delete_projects(session, [project_id])
     action.status = "undone"
     from datetime import datetime, timezone
@@ -1041,6 +1140,13 @@ def build_delete_payload(
     return payload
 
 
+async def _snapshot_ids(session, stmt, lock: bool) -> list[int]:
+    """跑一个单列 id 查询；``lock=True`` 时 FOR UPDATE（当前读 + 间隙锁）。"""
+    if lock:
+        stmt = stmt.with_for_update()
+    return sorted(int(row[0]) for row in (await session.execute(stmt)).all())
+
+
 async def delete_impact_snapshot(
     session: AsyncSession, payload: dict[str, Any], *, lock: bool = False,
 ) -> dict[str, Any]:
@@ -1048,6 +1154,16 @@ async def delete_impact_snapshot(
 
     只绑计数不够（审计 P0-1）：并发「删 1 加 1」计数不变，但删的是用户
     没确认的那一行。所以绑子项 id 集合，任何增删都会让摘要对不上。
+
+    **绑定集合 = cascade.py 实际会删的顶层行**（审计 P0-1 同类：只绑示例/
+    操作还不够，目录/附件/评论/数据源/成员/Token/会话/项目域配置/历史版本/
+    上游快照同样会在确认后被静默删）。两处若漂移，用户确认的清单就不再是
+    实际删除的清单；新增级联表时必须同步这里（tests 有「预览后新增 →
+    409 且零删除」的逐类用例）。
+
+    不绑 ``AIMessage`` / ``AIUsage``：前者是已绑定会话的内容（删会话即含
+    其消息），后者是计费遥测；且 AI 对话本身会在预览与确认之间写入，绑住
+    它们会让正常删除流程被自己的活动打断（假 409）。
 
     ``lock=True`` 用于 verify 之后：``FOR UPDATE`` 是当前读，能看到并发
     已提交的行，同时挡住新的子项插入（子行插入需要父行 FK 锁）。
@@ -1070,10 +1186,35 @@ async def delete_impact_snapshot(
         variables: dict[int, list[int]] = {i: [] for i in ids}
         for api_id, var_id in (await session.execute(stmt)).all():
             variables[int(api_id)].append(int(var_id))
+        example_ids = sorted(
+            e for rows in examples.values() for e in rows)
+        comment_stmt = (
+            select(Comment.id).where(Comment.example_id.in_(example_ids))
+            if example_ids
+            else select(Comment.id).where(Comment.api_id.in_(ids))
+        )
+        if example_ids:
+            comment_stmt = select(Comment.id).where(
+                Comment.api_id.in_(ids) | Comment.example_id.in_(example_ids))
+        version_stmt = select(ExampleVersion.id).where(
+            ExampleVersion.example_id.in_(
+                select(ApiExample.id).where(ApiExample.api_id.in_(ids))))
         return {"apis": {
-            str(i): {"examples": sorted(examples[i]),
-                     "variables": sorted(variables[i])}
+            str(i): {
+                "examples": sorted(examples[i]),
+                "variables": sorted(variables[i]),
+            }
             for i in sorted(ids)
+        }, "cascade": {
+            "comments": await _snapshot_ids(session, comment_stmt, lock),
+            "example_versions": await _snapshot_ids(
+                session, version_stmt, lock),
+            "upstream_snapshots": await _snapshot_ids(
+                session,
+                select(UpstreamSnapshot.id).where(
+                    UpstreamSnapshot.api_id.in_(ids)),
+                lock,
+            ),
         }}
 
     if target_type == "project":
@@ -1081,8 +1222,10 @@ async def delete_impact_snapshot(
         if lock:
             stmt = stmt.with_for_update()
         apis: dict[int, list[int]] = {i: [] for i in ids}
+        api_project: dict[int, int] = {}
         for pid, api_id in (await session.execute(stmt)).all():
             apis[int(pid)].append(int(api_id))
+            api_project[int(api_id)] = int(pid)
         stmt = select(BankVariable.project_id, BankVariable.id).where(
             BankVariable.project_id.in_(ids))
         if lock:
@@ -1090,10 +1233,104 @@ async def delete_impact_snapshot(
         variables = {i: [] for i in ids}
         for pid, var_id in (await session.execute(stmt)).all():
             variables[int(pid)].append(int(var_id))
+        # 孙级数据也要进快照：示例挂在 api 上、操作挂在项目上，两者都会被
+        # cascade_delete_projects 一并删除。只绑 apis/variables 时，预览后
+        # 新增一条示例/操作不会改变摘要，确认时被静默删掉——用户看到的
+        # 清单里根本没有它（审计 P0-1）。
+        examples: dict[int, list[int]] = {i: [] for i in ids}
+        api_ids = sorted(api_project)
+        if api_ids:
+            stmt = select(ApiExample.api_id, ApiExample.id).where(
+                ApiExample.api_id.in_(api_ids))
+            if lock:
+                # InnoDB 上 IN 范围 + FOR UPDATE 会锁住这些 api_id 的间隙，
+                # 重算之后的新插入会被挡住直到本事务结束。
+                stmt = stmt.with_for_update()
+            for api_id, ex_id in (await session.execute(stmt)).all():
+                examples[api_project[int(api_id)]].append(int(ex_id))
+        stmt = select(BankOperation.project_id, BankOperation.id).where(
+            BankOperation.project_id.in_(ids))
+        if lock:
+            stmt = stmt.with_for_update()
+        operations = {i: [] for i in ids}
+        for pid, op_id in (await session.execute(stmt)).all():
+            operations[int(pid)].append(int(op_id))
+        # 其余会被级联删除的顶层行。每张表独立查询并锁行：少一张，预览后
+        # 新增的该类数据就会被静默删除（审计 P0-1 同类）。
+        extra: dict[str, list[int]] = {
+            "directories": await _snapshot_ids(
+                session, select(Directory.id).where(
+                    Directory.project_id.in_(ids)), lock),
+            "assets": await _snapshot_ids(
+                session, select(Asset.id).where(
+                    Asset.project_id.in_(ids)), lock),
+            "comments": await _snapshot_ids(
+                session, select(Comment.id).where(
+                    Comment.project_id.in_(ids)), lock),
+            "members": await _snapshot_ids(
+                session, select(ProjectMember.id).where(
+                    ProjectMember.project_id.in_(ids)), lock),
+            "tokens": await _snapshot_ids(
+                session, select(ProjectApiToken.id).where(
+                    ProjectApiToken.project_id.in_(ids)), lock),
+            "conversations": await _snapshot_ids(
+                session, select(AIConversation.id).where(
+                    AIConversation.project_id.in_(ids)), lock),
+            "ai_configs": await _snapshot_ids(
+                session, select(AIConfig.id).where(
+                    AIConfig.project_id.in_(ids)), lock),
+            "ai_config_grants": await _snapshot_ids(
+                session, select(AIConfigGrant.id).where(
+                    AIConfigGrant.project_id.in_(ids)), lock),
+            "ai_config_user_grants": await _snapshot_ids(
+                session, select(AIConfigUserGrant.id).where(
+                    AIConfigUserGrant.project_id.in_(ids)), lock),
+            "datasources": await _snapshot_ids(
+                session, select(DataSource.id).where(
+                    DataSource.project_id.in_(ids)), lock),
+            "datasource_preset_grants": await _snapshot_ids(
+                session, select(DataSourcePresetGrant.id).where(
+                    DataSourcePresetGrant.project_id.in_(ids)), lock),
+            "datasource_user_grants": await _snapshot_ids(
+                session, select(DataSourceUserGrant.id).where(
+                    DataSourceUserGrant.project_id.in_(ids)), lock),
+            "upstream_snapshots": await _snapshot_ids(
+                session, select(UpstreamSnapshot.id).where(
+                    UpstreamSnapshot.project_id.in_(ids)), lock),
+            # 能力授权挂在会话上：删项目会随会话级联删掉它，且 project_id
+            # 也可能直接指向项目（全局会话 + 项目作用域）。两种归属都要绑，
+            # 少一种就会让「预览后新增授权」静默通过（第二轮审计 P0-1）。
+            "ai_capability_grants": await _snapshot_ids(
+                session,
+                select(AICapabilityGrant.id).where(or_(
+                    AICapabilityGrant.project_id.in_(ids),
+                    AICapabilityGrant.conversation_id.in_(
+                        select(AIConversation.id).where(
+                            AIConversation.project_id.in_(ids))),
+                )),
+                lock,
+            ),
+            "example_versions": (
+                await _snapshot_ids(
+                    session,
+                    select(ExampleVersion.id).where(
+                        ExampleVersion.example_id.in_(
+                            select(ApiExample.id).where(
+                                ApiExample.api_id.in_(api_ids)))),
+                    lock,
+                )
+                if api_ids else []
+            ),
+        }
         return {"projects": {
-            str(i): {"apis": sorted(apis[i]), "variables": sorted(variables[i])}
+            str(i): {
+                "apis": sorted(apis[i]),
+                "variables": sorted(variables[i]),
+                "examples": sorted(examples[i]),
+                "operations": sorted(operations[i]),
+            }
             for i in sorted(ids)
-        }}
+        }, "cascade": extra}
 
     return {"variables": sorted(ids)}
 
@@ -1146,9 +1383,32 @@ async def deletion_impact_preview(
                 select(func.count()).select_from(BankVariable)
                 .where(BankVariable.api_id == api.id)
             )).scalar_one()
+            # 级联删除的其余顶层行（审计 P0-1 同类）：确认卡不列出来，
+            # 用户就看不到自己实际会删掉什么。
+            # 评论可以只挂模板（api_id 为 NULL）：cascade 删接口时会按
+            # example_id 一并删，预览只按 api_id 数就会少报（第二轮审计 P2-1）。
+            n_comment = (await session.execute(
+                select(func.count()).select_from(Comment).where(or_(
+                    Comment.api_id == api.id,
+                    Comment.example_id.in_(
+                        select(ApiExample.id).where(
+                            ApiExample.api_id == api.id)),
+                ))
+            )).scalar_one()
+            n_version = (await session.execute(
+                select(func.count()).select_from(ExampleVersion)
+                .join(ApiExample, ApiExample.id == ExampleVersion.example_id)
+                .where(ApiExample.api_id == api.id)
+            )).scalar_one()
+            n_snap = (await session.execute(
+                select(func.count()).select_from(UpstreamSnapshot)
+                .where(UpstreamSnapshot.api_id == api.id)
+            )).scalar_one()
             targets.append({
                 "id": api.id, "type": "api", "name": api.path,
                 "example_count": n_ex, "variable_count": n_var,
+                "comment_count": n_comment, "version_count": n_version,
+                "upstream_snapshot_count": n_snap,
             })
         missing = set(target_ids) - {t["id"] for t in targets}
         if missing:
@@ -1196,9 +1456,59 @@ async def deletion_impact_preview(
             select(func.count()).select_from(BankVariable)
             .where(BankVariable.project_id == p.id)
         )).scalar_one()
+        # 示例/操作也会被级联删除（审计 P0-1），确认卡必须把它们列出来，
+        # 否则「预览后新增的数据被静默删掉」时用户无从判断。
+        n_ex = (await session.execute(
+            select(func.count()).select_from(ApiExample)
+            .join(Api, Api.id == ApiExample.api_id)
+            .where(Api.project_id == p.id)
+        )).scalar_one()
+        n_op = (await session.execute(
+            select(func.count()).select_from(BankOperation)
+            .where(BankOperation.project_id == p.id)
+        )).scalar_one()
+        # 其余会被 cascade_delete_projects 删除的顶层行。与快照同源
+        # （审计 P0-1 同类）：卡上不列，用户就无法判断「预览后新增」的数据。
+        extra_counts: dict[str, int] = {}
+        for key, model in (
+            ("directory_count", Directory),
+            ("asset_count", Asset),
+            ("comment_count", Comment),
+            ("member_count", ProjectMember),
+            ("token_count", ProjectApiToken),
+            ("conversation_count", AIConversation),
+            ("datasource_count", DataSource),
+            ("upstream_snapshot_count", UpstreamSnapshot),
+            ("ai_config_count", AIConfig),
+            ("ai_config_grant_count", AIConfigGrant),
+            ("ai_config_user_grant_count", AIConfigUserGrant),
+            ("datasource_preset_grant_count", DataSourcePresetGrant),
+            ("datasource_user_grant_count", DataSourceUserGrant),
+        ):
+            extra_counts[key] = (await session.execute(
+                select(func.count()).select_from(model)
+                .where(model.project_id == p.id)
+            )).scalar_one()
+        extra_counts["example_version_count"] = (await session.execute(
+            select(func.count()).select_from(ExampleVersion)
+            .join(ApiExample, ApiExample.id == ExampleVersion.example_id)
+            .join(Api, Api.id == ApiExample.api_id)
+            .where(Api.project_id == p.id)
+        )).scalar_one()
+        # 能力授权有两种归属（project_id / 会话），与快照同一谓词。
+        extra_counts["ai_capability_grant_count"] = (await session.execute(
+            select(func.count()).select_from(AICapabilityGrant).where(or_(
+                AICapabilityGrant.project_id == p.id,
+                AICapabilityGrant.conversation_id.in_(
+                    select(AIConversation.id).where(
+                        AIConversation.project_id == p.id)),
+            ))
+        )).scalar_one()
         targets.append({
             "id": p.id, "type": "project", "name": p.name,
             "api_count": n_api, "variable_count": n_var,
+            "example_count": n_ex, "operation_count": n_op,
+            **extra_counts,
         })
     missing = set(target_ids) - {t["id"] for t in targets}
     if missing:
@@ -1221,7 +1531,10 @@ async def confirm_and_delete_targets(
     批量在同一事务内（调用方 commit 前异常全回滚 = 全有或全无）。
     执行后对账（第 5 道）：实际删除 ID 集合必须与票据集合逐项相等。
     """
-    from app.services.cascade import cascade_delete_apis, cascade_delete_projects
+    from app.services.cascade import (
+        cascade_delete_apis, cascade_delete_projects,
+        detach_ai_actions_for_projects,
+    )
 
     target_type = payload["target_type"]
     ids: list[int] = payload["target_ids"]
@@ -1300,6 +1613,15 @@ async def confirm_and_delete_targets(
             .with_for_update().execution_options(populate_existing=True)
         )).scalars().all()
     else:
+        # 先按 id 升序锁接口行，再锁项目行 —— 与人工删项目的
+        # cascade_delete_projects（先锁 Api、最后删 Project）同序。
+        # 反过来会与并发的人工删除成环，实测 1213（第三轮审计 P2-3）。
+        from app.services.example_defaults import lock_apis_for_delete
+
+        api_ids = list((await session.execute(
+            select(Api.id).where(Api.project_id.in_(ids))
+        )).scalars().all())
+        await lock_apis_for_delete(session, api_ids)
         locked_rows = (await session.execute(
             select(Project).where(Project.id.in_(ids),
                                   Project.owner_id == user.id)
@@ -1335,6 +1657,10 @@ async def confirm_and_delete_targets(
     else:
         from sqlalchemy import delete as _delete
 
+        # 先置空审计动作的归属键，再删项目：有外键的库里删 Project 会立刻
+        # 级联删掉会话，之后按会话子查询就定位不到动作行了（第三轮审计
+        # P2-1，半外键库实测）。零外键库则没有 DB 兜底，同样靠这一步。
+        await detach_ai_actions_for_projects(session, ids)
         res = await session.execute(
             _delete(Project).where(Project.id.in_(ids),
                                    Project.owner_id == user.id)
@@ -1345,8 +1671,13 @@ async def confirm_and_delete_targets(
 
     action = AIAction(
         user_id=user.id,
-        conversation_id=conversation_id,
-        project_id=project_id, capability="delete",
+        # 删项目时项目行与会话行都已不存在：写 project_id/conversation_id
+        # 会触发外键失败（开发/维护库有 FK，生产 schema 零外键），整个删除
+        # 回滚成 500（审计 P0-2）。审计记录必须比被审计对象活得久，两个
+        # 归属键都置空、从 payload 追溯。
+        conversation_id=None if target_type == "project" else conversation_id,
+        project_id=project_id if target_type != "project" else None,
+        capability="delete",
         action_type="applied", status="applied",
         target_type=target_type, target_id=ids[0] if len(ids) == 1 else None,
         payload_digest=c4_payload_digest(payload),

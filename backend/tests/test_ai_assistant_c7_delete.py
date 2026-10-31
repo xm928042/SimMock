@@ -359,3 +359,390 @@ def test_build_delete_payload_names_none_gives_empty_list():
     payload = build_delete_payload(
         target_type="api", target_ids=[9, 1], project_id=2)
     assert payload["names"] == []
+
+
+# ---------------------------------------------------------------------------
+# 审计 P0-1 / P0-2 回归：项目级联快照、预览计数、审计行归属键
+# ---------------------------------------------------------------------------
+
+
+async def test_project_snapshot_binds_examples_and_operations(session):
+    """项目快照必须绑孙级数据：预览后新增示例/操作 → 摘要变化。"""
+    from app.models.bank_operation import BankOperation
+
+    user, proj, api1, api2, ex, v1, v2, conv_id = await _seed_full(session)
+    op = BankOperation(project_id=proj.id, name="op1", op_type="db_query",
+                       sql_text="SELECT 1")
+    session.add(op)
+    await session.flush()
+
+    payload = build_delete_payload(
+        target_type="project", target_ids=[proj.id], project_id=proj.id)
+    snap = await delete_impact_snapshot(session, payload)
+    node = snap["projects"][str(proj.id)]
+    assert ex.id in node["examples"]
+    assert op.id in node["operations"]
+    digest_before = delete_payload_digest(payload, snap)
+
+    # 预览之后才新增的示例（api2 上）也必须改变摘要，否则确认时被静默删
+    late = ApiExample(api_id=api2.id, name="late", response_body="{}")
+    session.add(late)
+    await session.flush()
+    snap2 = await delete_impact_snapshot(session, payload)
+    assert late.id in snap2["projects"][str(proj.id)]["examples"]
+    assert delete_payload_digest(payload, snap2) != digest_before
+
+
+async def test_project_preview_reports_example_and_operation_counts(session):
+    """确认卡要把级联删掉的示例/操作列出来（否则用户无从判断）。"""
+    from app.models.bank_operation import BankOperation
+
+    user, proj, api1, api2, ex, v1, v2, conv_id = await _seed_full(session)
+    op = BankOperation(project_id=proj.id, name="op1", op_type="db_query",
+                       sql_text="SELECT 1")
+    session.add(op)
+    await session.flush()
+    impact = await deletion_impact_preview(
+        session, user=user, project_id=proj.id,
+        target_type="project", target_ids=[proj.id],
+    )
+    target = impact["targets"][0]
+    assert target["example_count"] == 1
+    assert target["operation_count"] == 1
+
+
+async def test_delete_project_action_keeps_ownership_keys_null(session):
+    """删项目后审计行不写 project_id/conversation_id。
+
+    有 FK 的部署上写非空会让整个删除 500（审计 P0-2）；审计记录本身也
+    不该随项目/会话一起消失。归属从 payload 追溯。
+    """
+    from app.models.ai_action import AIAction
+
+    user, proj, api1, api2, ex, v1, v2, conv_id = await _seed_full(session)
+    payload = build_delete_payload(
+        target_type="project", target_ids=[proj.id], project_id=proj.id)
+    token = issue_token(
+        delete_payload_digest(
+            payload, await delete_impact_snapshot(session, payload)), None,
+        {"project_id": proj.id, "impact": payload["impact_digest"]}, True,
+    )
+    ok, err, action_id = await confirm_and_delete_targets(
+        session, user=user, conversation_id=conv_id,
+        project_id=proj.id, payload=payload, token=token,
+    )
+    assert ok is True, err
+    row = await session.get(AIAction, action_id)
+    assert row is not None
+    assert row.project_id is None
+    assert row.conversation_id is None
+
+
+async def _add_cascade_rows(session, user, proj, api1, ex, conv_id):
+    """给项目造齐其余会被级联删除的顶层行，返回 {key: id}。
+
+    清单与 ``cascade_delete_projects`` 的删除面逐表对应：少造一类，
+    「all cascade」用例就会对那一类假绿（第二轮审计 P0-1/P1-1 实测）。
+    """
+    from app.models.ai_capability_grant import AICapabilityGrant
+    from app.models.ai_config import AIConfig
+    from app.models.ai_config_user_grant import AIConfigUserGrant
+    from app.models.asset import Asset
+    from app.models.comment import Comment
+    from app.models.data_source import DataSource
+    from app.models.datasource_preset import DataSourcePreset
+    from app.models.datasource_user_grant import DataSourceUserGrant
+    from app.models.directory import Directory
+    from app.models.example_version import ExampleVersion
+    from app.models.preset_grant import AIConfigGrant, DataSourcePresetGrant
+    from app.models.project import ProjectMember
+    from app.models.project_token import ProjectApiToken
+    from app.models.upstream_snapshot import UpstreamSnapshot
+
+    d = Directory(project_id=proj.id, name="d1")
+    a = Asset(project_id=proj.id, name="a1", mime="text/plain",
+              filename="a.txt")
+    c = Comment(project_id=proj.id, user_id=user.id, body="hi")
+    ds = DataSource(project_id=proj.id, name="ds1", db_type="mysql",
+                    host="127.0.0.1", port=3306, database_name="demo",
+                    username="u", password_enc="enc")
+    m = ProjectMember(project_id=proj.id, user_id=user.id)
+    tok = ProjectApiToken(project_id=proj.id, name="t1",
+                          token_hash="a" * 64)
+    ver = ExampleVersion(example_id=ex.id, version_no=1, snapshot={})
+    snap = UpstreamSnapshot(project_id=proj.id, api_id=api1.id,
+                            example_id=ex.id, status_code=200, body="{}")
+    cfg = AIConfig(scope="project", project_id=proj.id, name="pcfg",
+                   base_url="http://x", model="m")
+    sys_cfg = AIConfig(scope="system", project_id=None, name="sys",
+                       base_url="http://x", model="m")
+    preset = DataSourcePreset(name="p1")
+    session.add_all([d, a, c, ds, m, tok, ver, snap, cfg, sys_cfg, preset])
+    await session.flush()
+    cfg_grant = AIConfigGrant(system_config_id=sys_cfg.id,
+                              project_id=proj.id, granted_by=user.id)
+    cfg_user_grant = AIConfigUserGrant(
+        system_config_id=sys_cfg.id, project_id=proj.id,
+        user_id=user.id, granted_by=user.id)
+    preset_grant = DataSourcePresetGrant(
+        preset_id=preset.id, project_id=proj.id)
+    preset_user_grant = DataSourceUserGrant(
+        preset_id=preset.id, project_id=proj.id, user_id=user.id)
+    # 能力授权有两种归属，快照/预览必须**两条都**覆盖（第三轮审计 P2-2）：
+    # 只造「项目会话 + project_id」时，删掉任一归属分支测试仍全绿。
+    gconv = AIConversation(
+        project_id=None, user_id=user.id, scope="global",
+        kind="assistant", title="g")
+    session.add(gconv)
+    await session.flush()
+    cap_grant = AICapabilityGrant(
+        user_id=user.id, conversation_id=conv_id, project_id=proj.id,
+        capability="sql", action="create")
+    cap_grant_by_project = AICapabilityGrant(
+        user_id=user.id, conversation_id=gconv.id, project_id=proj.id,
+        capability="project", action="create")
+    cap_grant_by_conv = AICapabilityGrant(
+        user_id=user.id, conversation_id=conv_id, project_id=None,
+        capability="project", action="create")
+    session.add_all([cfg_grant, cfg_user_grant, preset_grant,
+                     preset_user_grant, cap_grant, cap_grant_by_project,
+                     cap_grant_by_conv])
+    await session.flush()
+    return {
+        "directories": d.id, "assets": a.id, "comments": c.id,
+        "datasources": ds.id, "members": m.id, "tokens": tok.id,
+        "example_versions": ver.id, "upstream_snapshots": snap.id,
+        "ai_configs": cfg.id, "ai_config_grants": cfg_grant.id,
+        "ai_config_user_grants": cfg_user_grant.id,
+        "datasource_preset_grants": preset_grant.id,
+        "datasource_user_grants": preset_user_grant.id,
+        "ai_capability_grants": [
+            cap_grant.id, cap_grant_by_project.id, cap_grant_by_conv.id,
+        ],
+    }
+
+
+async def test_project_snapshot_binds_all_cascade_tables(session):
+    """快照必须覆盖 cascade_delete_projects 会删的每个顶层表。
+
+    只绑 apis/variables/examples/operations 时，预览后新增的目录/附件/
+    评论/数据源/成员/Token/历史版本/上游快照不会改变摘要，确认时被静默
+    删掉——用户确认的清单不是实际执行的清单（审计 P0-1 同类）。
+    """
+    user, proj, api1, api2, ex, v1, v2, conv_id = await _seed_full(session)
+    ids = await _add_cascade_rows(session, user, proj, api1, ex, conv_id)
+    payload = build_delete_payload(
+        target_type="project", target_ids=[proj.id], project_id=proj.id)
+    snap = await delete_impact_snapshot(session, payload)
+    cascade = snap["cascade"]
+    for key, row_id in ids.items():
+        expected = row_id if isinstance(row_id, list) else [row_id]
+        for rid in expected:
+            assert rid in cascade[key], f"{key} 未进快照：{cascade[key]}"
+    digest_before = delete_payload_digest(payload, snap)
+
+    # 预览后新增一条目录：摘要必须变化
+    from app.models.directory import Directory
+
+    late = Directory(project_id=proj.id, name="late")
+    session.add(late)
+    await session.flush()
+    snap2 = await delete_impact_snapshot(session, payload)
+    assert late.id in snap2["cascade"]["directories"]
+    assert delete_payload_digest(payload, snap2) != digest_before
+
+
+async def test_project_preview_reports_all_cascade_counts(session):
+    """确认卡要列出每一类会被级联删除的对象（与快照同源）。"""
+    user, proj, api1, api2, ex, v1, v2, conv_id = await _seed_full(session)
+    await _add_cascade_rows(session, user, proj, api1, ex, conv_id)
+    impact = await deletion_impact_preview(
+        session, user=user, project_id=proj.id,
+        target_type="project", target_ids=[proj.id],
+    )
+    t = impact["targets"][0]
+    assert t["directory_count"] == 1
+    assert t["asset_count"] == 1
+    assert t["comment_count"] == 1
+    assert t["datasource_count"] == 1
+    assert t["member_count"] == 1
+    assert t["token_count"] == 1
+    assert t["example_version_count"] == 1
+    assert t["upstream_snapshot_count"] == 1
+    assert t["conversation_count"] == 1
+    assert t["ai_config_count"] == 1
+    assert t["ai_config_grant_count"] == 1
+    assert t["ai_config_user_grant_count"] == 1
+    assert t["datasource_preset_grant_count"] == 1
+    assert t["datasource_user_grant_count"] == 1
+    # 三种归属各一条：项目会话+项目、全局会话+项目、项目会话+全局
+    assert t["ai_capability_grant_count"] == 3
+
+
+async def test_delete_project_locks_apis_before_project_delete(session):
+    """AI 删项目必须与人工删项目同锁序（Api → Project），否则并发触发 1213。
+
+    第三轮审计 P2-3：``delete_targets`` 先 ``DELETE Project`` 再让 cascade
+    锁 Api，与人工路径 ``cascade_delete_projects``（先锁 Api、最后删项目）
+    正好相反；两端并发实测死锁。用记录语句顺序的代理 session 钉住
+    「第一次 Api 锁早于第一次 Project DELETE」。
+    """
+    user, proj, api1, api2, ex, v1, v2, conv_id = await _seed_full(session)
+    payload = build_delete_payload(
+        target_type="project", target_ids=[proj.id], project_id=proj.id)
+    token = issue_token(
+        delete_payload_digest(
+            payload, await delete_impact_snapshot(session, payload)), None,
+        {"project_id": proj.id, "impact": payload["impact_digest"]}, True,
+    )
+
+    class _Recording:
+        def __init__(self, real):
+            self._real = real
+            self.events: list[str] = []
+
+        async def execute(self, stmt, *args, **kwargs):
+            sql = " ".join(str(stmt).split()).upper()
+            if "FOR UPDATE" in sql and "MOCKPLAT_APIS" in sql:
+                self.events.append("api_lock")
+            elif "FOR UPDATE" in sql and "MOCKPLAT_PROJECTS" in sql:
+                self.events.append("project_lock")
+            elif sql.startswith("DELETE") and "MOCKPLAT_PROJECTS" in sql:
+                self.events.append("project_delete")
+            return await self._real.execute(stmt, *args, **kwargs)
+
+        async def commit(self):
+            # 票据消费会 commit（释放此前所有锁）；真正决定死锁的是它之后
+            # 的执行事务，所以按最后一个 commit 切分观察窗口。
+            self.events.append("commit")
+            await self._real.commit()
+
+        def __getattr__(self, name):
+            return getattr(self._real, name)
+
+    rec = _Recording(session)
+    ok, err, _ = await confirm_and_delete_targets(
+        rec, user=user, conversation_id=conv_id,
+        project_id=proj.id, payload=payload, token=token,
+    )
+    assert ok is True, err
+    # 只看票据 commit 之后的执行事务
+    tail = rec.events[rec.events.index("commit") + 1:]
+    assert "api_lock" in tail and "project_lock" in tail, rec.events
+    assert tail.index("api_lock") < tail.index("project_lock"), (
+        f"锁序反了（应为 Api → Project）：执行事务 {tail}"
+    )
+
+
+async def test_confirm_project_delete_rejects_late_directory(session):
+    """预览后新增目录 → 确认拒绝且零删除（P0-1 同类，逐类钉住）。"""
+    from app.models.directory import Directory
+
+    user, proj, api1, api2, ex, v1, v2, conv_id = await _seed_full(session)
+    payload = build_delete_payload(
+        target_type="project", target_ids=[proj.id], project_id=proj.id)
+    token = issue_token(
+        delete_payload_digest(
+            payload, await delete_impact_snapshot(session, payload)), None,
+        {"project_id": proj.id, "impact": payload["impact_digest"]}, True,
+    )
+    late = Directory(project_id=proj.id, name="late")
+    session.add(late)
+    await session.flush()
+
+    ok, err, action_id = await confirm_and_delete_targets(
+        session, user=user, conversation_id=conv_id,
+        project_id=proj.id, payload=payload, token=token,
+    )
+    assert ok is False
+    assert action_id is None
+    assert "已变更" in (err or ""), err
+    assert await session.get(Directory, late.id) is not None
+    assert await session.get(Project, proj.id) is not None
+
+
+async def test_confirm_project_delete_rejects_late_capability_grant(session):
+    """预览后新增能力授权 → 确认拒绝（第二轮审计 P0-1）。
+
+    能力授权挂在会话上：项目删除会随会话级联删掉它。只绑会话 id 时，
+    新增一条授权不改变摘要，用户确认的清单里没有它，确认后却被静默删除。
+    """
+    from app.models.ai_capability_grant import AICapabilityGrant
+
+    user, proj, api1, api2, ex, v1, v2, conv_id = await _seed_full(session)
+    payload = build_delete_payload(
+        target_type="project", target_ids=[proj.id], project_id=proj.id)
+    token = issue_token(
+        delete_payload_digest(
+            payload, await delete_impact_snapshot(session, payload)), None,
+        {"project_id": proj.id, "impact": payload["impact_digest"]}, True,
+    )
+    late = AICapabilityGrant(
+        user_id=user.id, conversation_id=conv_id, project_id=proj.id,
+        capability="sql", action="create")
+    session.add(late)
+    await session.flush()
+
+    ok, err, action_id = await confirm_and_delete_targets(
+        session, user=user, conversation_id=conv_id,
+        project_id=proj.id, payload=payload, token=token,
+    )
+    assert ok is False
+    assert action_id is None
+    assert "已变更" in (err or ""), err
+    assert await session.get(AICapabilityGrant, late.id) is not None
+    assert await session.get(Project, proj.id) is not None
+
+
+async def test_api_preview_counts_example_only_comment(session):
+    """接口预览的评论数必须包含「只挂在模板上」的评论（第二轮审计 P2-1）。
+
+    ``comments.api_id`` 可空；删除接口时 cascade 会按 example_id 一并删。
+    预览只按 api_id 计数时，用户看到 0 条，实际却被删掉 1 条。
+    """
+    from app.models.comment import Comment
+
+    user, proj, api1, api2, ex, v1, v2, conv_id = await _seed_full(session)
+    only_example = Comment(
+        project_id=proj.id, user_id=user.id, api_id=None, example_id=ex.id,
+        body="模板评论")
+    session.add(only_example)
+    await session.flush()
+    impact = await deletion_impact_preview(
+        session, user=user, project_id=proj.id,
+        target_type="api", target_ids=[api1.id],
+    )
+    assert impact["targets"][0]["comment_count"] == 1
+    snap = await delete_impact_snapshot(
+        session, build_delete_payload(
+            target_type="api", target_ids=[api1.id], project_id=proj.id))
+    assert only_example.id in snap["cascade"]["comments"]
+
+
+async def test_api_snapshot_binds_comments_versions_and_snapshots(session):
+    """接口删除同样要绑评论/历史版本/上游快照（P0-1 同类）。"""
+    from app.models.comment import Comment
+    from app.models.example_version import ExampleVersion
+    from app.models.upstream_snapshot import UpstreamSnapshot
+
+    user, proj, api1, api2, ex, v1, v2, conv_id = await _seed_full(session)
+    c = Comment(project_id=proj.id, user_id=user.id, api_id=api1.id, body="x")
+    ver = ExampleVersion(example_id=ex.id, version_no=1, snapshot={})
+    snap = UpstreamSnapshot(project_id=proj.id, api_id=api1.id,
+                            example_id=ex.id, status_code=200, body="{}")
+    session.add_all([c, ver, snap])
+    await session.flush()
+    payload = build_delete_payload(
+        target_type="api", target_ids=[api1.id], project_id=proj.id)
+    got = await delete_impact_snapshot(session, payload)
+    assert c.id in got["cascade"]["comments"]
+    assert ver.id in got["cascade"]["example_versions"]
+    assert snap.id in got["cascade"]["upstream_snapshots"]
+    digest_before = delete_payload_digest(payload, got)
+
+    late = Comment(project_id=proj.id, user_id=user.id, api_id=api1.id,
+                   body="late")
+    session.add(late)
+    await session.flush()
+    got2 = await delete_impact_snapshot(session, payload)
+    assert delete_payload_digest(payload, got2) != digest_before

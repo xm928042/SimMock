@@ -682,6 +682,19 @@ async def test_insert_still_reports_count_unavailable(session):
     assert d["count_unavailable"] is True
     assert d["affected_rows"] is None
     assert d["confirm_token"], "count_unavailable 分支也必须发票，否则 INSERT 永远确认不了"
+    # 带票确认必须真的执行：签发与校验两侧都要带 "rows:unknown"，
+    # 少一侧会让正常 INSERT 永远 409（审计 M8 变异全绿的缺口）。
+    async with _client() as c:
+        r2 = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/preview",
+            headers=_bearer("alice"),
+            json={"op_type": "db_query", "datasource_id": ds,
+                  "sql_text": f"INSERT INTO `{TBL}` (name) VALUES ('n1')",
+                  "timeout_ms": 5000, "max_rows": 10, "is_write": True,
+                  "confirm_write": True, "confirm_token": d["confirm_token"]},
+        )
+    assert r2.status_code == 200, r2.text
+    assert await _count("n1") == 1, "确认后 INSERT 未执行"
 
 
 async def test_multi_table_update_still_reports_count_unavailable(session):
@@ -840,3 +853,75 @@ async def test_preview_readonly_reports_capture_skipped(session, monkeypatch):
         )
     assert r.status_code == 200, r.text
     assert r.json()["capture_skipped"] == 2, r.text
+
+
+async def test_confirm_token_rejects_rows_added_after_preview(session):
+    """预览后新增匹配行 → 确认 409 且零写入（审计 P0-2）。
+
+    确认卡写的是「影响 3 行」，执行前表里已经有 4 行匹配；只绑 SQL 文本
+    时这张票仍然有效，第 4 行会被静默更新掉。票据必须同时绑住
+    「基于什么改」——affected_rows 进上下文摘要。
+    """
+    await _mk_table()
+    _, p = await _seed(session)
+    ds = await _mk_ds(session, p, "alice")
+    body = {
+        "op_type": "db_query", "datasource_id": ds,
+        "sql_text": f"UPDATE `{TBL}` SET name = 'x' WHERE name LIKE 'u%'",
+        "timeout_ms": 5000, "max_rows": 10, "is_write": True,
+    }
+    async with _client() as c:
+        r1 = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/preview",
+            headers=_bearer("alice"), json=body)
+    assert r1.status_code == 200, r1.text
+    d1 = r1.json()
+    assert d1["need_confirm"] is True
+    assert d1["affected_rows"] == 3
+
+    # 预览与确认之间，表里多了一行同样会被这条 SQL 命中的数据
+    async with engine.begin() as conn:
+        await conn.execute(_text(f"INSERT INTO `{TBL}` (name) VALUES ('u4')"))
+
+    async with _client() as c:
+        r2 = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/preview",
+            headers=_bearer("alice"),
+            json={**body, "confirm_write": True,
+                  "confirm_token": d1["confirm_token"]})
+    assert r2.status_code == 409, f"实际 {r2.status_code}：{r2.text}"
+    # 拒绝原因必须是「行数变了」，不能是泛化的上下文文案（审计 P2-A）：
+    # 否则用户会去查数据源，而真正变化的是影响行数。
+    assert "影响行数" in r2.text, r2.text
+    assert await _count("x") == 0, "确认失效后仍执行了写入"
+    assert await _count("u4") == 1, "第 4 行不应被静默更新"
+
+
+async def test_confirm_token_honors_update_limit_clamp(session):
+    """UPDATE ... LIMIT 的确认要按夹逼后的行数比对（审计 M7 缺口）。
+
+    预览把 affected_rows 夹到 LIMIT（2），确认时重数得到 3；不夹逼就会
+    把正常确认误判成「行数变了」→ 409。计数两侧必须同口径。
+    """
+    await _mk_table()
+    _, p = await _seed(session)
+    ds = await _mk_ds(session, p, "alice")
+    body = {
+        "op_type": "db_query", "datasource_id": ds,
+        "sql_text": f"UPDATE `{TBL}` SET name = 'x' WHERE name LIKE 'u%' LIMIT 2",
+        "timeout_ms": 5000, "max_rows": 10, "is_write": True,
+    }
+    async with _client() as c:
+        r1 = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/preview",
+            headers=_bearer("alice"), json=body)
+        assert r1.status_code == 200, r1.text
+        d1 = r1.json()
+        assert d1["affected_rows"] == 2, d1
+        r2 = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/preview",
+            headers=_bearer("alice"),
+            json={**body, "confirm_write": True,
+                  "confirm_token": d1["confirm_token"]})
+    assert r2.status_code == 200, r2.text
+    assert await _count("x") == 2

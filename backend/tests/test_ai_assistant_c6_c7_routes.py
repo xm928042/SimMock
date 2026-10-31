@@ -1035,7 +1035,14 @@ async def test_undo_audit_records_pre_steps_restore_and_name(session):
     await authorize_grant(session, user_id=owner.id,
                           conversation_id=conv.id, project_id=proj.id,
                           capability="pre_steps", action="update")
-    new_steps = [{"op_id": 10, "order": 0, "continue_on_error": False}]
+    # 引用的操作必须真实存在（审计 P2-1）
+    from app.models.bank_operation import BankOperation
+
+    op = BankOperation(project_id=proj.id, name="op10", op_type="db_query",
+                       sql_text="SELECT 1")
+    session.add(op)
+    await session.flush()
+    new_steps = [{"op_id": op.id, "order": 0, "continue_on_error": False}]
     payload = build_pre_steps_payload(
         example_id=ex.id, project_id=proj.id, pre_steps=new_steps,
     )
@@ -1179,3 +1186,56 @@ async def test_c7_name_change_after_confirm_invalidates_token(session):
         BankVariable.__table__.select().where(BankVariable.id == v.id)
     )).first()
     assert row is not None, "拒绝后数据必须完好"
+
+
+async def test_c7_apply_delete_project_keeps_audit_rows(session):
+    """删项目的审计行不能带 project_id（FK 部署上 1452 → 删除 500）。
+
+    路由层与模型/迁移必须同口径（审计 P0-2）：项目行已删，审计行要活下来，
+    归属从 resource_name / snapshot 追溯。
+    """
+    owner, proj = await _seed_owner(session, "t7c7projaud")
+    conv = await _conv(session, owner, proj.id)
+    from app.services.ai_assistant.write_actions import (
+        build_delete_payload,
+        delete_impact_snapshot,
+        delete_payload_digest,
+    )
+    from app.services.confirm_token import issue as issue_token
+
+    payload = build_delete_payload(
+        target_type="project", target_ids=[proj.id], project_id=proj.id,
+        names=[proj.name],
+    )
+    token = issue_token(
+        delete_payload_digest(
+            payload, await delete_impact_snapshot(session, payload)),
+        None, {"project_id": proj.id, "impact": payload["impact_digest"]},
+        True,
+    )
+    async with _client() as c:
+        r = await c.post(
+            "/api/v1/ai/assistant/actions/delete/apply",
+            json={"conversation_id": conv.id, "project_id": proj.id,
+                  "target_type": "project", "target_ids": [proj.id],
+                  "confirm_token": token},
+            headers=_bearer("t7c7projaud"),
+        )
+    assert r.status_code == 200, r.text[:400]
+    body = r.json()
+    assert body["applied"] is True and body["action_id"]
+
+    from sqlalchemy import text as _text
+
+    audit = (await session.execute(
+        _text("SELECT project_id, action, resource_type FROM mockplat_audit_logs "
+              "WHERE username = 'ai:t7c7projaud'")
+    )).all()
+    assert audit, "删项目必须写审计"
+    assert all(row[0] is None for row in audit), (
+        f"审计行不能引用已删项目：{audit}")
+    action = (await session.execute(
+        _text("SELECT project_id, conversation_id FROM mockplat_ai_actions "
+              "WHERE id = :i"), {"i": body["action_id"]}
+    )).one()
+    assert action[0] is None and action[1] is None

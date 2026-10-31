@@ -6,11 +6,12 @@
 """
 from __future__ import annotations
 
-from sqlalchemy import delete, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.errors import AppError, ErrorCode
 from app.models.ai_conversation import AIConversation, AIMessage
+from app.services.ai_chain_cleanup import purge_ai_conversations
 
 MAX_TITLE_LEN = 200
 
@@ -86,9 +87,7 @@ async def delete_global_conversation(
     conv = await get_owned_conversation(
         session, conversation_id=conversation_id, user_id=user_id,
     )
-    # 生产库零外键，先删消息再删会话（与 ON DELETE CASCADE 同义）
-    await session.execute(
-        delete(AIMessage).where(AIMessage.conversation_id == conv.id)
-    )
-    await session.delete(conv)
+    # 生产库零外键：消息/能力授权/动作归属都要显式清（共用原语，见
+    # ai_chain_cleanup）。漏授权与动作归属会让删会话后留下孤儿行。
+    await purge_ai_conversations(session, [conv.id])
     await session.commit()

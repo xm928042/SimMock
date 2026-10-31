@@ -18,7 +18,7 @@ from typing import Annotated, Any, Literal, TYPE_CHECKING
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import delete, select, update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
@@ -48,6 +48,7 @@ from app.services.ai_assist import (
     get_last_usage,
     resolve_ai_settings,
 )
+from app.services.ai_chain_cleanup import purge_ai_conversations
 from app.services.ai_usage import record_usage, resolve_config_for_model, usage_summary
 from app.services.secret_box import encrypt_secret
 
@@ -962,7 +963,7 @@ async def delete_ai_conversation(
     （mockapi_schema.sql 零外键）没有 DB 兜底 —— 必须显式先删消息，否则删会话
     后整段对话正文永久残留在库里（同一处理见 bank.py 删操作资产那段）。
     """
-    from app.models.ai_conversation import AIConversation, AIMessage
+    from app.models.ai_conversation import AIConversation
 
     conv = (
         await session.execute(
@@ -978,10 +979,8 @@ async def delete_ai_conversation(
             "AI 会话不存在",
             key="errors.ai.conversationNotFound",
         )
-    await session.execute(
-        delete(AIMessage).where(AIMessage.conversation_id == conv.id)
-    )
-    await session.delete(conv)
+    # 消息/能力授权/动作归属一并清（生产库零外键，见 ai_chain_cleanup）
+    await purge_ai_conversations(session, [conv.id])
     await session.commit()
 
 

@@ -136,6 +136,7 @@ def context_digest(
     datasource_id: int | None,
     request_ctx: dict[str, Any] | None,
     is_write: bool,
+    extra: str = "",
 ) -> str:
     """「写到哪里、带什么绑定值、是不是写」的摘要。
 
@@ -154,11 +155,16 @@ def context_digest(
         )
     except (TypeError, ValueError):  # pragma: no cover —— default=str 已兜底
         ctx_blob = repr(sorted((request_ctx or {}).items(), key=repr))
-    payload = "\x00".join([
+    parts = [
         "" if datasource_id is None else str(datasource_id),
         ctx_blob,
         "1" if is_write else "0",
-    ])
+    ]
+    if extra:
+        # 调用方追加的绑定维度（如「红框上的影响行数」）。空串时不拼，
+        # 默认语义与旧票据逐字节一致。
+        parts.append(str(extra))
+    payload = "\x00".join(parts)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
 
@@ -173,6 +179,8 @@ def issue(
     datasource_id: int | None = None,
     request_ctx: dict[str, Any] | None = None,
     is_write: bool = False,
+    *,
+    extra: str = "",
 ) -> str:
     """签发票据：``<sql摘要>.<上下文摘要>.<过期秒>.<nonce>.<sig>``。
 
@@ -180,7 +188,7 @@ def issue(
     必须是**不同的字节**，否则第二张会被第一张的消费态误判为重放。
     """
     d = sql_digest(sql)
-    c = context_digest(datasource_id, request_ctx, is_write)
+    c = context_digest(datasource_id, request_ctx, is_write, extra)
     exp = str(int(time.time()) + TTL_SECONDS)
     nonce = secrets.token_hex(16)
     return f"{d}.{c}.{exp}.{nonce}.{_sign(f'{d}.{c}.{exp}.{nonce}')}"
@@ -191,6 +199,8 @@ def check_shape(
     datasource_id: int | None = None,
     request_ctx: dict[str, Any] | None = None,
     is_write: bool = False,
+    *,
+    extra: str = "",
     mismatch_message: str = "内容已变更，请重新确认",
     context_mismatch_message: str = "数据源或绑定参数已变更，请重新确认",
     retry_hint: str = "请重新确认",
@@ -229,7 +239,13 @@ def check_shape(
     # 「数据源已变更」，掩盖了「SQL 已变更」这个更有信息量、也更可操作的原因
     if d != sql_digest(sql):
         return False, mismatch_message
-    if c != context_digest(datasource_id, request_ctx, is_write):
+    if c != context_digest(datasource_id, request_ctx, is_write, extra):
+        # extra 必须参与比对：只把它拼进 issue 而不在 check 这侧比较，
+        # 带 extra 的票会**永远**以上下文文案被拒——预览→确认在正常路径上
+        # 就断了，而「预览后行数变了也 409」的测试会因此假绿（拒绝原因
+        # 根本不是行数变化）。票据里的 extra 不可反解，无法把「行数变了」
+        # 与「数据源变了」分开报；调用方用 context_mismatch_message 写
+        # 组合文案（bank 的文案点明影响行数，审计 P2-A）。
         return False, context_mismatch_message
     return True, ""
 
@@ -278,6 +294,8 @@ async def verify(
     datasource_id: int | None = None,
     request_ctx: dict[str, Any] | None = None,
     is_write: bool = False,
+    *,
+    extra: str = "",
     mismatch_message: str = "内容已变更，请重新确认",
     context_mismatch_message: str = "数据源或绑定参数已变更，请重新确认",
     retry_hint: str = "请重新确认",
@@ -294,7 +312,10 @@ async def verify(
     """
     ok, why = check_shape(
         token, sql, datasource_id, request_ctx, is_write,
-        mismatch_message, context_mismatch_message, retry_hint,
+        extra=extra,
+        mismatch_message=mismatch_message,
+        context_mismatch_message=context_mismatch_message,
+        retry_hint=retry_hint,
     )
     if not ok:
         return False, why

@@ -955,9 +955,15 @@ async def apply_delete(
                                             payload.target_type)
     deleted = (action_row.snapshot_after or {}).get("deleted") or [] \
         if action_row is not None else []
+    # 删项目时项目行已不存在：带 project_id 插入会让 FK 部署（开发/维护库）
+    # 报 1452，整个删除回滚成 500（审计 P0-2）。审计行本身保留，项目身份
+    # 在 resource_name / snapshot 里可追溯。
+    audit_project_id = (
+        None if payload.target_type == "project" else payload.project_id
+    )
     for item in deleted:
         await write_audit(
-            session, project_id=payload.project_id,
+            session, project_id=audit_project_id,
             user=f"ai:{current_user.username}"[:50], action="delete",
             resource_type=audit_type, resource_id=item["id"],
             resource_name=str(item.get("name") or ""),

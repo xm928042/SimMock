@@ -109,7 +109,12 @@ async def test_c5_apply_updates_pre_steps_and_undo(session):
     conv = await _conv(session, user, proj.id)
     await _grant(session, user, proj, conv, "pre_steps")
 
-    steps = [{"op_id": 1, "order": 0, "continue_on_error": False}]
+    # 前置步骤引用的操作必须真实存在且属于本项目（审计 P2-1）。
+    op = BankOperation(project_id=proj.id, name="op1", op_type="db_query",
+                       sql_text="SELECT 1")
+    session.add(op)
+    await session.flush()
+    steps = [{"op_id": op.id, "order": 0, "continue_on_error": False}]
     payload = build_pre_steps_payload(
         example_id=ex.id, project_id=proj.id, pre_steps=steps)
     token = issue_token(template_payload_digest(payload, ex), None,
@@ -336,3 +341,135 @@ def test_c8_payload_sql_gate_matches_engine_gate():
         # 不会先触发——这里 bind_example_id=1 满足 orphan 语义）
         assert "SELECT" in str(ei.value) or "只读" in str(ei.value) or \
             "SQL" in str(ei.value), f"{hostile!r} 被拒但理由不对: {ei.value}"
+
+
+async def test_c5_apply_rejects_operation_deleted_after_token(session, monkeypatch):
+    """票据落库后引用的操作被删 → 拒绝执行、不写悬空 pre_steps（审计 P2-1）。
+
+    只在载荷构造时校验 op_id 存在是不够的：票据消费会 commit、释放事务，
+    从「确认」到「写入」之间别人可以删掉被引用的操作。校验必须放在票据
+    之后、行锁内重读（这里用 monkeypatch 在 verify 成功后制造那个窗口）。
+    """
+    import app.services.ai_assistant.write_actions as wa
+    from sqlalchemy import delete as sa_delete
+
+    user, proj, api, ex, ds = await _seed(session)
+    conv = await _conv(session, user, proj.id)
+    await _grant(session, user, proj, conv, "pre_steps")
+    op = BankOperation(project_id=proj.id, name="op1", op_type="db_query",
+                       sql_text="SELECT 1")
+    session.add(op)
+    await session.flush()
+    steps = [{"op_id": op.id, "order": 0, "continue_on_error": False}]
+    payload = build_pre_steps_payload(
+        example_id=ex.id, project_id=proj.id, pre_steps=steps)
+    token = issue_token(template_payload_digest(payload, ex), None,
+                        {"example_id": ex.id, "project_id": proj.id}, True)
+
+    real_verify = wa.verify_token
+
+    async def _verify_then_delete(*args, **kwargs):
+        ok, why = await real_verify(*args, **kwargs)
+        if ok:
+            await session.execute(
+                sa_delete(BankOperation).where(BankOperation.id == op.id))
+        return ok, why
+
+    monkeypatch.setattr(wa, "verify_token", _verify_then_delete)
+    ok, err, action_id = await confirm_and_apply_template(
+        session, user=user, conversation_id=conv.id,
+        project_id=proj.id, payload=payload, token=token,
+    )
+    assert ok is False
+    assert action_id is None
+    assert "已被删除" in (err or ""), err
+    await session.refresh(ex)
+    assert ex.pre_steps is None, "不能留下指向已删操作的悬空引用"
+
+
+async def test_c5_apply_rejects_operation_from_other_project(session):
+    """引用别的项目的操作 → 拒绝（审计 M6b：锁内查询漏 project_id 过滤）。
+
+    跨项目引用不只是脏数据：执行 mock 时会用别人项目的操作，等于绕过
+    项目隔离。校验必须在锁内查询里带 project_id，而不是只查 id 存在。
+    """
+    user, proj, api, ex, ds = await _seed(session)
+    other = Project(code="c5other", name="other", owner_id=user.id)
+    session.add(other)
+    await session.flush()
+    foreign_op = BankOperation(
+        project_id=other.id, name="foreign", op_type="db_query",
+        sql_text="SELECT 1",
+    )
+    session.add(foreign_op)
+    await session.flush()
+    conv = await _conv(session, user, proj.id)
+    await _grant(session, user, proj, conv, "pre_steps")
+    steps = [{"op_id": foreign_op.id, "order": 0,
+              "continue_on_error": False}]
+    payload = build_pre_steps_payload(
+        example_id=ex.id, project_id=proj.id, pre_steps=steps)
+    token = issue_token(template_payload_digest(payload, ex), None,
+                        {"example_id": ex.id, "project_id": proj.id}, True)
+    ok, err, _ = await confirm_and_apply_template(
+        session, user=user, conversation_id=conv.id,
+        project_id=proj.id, payload=payload, token=token,
+    )
+    assert ok is False
+    assert "不属于本项目" in (err or ""), err
+    await session.refresh(ex)
+    assert ex.pre_steps is None
+
+
+async def test_undo_sql_operation_locks_example_before_operation(monkeypatch):
+    """撤销 C8 create 的锁序必须与 C5 一致：先 ApiExample 再 BankOperation。
+
+    反向锁序在两端并发时实测 1213 死锁（审计 P1-B），应用层没有重试，
+    用户侧就是 500。这里用记录 execute 顺序的假 session 钉住锁序。
+    """
+    from types import SimpleNamespace
+
+    import app.services.ai_assistant.write_actions as wa
+
+    order: list[str] = []
+
+    class _Result:
+        def scalars(self):
+            return self
+
+        def first(self):
+            return None
+
+        def all(self):
+            return []
+
+    class _Session:
+        async def execute(self, stmt):
+            sql = str(stmt)
+            if "FOR UPDATE" in sql:
+                if "mockplat_api_examples" in sql:
+                    order.append("example")
+                elif "mockplat_bank_operations" in sql:
+                    order.append("op")
+            return _Result()
+
+        async def flush(self):
+            return None
+
+    action = SimpleNamespace(
+        payload={"creating": True},
+        snapshot_after={"bound_example_id": 1},
+        snapshot_before={"sql_text": "SELECT 1"},
+        target_id=2, status="applied", undone_at=None,
+    )
+
+    async def _fake_load(*args, **kwargs):
+        return action, None
+
+    monkeypatch.setattr(wa, "load_action_for_undo", _fake_load)
+    ok, err = await wa.undo_sql_operation(
+        _Session(), user=SimpleNamespace(id=1), conversation_id=1,
+        project_id=1, action_id=1,
+    )
+    assert ok is True, err
+    assert order == ["example", "op"], f"锁序反了：{order}"

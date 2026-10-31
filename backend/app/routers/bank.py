@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, Query
 from jsonpath_ng import parse as jsonpath_parse
 from jsonpath_ng.exceptions import JsonPathLexerError, JsonPathParserError
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -29,6 +29,7 @@ from app.deps import (
 )
 from app.errors import AppError, ErrorCode, app_error_from_value_error
 from app.models.bank_operation import BankOperation
+from app.services.ai_chain_cleanup import purge_ai_conversations
 from app.services.log_writer import redact_body
 from app.utils.redact import redact_text, redact_url
 from app.models.bank_variable import (
@@ -864,7 +865,7 @@ async def delete_operation(project: ProjectWriteDep, session: SessionDep, op_id:
     #
     # 只删挂在**这些会话**下的消息：先取会话 id，再按 conversation_id 删 ——
     # 不能反过来（按 op_id 关联查消息），那需要 JOIN。
-    from app.models.ai_conversation import AIConversation, AIMessage
+    from app.models.ai_conversation import AIConversation
 
     conv_ids = list((await session.execute(
         select(AIConversation.id).where(
@@ -872,16 +873,9 @@ async def delete_operation(project: ProjectWriteDep, session: SessionDep, op_id:
             AIConversation.project_id == project.id,
         )
     )).scalars().all())
-    if conv_ids:
-        await session.execute(
-            delete(AIMessage).where(AIMessage.conversation_id.in_(conv_ids))
-        )
-    await session.execute(
-        delete(AIConversation).where(
-            AIConversation.op_id == op.id,
-            AIConversation.project_id == project.id,
-        )
-    )
+    # 消息/能力授权/动作归属一并清（生产库零外键，见 ai_chain_cleanup）。
+    # 这里按先查出的 id 删：删会话后谓词就查不到它们了。
+    await purge_ai_conversations(session, conv_ids)
     await session.delete(op)
     await session.commit()
 
@@ -1358,11 +1352,40 @@ async def preview_operation(
         # 写入对象不是同一个库，这正是最常见的误操作形态。调用方不可信
         # （前端能改、脚本能改、任何人能直接打 API），所以由服务端绑。
         if body.confirm_write and body.confirm_token:
+            # 票据还要绑「红框上的影响行数」：预览后新增一行匹配数据，旧票
+            # 只绑 SQL/数据源，确认时会把新行一起改掉——用户确认 1 行、实际
+            # 改 2 行（审计 P0-2）。按与预览完全相同的口径重数一次，变了就
+            # 让票据校验失败，要求重新预览。
+            now_n: int | None = None
+            try:
+                count_sql, clamp = derive_count_sql(body.sql_text or "")
+            except AppError:
+                rows_digest = "rows:unknown"
+            else:
+                cnt = await run_db_query(
+                    ds, count_sql, body.timeout_ms, 1,
+                    body.request_ctx or None)
+                cnt_rows = cnt.get("rows") or []
+                now_n = int(list(cnt_rows[0].values())[0]) if cnt_rows else 0
+                if clamp is not None:
+                    now_n = min(now_n, clamp)
+                rows_digest = f"rows:{now_n}"
             ok, why = await _ct.verify(
                 session, body.confirm_token, body.sql_text or "",
                 datasource_id=body.datasource_id,
                 request_ctx=body.request_ctx or None,
                 is_write=True,
+                extra=rows_digest,
+                # 行数变了要说行数（审计 P2-A）：票据里的 extra 不可反解，
+                # 无法区分「行数变了」与「数据源变了」，文案两者都点到。
+                # 计不了行数的分支（INSERT / 多表 UPDATE）没有 now_n，
+                # 不能用 f-string 硬拼（否则正常确认在这里 500）。
+                context_mismatch_message=(
+                    f"影响行数、数据源或绑定参数已变更（当前 {now_n} 行），"
+                    "请重新预览后确认"
+                    if now_n is not None
+                    else "数据源或绑定参数已变更，请重新预览后确认"
+                ),
             )
             if not ok:
                 raise AppError(
@@ -1404,7 +1427,7 @@ async def preview_operation(
                 need_confirm=True, affected_rows=None, count_unavailable=True,
                 confirm_token=_ct.issue(
                     body.sql_text or "", body.datasource_id,
-                    body.request_ctx, True),
+                    body.request_ctx, True, extra="rows:unknown"),
             )
         cnt = await run_db_query(
             ds, count_sql, body.timeout_ms, 1, body.request_ctx or None)
@@ -1417,7 +1440,7 @@ async def preview_operation(
             need_confirm=True, affected_rows=n, count_unavailable=False,
             confirm_token=_ct.issue(
                 body.sql_text or "", body.datasource_id,
-                body.request_ctx, True),
+                body.request_ctx, True, extra=f"rows:{n}"),
         )
 
     # ================= 只读 db / http：直接执行 =================

@@ -13,9 +13,10 @@ Create Date: 2026-10-30
   confirm_request → applied / error，applied 可 undone 一次）；载荷摘要 +
   白名单载荷 + before/after 快照供撤销与审计对账（§7.3/§7.6）。
 
-两表都带级联 FK（user/conversation/project 删除随之清理）；测试库由
-create_all 建出同构 FK，schema.sql 侧按「不建外键」口径由应用层
-cascade 保证（与全库其余表一致）。
+两表的级联 FK **按建库路径决定**：alembic 库（既有表已有外键）建出同构
+FK；schema.sql 建的生产库是零外键契约（共享库账号可能没有 REFERENCES
+权限），不建 FK，由应用层 cascade 保证——与全库其余表一致。判据见
+``_db_has_fks``。
 """
 
 from __future__ import annotations
@@ -29,25 +30,40 @@ branch_labels = None
 depends_on = None
 
 
+def _db_has_fks() -> bool:
+    """按建库路径决定是否建外键。
+
+    schema.sql 建的生产库是**零外键契约**（共享库账号可能没有 REFERENCES
+    权限）；alembic 建的库有外键。看既有 ``mockplat_*`` 表是否已有任意外键
+    即可区分，比 ``SHOW GRANTS`` 可移植。0068/0069 不建外键，所以旧脚本库
+    走到这里仍然是零外键。
+    """
+    return bool(op.get_bind().execute(sa.text(
+        "SELECT 1 FROM information_schema.KEY_COLUMN_USAGE "
+        "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME LIKE 'mockplat_%' "
+        "AND REFERENCED_TABLE_NAME IS NOT NULL LIMIT 1")).first())
+
+
 def upgrade() -> None:
+    has_fks = _db_has_fks()
+
+    def _col(name, type_, *, fk=None, ondelete=None, **kw):
+        """零外键部署上不把 ForeignKey 挂到列上（否则 CREATE TABLE 1142）。"""
+        args = [type_]
+        if has_fks and fk:
+            args.append(sa.ForeignKey(fk, ondelete=ondelete))
+        return sa.Column(name, *args, **kw)
+
     op.create_table(
         "mockplat_ai_capability_grants",
         sa.Column("id", sa.Integer(), autoincrement=True, primary_key=True),
-        sa.Column(
-            "user_id", sa.Integer(),
-            sa.ForeignKey("mockplat_users.id", ondelete="CASCADE"),
-            nullable=False,
-        ),
-        sa.Column(
-            "conversation_id", sa.Integer(),
-            sa.ForeignKey("mockplat_ai_conversations.id", ondelete="CASCADE"),
-            nullable=False,
-        ),
-        sa.Column(
-            "project_id", sa.Integer(),
-            sa.ForeignKey("mockplat_projects.id", ondelete="CASCADE"),
-            nullable=True,
-        ),
+        _col("user_id", sa.Integer(),
+             fk="mockplat_users.id", ondelete="CASCADE", nullable=False),
+        _col("conversation_id", sa.Integer(),
+             fk="mockplat_ai_conversations.id", ondelete="CASCADE",
+             nullable=False),
+        _col("project_id", sa.Integer(),
+             fk="mockplat_projects.id", ondelete="CASCADE", nullable=True),
         sa.Column("capability", sa.String(50), nullable=False),
         sa.Column("action", sa.String(20), nullable=False),
         sa.Column(
@@ -73,21 +89,13 @@ def upgrade() -> None:
     op.create_table(
         "mockplat_ai_actions",
         sa.Column("id", sa.Integer(), autoincrement=True, primary_key=True),
-        sa.Column(
-            "user_id", sa.Integer(),
-            sa.ForeignKey("mockplat_users.id", ondelete="CASCADE"),
-            nullable=False,
-        ),
-        sa.Column(
-            "conversation_id", sa.Integer(),
-            sa.ForeignKey("mockplat_ai_conversations.id", ondelete="CASCADE"),
-            nullable=False,
-        ),
-        sa.Column(
-            "project_id", sa.Integer(),
-            sa.ForeignKey("mockplat_projects.id", ondelete="CASCADE"),
-            nullable=True,
-        ),
+        _col("user_id", sa.Integer(),
+             fk="mockplat_users.id", ondelete="CASCADE", nullable=False),
+        _col("conversation_id", sa.Integer(),
+             fk="mockplat_ai_conversations.id", ondelete="CASCADE",
+             nullable=False),
+        _col("project_id", sa.Integer(),
+             fk="mockplat_projects.id", ondelete="CASCADE", nullable=True),
         sa.Column("capability", sa.String(50), nullable=False),
         sa.Column("action_type", sa.String(30), nullable=False),
         sa.Column("status", sa.String(20), nullable=False),

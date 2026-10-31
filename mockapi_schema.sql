@@ -16,12 +16,12 @@
 --    的版本戳（0001…0069、0007a），不动其它行；但若同库还有别的应用也用 alembic
 --    默认 version_table，多个版本戳会让 alembic 报「多 head」——这种库请勿共库。
 --
--- 建完即写入 alembic_version 版本戳（当前 0070），因此本脚本建的库可直接用
+-- 建完即写入 alembic_version 版本戳（当前 0071），因此本脚本建的库可直接用
 -- `alembic upgrade head` 接管后续升级（否则 upgrade 会从 0001 重放并报 1050）。
 -- 初始管理员：admin / admin123（登录后请立即修改密码）
 --
--- 与 alembic head（0070）的**已知**结构差异（不影响建库，但别把它当逐字节等价）：
---   * 外键：本脚本 0 条；alembic 建的开发库有 40 条（见 DEPLOY.md 两条建库路径说明）。
+-- 与 alembic head（0071）的**已知**结构差异（不影响建库，但别把它当逐字节等价）：
+--   * 外键：本脚本 0 条；alembic 建的开发库有 46 条（见 DEPLOY.md 两条建库路径说明）。
 --   * 索引：除命名外还有**存在性**差异 —— 本脚本独有 api_examples(sort_order)、
 --     datasource_user_grants(preset_id)；alembic 独有 projects(code) 非唯一索引。
 --     另：idx_project_method_path 沿用迁移里的名字，是本脚本里唯一不带 ix_mockplat_ 前缀的索引。
@@ -726,7 +726,9 @@ DROP TABLE IF EXISTS mockplat_ai_actions;
 CREATE TABLE mockplat_ai_actions (
   id INT NOT NULL AUTO_INCREMENT,
   user_id INT NOT NULL,
-  conversation_id INT NOT NULL,
+  -- 0071：可空。删项目动作发生时项目内会话已被级联删除，没有会话可归属；
+  -- 审计记录必须比被审计对象活得久，不能因此写不进去（1048 → 删除 500）。
+  conversation_id INT NULL,
   project_id INT NULL,
   capability VARCHAR(50) NOT NULL,
   -- grant | proposal | confirm_request | applied | undone | error（封闭枚举）
@@ -792,8 +794,8 @@ VALUES ('admin', '$2b$12$aDkyrLgDt9MzFTQDdu2OSecl/I9Fs/4Qt4QEmSmClBP/bMtvbwXYi',
 
 -- ============================================================
 -- alembic 版本戳（P0-3）
--- 本脚本建出的结构与 alembic head（0070）等价（文件头列出的已知差异除外），
--- 故直接标记为已升级到 0070。没有这段时，用本脚本建的库跑 `alembic upgrade head`
+-- 本脚本建出的结构与 alembic head（0071）等价（文件头列出的已知差异除外），
+-- 故直接标记为已升级到 0071。没有这段时，用本脚本建的库跑 `alembic upgrade head`
 -- 会从 0001 重放，立刻因 mockplat_users 已存在报 1050，运维只能手工 stamp。
 -- ⚠️ 新增迁移时同步改这里的版本号（与 alembic head 保持一致）。
 -- ⚠️ 下面的 DELETE 只清「本应用形态」的版本戳（4 位数字 / 0007a），刻意不写成
@@ -806,4 +808,4 @@ CREATE TABLE IF NOT EXISTS alembic_version (
   PRIMARY KEY (version_num)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 DELETE FROM alembic_version WHERE version_num REGEXP '^[0-9]{4}a?$';
-INSERT INTO alembic_version (version_num) VALUES ('0070');
+INSERT INTO alembic_version (version_num) VALUES ('0071');

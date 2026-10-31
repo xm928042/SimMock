@@ -16,9 +16,14 @@ from __future__ import annotations
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.ai_capability_grant import AICapabilityGrant
+from app.services.ai_chain_cleanup import (
+    detach_ai_actions_for_projects,
+    purge_ai_conversations,
+)
 from app.models.ai_config import AIConfig
 from app.models.ai_config_user_grant import AIConfigUserGrant
-from app.models.ai_conversation import AIConversation, AIMessage
+from app.models.ai_conversation import AIConversation
 from app.models.ai_usage import AIUsage
 from app.models.api import Api
 from app.models.asset import Asset
@@ -241,22 +246,30 @@ async def purge_ai_chain_for_projects(
     """删项目时清掉 AI 侧**整条链**（会话/消息/授权/项目域配置）。
 
     这 5 张表在模型上都对 projects 声明了 ``ON DELETE CASCADE``，但生产库
-    （``mockapi_schema.sql`` 零外键）没有 DB 兜底，漏掉就是孤儿行。顺序按
-    引用关系自下而上：消息 → 会话 → 授权 → 配置。
+    （``mockapi_schema.sql`` 零外键）没有 DB 兜底，漏掉就是孤儿行。顺序：
+    项目归属授权 → 消息 → 会话归属授权 → 动作归属置空 → 会话 → 配置授权
+    → 项目域配置（动作行要比会话活得久，所以只置空、不删除）。
 
     ``ai_configs`` 只删 ``project_id`` 非空的（项目自建配置）；系统域配置
     （``scope='system'``，``project_id IS NULL``）是全局共享的，绝不能被某个
     项目删掉带走 —— 授权行由上面两趟按 ``project_id`` 清掉即可。
     """
-    conv_ids = select(AIConversation.id).where(
-        AIConversation.project_id.in_(project_ids)
-    )
+    conv_ids = list((await session.execute(
+        select(AIConversation.id).where(
+            AIConversation.project_id.in_(project_ids)
+        )
+    )).scalars().all())
+    # 能力授权挂在会话上（conversation_id CASCADE），也可能直接挂项目
+    # （全局会话 + 项目作用域）。零外键部署两条都没有 DB 兜底：项目归属
+    # 在这里清，会话归属由 purge_ai_conversations 按会话清（第二轮审计 P0-1）。
     await session.execute(
-        delete(AIMessage).where(AIMessage.conversation_id.in_(conv_ids))
+        delete(AICapabilityGrant).where(
+            AICapabilityGrant.project_id.in_(project_ids)
+        )
     )
-    await session.execute(
-        delete(AIConversation).where(AIConversation.project_id.in_(project_ids))
-    )
+    # 消息 → 会话归属授权 → 动作归属置空 → 会话（共用原语，防三条删除
+    # 路径漂移；第三轮审计 P1-1/P2-4）。
+    await purge_ai_conversations(session, conv_ids)
     await session.execute(
         delete(AIConfigUserGrant).where(
             AIConfigUserGrant.project_id.in_(project_ids)
@@ -316,6 +329,11 @@ async def cascade_delete_projects(
     """
     if not project_ids:
         return
+
+    # AI 动作审计行必须比被审计对象活得久：必须在**任何删除之前**把归属键
+    # 置空。有外键的库里删 Project 会立刻级联删掉会话，之后再按会话子查询
+    # 就找不到 id 了（第三轮审计 P2-1）；零外键库则根本没有 DB 兜底。
+    await detach_ai_actions_for_projects(session, project_ids)
 
     api_ids = [
         aid

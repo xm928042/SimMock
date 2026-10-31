@@ -98,7 +98,7 @@
 | 路径 | 内容 |
 |------|------|
 | `README.md` / `DEPLOY.md` | 本文档 / 生产部署指南 |
-| `backend/` | FastAPI 服务：`app/`（routers / models / services / template）、`alembic/` 迁移（至 0067）|
+| `backend/` | FastAPI 服务：`app/`（routers / models / services / template）、`alembic/` 迁移（至 0071）|
 | `frontend/` | Vue 3 工作台 + `components/workbench/`（DataBank / AiAssist / TemplateEditor …）|
 | `docs/` | 设计规范、里程碑计划、用户手册 |
 | `mockapi_schema.sql` | 完整建表脚本（与 alembic 对齐，含数据银行 / AI 全部新表）|

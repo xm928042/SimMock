@@ -37,14 +37,18 @@ class AIAction(Base):
     )
     conversation_id = Column(
         Integer,
-        ForeignKey("mockplat_ai_conversations.id", ondelete="CASCADE"),
-        nullable=False,
+        # 删项目会连项目内的 AI 会话一起删；审计记录不能跟着消失（同
+        # project_id 的理由）。删项目动作为 NULL。
+        ForeignKey("mockplat_ai_conversations.id", ondelete="SET NULL"),
+        nullable=True,
         index=True,
     )
     # 账户级动作（创建项目）为 NULL。
     project_id = Column(
         Integer,
-        ForeignKey("mockplat_projects.id", ondelete="CASCADE"),
+        # 审计记录必须比被审计对象活得久：删项目时 SET NULL 而不是 CASCADE
+        # （CASCADE 会把「谁删了这个项目」的记录一起删掉）。
+        ForeignKey("mockplat_projects.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
     )

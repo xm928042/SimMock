@@ -30,6 +30,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 import app.models  # noqa: F401  (把全部模型注册进 Base.metadata)
 from app.db import Base, get_session
 from app.main import app
+from app.models.ai_action import AIAction
+from app.models.ai_capability_grant import AICapabilityGrant
 from app.models.ai_config import AIConfig
 from app.models.ai_config_user_grant import AIConfigUserGrant
 from app.models.ai_conversation import AIConversation, AIMessage
@@ -60,6 +62,8 @@ _TRUNCATE = (
     "mockplat_example_versions",
     "mockplat_upstream_snapshots",
     "mockplat_comments",
+    "mockplat_ai_actions",
+    "mockplat_ai_capability_grants",
     "mockplat_ai_messages",
     "mockplat_ai_conversations",
     "mockplat_ai_usage",
@@ -203,6 +207,7 @@ class Universe:
         self.preset: DataSourcePreset | None = None
         self.operation: BankOperation | None = None
         self.conversation: AIConversation | None = None
+        self.global_conversation: AIConversation | None = None
         self.config: AIConfig | None = None
 
 
@@ -304,6 +309,32 @@ async def _universe(session) -> Universe:
     await session.refresh(conv)
     u.conversation = conv
     session.add(AIMessage(conversation_id=conv.id, role="user", content="hi"))
+
+    # AI 代办：能力授权挂在会话上（project_id 可为 NULL），动作审计行同时挂
+    # 用户/会话/项目三条归属。第三轮审计 P2-4：这些行此前不在全集里，删会话 /
+    # 删用户漏清理时孤儿扫描空转，测试全绿。
+    gconv = AIConversation(project_id=None, user_id=u.victim.id,
+                           scope="global", kind="assistant", title="g")
+    session.add(gconv)
+    await session.commit()
+    await session.refresh(gconv)
+    u.global_conversation = gconv
+    session.add(AIMessage(conversation_id=gconv.id, role="user", content="g"))
+    session.add_all([
+        # 项目会话 + 项目作用域
+        AICapabilityGrant(user_id=u.victim.id, conversation_id=conv.id,
+                          project_id=p.id, capability="response_template",
+                          action="create"),
+        # 全局会话 + 项目作用域（删项目要按 project_id 清）
+        AICapabilityGrant(user_id=u.victim.id, conversation_id=gconv.id,
+                          project_id=p.id, capability="project", action="create"),
+        # 全局会话 + 账户级（只随会话/用户失效）
+        AICapabilityGrant(user_id=u.victim.id, conversation_id=gconv.id,
+                          project_id=None, capability="project", action="create"),
+        AIAction(user_id=u.victim.id, conversation_id=conv.id, project_id=p.id,
+                 capability="delete", action_type="applied", status="applied",
+                 target_type="api", target_id=a.id),
+    ])
 
     await session.commit()
     return u
@@ -422,7 +453,27 @@ async def test_delete_ai_conversation_route_leaves_no_orphans(session, client):
     await assert_no_orphans(session)
     assert (await session.execute(
         select(func.count()).select_from(AIMessage)
+        .where(AIMessage.conversation_id == u.conversation.id)
     )).scalar_one() == 0, "删会话后消息行还在（孤儿）"
+
+
+@pytest.mark.asyncio
+async def test_delete_global_conversation_route_leaves_no_orphans(session, client):
+    """删全局会话（统一入口路径）：消息/能力授权/动作归属一并清。
+
+    项目会话与用户删除已覆盖；这条是第三条独立入口 —— 共用原语后仍要
+    逐入口钉住，避免某条入口绕过 helper。
+    """
+    u = await _universe(session)
+    r = await client.delete(
+        f"/api/v1/ai/assistant/conversations/{u.global_conversation.id}",
+        headers=_bearer("fk-victim"),
+    )
+    assert r.status_code == 204, r.text
+    await assert_no_orphans(session)
+    assert (await session.execute(
+        select(func.count()).select_from(AIMessage)
+    )).scalar_one() == 1, "全局会话的消息没删干净或误删了项目会话的消息"
 
 
 @pytest.mark.asyncio

@@ -220,3 +220,62 @@ def test_0070_roundtrip_structure_rows_and_cascade():
         engine.dispose()
     finally:
         _restore_db_url(old_url)
+
+
+def test_0070_zero_fk_db_creates_tables_without_fks():
+    """旧脚本库（零外键）升级 0070/0071 不得引入外键（第二轮审计未验证项）。
+
+    schema.sql 建的生产库零外键，共享库账号可能没有 REFERENCES 权限；
+    0070 若无条件建 FK，旧库按 DEPLOY 的「stamp 0067 → upgrade head」路径
+    会在 0070 直接 1142，0071 的零外键保护根本轮不到执行。
+    """
+    _skip_if_no_mysql()
+    from tests._mysql_probe import _recreate_mysql_db
+    from tests.test_migrations import (
+        _make_alembic_cfg,
+        _mysql_urls,
+        _precreate_system_settings_mysql,
+        _restore_db_url,
+        _set_async_db_url,
+    )
+
+    db = "mockapi_0070nofk"
+    asyncio.run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    _precreate_system_settings_mysql(sync_url)
+    old_url = _set_async_db_url(async_url)
+    cfg = _make_alembic_cfg(async_url)
+    try:
+        command.upgrade(cfg, "0069")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            # 模拟 schema.sql 建库：0069 及之前的表全部没有外键
+            rows = conn.execute(text(
+                "SELECT TABLE_NAME, CONSTRAINT_NAME FROM information_schema.KEY_COLUMN_USAGE "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME LIKE 'mockplat_%' "
+                "AND REFERENCED_TABLE_NAME IS NOT NULL")).fetchall()
+            for table, name in rows:
+                conn.execute(text(
+                    f"ALTER TABLE `{table}` DROP FOREIGN KEY `{name}`"))
+        engine.dispose()
+
+        command.upgrade(cfg, "0070")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            assert _fks(conn, GRANTS) == [], _fks(conn, GRANTS)
+            assert _fks(conn, ACTIONS) == [], _fks(conn, ACTIONS)
+        engine.dispose()
+
+        command.upgrade(cfg, "0071")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            assert _fks(conn, ACTIONS) == [], "0071 在零外键库上补建了外键"
+            assert conn.execute(text(
+                "SELECT IS_NULLABLE FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=:t "
+                "AND COLUMN_NAME='conversation_id'"), {"t": ACTIONS}).scalar() == "YES"
+        engine.dispose()
+    finally:
+        _restore_db_url(old_url)
+        from tests._mysql_probe import _drop_mysql_db
+        asyncio.run(_drop_mysql_db(db))

@@ -37,8 +37,8 @@ FLUSH PRIVILEGES;
 > 两条建库路径的差别要说清，别混着理解：
 >
 > - **用本脚本建的生产库：零数据库级外键**（`FOREIGN KEY` 计数 0），删除级联**全靠应用层**。应用层目前显式覆盖了评论与 AI 用量这 7 条关系（`mockplat_comments` 3 条 CASCADE + 1 条 SET NULL、`mockplat_ai_usage` 1 条 CASCADE + 2 条 SET NULL；见 `app/services/cascade.py` 的 `purge_comments_for_apis` / `purge_comments_for_examples`，以及 `users.py`、`ai_assist.py` 里的显式置空）。
-> - **全新用 alembic 建出来的库：有 40 条数据库级外键**，DB 级级联直接生效（注意：仓库里现成的开发库 `mockapi` 停在 `0066`、只有 38 条，别拿它当基准）。
-> - 所以两者的删除**语义并不等价**：删项目 / 删接口 / 删用户这些主链路应用层已覆盖，但 alembic 侧**另外 33 条外键的 DB 级语义，应用层仍未逐一覆盖**——其中不乏热表（如 `ai_configs.project_id`、`example_versions.example_id`），生产库上这些关系**没有库级兜底**。也别拿 alembic 库的 `SHOW CREATE TABLE` 去反推生产库。
+> - **全新用 alembic 建出来的库：有 46 条数据库级外键**，DB 级级联直接生效（注意：仓库里现成的开发库 `mockapi` 停在 `0066`、只有 38 条，别拿它当基准）。0071 把 `mockplat_ai_actions` 的 conversation/project 两条外键改为 `SET NULL`（数量不变）：删项目/会话时审计行保留，归属键置空。**回退 0071 会先删除 `conversation_id IS NULL` 的审计行**（旧 schema 要求 NOT NULL），回退前先导出这些行；已按新语义删过项目的库不要直接降级。
+> - 所以两者的删除**语义并不等价**：删项目 / 删接口 / 删用户这些主链路应用层已覆盖，但 alembic 侧**另外 39 条外键的 DB 级语义，应用层仍未逐一覆盖**——其中不乏热表（如 `ai_configs.project_id`、`example_versions.example_id`），生产库上这些关系**没有库级兜底**。也别拿 alembic 库的 `SHOW CREATE TABLE` 去反推生产库。
 
 **建表脚本的唯一来源是仓库根目录的 `mockapi_schema.sql`** —— 本文件**不再内嵌** DDL 副本：
 
@@ -230,14 +230,14 @@ curl -f http://localhost/api/v1/health/ready
 
 **禁止**：对任何**有业务数据**的存量库执行。存量库升级一律走 alembic（见下一节「存量升级」）。
 
-> 脚本执行完会**自动写入 `alembic_version = 0067`**（文件尾，与当前 alembic head 一致），
+> 脚本执行完会**自动写入 `alembic_version = 0071`**（文件尾，与当前 alembic head 一致），
 > 所以用它建的库可以直接 `alembic upgrade head` 接管后续升级，**不需要手工 `stamp`**。
 
 ---
 
 ## 存量升级（已有实例如何升级到新版本）
 
-> **schema 变更只有一条真源：alembic 迁移链**（`backend/alembic/versions/`，当前 head 为 **`0067`**）。
+> **schema 变更只有一条真源：alembic 迁移链**（`backend/alembic/versions/`，当前 head 为 **`0071`**）。
 > `mockapi_schema.sql` 只是"全新部署一次性建库"的**快照**，**不是升级工具**——
 > 它是**重建**语义（开头 `DROP TABLE IF EXISTS`，重跑 = 清库，见上一节）。升级一律用 alembic。
 
@@ -250,8 +250,8 @@ SELECT version_num FROM alembic_version;
 
 | 现场 | 判据 | 动作 |
 |---|---|---|
-| **新脚本建的库** | 表存在，且版本是 `0067` | **什么都不用做**，已经在 head 上（脚本尾部自动写了版本戳，不需要手工 `stamp`） |
-| **旧脚本建的库**（老版本 `mockapi_schema.sql`） | 表不存在（`ERROR 1146`），**或**表存在但**一行都没有** | **`alembic stamp 0067`**，**不要** `upgrade`（没有版本戳时 upgrade 会从 `0001` 重放 → `1050`） |
+| **新脚本建的库** | 表存在，且版本是 `0071` | **什么都不用做**，已经在 head 上（脚本尾部自动写了版本戳，不需要手工 `stamp`） |
+| **旧脚本建的库**（老版本 `mockapi_schema.sql`） | 表不存在（`ERROR 1146`），**或**表存在但**一行都没有** | 先 `alembic stamp <旧脚本文件尾的版本号>`（如 `0067`），再 `alembic upgrade head`；**不要**直接 `upgrade`（没有版本戳时 upgrade 会从 `0001` 重放 → `1050`） |
 | **alembic 管的库** | 有其它版本号（`0001`…`0066`、`0007a` 等） | `alembic upgrade head` |
 
 > ⚠️ 旧库**不要**直接 `alembic upgrade head`：没有版本戳时它会从 `0001` 开始重放 68 个迁移，
@@ -276,10 +276,9 @@ mysqldump -h MySQL-IP -P 3306 -u your-user -p \
 **方式 A（推荐，容器内跑）**——镜像里已带 `alembic.ini`、`alembic/`，`WORKDIR=/app`，`/venv/bin` 在 `PATH` 上：
 
 ```bash
-# 只有「旧脚本建的库」需要这一行补版本戳（新脚本建的库已有 0067，跳过；alembic 管的库也跳过）
+# 只有「旧脚本建的库」需要补版本戳：先 stamp 它自带的那版（如 0067），再 upgrade head
+# （新脚本建的库已有 0071，跳过；alembic 管的库也跳过）
 docker exec mockapi-app sh -c 'MOCKAPI_JWT_SECRET=$(cat /app/data/jwt_secret) alembic stamp 0067'
-
-# 升级到最新
 docker exec mockapi-app sh -c 'MOCKAPI_JWT_SECRET=$(cat /app/data/jwt_secret) alembic upgrade head'
 ```
 
