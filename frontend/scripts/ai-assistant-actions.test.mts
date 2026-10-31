@@ -178,8 +178,12 @@ for (const [fn, previewCall] of [
   const body = sliceFn(fn)
   yes(body.length > 0 && !body.includes(previewCall),
     `${fn} 点击时不再重算 preview（旧卡不能按新基线执行）`)
-  yes(body.includes('hydrateActionCard(card'),
-    `${fn} 先等卡片完成 preview（拿到与展示同源的摘要）`)
+  // 第五轮审计 P0 残留：apply 不能「摘要为空就现补一次 preview」——
+  // 那在初始核对失败/慢网络时又退回点击时换基线。没有卡片摘要就拒绝执行。
+  yes(!body.includes('hydrateActionCard(card'),
+    `${fn} 不在点击时补 preview（失败后只能重新展示，不能继续）`)
+  yes(body.includes('if (!card.payload_digest) return'),
+    `${fn} 摘要缺失直接失败（不签票、不 apply）`)
 }
 
 console.log('\n== ActionCard 组件契约 ==')
@@ -204,6 +208,13 @@ yes(cardCode.includes("t('aiAssistant.actionImpact')"), '删除卡渲染影响�
 // 删除没有撤销实现（M15：C7 依赖回收站）：applied 卡不能摆一个点了必失败的按钮。
 yes(/v-if="undoable"/.test(cardCode) && /capability !== 'delete'/.test(cardCode),
   '删除动作的已执行卡不显示撤销按钮')
+// 第五轮审计 P0：核对完成前确认按钮必须禁用；核对失败给出可读提示。
+yes(/:disabled="!card\.payload_digest"/.test(cardCode),
+  '确认按钮在 preview 摘要就绪前禁用（禁止点击时补基线）')
+yes(cardCode.includes("t('aiAssistant.actionPreviewing')"),
+  '核对中状态走 i18n（actionPreviewing）')
+yes(cardCode.includes("t('aiAssistant.actionPreviewFailed')"),
+  '核对失败提示走 i18n（actionPreviewFailed）')
 
 console.log('\n== 消息渲染接卡 ==')
 yes(/ActionCard/.test(bubbleCode) || /ActionCard/.test(dockCode),
@@ -220,6 +231,7 @@ const required = [
   'actionGrantBody', 'actionDiffTitle', 'actionDeleteTitle',
   'actionIrrecoverable', 'actionImpact', 'actionApplied', 'actionApplyFailed',
   'actionUndone', 'actionUndoFailed', 'actionExpired', 'actionManualHint',
+  'actionPreviewing', 'actionPreviewFailed',
   // C8 SQL 卡（M-3 接线）：标题、保存说明、名称、试运行两态、生成说明
   'actionSqlDiffTitle', 'actionSqlSaveHint', 'actionSqlName',
   'actionSqlRunOk', 'actionSqlRunFailed', 'actionSqlExplain',

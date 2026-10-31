@@ -1686,6 +1686,31 @@ async def confirm_and_delete_targets(
             return False, "删除结果与确认清单不一致，请检查", None
         await cascade_delete_projects(session, ids)
 
+    # 删除留痕（第五轮审计 P1）：审计行是**唯一**一份全量快照。
+    # 不再往 AIAction.snapshot_before 抄第二份：那是没有上限的 JSON 列，
+    # 大项目删除时会与审计行重复存储，并可能撞 MySQL max_allowed_packet
+    # （票据已被消费 → 500）。write_audit 统一做 256 KiB 字段瘦身，
+    # 还原链路（含 truncated_fields 拒绝）与人工删除完全同源。
+    from app.services.audit_writer import write_audit
+
+    audit_project_id = None if target_type == "project" else project_id
+    for tid in sorted(ids):
+        row = by_id[tid]
+        name = row.path if target_type == "api" else getattr(row, "name", "")
+        await write_audit(
+            session,
+            project_id=audit_project_id,
+            user=f"ai:{user.username}"[:50],
+            action="delete",
+            resource_type=target_type,
+            resource_id=tid,
+            # resource_name 列是 VARCHAR(200)，API path 最长 255；
+            # 不截断会在 strict mode 抛 1406，把整个删除回滚成 500。
+            resource_name=str(name or "")[:200],
+            snapshot_before=snapshots_before.get(tid),
+            snapshot_after=None,
+        )
+
     action = AIAction(
         user_id=user.id,
         # 删项目时项目行与会话行都已不存在：写 project_id/conversation_id
@@ -1701,14 +1726,9 @@ async def confirm_and_delete_targets(
         payload=filter_payload(payload, {
             "target_type", "target_ids", "project_id", "names", "impact_digest",
         }),
-        # 删除前全量快照（P1-2）：审计页的「还原」按它重建目标。
-        snapshot_before=(
-            {"items": [
-                {"id": tid, "type": target_type,
-                 "snapshot": snapshots_before[tid]}
-                for tid in sorted(snapshots_before)
-            ]} if snapshots_before else None
-        ),
+        # 全量快照只留在审计行（write_audit 会瘦身）；这里再存一份没有
+        # 上限的副本会重复膨胀并可能撞包体上限（第五轮审计 P1）。
+        snapshot_before=None,
         # 实时名称快照（审计 I-1）：来自执行前重读的 ORM 行，不是客户端
         # names——业务审计表（人查的主表）用它回答「删了哪些数据」。
         snapshot_after={"deleted_ids": sorted(ids),

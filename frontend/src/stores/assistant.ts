@@ -288,6 +288,18 @@ export const useAssistantStore = defineStore('assistant', () => {
     }
   }
 
+  /** preview 的 before 可能是字符串（模板/SQL）或数组（C5 前置步骤）。 */
+  function beforeText(value: unknown): string | null | undefined {
+    if (typeof value === 'string' || value == null) {
+      return value as string | null | undefined
+    }
+    try {
+      return JSON.stringify(value, null, 2)
+    } catch {
+      return undefined
+    }
+  }
+
   /** 卡片载荷（C4 响应正文 / C5 前置步骤）， hydrate 与 apply 共用一份。 */
   function templatePayloadOf(card: ActionCardState): TemplatePayload | null {
     if (card.payload_kind === 'pre_steps') {
@@ -352,7 +364,7 @@ export const useAssistantStore = defineStore('assistant', () => {
         if (conversationId.value !== cid || prev.requires_grant) return false
         // 服务端真值的 before 回填；after 保持模型原文——它是用户确认的
         // 载荷，不能被展示层顺手改写（改了就与票据摘要不是同一份）。
-        card.before = prev.before ?? card.before
+        card.before = beforeText(prev.before) ?? card.before
         card.payload_digest = prev.payload_digest
         return Boolean(prev.payload_digest)
       }
@@ -365,7 +377,7 @@ export const useAssistantStore = defineStore('assistant', () => {
         ...payload,
       })
       if (conversationId.value !== cid || prev.requires_grant) return false
-      card.before = prev.before ?? card.before
+      card.before = beforeText(prev.before) ?? card.before
       card.example_name = prev.target?.name ?? card.example_name
       card.payload_digest = prev.payload_digest
       return Boolean(prev.payload_digest)
@@ -374,23 +386,40 @@ export const useAssistantStore = defineStore('assistant', () => {
     }
   }
 
-  /** 确保卡片已绑定 preview 摘要；已有则直接复用（含正在进行的那一次）。 */
+  /** 确保卡片已绑定 preview 摘要；已在跑就复用同一份。 */
   function hydrateActionCard(
     card: ActionCardState,
     cid: number | null = conversationId.value,
   ): Promise<boolean> {
-    if (card.payload_digest) return Promise.resolve(true)
+    if (card.payload_digest) {
+      card.hydrating = false
+      card.preview_failed = false
+      return Promise.resolve(true)
+    }
     if (cid === null) return Promise.resolve(false)
     const running = hydrating.get(card)
     if (running) return running
-    const pending = runHydrate(card, cid).finally(() => {
-      hydrating.delete(card)
-    })
+    card.hydrating = true
+    card.preview_failed = false
+    const pending = runHydrate(card, cid)
+      .then((ok) => {
+        // 失败 ≠ 可以退化成「点击时再 preview」：没有可信基线就保持禁用，
+        // 由用户取消后重来（第五轮审计 P0 残留）。
+        card.preview_failed = !ok
+        return ok
+      })
+      .finally(() => {
+        card.hydrating = false
+        hydrating.delete(card)
+      })
     hydrating.set(card, pending)
     return pending
   }
 
-  /** 确认失败后清摘要并重新预览：卡片展示的是当前状态，下次点击按新基线签票。 */
+  /**
+   * 确认失败后清摘要并重新预览：卡片展示的是当前状态，下次点击按新基线签票。
+   * 重新预览完成前 payload_digest 为空，确认按钮保持禁用——用户必须再看一眼。
+   */
   function refreshAfterFailure(card: ActionCardState, cid: number): void {
     card.payload_digest = undefined
     void hydrateActionCard(card, cid)
@@ -409,10 +438,10 @@ export const useAssistantStore = defineStore('assistant', () => {
     // 的错配，只是换了方向）。解析不出合法步骤就失败，不部分采纳。
     const payload = templatePayloadOf(card)
     if (payload === null) return 'failed'
+    // 没有卡片出现时核对的摘要 = 用户没看过执行清单：拒绝执行，绝不在
+    // 点击时补一次 preview（那正是旧 P0 的静默换基线）。
+    if (!card.payload_digest) return 'failed'
     try {
-      if (!(await hydrateActionCard(card, cid)) || !card.payload_digest) {
-        return 'failed'
-      }
       const tokenRes = await issueConfirmToken({
         conversation_id: cid,
         kind: 'template',
@@ -446,10 +475,9 @@ export const useAssistantStore = defineStore('assistant', () => {
     const cid = conversationId.value
     const base = buildSqlCardRequest(card, cid)
     if (base === null) return 'failed'
+    // 同上：摘要只能来自卡片出现时的 preview，点击时补算等于换基线。
+    if (!card.payload_digest) return 'failed'
     try {
-      if (!(await hydrateActionCard(card, cid)) || !card.payload_digest) {
-        return 'failed'
-      }
       const tokenRes = await issueConfirmToken({
         ...base,
         kind: 'sql',
@@ -469,10 +497,8 @@ export const useAssistantStore = defineStore('assistant', () => {
   async function applyProjectCard(card: ActionCardState): Promise<'applied' | 'expired' | 'failed'> {
     const cid = conversationId.value
     if (cid === null || !card.code) return 'failed'
+    if (!card.payload_digest) return 'failed'
     try {
-      if (!(await hydrateActionCard(card, cid)) || !card.payload_digest) {
-        return 'failed'
-      }
       const tokenRes = await issueConfirmToken({
         conversation_id: cid,
         kind: 'project',
@@ -502,10 +528,9 @@ export const useAssistantStore = defineStore('assistant', () => {
   async function applyDeleteCard(card: ActionCardState): Promise<'applied' | 'expired' | 'failed'> {
     const cid = conversationId.value
     if (cid === null || !card.target_type || !card.target_ids) return 'failed'
+    // 删除的影响清单必须已经展示（targets 回填 + 摘要同时来自 preview）。
+    if (!card.payload_digest) return 'failed'
     try {
-      if (!(await hydrateActionCard(card, cid)) || !card.payload_digest) {
-        return 'failed'
-      }
       const tokenRes = await issueConfirmToken({
         conversation_id: cid,
         kind: 'delete',

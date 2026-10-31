@@ -449,6 +449,10 @@ export interface ActionCardState {
    * hydrate 后要求用户再看一眼。
    */
   payload_digest?: string
+  /** 卡片正在向服务端核对执行清单（此时确认按钮必须禁用）。 */
+  hydrating?: boolean
+  /** 核对失败：没有可信基线，不能确认（只能取消后重来）。 */
+  preview_failed?: boolean
 }
 
 /**

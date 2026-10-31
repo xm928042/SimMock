@@ -70,6 +70,8 @@ export default {
   actionUndone: '已撤销',
   actionUndoFailed: '撤销被拒绝',
   actionExpired: '确认已过期，请重新预览',
+  actionPreviewing: '正在核对执行清单…',
+  actionPreviewFailed: '无法核对执行清单，请取消后重试',
   actionManualHint: '你可以手动完成：',
   actionRecoverable: '可恢复',
   actionRecoverableFalse: '不可恢复',

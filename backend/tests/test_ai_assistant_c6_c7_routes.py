@@ -473,6 +473,14 @@ async def test_c7_apply_api_audit_has_restorable_snapshot(session):
     assert isinstance(snap, dict), "审计快照不能是占位/空值"
     assert snap["method"] == "GET" and snap["path"] == "/del"
     assert [e["name"] for e in snap["examples"]] == ["ex"]
+    # 真正走一遍还原函数（审计 P2-7）：只断言字段形状抓不到
+    # restore_api_from_snapshot 的回归。测试库每例清空，不落残留。
+    from app.services.recycle import restore_api_from_snapshot
+
+    restored = await restore_api_from_snapshot(session, proj.id, snap)
+    await session.flush()
+    assert restored.path == "/del" and restored.method == "GET"
+    assert restored.id is not None
 
 
 async def test_c7_apply_without_token_rejected(session):

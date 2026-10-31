@@ -71,6 +71,8 @@ export default {
   actionUndone: 'Undone',
   actionUndoFailed: 'The undo was rejected',
   actionExpired: 'Confirmation expired. Preview again to continue',
+  actionPreviewing: 'Checking the exact action list…',
+  actionPreviewFailed: 'Could not verify the action list. Cancel and try again',
   actionManualHint: 'You can do it manually:',
   actionRecoverable: 'Recoverable',
   actionRecoverableFalse: 'Not recoverable',

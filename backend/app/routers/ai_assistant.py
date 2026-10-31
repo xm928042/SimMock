@@ -960,44 +960,8 @@ async def apply_delete(
             ErrorCode.BAD_REQUEST, err or "执行被拒绝",
             key="errors.aiAssistant.applyRejected",
         )
-    # 删除必须留痕（Task 8 实测抓到的缺口；与 C6/C4 apply、undo 同一约束）。
-    # 名称与 ID 清单都从 AIAction 行取（审计 I-1）：target_ids 是服务端
-    # 去重后的集合（客户端重复 ID 不虚增审计行），deleted[] 是执行前重读
-    # 的实时名称（客户端 names 可为空/错位，不可信）。
-    from app.services.audit_writer import write_audit
-
-    from app.models.ai_action import AIAction as _AA
-
-    action_row = await session.get(_AA, action_id)
-    audit_type = {"bank_variable": "bank_variable", "api": "api",
-                  "project": "project"}.get(payload.target_type,
-                                            payload.target_type)
-    deleted = (action_row.snapshot_after or {}).get("deleted") or [] \
-        if action_row is not None else []
-    # 删除前全量快照（第四轮审计 P1-2）：值来自 AIAction.snapshot_before，
-    # 由服务层在持锁时用 dump_project_full / dump_api_full 生成。审计页的
-    # 「还原」只认非空 snapshot_before —— 写占位字典会让按钮出现，点下去
-    # 项目变空壳、接口 500（占位不再是「可还原」的信号）。
-    snapshots_before: dict[int, dict | None] = {}
-    if action_row is not None and isinstance(action_row.snapshot_before, dict):
-        for entry in action_row.snapshot_before.get("items") or []:
-            if isinstance(entry, dict) and "id" in entry:
-                snapshots_before[int(entry["id"])] = entry.get("snapshot")
-    # 删项目时项目行已不存在：带 project_id 插入会让 FK 部署（开发/维护库）
-    # 报 1452，整个删除回滚成 500（审计 P0-2）。审计行本身保留，项目身份
-    # 在 resource_name / snapshot 里可追溯。
-    audit_project_id = (
-        None if payload.target_type == "project" else payload.project_id
-    )
-    for item in deleted:
-        await write_audit(
-            session, project_id=audit_project_id,
-            user=f"ai:{current_user.username}"[:50], action="delete",
-            resource_type=audit_type, resource_id=item["id"],
-            resource_name=str(item.get("name") or ""),
-            snapshot_before=snapshots_before.get(item["id"]),
-            snapshot_after=None,
-        )
+    # 删除留痕在 confirm_and_delete_targets 内部完成（第五轮审计 P1）：
+    # 审计行与删除同一事务，全量快照只存一份并由 write_audit 统一瘦身。
     await session.commit()
     return {"applied": True, "action_id": action_id,
             "target_type": payload.target_type}

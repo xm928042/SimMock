@@ -14,6 +14,15 @@
 -->
 <template>
   <div class="ai-card" :class="`ai-card--${card.kind}`" role="group">
+    <!-- 卡片出现后必须先向服务端核对执行清单；核对完成前确认按钮禁用，
+         核对失败则只能取消。绝不在点击时补算基线（第五轮审计 P0）。 -->
+    <p v-if="showPreviewState && card.hydrating" class="ai-card-meta">
+      {{ t('aiAssistant.actionPreviewing') }}
+    </p>
+    <p v-else-if="showPreviewState && card.preview_failed" class="ai-card-warning">
+      {{ t('aiAssistant.actionPreviewFailed') }}
+    </p>
+
     <!-- 授权卡 -->
     <template v-if="card.kind === 'grant'">
       <p class="ai-card-title">
@@ -103,7 +112,7 @@
         <span>{{ card.explain }}</span>
       </p>
       <div class="ai-card-acts">
-        <button type="button" class="ai-btn ai-btn--primary" @click="emit('confirm')">
+        <button type="button" class="ai-btn ai-btn--primary" :disabled="!card.payload_digest" @click="emit('confirm')">
           {{ t('aiAssistant.actionConfirm') }}
         </button>
         <button type="button" class="ai-btn" @click="emit('cancel')">
@@ -131,7 +140,7 @@
       </p>
       <p class="ai-card-warning">{{ t('aiAssistant.actionIrrecoverable') }}</p>
       <div class="ai-card-acts">
-        <button type="button" class="ai-btn ai-btn--danger" @click="emit('confirm')">
+        <button type="button" class="ai-btn ai-btn--danger" :disabled="!card.payload_digest" @click="emit('confirm')">
           {{ t('aiAssistant.actionConfirm') }}
         </button>
         <button type="button" class="ai-btn" @click="emit('cancel')">
@@ -156,7 +165,7 @@
         </li>
       </ul>
       <div class="ai-card-acts">
-        <button type="button" class="ai-btn ai-btn--primary" @click="emit('confirm')">
+        <button type="button" class="ai-btn ai-btn--primary" :disabled="!card.payload_digest" @click="emit('confirm')">
           {{ t('aiAssistant.actionConfirm') }}
         </button>
         <button type="button" class="ai-btn" @click="emit('cancel')">
@@ -210,6 +219,12 @@ const { t } = useI18n()
 
 /** 删除动作没有撤销实现（M15），不显示必失败的「撤销」。 */
 const undoable = computed(() => props.card.capability !== 'delete')
+
+/** 需要「先核对执行清单」的三种待确认卡（授权卡没有清单）。 */
+const showPreviewState = computed(() =>
+  props.card.kind === 'diff' || props.card.kind === 'delete'
+  || props.card.kind === 'project',
+)
 
 /**
  * C8 的 diff 卡（SQL 操作）。判定走与 dock 完全相同的纯函数——
@@ -330,6 +345,18 @@ const recoverText = computed(() =>
 .ai-btn:hover {
   border-color: var(--mp-color-primary);
   color: var(--mp-color-primary);
+}
+.ai-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.ai-btn:disabled:hover {
+  border-color: var(--mp-color-border);
+  color: var(--mp-color-text-regular);
+}
+.ai-btn--primary:disabled:hover {
+  border-color: var(--mp-color-primary);
+  color: #fff;
 }
 .ai-btn--primary {
   border-color: var(--mp-color-primary);
