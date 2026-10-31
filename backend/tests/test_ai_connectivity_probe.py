@@ -409,3 +409,295 @@ async def test_invalid_port_is_a_failure_not_an_exception():
             api_format="openai_chat")
         assert out["ok"] is False, url
         assert "端口" in out["detail"], out["detail"]
+
+
+# ---------------------------------------------------------------------------
+# 第二轮审计（2026-10-31）：脱敏面 / 200 判据 / models 语义 / 异常边界
+# ---------------------------------------------------------------------------
+
+async def test_key_echoed_in_models_names_is_masked(monkeypatch):
+    """上游可以把 Key 放进模型名；models 字段也必须脱敏（审计 P0-1）。"""
+    key = "sk-live-abcdef0123456789"
+    body = {"data": [{"id": key}, {"id": "model-" + key}]}
+    fake = _Client(gets=[_Resp(200, json.dumps(body), body)])
+    _wire(monkeypatch, fake)
+
+    out = await ai_mod.test_connectivity(
+        "https://x/v1", key, "m", "models", "openai_chat")
+
+    assert out["ok"] is True
+    assert all(key not in m for m in out["models"]), out["models"]
+    assert all("***" in m for m in out["models"]), out["models"]
+
+
+async def test_key_in_url_query_is_masked_in_url_and_tried(monkeypatch):
+    """Key 在 URL query 里时，url / tried 字段同样不能回显（审计 P0-1）。"""
+    key = "sk-live-abcdef0123456789"
+    base = "https://x/v1?token=" + key
+    body = {"data": [{"id": "m1"}]}
+    fake = _Client(gets=[_Resp(200, json.dumps(body), body)])
+    _wire(monkeypatch, fake)
+
+    out = await ai_mod.test_connectivity(
+        base, key, "m1", "models", "openai_chat")
+
+    assert key not in out["url"], out["url"]
+    assert all(key not in u for u in out["tried"]), out["tried"]
+
+
+async def test_key_wrapped_across_lines_is_masked(monkeypatch):
+    """上游按行宽折断 Key（"sk-liv\\ne-..."）时，精确匹配失效（审计 P0-2）。"""
+    key = "sk-live-abcdef0123456789"
+    err = {"error": {"message": "invalid key: sk-liv\ne-abcdef0123456789"}}
+    fake = _Client(posts=[_Resp(400, json.dumps(err), err)])
+    _wire(monkeypatch, fake)
+
+    out = await ai_mod.test_connectivity(
+        "https://x/v1", key, "m", "chat", "openai_chat")
+
+    assert out["ok"] is False
+    assert "sk-liv" not in out["detail"], out["detail"]
+    assert key not in out["detail"].replace("\n", ""), out["detail"]
+
+
+async def test_url_encoded_key_is_masked(monkeypatch):
+    """Key 含 / + = 时上游可能按百分号编码回显（审计 P0-2）。"""
+    import urllib.parse
+
+    key = "sk-a/b+c=d"
+    enc = urllib.parse.quote(key, safe="")
+    err = {"error": {"message": "key=" + enc}}
+    fake = _Client(posts=[_Resp(400, json.dumps(err), err)])
+    _wire(monkeypatch, fake)
+
+    out = await ai_mod.test_connectivity(
+        "https://x/v1", key, "m", "chat", "openai_chat")
+
+    assert key not in urllib.parse.unquote(out["detail"]), out["detail"]
+
+
+async def test_long_key_is_masked_before_truncation(monkeypatch):
+    """先脱敏再截断：长 Key 被截断后就匹配不到了（审计 P1-1）。"""
+    key = "sk-" + "A" * 400
+    err = {"error": {"message": "Incorrect API key provided: " + key}}
+    fake = _Client(posts=[_Resp(400, json.dumps(err), err)])
+    _wire(monkeypatch, fake)
+
+    out = await ai_mod.test_connectivity(
+        "https://x/v1", key, "m", "chat", "openai_chat")
+
+    assert "A" * 20 not in out["detail"], out["detail"]
+    assert "***" in out["detail"], out["detail"]
+
+
+def test_base64_unpadded_key_is_masked():
+    import base64
+
+    key = "sk-live-abcdef012345678"
+    raw = base64.b64encode(key.encode()).decode().rstrip("=")
+    masked = ai_mod._mask_secret("key=" + raw, key)
+    assert raw not in masked, masked
+
+
+def test_ellipsis_truncated_key_is_masked():
+    key = "sk-live-abcdef0123456789"
+    trunc = key[:8] + "..." + key[-4:]
+    masked = ai_mod._mask_secret("provided: " + trunc, key)
+    assert trunc not in masked, masked
+
+
+@pytest.mark.parametrize("body", [
+    {"choices": [{}]},
+    {"choices": ["x"]},
+    {"choices": [{"message": {}}]},
+    {"choices": [{"message": None}]},
+    {"choices": []},
+    {},
+])
+async def test_chat_200_shapes_without_content_are_failures(monkeypatch, body):
+    """200 只证明 HTTP 成功：形状不对的 JSON 不算「模型能回答」。"""
+    fake = _Client(posts=[_Resp(200, json.dumps(body), body)])
+    _wire(monkeypatch, fake)
+
+    out = await ai_mod.test_connectivity(
+        "https://x/v1", "k", "m", "chat", "openai_chat")
+
+    assert out["ok"] is False, body
+
+
+async def test_models_empty_list_is_failure(monkeypatch):
+    """`/models` 返回 200 但列表为空：不能判可用（审计 P1）。"""
+    body = {"data": []}
+    fake = _Client(gets=[_Resp(200, json.dumps(body), body)])
+    _wire(monkeypatch, fake)
+
+    out = await ai_mod.test_connectivity(
+        "https://x/v1", "k", "m", "models", "openai_chat")
+
+    assert out["ok"] is False
+    assert "为空" in out["detail"], out["detail"]
+
+
+async def test_models_all_malformed_items_is_failure(monkeypatch):
+    """元素全缺 id/name 时模型列表实际为空，同样不能判可用。"""
+    body = {"data": [{"foo": 1}, 42, None]}
+    fake = _Client(gets=[_Resp(200, json.dumps(body), body)])
+    _wire(monkeypatch, fake)
+
+    out = await ai_mod.test_connectivity(
+        "https://x/v1", "k", "m", "models", "openai_chat")
+
+    assert out["ok"] is False
+
+
+async def test_models_falls_back_to_models_array(monkeypatch):
+    """有的网关把列表放在 models 而不是 data 下。"""
+    body = {"models": [{"id": "m9"}]}
+    fake = _Client(gets=[_Resp(200, json.dumps(body), body)])
+    _wire(monkeypatch, fake)
+
+    out = await ai_mod.test_connectivity(
+        "https://x/v1", "k", "m", "models", "openai_chat")
+
+    assert out["ok"] is True
+    assert out["models"] == ["m9"]
+
+
+async def test_models_list_capped_at_20(monkeypatch):
+    body = {"data": [{"id": f"m{i}"} for i in range(30)]}
+    fake = _Client(gets=[_Resp(200, json.dumps(body), body)])
+    _wire(monkeypatch, fake)
+
+    out = await ai_mod.test_connectivity(
+        "https://x/v1", "k", "m", "models", "openai_chat")
+
+    assert len(out["models"]) == 20
+
+
+async def test_unknown_probe_mode_rejected_without_request(monkeypatch):
+    """非法探测方式不能静默降级成 auto（会偷偷烧 token）。"""
+    fake = _Client()
+    _wire(monkeypatch, fake)
+
+    out = await ai_mod.test_connectivity(
+        "https://x/v1", "k", "m", "bogus", "openai_chat")
+
+    assert out["ok"] is False
+    assert "未知的探测方式" in out["detail"], out["detail"]
+    assert fake.gets == [] and fake.posts == []
+
+
+async def test_url_control_chars_are_readable_failure():
+    out = await ai_mod.test_connectivity(
+        "https://x/v1\x00", "k", "m", "chat", "openai_chat")
+    assert out["ok"] is False
+    assert "控制字符" in out["detail"], out["detail"]
+
+
+async def test_userinfo_and_zero_port_are_readable_failures():
+    """直接测地址门：走 test_connectivity 会在变异后真的发网络请求。"""
+    ok, reason = await ai_mod._check_outbound_url("https://user:pass@x/v1")
+    assert ok is False and "账号密码" in reason, reason
+
+    ok, reason = await ai_mod._check_outbound_url("https://example.com:0/v1")
+    assert ok is False and "端口" in reason, reason
+
+
+async def test_malformed_ipv6_is_readable_failure():
+    out = await ai_mod.test_connectivity(
+        "http://[::1/v1", "k", "m", "chat", "openai_chat")
+    assert out["ok"] is False
+    assert "URL 格式不合法" in out["detail"], out["detail"]
+
+
+async def test_client_construction_error_becomes_result(monkeypatch):
+    """client 构造抛 AppError 时不能穿透成 500（审计 P0）。"""
+    from app.errors import AppError, ErrorCode
+
+    def _boom(proxy, timeout):
+        raise AppError(ErrorCode.BAD_REQUEST, "出口代理地址无效（须以 http:// 开头）")
+
+    async def _get(client, url, **kwargs):
+        return await client.get(url, headers=kwargs.get("headers"))
+
+    async def _ok(url):
+        return True, ""
+
+    monkeypatch.setattr(ai_mod, "_client_for", _boom)
+    monkeypatch.setattr(ai_mod, "_pinned_get", _get)
+    monkeypatch.setattr(ai_mod, "_check_outbound_url", _ok)
+
+    out = await ai_mod.test_connectivity(
+        "https://x/v1", "k", "m", "models", "openai_chat")
+
+    assert out["ok"] is False
+    # 必须由探测内部的 except 转成结果；wrapper 兜底会说「连通测试失败：」
+    assert "API 地址不可用" in out["detail"], out["detail"]
+    assert "代理" in out["detail"], out["detail"]
+
+
+async def test_wrapper_turns_unexpected_exception_into_masked_result(monkeypatch):
+    """公开入口兜底：任何异常都变成结果，且异常文本里的 Key 也要脱敏。"""
+    key = "sk-live-abcdef0123456789"
+
+    async def _boom(*args, **kwargs):
+        raise RuntimeError(f"internal failure with key {key}")
+
+    monkeypatch.setattr(ai_mod, "_probe_connectivity", _boom)
+
+    out = await ai_mod.test_connectivity(
+        "https://x/v1", key, "m", "auto", "openai_chat")
+
+    assert out["ok"] is False
+    assert "RuntimeError" in out["detail"], out["detail"]
+    assert key not in out["detail"], out["detail"]
+
+
+def test_validate_ai_base_url_rejects_control_chars():
+    from app.errors import AppError
+
+    for bad in ("https://x/v1\x00", "https://x/\nv1", "https://x/v\t1"):
+        with pytest.raises(AppError):
+            ai_mod.validate_ai_base_url(bad)
+
+
+async def test_proxy_env_only_http_proxy_does_not_affect_https(monkeypatch):
+    """只设 HTTP_PROXY 时 HTTPS 目标不走代理，不能被当成走代理而跳过钉 IP。"""
+    for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",
+              "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.example:8080")
+
+    client = ai_mod._client_for(None, 5)
+    try:
+        assert ai_mod._url_uses_proxy(client, "https://api.example.com/v1") is False
+        assert ai_mod._url_uses_proxy(client, "http://api.example.com/v1") is True
+    finally:
+        await client.aclose()
+
+
+async def test_proxy_no_proxy_excludes_host(monkeypatch):
+    for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",
+              "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:8080")
+    monkeypatch.setenv("NO_PROXY", "api.example.com")
+
+    client = ai_mod._client_for(None, 5)
+    try:
+        assert ai_mod._url_uses_proxy(client, "https://api.example.com/v1") is False
+        assert ai_mod._url_uses_proxy(client, "https://other.example.com/v1") is True
+    finally:
+        await client.aclose()
+
+
+async def test_short_key_does_not_scrub_model_names(monkeypatch):
+    """1 字符 Key 对 models 做子串替换会毁掉模型名；短 Key 只洗 detail。"""
+    body = {"data": [{"id": "muse-spark"}]}
+    fake = _Client(gets=[_Resp(200, json.dumps(body), body)])
+    _wire(monkeypatch, fake)
+
+    out = await ai_mod.test_connectivity(
+        "https://x/v1", "k", "m", "models", "openai_chat")
+
+    assert out["models"] == ["muse-spark"], out["models"]

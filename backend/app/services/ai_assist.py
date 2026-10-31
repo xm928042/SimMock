@@ -269,7 +269,7 @@ async def _pinned_post(client: "httpx.AsyncClient", url: str, **kwargs: Any):
     # 显式代理下 httpcore 用 CONNECT 目标 IP 做 TLS server_hostname，会忽略
     # sni_hostname 扩展（httpcore/_async/http_proxy.py），此时只能交回原
     # URL 让代理按域名 CONNECT；无代理时钉 IP + sni 扩展，证书按域名校验。
-    if parsed.scheme == "https" and getattr(client, "_mockapi_via_proxy", False):
+    if parsed.scheme == "https" and _url_uses_proxy(client, url):
         return await client.post(url, **kwargs)
     ip = str(ips[0])
     netloc = f"[{ip}]" if ":" in ip else ip
@@ -307,7 +307,7 @@ async def _pinned_get(client: "httpx.AsyncClient", url: str, **kwargs: Any):
             key="errors.ssrf.privateAddress",
             params={"p1": str(host), "p2": str(private[0])},
         )
-    if parsed.scheme == "https" and getattr(client, "_mockapi_via_proxy", False):
+    if parsed.scheme == "https" and _url_uses_proxy(client, url):
         return await client.get(url, **kwargs)
     ip = str(ips[0])
     netloc = f"[{ip}]" if ":" in ip else ip
@@ -332,18 +332,32 @@ async def _check_outbound_url(url: str) -> tuple[bool, str]:
     """
     from urllib.parse import urlparse
 
-    parsed = urlparse(url)
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in str(url)):
+        # NUL/换行会让 httpx 在构造 request 时抛 InvalidURL/UnicodeError，
+        # 探测入口必须变成可读失败（审计 P1）。
+        return False, "URL 不能包含控制字符（换行、制表符等）"
+    try:
+        parsed = urlparse(url)
+    except ValueError as e:
+        # 畸形 IPv6（http://[::1/v1）等：urlparse 直接抛 ValueError。
+        # 地址是用户自由输入，必须变成可读失败而不是 500（审计 P1-3）。
+        return False, f"URL 格式不合法：{e}"
     if parsed.scheme not in ("http", "https"):
         return False, "仅支持 http/https"
     host = parsed.hostname or ""
     if not host:
         return False, "URL 缺少主机名"
+    if parsed.username or parsed.password:
+        return False, "URL 不能包含账号密码"
     try:
-        parsed.port
+        port = parsed.port
     except ValueError:
         # "https://host:abc/v1" / 端口越界：不在这里拦，会在 _pinned_get
         # 里抛 ValueError → 500（审计 P2-5）。用户填的是自由文本，必须
         # 变成可读的测试失败。
+        return False, "端口不合法（应为 1-65535 的整数）"
+    if port is not None and not (1 <= port <= 65535):
+        # :0 是合法整数但语义非法（httpx 会静默回落到 443）。
         return False, "端口不合法（应为 1-65535 的整数）"
     # 私网放行：环境变量显式放行，或管理员在「系统设置」页面打开开关
     from app.services.system_settings import is_ai_private_allowed
@@ -2954,16 +2968,83 @@ def _client_for(proxy_url: str | None, timeout_s: int) -> "httpx.AsyncClient":
         transport = httpx.AsyncHTTPTransport(proxy=proxy)
         client = httpx.AsyncClient(transport=transport, timeout=timeout_s)
         client._mockapi_via_proxy = True
+        client._mockapi_proxy_mode = "explicit"
         return client
     client = httpx.AsyncClient(timeout=timeout_s)
     # httpx 默认 trust_env；环境代理存在时 CONNECT 目标用 IP 会丢 SNI，
     # 与显式 proxy_url 同样处理：不钉 IP，交回域名给代理。
+    # 注意这里只是「环境里存在代理变量」，具体某个 URL 是否走代理由
+    # _url_uses_proxy 按 httpx 的实际 mounts（含 NO_PROXY）判定——否则
+    # 只设 HTTP_PROXY 时 HTTPS 目标也会被跳过钉 IP（审计 P1-4）。
     if any(os.environ.get(k) for k in (
         "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",
         "ALL_PROXY", "all_proxy",
     )):
         client._mockapi_via_proxy = True
+        client._mockapi_proxy_mode = "env"
     return client
+
+
+class _FailingClient:
+    """`_client_for` 构造失败时的替身，把构造错误推迟到第一次请求。
+
+    连通测试里 `async with _client_for(...)` 的构造发生在 try 之外：非法代理
+    前缀抛 AppError、httpx 内部抛 ValueError，都会穿透成 500，弹窗只看到
+    「服务器错误」。改用 `_client_for_probe` 后，构造错误由本替身在 get/post
+    时抛出，交给既有 except 分支转成测试结果（审计 P0）。
+    """
+
+    def __init__(self, exc: BaseException):
+        self._exc = exc
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        return False
+
+    async def get(self, *args, **kwargs):
+        raise self._exc
+
+    async def post(self, *args, **kwargs):
+        raise self._exc
+
+
+def _client_for_probe(proxy_url: str | None, timeout_s: int):
+    """探活用 client：构造失败不抛，返回一个请求时才失败的替身。"""
+    try:
+        return _client_for(proxy_url, timeout_s)
+    except AppError as e:
+        return _FailingClient(e)
+    except Exception as e:  # noqa: BLE001 - 探活必须把任何构造失败变成结果
+        return _FailingClient(
+            AppError(
+                ErrorCode.BAD_REQUEST,
+                f"创建 HTTP 客户端失败：{type(e).__name__}: {e}",
+            )
+        )
+
+
+def _url_uses_proxy(client: Any, url: str) -> bool:
+    """这个 URL 是否真的会走代理（按 httpx 的 mounts + NO_PROXY 判定）。
+
+    旧实现只看 client 上的布尔标记，而标记只表示「环境里存在任一 proxy
+    变量」：仅设 HTTP_PROXY 时 HTTPS 目标并不走代理，却被当成走代理，
+    钉 IP 被跳过，DNS 重绑定窗口重开（审计 P1-4）。
+    """
+    mode = getattr(client, "_mockapi_proxy_mode", None)
+    if mode == "explicit":
+        return True
+    if mode != "env":
+        return False
+    try:
+        target = httpx.URL(url)
+        for pattern, transport in getattr(client, "_mounts", {}).items():
+            if pattern.matches(target):
+                return transport is not None
+    except Exception:  # noqa: BLE001 - 判定失败时保守地按「走代理」处理
+        return True
+    return False
 
 
 def _extract_anthropic_content(data: Any) -> str:
@@ -3069,7 +3150,24 @@ def validate_ai_base_url(value: str, field: str = "AI 服务地址") -> str:
             key="errors.ai.fieldRequired",
             params={"p1": str(field)},
         )
-    parsed = urlparse(v)
+    # 控制字符（含 \x00、换行）不是合法 URL 的一部分：httpx 会在构造
+    # request 时抛 InvalidURL/UnicodeError，保存期不拦就会留到运行时报 500。
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in v):
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"{field}不能包含控制字符（换行、制表符等）",
+            key="errors.ai.fieldHasControlChars",
+            params={"p1": str(field)},
+        )
+    try:
+        parsed = urlparse(v)
+    except ValueError as e:
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"{field}格式不合法：{e}",
+            key="errors.ai.fieldMalformedUrl",
+            params={"p1": str(field)},
+        ) from e
     if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
         raise AppError(
             ErrorCode.BAD_REQUEST,
@@ -3166,8 +3264,18 @@ def _looks_like_auth_rejection(summary: str) -> bool:
     return any(k in low for k in _AUTH_REJECTION_KEYWORDS)
 
 
-def _summarize_upstream_body(resp: "httpx.Response", limit: int = 300) -> str:
-    """把上游错误响应提炼成一句人话，绝不原样倾倒整页 HTML。"""
+def _summarize_upstream_body(
+    resp: "httpx.Response", limit: int = 300,
+    mask: "Any | None" = None,
+) -> str:
+    """把上游错误响应提炼成一句人话，绝不原样倾倒整页 HTML。
+
+    ``mask`` 在**截断之前**作用于完整文本：长 Key 被先截断就再也匹配不到，
+    剩下的密钥材料会原样出现在 detail 里（审计 P1-1）。
+    """
+    def _cut(s: str) -> str:
+        return (mask(s) if mask else s)[:limit]
+
     try:
         ct = resp.headers.get("content-type", "")
     except Exception:  # noqa: BLE001
@@ -3188,13 +3296,13 @@ def _summarize_upstream_body(resp: "httpx.Response", limit: int = 300) -> str:
     if isinstance(data, dict):
         err = data.get("error")
         if isinstance(err, dict) and err.get("message"):
-            return str(err["message"])[:limit]
+            return _cut(str(err["message"]))
         if isinstance(err, str) and err.strip():
-            return err.strip()[:limit]
+            return _cut(err.strip())
         for key in ("message", "msg", "detail"):
             if data.get(key):
-                return str(data[key])[:limit]
-    return re.sub(r"\s+", " ", text)[:limit]
+                return _cut(str(data[key]))
+    return _cut(re.sub(r"\s+", " ", text))
 
 
 def _mask_secret(text: str, secret: str | None) -> str:
@@ -3211,6 +3319,7 @@ def _mask_secret(text: str, secret: str | None) -> str:
     import base64 as _b64
     import json as _json
     import re as _re
+    from urllib.parse import quote as _quote, quote_plus as _quote_plus
 
     forms: set[str] = {secret}
     try:
@@ -3220,7 +3329,16 @@ def _mask_secret(text: str, secret: str | None) -> str:
     except (TypeError, ValueError):  # pragma: no cover - str 恒可序列化
         pass
     try:
-        forms.add(_b64.b64encode(secret.encode("utf-8")).decode("ascii"))
+        b64 = _b64.b64encode(secret.encode("utf-8")).decode("ascii")
+        forms.add(b64)
+        # 上游常把 base64 的 padding 去掉后回显
+        forms.add(b64.rstrip("="))
+    except Exception:  # pragma: no cover
+        pass
+    try:
+        # Key 进过 URL（query/header）时，上游可能按百分号编码回显
+        forms.add(_quote(secret, safe=""))
+        forms.add(_quote_plus(secret, safe=""))
     except Exception:  # pragma: no cover
         pass
     if len(secret) >= 16:
@@ -3228,10 +3346,49 @@ def _mask_secret(text: str, secret: str | None) -> str:
         forms.add(secret[:12])
     for form in sorted((f for f in forms if f), key=len, reverse=True):
         text = text.replace(form, "***")
-    if secret.isascii():
+    # 换行/空格拆分的 Key：逐字符之间允许少量空白。上游有时把 Key
+    # 按行宽折断（"sk-liv\ne-..."），精确匹配完全失效（审计 P0-2）。
+    # 0-3 个空白字符足以覆盖换行/空格，也避免跨全文乱匹配。
+    # 短 Key 不做这条：逐字符匹配会命中大量正常文本，把摘要洗成乱码。
+    if len(secret) >= 8:
+        split_pat = r"\s{0,3}".join(_re.escape(ch) for ch in secret)
+        split_flags = _re.IGNORECASE if secret.isascii() else 0
+        text = _re.sub(split_pat, "***", text, flags=split_flags)
+        if len(secret) >= 16:
+            # 省略号截断（前 8 位 + … + 后 4 位）
+            ellipsis_pat = (
+                _re.escape(secret[:8]) + r"[\s\S]{0,8}" + _re.escape(secret[-4:])
+            )
+            text = _re.sub(ellipsis_pat, "***", text, flags=split_flags)
+    if len(secret) >= 8 and secret.isascii():
         # 大小写变形（Key 本身可能被上游 uppercase 后回显）
         text = _re.sub(_re.escape(secret), "***", text, flags=_re.IGNORECASE)
     return text
+
+
+def _mask_result(result: dict[str, Any], secret: str | None) -> dict[str, Any]:
+    """连通测试的统一出口：所有可能回显上游文本的字段都过脱敏。
+
+    ``models`` / ``url`` / ``tried`` 也必须脱敏——上游可以把 Key 放进
+    模型名或 URL query 里，旧实现只洗 ``detail``（审计 P0-1）。
+    """
+    if not secret:
+        return result
+    out = dict(result)
+    out["detail"] = _mask_secret(str(out.get("detail") or ""), secret)
+    if len(secret) < 8:
+        # 短 Key 对 url/models 做子串替换会把普通字母一起打码
+        # （Key="k" 会把 "muse-spark" 洗成 "muse-spar***"，模型列表直接不可用）。
+        # 真实 Key 都 >= 8；短 Key 的泄漏面由 detail 兜住即可。
+        return out
+    out["url"] = _mask_secret(str(out.get("url") or ""), secret)
+    out["tried"] = [
+        _mask_secret(str(u), secret) for u in (out.get("tried") or [])
+    ]
+    out["models"] = [
+        _mask_secret(str(m), secret) for m in (out.get("models") or [])
+    ]
+    return out
 
 
 def _json_body(resp: "httpx.Response") -> Any:
@@ -3245,24 +3402,62 @@ def _json_body(resp: "httpx.Response") -> Any:
 def _completion_body_ok(api_format: str, body: Any) -> tuple[bool, str]:
     """200 只证明 HTTP 成功：网关错误 JSON / 登录页 / 空 body 都不算连通。
 
-    2026-10-31 审计实测：``{"error": ...}``、HTML 登录页、空 body 三种
-    200 响应都被旧逻辑判成「连通成功」——探测的全部价值就是「这个模型
-    真的能回答」，只认状态码等于没测。
+    2026-10-31 审计实测：只查「容器非空」时，``choices:[{}]``、``choices:["x"]``、
+    ``content:[{}]``、``output:[]`` 都会被判成连通。探测的价值是「这个模型
+    真的能回答」，必须校验**内容形状**。注意探测用 max_tokens=1：合法的
+    空文本（finish_reason=length）不能算失败。
     """
     if not isinstance(body, dict):
         return False, "响应体不是 JSON（可能是网关错误页或登录页）"
     if body.get("error"):
         return False, "响应体是错误信息"
+
     if api_format == "anthropic":
-        if not isinstance(body.get("content"), list) or not body["content"]:
+        blocks = body.get("content")
+        if not isinstance(blocks, list) or not blocks:
             return False, "响应不是对话结果（缺少 content）"
-    elif api_format == "openai_responses":
-        if body.get("object") != "response" and "output" not in body:
-            return False, "响应不是 Responses 结果（缺少 output）"
-    else:
-        choices = body.get("choices")
-        if not isinstance(choices, list) or not choices:
-            return False, "响应不是对话结果（缺少 choices）"
+        if body.get("stop_reason") == "error":
+            return False, "响应以 error 结束"
+        usable = any(
+            isinstance(b, dict) and b.get("type") in ("text", "tool_use")
+            for b in blocks
+        )
+        if not usable:
+            return False, "响应 content 中没有文本或工具调用块"
+        return True, ""
+
+    if api_format == "openai_responses":
+        if body.get("status") in ("failed", "cancelled"):
+            return False, f"响应状态为 {body.get('status')}"
+        output = body.get("output")
+        if not isinstance(output, list) or not output:
+            return False, "响应不是 Responses 结果（缺少非空 output 数组）"
+        if not all(isinstance(item, dict) for item in output):
+            return False, "响应 output 数组含非对象元素"
+        if any(item.get("type") == "error" for item in output):
+            return False, "响应 output 中含错误项"
+        return True, ""
+
+    choices = body.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return False, "响应不是对话结果（缺少 choices）"
+    first = choices[0]
+    if not isinstance(first, dict):
+        return False, "响应 choices[0] 不是对象"
+    if first.get("error"):
+        return False, "响应 choices[0] 是错误信息"
+    finish = first.get("finish_reason")
+    if finish == "error":
+        return False, "响应以 error 结束"
+    message = first.get("message")
+    if not isinstance(message, dict):
+        message = first.get("delta")
+    if not isinstance(message, dict):
+        return False, "响应 choices[0] 缺少 message/delta"
+    has_text = isinstance(message.get("content"), str)
+    has_tool = bool(message.get("tool_calls") or message.get("function_call"))
+    if not (has_text or has_tool):
+        return False, "响应 message 中既没有文本也没有工具调用"
     return True, ""
 
 
@@ -3643,7 +3838,7 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
     )
 
 
-async def test_connectivity(
+async def _probe_connectivity(
     base_url: str, api_key: str, model: str = "", probe_mode: str = "auto",
     api_format: str = "openai_chat", proxy_url: str | None = None,
 ) -> dict[str, Any]:
@@ -3669,14 +3864,22 @@ async def test_connectivity(
     /models、/chat/completions 两个端点路径），光测裸前缀一定是 404/HTML，
     测不出任何东西；开关只能选"测哪个端点"，不能"不拼"。
     """
-    mode = probe_mode if probe_mode in ("auto", "models", "chat") else "auto"
+    mode = str(probe_mode or "").strip().lower()
+    if mode not in ("auto", "models", "chat"):
+        # 不能把非法值静默降级成 auto：用户以为选了「零成本」，实际发了
+        # 一次 1-token 对话探测（审计 P2-2）。
+        return {
+            "ok": False, "url": "", "models": [], "tried": [],
+            "detail": f"未知的探测方式「{probe_mode}」，可选：auto / models / chat",
+        }
     api_format = _normalize_api_format(api_format)
     headers = _protocol_headers(api_format, api_key)
     tried: list[str] = []
 
     def _summary(r: "httpx.Response") -> str:
-        """上游错误摘要：统一出口，顺手把回显的 Key 打码（见 _mask_secret）。"""
-        return _mask_secret(_summarize_upstream_body(r), api_key)
+        """上游错误摘要：先脱敏再截断（长 Key 被截断后无法再匹配）。"""
+        return _summarize_upstream_body(
+            r, 300, mask=lambda s: _mask_secret(s, api_key))
     if api_format in ("anthropic", "openai_responses"):
         if mode == "models":
             # 原生协议没有 /models：不能静默改发 POST（那会烧 token，
@@ -3713,7 +3916,7 @@ async def test_connectivity(
                 "input": [{"role": "user", "content": "ping"}],
                 "max_output_tokens": 1,
             }
-        async with _client_for(proxy_url, 20) as client:
+        async with _client_for_probe(proxy_url, 20) as client:
             try:
                 resp = await _pinned_post(client, endpoint, json=payload, headers=headers)
             except AppError as e:
@@ -3805,7 +4008,7 @@ async def test_connectivity(
     #: `insufficient_quota`，旧逻辑据此判「可用」，管理员看到绿色、用户每次提问都失败。
     models_ok = False
     if want_models:
-        async with _client_for(proxy_url, 20) as client:
+        async with _client_for_probe(proxy_url, 20) as client:
             try:
                 resp = await _pinned_get(client, models_url, headers=headers)
             except AppError as e:
@@ -3828,8 +4031,11 @@ async def test_connectivity(
                         )
                     else:
                         items = data.get("data")
-                        if items is None:
-                            items = data.get("models")
+                        if not isinstance(items, list):
+                            # 有的网关把列表放在 models 下（audit P1）。
+                            alt = data.get("models")
+                            if isinstance(alt, list):
+                                items = alt
                         if not isinstance(items, list):
                             models_note = (
                                 f"{models_url} 返回 200 但不是模型列表"
@@ -3846,7 +4052,15 @@ async def test_connectivity(
                                 elif isinstance(m, str) and m.strip():
                                     models_list.append(m.strip())
                             models_list = models_list[:20]
-                            models_ok = True
+                            if models_list:
+                                models_ok = True
+                            else:
+                                # 空数组 / 全是畸形元素：200 不等于有模型。
+                                # 旧逻辑据此判「通过」，管理员看到绿色却选不到模型。
+                                models_note = (
+                                    f"{models_url} 返回 200 但模型列表为空"
+                                    "（或所有元素都缺少 id/name），无法确认上游模型"
+                                )
                 else:
                     models_note = f"{models_url} 返回 {resp.status_code}：{_summary(resp)}"
         if mode == "models":
@@ -3878,7 +4092,7 @@ async def test_connectivity(
         # 404（对话端点路径不对）、网络错误（根本不可达）都会撞上这句，
         # 于是同一条消息前半句说"可达"、后半句叫你"检查地址是否可达"。
         passed = "/models 通过，但对话探测失败：" if models_ok else ""
-        async with _client_for(proxy_url, 20) as client:
+        async with _client_for_probe(proxy_url, 20) as client:
             try:
                 resp = await _pinned_post(client, chat_url, json=payload, headers=headers)
             except AppError as e:
@@ -3982,6 +4196,35 @@ async def test_connectivity(
         "ok": False, "url": "", "models": [], "tried": tried,
         "detail": f"连通失败：{models_note or '未执行任何探测'}",
     }  # pragma: no cover - 防御性兜底，mode="models"已提前返回
+
+
+async def test_connectivity(
+    base_url: str, api_key: str, model: str = "", probe_mode: str = "auto",
+    api_format: str = "openai_chat", proxy_url: str | None = None,
+) -> dict[str, Any]:
+    """连通测试公开入口：任何异常转成 ``ok=False``，所有回显统一脱敏。
+
+    探测函数内部只覆盖了网络/地址类异常；URL 解析、编码、client 构造等
+    仍可能抛出别的异常，经路由层变成 500，前端只看到「服务器错误」而拿
+    不到任何可行动信息。这里兜底，并在唯一出口对 detail/url/tried/models
+    做一次脱敏（审计 P0）。
+    """
+    try:
+        result = await _probe_connectivity(
+            base_url, api_key, model, probe_mode, api_format, proxy_url)
+    except _asyncio.CancelledError:
+        raise
+    except AppError as e:
+        result = {
+            "ok": False, "url": "", "models": [], "tried": [],
+            "detail": f"连通测试失败：{e.message}",
+        }
+    except Exception as e:  # noqa: BLE001 - 探活不能把异常漏成 500
+        result = {
+            "ok": False, "url": "", "models": [], "tried": [],
+            "detail": f"连通测试失败：{type(e).__name__}: {e}",
+        }
+    return _mask_result(result, api_key)
 
 
 class GenerationCancelled(Exception):

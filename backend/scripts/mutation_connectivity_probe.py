@@ -111,10 +111,17 @@ MUTATIONS = [
         "test_quota_keeps_the_models_failure_note",
     ),
     (
-        "M10 上游摘要不脱敏（Key 原样透给项目成员）",
-        "        return _mask_secret(_summarize_upstream_body(r), api_key)",
-        "        return _summarize_upstream_body(r)",
-        "test_upstream_echoed_key_is_masked",
+        "M10 摘要层不脱敏（长 Key 截断后出口无法再匹配）",
+        '''    def _summary(r: "httpx.Response") -> str:
+        """上游错误摘要：先脱敏再截断（长 Key 被截断后无法再匹配）。"""
+        return _summarize_upstream_body(
+            r, 300, mask=lambda s: _mask_secret(s, api_key))
+''',
+        '''    def _summary(r: "httpx.Response") -> str:
+        """mutation M10: 不脱敏。"""
+        return _summarize_upstream_body(r, 300)
+''',
+        "test_long_key_is_masked_before_truncation",
     ),
     (
         "M11 删掉原生协议的 429 分支（落回「地址是否与协议匹配」）",
@@ -165,6 +172,155 @@ MUTATIONS = [
         "                    models_ok = True  # mutation M15\n",
         "test_models_200_html_is_not_success",
     ),
+    # ---- 第二轮（2026-10-31）：脱敏面 / 判据 / models 语义 / 异常边界 ----
+    (
+        "M16 url 字段不再脱敏（Key 在 query 里直接回显）",
+        '    out["url"] = _mask_secret(str(out.get("url") or ""), secret)\n',
+        '    out["url"] = str(out.get("url") or "")  # mutation M16\n',
+        "test_key_in_url_query_is_masked_in_url_and_tried",
+    ),
+    (
+        "M17 models 字段不再脱敏（上游把 Key 放进模型名）",
+        '    out["models"] = [\n        _mask_secret(str(m), secret) for m in (out.get("models") or [])\n    ]\n',
+        '    out["models"] = [str(m) for m in (out.get("models") or [])]  # mutation M17\n',
+        "test_key_echoed_in_models_names_is_masked",
+    ),
+    (
+        "M18 去掉换行拆分形态的脱敏",
+        '    if len(secret) >= 8:\n        split_pat = r"\\s{0,3}".join(_re.escape(ch) for ch in secret)\n',
+        '    if False:  # mutation M18\n        split_pat = r"\\s{0,3}".join(_re.escape(ch) for ch in secret)\n',
+        "test_key_wrapped_across_lines_is_masked",
+    ),
+    (
+        "M19 去掉 URL 百分号编码形态的脱敏",
+        '        forms.add(_quote(secret, safe=""))\n        forms.add(_quote_plus(secret, safe=""))\n',
+        '        pass  # mutation M19\n',
+        "test_url_encoded_key_is_masked",
+    ),
+    (
+        "M20 先截断后脱敏（长 Key 被截断后匹配不到）",
+        '    def _cut(s: str) -> str:\n        return (mask(s) if mask else s)[:limit]\n',
+        '    def _cut(s: str) -> str:\n        return (mask(s[:limit]) if mask else s[:limit])  # mutation M20\n',
+        "test_long_key_is_masked_before_truncation",
+    ),
+    (
+        "M21 去掉 base64 无 padding 形态的脱敏",
+        '        forms.add(b64.rstrip("="))\n',
+        '        pass  # mutation M21\n',
+        "test_base64_unpadded_key_is_masked",
+    ),
+    (
+        "M22 去掉省略号截断形态的脱敏",
+        '        if len(secret) >= 16:\n            # 省略号截断（前 8 位 + … + 后 4 位）\n',
+        '        if False:  # mutation M22\n            # 省略号截断（前 8 位 + … + 后 4 位）\n',
+        "test_ellipsis_truncated_key_is_masked",
+    ),
+    (
+        "M23 chat 200 判据回退成恒真（形状不校验）",
+        '''    choices = body.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return False, "响应不是对话结果（缺少 choices）"
+    first = choices[0]
+    if not isinstance(first, dict):
+        return False, "响应 choices[0] 不是对象"
+    if first.get("error"):
+        return False, "响应 choices[0] 是错误信息"
+    finish = first.get("finish_reason")
+    if finish == "error":
+        return False, "响应以 error 结束"
+    message = first.get("message")
+    if not isinstance(message, dict):
+        message = first.get("delta")
+    if not isinstance(message, dict):
+        return False, "响应 choices[0] 缺少 message/delta"
+    has_text = isinstance(message.get("content"), str)
+    has_tool = bool(message.get("tool_calls") or message.get("function_call"))
+    if not (has_text or has_tool):
+        return False, "响应 message 中既没有文本也没有工具调用"
+    return True, ""
+''',
+        '    return True, ""  # mutation M23\n',
+        "test_chat_200_shapes_without_content_are_failures",
+    ),
+    (
+        "M24 /models 空列表仍判通过（旧行为）",
+        '                            if models_list:\n                                models_ok = True\n',
+        '                            if True:  # mutation M24\n                                models_ok = True\n',
+        "test_models_empty_list_is_failure",
+    ),
+    (
+        "M25 不再回退 models 数组",
+        '                            alt = data.get("models")\n                            if isinstance(alt, list):\n                                items = alt\n',
+        '                            alt = None  # mutation M25\n                            if isinstance(alt, list):\n                                items = alt\n',
+        "test_models_falls_back_to_models_array",
+    ),
+    (
+        "M26 模型列表不再截断到 20 条",
+        '                            models_list = models_list[:20]\n',
+        '                            models_list = models_list[:]  # mutation M26\n',
+        "test_models_list_capped_at_20",
+    ),
+    (
+        "M27 非法 probe_mode 静默降级",
+        '    if mode not in ("auto", "models", "chat"):\n',
+        '    if False:  # mutation M27\n',
+        "test_unknown_probe_mode_rejected_without_request",
+    ),
+    (
+        "M28 出站地址不再拒绝控制字符",
+        '    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in str(url)):\n',
+        '    if False:  # mutation M28\n',
+        "test_url_control_chars_are_readable_failure",
+    ),
+    (
+        "M29 端口下界放行 0（httpx 会静默回落 443）",
+        '    if port is not None and not (1 <= port <= 65535):\n',
+        '    if port is not None and not (0 <= port <= 65535):  # mutation M29\n',
+        "test_userinfo_and_zero_port_are_readable_failures",
+    ),
+    (
+        "M30 client 构造失败直接穿透（不再延迟到请求时）",
+        '''    except AppError as e:
+        return _FailingClient(e)
+    except Exception as e:  # noqa: BLE001 - 探活必须把任何构造失败变成结果
+        return _FailingClient(
+            AppError(
+                ErrorCode.BAD_REQUEST,
+                f"创建 HTTP 客户端失败：{type(e).__name__}: {e}",
+            )
+        )
+''',
+        '''    except AppError:
+        raise  # mutation M30
+    except Exception:
+        raise
+''',
+        "test_client_construction_error_becomes_result",
+    ),
+    (
+        "M31 公开入口不再兜底非 AppError 异常",
+        '    except Exception as e:  # noqa: BLE001 - 探活不能把异常漏成 500\n',
+        '    except ZeroDivisionError as e:  # mutation M31\n',
+        "test_wrapper_turns_unexpected_exception_into_masked_result",
+    ),
+    (
+        "M32 统一出口不再脱敏 detail",
+        '    out["detail"] = _mask_secret(str(out.get("detail") or ""), secret)\n',
+        '    out["detail"] = str(out.get("detail") or "")  # mutation M32\n',
+        "test_wrapper_turns_unexpected_exception_into_masked_result",
+    ),
+    (
+        "M33 保存期不再拒绝控制字符",
+        '    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in v):\n',
+        '    if False:  # mutation M33\n',
+        "test_validate_ai_base_url_rejects_control_chars",
+    ),
+    (
+        "M34 代理判定退回「环境里存在代理变量」",
+        '    mode = getattr(client, "_mockapi_proxy_mode", None)\n    if mode == "explicit":\n        return True\n    if mode != "env":\n        return False\n',
+        '    return bool(getattr(client, "_mockapi_via_proxy", False))  # mutation M34\n',
+        "test_proxy_env_only_http_proxy_does_not_affect_https",
+    ),
 ]
 
 
@@ -203,9 +359,13 @@ def main() -> int:
                 code, out = _run()
             finally:
                 SRC.write_text(original, encoding="utf-8")
-            # pytest -q 不打印通过的用例名，「输出里出现 ::<test>」即它失败了。
-            hit = f"::{test}" in out
-            if code == 0 or "FAILED" not in out or not hit:
+            # 只认失败摘要行：warnings summary 也会打印 node id。
+            failed = [
+                ln for ln in out.splitlines()
+                if ln.startswith("FAILED ") or ln.startswith("ERROR ")
+            ]
+            hit = any(f"::{test}" in ln for ln in failed)
+            if code == 0 or not hit:
                 failures.append(
                     f"{name}: 指定用例没红（exit={code}, hit={hit}）\n{out[-1200:]}"
                 )
