@@ -3678,7 +3678,15 @@ async def test_connectivity(
         """上游错误摘要：统一出口，顺手把回显的 Key 打码（见 _mask_secret）。"""
         return _mask_secret(_summarize_upstream_body(r), api_key)
     if api_format in ("anthropic", "openai_responses"):
-        # 原生协议无 /models：单发最小 POST 探测（约 1~2 token），忽略 probe_mode
+        if mode == "models":
+            # 原生协议没有 /models：不能静默改发 POST（那会烧 token，
+            # 与「仅模型列表、零成本」的承诺矛盾）。
+            return {
+                "ok": False, "url": "", "models": [], "tried": [],
+                "detail": "该协议没有 /models 端点，「仅模型列表」探测不适用；"
+                          "请把探测方式切回「自动」或「仅对话探测」",
+            }
+        # 原生协议无 /models：单发最小 POST 探测（约 1~2 token）
         endpoint = _protocol_endpoint(base_url, api_format)
         ok, reason = await _check_outbound_url(endpoint)
         if not ok:
@@ -3687,21 +3695,35 @@ async def test_connectivity(
                 "detail": f"API 地址不可用：{reason}",
             }
         tried.append(endpoint)
+        # 文案里的模型名要与实际请求一致：model 为空时请求用了协议默认值，
+        # 旧文案会显示「模型名「」」（审计 P2-4）。
+        effective_model = model or (
+            "claude-3-5-sonnet-latest" if api_format == "anthropic"
+            else "gpt-4o-mini"
+        )
         if api_format == "anthropic":
             payload: dict[str, Any] = {
-                "model": model or "claude-3-5-sonnet-latest",
+                "model": effective_model,
                 "messages": [{"role": "user", "content": "ping"}],
                 "max_tokens": 1,
             }
         else:
             payload = {
-                "model": model or "gpt-4o-mini",
+                "model": effective_model,
                 "input": [{"role": "user", "content": "ping"}],
                 "max_output_tokens": 1,
             }
         async with _client_for(proxy_url, 20) as client:
             try:
                 resp = await _pinned_post(client, endpoint, json=payload, headers=headers)
+            except AppError as e:
+                # 预检通过后 DNS 变了 / 端口非法等：钉 IP 的二次校验抛
+                # AppError（审计 P2-1）。这里要变成测试结果，而不是让
+                # 异常走 axios 拦截器绕过测试弹窗。
+                return {
+                    "ok": False, "url": "", "models": [], "tried": tried,
+                    "detail": f"API 地址不可用：{e.message}",
+                }
             except httpx.HTTPError as e:
                 return {
                     "ok": False, "url": "", "models": [], "tried": tried,
@@ -3709,6 +3731,18 @@ async def test_connectivity(
                     f"（{type(e).__name__}: {e}），请检查地址是否可达/代理是否正确",
                 }
             if resp.status_code == 200:
+                body = _json_body(resp)
+                if isinstance(body, dict) and body.get("error"):
+                    return {
+                        "ok": False, "url": endpoint, "models": [], "tried": tried,
+                        "detail": f"返回 200 但上游返回错误：{_summary(resp)}",
+                    }
+                valid, why = _completion_body_ok(api_format, body)
+                if not valid:
+                    return {
+                        "ok": False, "url": endpoint, "models": [], "tried": tried,
+                        "detail": f"返回 200 但{why}，请检查接入地址是否被网关/登录页拦截",
+                    }
                 return {
                     "ok": True, "url": endpoint, "models": [], "tried": tried,
                     "detail": "连通成功（最小对话探测验证）",
@@ -3735,7 +3769,7 @@ async def test_connectivity(
                     return {
                         "ok": False, "url": endpoint, "models": [], "tried": tried,
                         "detail": (
-                            f"路径可达但上游拒绝对话（400）：模型名「{model}」本身无误，"
+                            f"路径可达但上游拒绝对话（400）：模型名「{effective_model}」本身无误，"
                             f"上游提示偏向 Key/授权问题（{summary400}），请检查 API Key 是否有效、"
                             "有无欠费或免费额度限制；若经网关中转，也可能是网关侧渠道凭证失效。"
                         ),
@@ -3743,7 +3777,7 @@ async def test_connectivity(
                 return {
                     "ok": False, "url": endpoint, "models": [], "tried": tried,
                     "detail": (
-                        f"路径可达但请求被拒（400）：请检查模型名「{model}」是否正确。"
+                        f"路径可达但请求被拒（400）：请检查模型名「{effective_model}」是否正确。"
                         f"上游提示：{summary400}"
                     ),
                 }
@@ -3774,6 +3808,9 @@ async def test_connectivity(
         async with _client_for(proxy_url, 20) as client:
             try:
                 resp = await _pinned_get(client, models_url, headers=headers)
+            except AppError as e:
+                resp = None
+                models_note = f"API 地址不可用：{e.message}"
             except httpx.HTTPError as e:
                 resp = None
                 models_note = (
@@ -3783,12 +3820,24 @@ async def test_connectivity(
             tried.append(models_url)
             if resp is not None:
                 if resp.status_code == 200:
-                    try:
-                        data = resp.json()
-                        items = data.get("data") or data.get("models") or []
-                        # items 可能是字符串/对象（网关错误页伪装 200）：逐元素容错，
-                        # 不能让单个畸形元素把整个模型列表清空（原先 except 一票否决）
-                        if isinstance(items, list):
+                    data = _json_body(resp)
+                    if not isinstance(data, dict):
+                        models_note = (
+                            f"{models_url} 返回 200 但响应体不是 JSON"
+                            "（可能是网关错误页或登录页）"
+                        )
+                    else:
+                        items = data.get("data")
+                        if items is None:
+                            items = data.get("models")
+                        if not isinstance(items, list):
+                            models_note = (
+                                f"{models_url} 返回 200 但不是模型列表"
+                                "（缺少 data/models 数组）"
+                            )
+                        else:
+                            # items 可能是字符串/对象（网关错误页伪装 200）：
+                            # 逐元素容错，单个畸形元素不清空整个列表。
                             for m in items:
                                 if isinstance(m, dict):
                                     name = m.get("id") or m.get("name") or m.get("slug")
@@ -3797,9 +3846,7 @@ async def test_connectivity(
                                 elif isinstance(m, str) and m.strip():
                                     models_list.append(m.strip())
                             models_list = models_list[:20]
-                    except Exception:  # noqa: BLE001
-                        models_list = []
-                    models_ok = True
+                            models_ok = True
                 else:
                     models_note = f"{models_url} 返回 {resp.status_code}：{_summary(resp)}"
         if mode == "models":
@@ -3818,8 +3865,9 @@ async def test_connectivity(
             }
     # auto（/models 不可用，或过了但要验模型能不能回答）或 chat 模式 → chat/completions 探测
     if want_chat:
+        effective_model = model or "gpt-4o-mini"
         payload = {
-            "model": model or "gpt-4o-mini",
+            "model": effective_model,
             "messages": [{"role": "user", "content": "ping"}],
             "max_tokens": 1,
         }
@@ -3833,23 +3881,47 @@ async def test_connectivity(
         async with _client_for(proxy_url, 20) as client:
             try:
                 resp = await _pinned_post(client, chat_url, json=payload, headers=headers)
+            except AppError as e:
+                return {
+                    "ok": False, "url": "", "models": [], "tried": tried,
+                    "detail": passed + f"API 地址不可用：{e.message}",
+                }
             except httpx.HTTPError as e:
                 return {
                     "ok": False, "url": "", "models": [], "tried": tried,
                     "detail": passed + f"网络错误：请求 {chat_url} 失败（{type(e).__name__}: {e}），请检查地址是否可达/有无拼写错误",
                 }
             if resp.status_code == 200:
+                body = _json_body(resp)
+                if isinstance(body, dict) and body.get("error"):
+                    return {
+                        "ok": False, "url": chat_url, "models": [], "tried": tried,
+                        "detail": passed + f"返回 200 但上游返回错误：{_summary(resp)}",
+                    }
+                valid, why = _completion_body_ok("openai_chat", body)
+                if not valid:
+                    return {
+                        "ok": False, "url": chat_url, "models": [], "tried": tried,
+                        "detail": passed + f"返回 200 但{why}，请检查接入地址是否被网关/登录页拦截",
+                    }
                 if models_ok:
-                    # 不写「模型列表…通过」：/models 200 但响应体不是 JSON 时
-                    # models_list 是空的，那句话就名不副实（列表本身走 models 字段）。
+                    # 不写「模型列表…通过」：列表本身走 models 字段。
                     return {
                         "ok": True, "url": chat_url, "models": models_list,
                         "tried": tried,
                         "detail": "连通成功（地址与 Key 可达，该模型可正常回答）",
                     }
+                if mode == "chat":
+                    detail_ok = "连通成功（最小对话探测通过）"
+                elif models_note:
+                    # /models 失败（如 500）不等于「供应商不提供」——别把
+                    # 上一步的真实原因说反（审计 P2-4）。
+                    detail_ok = f"连通成功（对话探测通过；/models 未通过：{models_note}）"
+                else:
+                    detail_ok = "连通成功（该供应商不提供 /models，已用最小对话探测验证）"
                 return {
                     "ok": True, "url": chat_url, "models": [], "tried": tried,
-                    "detail": "连通成功（该供应商不提供 /models，已用最小对话探测验证）",
+                    "detail": detail_ok,
                 }
             if resp.status_code in (401, 403):
                 return {
@@ -3875,7 +3947,7 @@ async def test_connectivity(
                 return {
                     "ok": False, "url": chat_url, "models": [], "tried": tried,
                     "detail": passed + (
-                        f"路径可达但请求被拒（400）：请检查模型名「{model}」是否正确。"
+                        f"路径可达但请求被拒（400）：请检查模型名「{effective_model}」是否正确。"
                         f"上游提示：{_summary(resp)}"
                     ),
                 }
@@ -3890,7 +3962,13 @@ async def test_connectivity(
                     "（应与供应商文档中的 API Base URL 完全一致），注意不要多拼 /chat/completions"
                 )
             else:
-                hint = "请核对 API 地址是否填成了官网/控制台地址，或联系供应商确认接入地址"
+                hint = (
+                    # /models 已通过：再叫用户「核对地址是否填成了控制台」
+                    # 就是自相矛盾（审计 P2-4）。
+                    "地址与 /models 已通过，问题不在接入地址；请检查上游返回内容"
+                    "或网关策略" if models_ok else
+                    "请核对 API 地址是否填成了官网/控制台地址，或联系供应商确认接入地址"
+                )
             detail = passed + f"连通失败：{chat_url} 返回 {resp.status_code}（{summary}）。{hint}"
             if models_note:
                 detail += f"\n/models 探测：{models_note}"

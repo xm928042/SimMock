@@ -87,6 +87,16 @@ def _wire(monkeypatch, fake):
 _MODELS_200 = _Resp(200, json.dumps({"data": [{"id": "m1"}, {"id": "m2"}]}),
                     {"data": [{"id": "m1"}, {"id": "m2"}]})
 
+#: 真实的最小对话探测响应：choices 非空才证明模型真的回答了。
+#: 旧桩用 `{}`——它不是合法 chat completion，却让「200 即成功」的实现
+#: 全绿（审计 P1-1：测试自身把假绿固化了）。
+_CHAT_BODY = {
+    "id": "chatcmpl-1", "object": "chat.completion",
+    "choices": [{"index": 0, "finish_reason": "length",
+                 "message": {"role": "assistant", "content": "p"}}],
+}
+_CHAT_200 = _Resp(200, json.dumps(_CHAT_BODY), _CHAT_BODY)
+
 #: 真实网关配额耗尽的响应体（2026-10-31 DeepSeek V4.1 Flash 实测原文，截断）
 _QUOTA_BODY = {
     "error": {
@@ -99,7 +109,7 @@ _QUOTA_BODY = {
 
 async def test_auto_mode_verifies_chat_even_when_models_ok(monkeypatch):
     """`/models` 200 不等于能用：auto 必须再发一次最小对话探测。"""
-    fake = _Client(gets=[_MODELS_200], posts=[_Resp(200, "{}", {"ok": True})])
+    fake = _Client(gets=[_MODELS_200], posts=[_CHAT_200])
     _wire(monkeypatch, fake)
 
     out = await ai_mod.test_connectivity(
@@ -159,7 +169,7 @@ async def test_models_mode_still_costs_nothing(monkeypatch):
 
 async def test_chat_mode_skips_models(monkeypatch):
     """`chat` 模式只看对话探测，不发 /models（有的供应商根本没有该端点）。"""
-    fake = _Client(posts=[_Resp(200, "{}", {"ok": True})])
+    fake = _Client(posts=[_CHAT_200])
     _wire(monkeypatch, fake)
 
     out = await ai_mod.test_connectivity(
@@ -243,3 +253,159 @@ async def test_native_protocol_429_reports_quota(monkeypatch):
     assert out["ok"] is False
     assert "额度" in out["detail"] or "限流" in out["detail"], out["detail"]
     assert "协议匹配" not in out["detail"], out["detail"]
+
+
+async def test_chat_200_with_error_body_is_not_success(monkeypatch):
+    """200 + {"error": ...} 是网关伪装的失败，不能判连通。"""
+    body = {"error": {"message": "insufficient_quota"}}
+    fake = _Client(posts=[_Resp(200, json.dumps(body), body)])
+    _wire(monkeypatch, fake)
+
+    out = await ai_mod.test_connectivity(
+        "https://x/v1", "k", model="m1", probe_mode="chat",
+        api_format="openai_chat")
+
+    assert out["ok"] is False, "200 错误 JSON 被判成连通"
+    assert "错误" in out["detail"], out["detail"]
+
+
+async def test_chat_200_html_login_page_is_not_success(monkeypatch):
+    """200 + HTML 登录页（json 解析失败）不能判连通。"""
+    fake = _Client(posts=[_Resp(200, "<html>login</html>",
+                                ValueError("not json"))])
+    _wire(monkeypatch, fake)
+
+    out = await ai_mod.test_connectivity(
+        "https://x/v1", "k", model="m1", probe_mode="chat",
+        api_format="openai_chat")
+
+    assert out["ok"] is False, "200 HTML 登录页被判成连通"
+    assert "不是 JSON" in out["detail"], out["detail"]
+
+
+async def test_chat_200_empty_body_is_not_success(monkeypatch):
+    """200 + 空 body 同样不是对话结果。"""
+    fake = _Client(posts=[_Resp(200, "", None)])
+    _wire(monkeypatch, fake)
+
+    out = await ai_mod.test_connectivity(
+        "https://x/v1", "k", model="m1", probe_mode="chat",
+        api_format="openai_chat")
+
+    assert out["ok"] is False, "200 空 body 被判成连通"
+
+
+async def test_models_200_html_is_not_success(monkeypatch):
+    """models 模式：200 + HTML 不是模型列表，不能判可用。"""
+    fake = _Client(gets=[_Resp(200, "<html>login</html>",
+                               ValueError("not json"))])
+    _wire(monkeypatch, fake)
+
+    out = await ai_mod.test_connectivity(
+        "https://x/v1", "k", model="m1", probe_mode="models",
+        api_format="openai_chat")
+
+    assert out["ok"] is False
+    assert "不是 JSON" in out["detail"] or "不是模型列表" in out["detail"], out["detail"]
+
+
+async def test_auto_models_500_chat_ok_does_not_claim_not_provided(monkeypatch):
+    """/models 500 而 chat 通过：成功文案不能把 500 说成「不提供 /models」。"""
+    fake = _Client(gets=[_Resp(500, "boom")], posts=[_CHAT_200])
+    _wire(monkeypatch, fake)
+
+    out = await ai_mod.test_connectivity(
+        "https://x/v1", "k", model="m1", probe_mode="auto",
+        api_format="openai_chat")
+
+    assert out["ok"] is True
+    assert "不提供" not in out["detail"], out["detail"]
+    assert "/models 未通过" in out["detail"], out["detail"]
+
+
+async def test_native_protocol_models_mode_costs_nothing(monkeypatch):
+    """原生协议没有 /models：models 模式必须明说，而不是偷偷发 POST。"""
+    fake = _Client()
+    _wire(monkeypatch, fake)
+
+    out = await ai_mod.test_connectivity(
+        "https://x/anthropic", "k", model="m", probe_mode="models",
+        api_format="anthropic")
+
+    assert out["ok"] is False
+    assert "不适用" in out["detail"], out["detail"]
+    assert fake.posts == [], "models 模式在原生协议下仍发了 POST（烧 token）"
+
+
+async def test_native_200_html_is_not_success(monkeypatch):
+    """原生协议的 200 也要校验响应体。"""
+    fake = _Client(posts=[_Resp(200, "<html>login</html>",
+                                ValueError("not json"))])
+    _wire(monkeypatch, fake)
+
+    out = await ai_mod.test_connectivity(
+        "https://x/anthropic", "k", model="m", api_format="anthropic")
+
+    assert out["ok"] is False
+    assert "不是 JSON" in out["detail"], out["detail"]
+
+
+async def test_short_key_is_still_masked(monkeypatch):
+    """长度 < 8 的 Key 同样是密钥：旧实现按长度放行，实测 7 字符泄露。"""
+    key = "sk-1234"
+    body = {"error": {"message": f"Incorrect API key provided: {key}"}}
+    fake = _Client(posts=[_Resp(400, json.dumps(body), body)])
+    _wire(monkeypatch, fake)
+
+    out = await ai_mod.test_connectivity(
+        "https://x/v1", key, model="m", probe_mode="chat",
+        api_format="openai_chat")
+
+    assert out["ok"] is False
+    assert key not in out["detail"], f"短 Key 原样透出：{out['detail']}"
+
+
+async def test_upstream_uppercased_key_is_masked(monkeypatch):
+    """上游把 Key 大写后回显，也不能透出（大小写变形）。"""
+    key = "sk-live-abcdef0123456789"
+    body = {"error": {"message": f"Incorrect API key provided: {key.upper()}"}}
+    fake = _Client(posts=[_Resp(400, json.dumps(body), body)])
+    _wire(monkeypatch, fake)
+
+    out = await ai_mod.test_connectivity(
+        "https://x/v1", key, model="m", probe_mode="chat",
+        api_format="openai_chat")
+
+    assert key.upper() not in out["detail"], out["detail"]
+
+
+async def test_ssrf_rejection_becomes_a_result_not_an_exception(monkeypatch):
+    """钉 IP 的二次校验抛 AppError 时要变成 {ok:false}，不能漏成 400 异常。"""
+    from app.errors import AppError, ErrorCode
+
+    fake = _Client(posts=[_Resp(200, "{}", {})])
+    _wire(monkeypatch, fake)
+
+    async def _boom(client, url, **kwargs):
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "h 解析到 127.0.0.1（私网/环回地址，SSRF 防护）",
+        )
+
+    monkeypatch.setattr(ai_mod, "_pinned_post", _boom)
+    out = await ai_mod.test_connectivity(
+        "https://h/v1", "k", model="m", probe_mode="chat",
+        api_format="openai_chat")
+
+    assert out["ok"] is False
+    assert "API 地址不可用" in out["detail"], out["detail"]
+
+
+async def test_invalid_port_is_a_failure_not_an_exception():
+    """非法端口是用户可输入的值，必须变成可读失败而不是 500。"""
+    for url in ("https://example.com:abc/v1", "https://example.com:99999/v1"):
+        out = await ai_mod.test_connectivity(
+            url, "k", model="m", probe_mode="chat",
+            api_format="openai_chat")
+        assert out["ok"] is False, url
+        assert "端口" in out["detail"], out["detail"]

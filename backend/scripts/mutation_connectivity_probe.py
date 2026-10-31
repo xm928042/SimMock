@@ -42,12 +42,12 @@ _404_HINT_OLD = '''            if resp.status_code == 404:
 MUTATIONS = [
     (
         "M1 auto 在 /models 200 后直接返回（旧行为）",
-        "                    models_ok = True\n",
-        "                    models_ok = True\n"
-        "                    if mode == \"auto\":\n"
-        "                        return {\"ok\": True, \"url\": models_url,\n"
-        "                                \"models\": models_list, \"tried\": tried,\n"
-        "                                \"detail\": \"\"}\n",
+        "                            models_ok = True\n",
+        "                            models_ok = True\n"
+        "                            if mode == \"auto\":\n"
+        "                                return {\"ok\": True, \"url\": models_url,\n"
+        "                                        \"models\": models_list, \"tried\": tried,\n"
+        "                                        \"detail\": \"\"}\n",
         "test_auto_mode_verifies_chat_even_when_models_ok",
     ),
     (
@@ -75,7 +75,7 @@ MUTATIONS = [
         "M5 400 分支文案改回不提模型名",
         # 400 文案在多协议分支里也有一份，锚点必须带上 `passed + (` 才唯一
         '                    "detail": passed + (\n'
-        '                        f"路径可达但请求被拒（400）：请检查模型名「{model}」是否正确。"',
+        '                        f"路径可达但请求被拒（400）：请检查模型名「{effective_model}」是否正确。"',
         '                    "detail": passed + (\n'
         '                        f"路径可达但请求被拒（400）。"',
         "test_auto_mode_reports_bad_model_name",
@@ -122,6 +122,48 @@ MUTATIONS = [
         "                # 与 openai_chat 分支同口径：429 是额度/限流，不是「地址填错了」。\n",
         "            if False:  # mutation M11\n",
         "test_native_protocol_429_reports_quota",
+    ),
+    (
+        "M12 200 不再校验响应体（错误 JSON / 登录页都算连通）",
+        '                body = _json_body(resp)\n'
+        '                if isinstance(body, dict) and body.get("error"):\n'
+        '                    return {\n'
+        '                        "ok": False, "url": chat_url, "models": [], "tried": tried,\n'
+        '                        "detail": passed + f"返回 200 但上游返回错误：{_summary(resp)}",\n'
+        '                    }\n'
+        '                valid, why = _completion_body_ok("openai_chat", body)\n'
+        '                if not valid:\n'
+        '                    return {\n'
+        '                        "ok": False, "url": chat_url, "models": [], "tried": tried,\n'
+        '                        "detail": passed + f"返回 200 但{why}，请检查接入地址是否被网关/登录页拦截",\n'
+        '                    }\n',
+        '                body = _json_body(resp)\n'
+        '                valid, why = True, ""\n',
+        "test_chat_200_with_error_body_is_not_success",
+    ),
+    (
+        "M13 恢复 len(secret) < 8 放行（短 Key 泄露）",
+        "    if not secret:\n        return text\n    import base64 as _b64\n",
+        "    if not secret or len(secret) < 8:\n        return text\n"
+        "    import base64 as _b64\n",
+        "test_short_key_is_still_masked",
+    ),
+    (
+        "M14 去掉 AppError 捕获（SSRF 拒绝漏成 400 异常）",
+        '            except AppError as e:\n'
+        '                return {\n'
+        '                    "ok": False, "url": "", "models": [], "tried": tried,\n'
+        '                    "detail": passed + f"API 地址不可用：{e.message}",\n'
+        '                }\n',
+        "",
+        "test_ssrf_rejection_becomes_a_result_not_an_exception",
+    ),
+    (
+        "M15 /models 200 不校验响应体（HTML 也算模型列表）",
+        "                    data = _json_body(resp)\n",
+        "                    data = _json_body(resp)\n"
+        "                    models_ok = True  # mutation M15\n",
+        "test_models_200_html_is_not_success",
     ),
 ]
 

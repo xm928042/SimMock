@@ -888,11 +888,17 @@ async def test_connectivity_models200_mixed_items(monkeypatch):
 
 
 async def test_connectivity_models200_json_boom(monkeypatch):
+    """200 但 body 不是 JSON（网关错误页/登录页）不能判可用。
+
+    旧行为是「200 即成功」，这里曾断言 ok=True；2026-10-31 加固后
+    200 必须校验响应体，models 模式也走同一道门。
+    """
     fake = _Client(gets=[_Resp(200, "x", ValueError("bad"))])
     _net_ok(monkeypatch, fake)
     out = await ai_mod.test_connectivity("https://x/v1", "k", model="",
                                          probe_mode="models", api_format="openai_chat")
-    assert out["ok"] is True and out["models"] == []
+    assert out["ok"] is False
+    assert "不是 JSON" in out["detail"] or "不是模型列表" in out["detail"], out["detail"]
 
 
 async def test_connectivity_models_non200_modes(monkeypatch):
@@ -906,13 +912,14 @@ async def test_connectivity_models_non200_modes(monkeypatch):
 async def test_connectivity_models_get_boom_then_chat(monkeypatch):
     import httpx as _hx
 
-    body = {"x": 1}
+    body = {"choices": [{"index": 0, "message": {"role": "assistant",
+                                                  "content": "p"}}]}
     fake = _Client(posts=[_Resp(200, _json.dumps(body), body)],
                    gets=[_hx.ConnectError("down")])
     _net_ok(monkeypatch, fake)
     r = await ai_mod.test_connectivity("https://x/v1", "k", model="",
                                        probe_mode="auto", api_format="openai_chat")
-    assert r["ok"] is True and "最小对话探测" in r["detail"]
+    assert r["ok"] is True and "/models 未通过" in r["detail"], r["detail"]
 
 
 async def test_connectivity_chat_status_matrix(monkeypatch):

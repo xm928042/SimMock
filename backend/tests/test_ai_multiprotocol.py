@@ -209,16 +209,19 @@ async def test_effective_proxy_priority(monkeypatch):
 
 # ---- test_connectivity 分支 ----
 
-async def test_connectivity_anthropic_success_ignores_probe_mode(monkeypatch):
+async def test_connectivity_anthropic_models_mode_is_inapplicable(monkeypatch):
+    """原生协议没有 /models：models 模式必须明说不适用，且零请求。
+
+    旧行为忽略 probe_mode 直接发 /messages（「仅模型列表」反而烧 token）；
+    2026-10-31 加固后 models 模式一分钱不花，原生协议只能报不适用。
+    """
     fake = _FakeAsyncClient([_FakeResp(200, "", {"content": []})])
     _patch_net(monkeypatch, fake)
     r = await ai_mod.test_connectivity("https://x/anthropic", "k", "claude-x",
                                        probe_mode="models", api_format="anthropic")
-    assert r["ok"] is True
-    assert r["tried"] == ["https://x/anthropic/messages"]  # 单发，无 /models
-    # 8550806 刻意去掉〔协议〕前缀（前端 testDetailFooter 已展示协议+方式，
-    # 后端重复且中文裸漏英文界面）——断言跟产品决策走，改钉 200 语义
-    assert "连通成功" in r["detail"]
+    assert r["ok"] is False
+    assert "不适用" in r["detail"], r["detail"]
+    assert r["tried"] == []
 
 
 async def test_connectivity_anthropic_401(monkeypatch):
