@@ -1363,6 +1363,7 @@ async def undo_action(
     # 撤销也是一次删除/回滚，必须留痕（与 apply 同一约束，username ai: 前缀）。
     # 名称/内容从动作行自身的 payload / snapshot_before 取（撤销时项目还没删）。
     from app.services.audit_writer import write_audit
+    from app.services.recycle import RESTORE_BLOCKED_KEY
 
     audit_user = f"ai:{current_user.username}"[:50]
     if action.capability == "project":
@@ -1373,7 +1374,9 @@ async def undo_action(
             user=audit_user, action="delete",
             resource_type="project", resource_id=action.target_id,
             resource_name=str((action.payload or {}).get("name") or ""),
-            snapshot_before={"undone_action_id": action_id, "via": "ai_assistant"},
+            snapshot_before={"undone_action_id": action_id,
+                             "via": "ai_assistant",
+                             RESTORE_BLOCKED_KEY: "ai_undo_marker"},
             snapshot_after=None,
         )
     elif action.capability == "sql":
@@ -1391,7 +1394,8 @@ async def undo_action(
             resource_type="bank_operation", resource_id=action.target_id,
             resource_name=str(_after.get("name") or ""),
             snapshot_before={"undone_action_id": action_id,
-                             "via": "ai_assistant"},
+                             "via": "ai_assistant",
+                             RESTORE_BLOCKED_KEY: "ai_undo_marker"},
             snapshot_after=(
                 None if _creating else
                 {"sql_text": (action.snapshot_before or {}).get("sql_text"),
@@ -1411,7 +1415,8 @@ async def undo_action(
             resource_type="example", resource_id=action.target_id,
             resource_name=example_name,
             snapshot_before={"undone_action_id": action_id,
-                             "via": "ai_assistant"},
+                             "via": "ai_assistant",
+                             RESTORE_BLOCKED_KEY: "ai_undo_marker"},
             snapshot_after={**before, "via": "ai_assistant"},
         )
     await session.commit()

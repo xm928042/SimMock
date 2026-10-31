@@ -25,6 +25,25 @@ from app.schemas.directory import DirectoryRead
 from app.schemas.example import ExampleRead
 from app.template import faker_locales
 
+# 快照上的"禁止一键还原"标记。AI 助手删除（C7）明确不提供撤销
+# （卡片 recoverable=False），但审计快照会被审计页当成可还原对象。
+# 更关键的是：项目/接口的级联删除面包含数据源、令牌、评论、AI 会话等
+# 不在快照结构里的数据，恢复只能还原骨架 —— 返回"已还原"就是假成功。
+# 标记由 write_actions 在删除时写入，还原入口据此明确拒绝。
+RESTORE_BLOCKED_KEY = "__restore_blocked__"
+
+
+def _reject_blocked(snapshot: dict[str, Any]) -> None:
+    if not snapshot.get(RESTORE_BLOCKED_KEY):
+        return
+    from app.errors import AppError, ErrorCode
+
+    raise AppError(
+        ErrorCode.BAD_REQUEST,
+        "这条审计来自 AI 助手删除，快照仅用于留痕，不支持一键还原",
+        key="errors.audit.aiDeleteNotRestorable",
+    )
+
 
 def example_kwargs(snapshot: dict[str, Any], *, api_id: int, force_non_default: bool) -> dict[str, Any]:
     """从快照拼 ApiExample 构造参数（与克隆/导入同字段集，防 parity 漂移）。"""
@@ -118,6 +137,7 @@ async def restore_example_from_snapshot(
     """用模板快照重建模板。单条 example 还原默认 force 非默认（防顶掉现默认）；
     API/目录整树还原时传 force_non_default=False，按快照原样恢复（新 API 上自洽）。
     api_id 显式传入时优先（整树重建场景快照里没有新 id）。"""
+    _reject_blocked(snapshot)
     if api_id is None:
         api_id = snapshot.get("api_id")
     if api_id and force_non_default:
@@ -177,6 +197,7 @@ async def restore_api_from_snapshot(
     directory_id: int | None = None,
 ) -> Api:
     """用 API 快照重建接口（含快照里的模板，原样恢复 is_default）。"""
+    _reject_blocked(snapshot)
     from app.services.copy_guard import warn_unsafe_copy
 
     warn_unsafe_copy(snapshot, "还原接口")
@@ -273,7 +294,12 @@ async def dump_project_full(session: AsyncSession, project) -> dict[str, Any]:
     snap: dict[str, Any] = ProjectRead.model_validate(project).model_dump(mode="json")
     snap["directories"] = [await dump_directory_tree(session, d) for d in roots]
     snap["root_apis"] = [await dump_api_full(session, a) for a in root_apis]
-    snap["members"] = [{"user_id": m.user_id} for m in members]
+    # 角色必须进快照（第三轮审计 P1-2）：只存 user_id 时，还原会落
+    # ProjectMember.role 的默认值 member —— 原 viewer 被静默提升为可写，
+    # 原 admin 被降级。role 是授权状态，属于"删了再还原不能变"的字段。
+    snap["members"] = [
+        {"user_id": m.user_id, "role": m.role or "member"} for m in members
+    ]
     return snap
 
 
@@ -304,6 +330,7 @@ async def restore_project_from_snapshot(
 ) -> Any:
     """用项目快照重建项目（新 ID）。code 冲突自动加 -restored 后缀；
     原负责人不存在则由操作人接管；成员仅恢复仍存在的用户。"""
+    _reject_blocked(snapshot)
     from app.models.project import Project, ProjectMember
     from app.models.user import User
     from app.schemas.project import LEGACY_DEFAULT_LOG_RETENTION_DAYS
@@ -356,7 +383,12 @@ async def restore_project_from_snapshot(
         ).scalar_one_or_none()
         if exists is None:
             continue
-        session.add(ProjectMember(project_id=project.id, user_id=uid))
+        # 旧快照没有 role：不能默认 member（那是把未知的只读成员提升为可写）。
+        # 缺省按 viewer 恢复，宁可少给权限，也不静默提权。
+        role = (m or {}).get("role")
+        if role not in ("member", "viewer", "admin"):
+            role = "viewer"
+        session.add(ProjectMember(project_id=project.id, user_id=uid, role=role))
     for node in snapshot.get("directories") or []:
         d_snap = node.get("directory") or {}
         if (d_snap.get("parent_id", 0) or 0) != 0:

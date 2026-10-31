@@ -42,6 +42,7 @@ from app.schemas.directory import DirectoryRead
 from app.schemas.example import ExampleRead
 from app.services.audit_writer import truncated_fields, write_audit
 from app.services.recycle import (
+    RESTORE_BLOCKED_KEY,
     restore_api_from_snapshot,
     restore_directory_tree,
     restore_example_from_snapshot,
@@ -366,6 +367,24 @@ def _parse_dt(value: Any) -> datetime | None:
         return None
 
 
+def _apply_snapshot_columns(row: Any, snapshot: dict[str, Any], model: Any) -> int:
+    """把快照里属于该表列的键写回行，返回实际写回的字段数。
+
+    第三轮审计 P1-4：旧实现直接 ``setattr`` 快照的每个键。撤销留痕的
+    占位快照（``undone_action_id`` / ``via``）不是列，setattr 只会挂一个
+    临时 Python 属性，flush 成功、接口 200 —— 用户看到"已还原"却零修改。
+    只接受真实的表列，且一个都匹配不上时由调用方明确拒绝。
+    """
+    allowed = set(model.__table__.columns.keys())
+    applied = 0
+    for key, value in snapshot.items():
+        if key in _PROTECTED_FIELDS or key not in allowed:
+            continue
+        setattr(row, key, value)
+        applied += 1
+    return applied
+
+
 async def _restore_api(
     session: AsyncSession, log: AuditLog, current_user: User
 ) -> tuple[Api, dict, dict | None]:
@@ -390,10 +409,13 @@ async def _restore_api(
                 params={"p1": str(log.resource_id)},
             )
         before_dict = ApiRead.model_validate(api).model_dump(mode="json")
-        for k, v in snapshot.items():
-            if k in _PROTECTED_FIELDS:
-                continue
-            setattr(api, k, v)
+        applied = _apply_snapshot_columns(api, snapshot, Api)
+        if applied == 0:
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "该审计快照没有可还原的 API 字段",
+                key="errors.audit.snapshotNoRestorableFields",
+            )
         await session.flush()
         await session.refresh(api)
         after_dict = ApiRead.model_validate(api).model_dump(mode="json")
@@ -438,10 +460,13 @@ async def _restore_example(
                 params={"p1": str(log.resource_id)},
             )
         before_dict = ExampleRead.model_validate(example).model_dump(mode="json")
-        for k, v in snapshot.items():
-            if k in _PROTECTED_FIELDS:
-                continue
-            setattr(example, k, v)
+        applied = _apply_snapshot_columns(example, snapshot, ApiExample)
+        if applied == 0:
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "该审计快照没有可还原的模板字段",
+                key="errors.audit.snapshotNoRestorableFields",
+            )
         from app.services.upstream_snapshots import (
             refs_for_save_template, refs_to_column,
         )
@@ -546,7 +571,9 @@ async def restore_audit_log(
 
     不支持：
     - action=create（用户可直接删除）
-    - resource_type=project / member（影响过大，不在 V1 范围）
+    - 项目 update（快照不含目录/API 结构，只能从 delete 还原）
+    - member / bank_operation（不在白名单）
+    - AI 助手删除/撤销写入的留痕快照（结构不完整，明确拒绝假成功）
     """
     log = (
         await session.execute(select(AuditLog).where(AuditLog.id == audit_id))
@@ -601,9 +628,34 @@ async def restore_audit_log(
             params={"p1": str(listed)},
         )
 
+    # AI 助手删除/撤销写入的快照只作留痕：C7 不承诺撤销，快照也不含
+    # 完整级联面（数据源/令牌/评论/AI 会话等），"还原成功"会是假成功。
+    if (log.snapshot_before or {}).get(RESTORE_BLOCKED_KEY):
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "这条审计来自 AI 助手删除或撤销，快照仅用于留痕，不支持一键还原",
+            key="errors.audit.aiDeleteNotRestorable",
+        )
+
     if log.resource_type == "project":
+        # 项目 update 审计的快照是 ProjectRead，不含目录/API 结构；按删除
+        # 路径重建只会得到一个同名的空项目（第三轮审计 P1-4）。项目只允许
+        # 从 delete 审计还原。
+        if log.action != "delete":
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "项目仅支持从删除审计还原",
+                key="errors.audit.projectUpdateNotRestorable",
+            )
+        snap = log.snapshot_before or {}
+        if not snap.get("code") or not snap.get("name"):
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "该审计快照缺少项目 code/name，无法还原",
+                key="errors.audit.projectSnapshotIncomplete",
+            )
         resource = await restore_project_from_snapshot(
-            session, log.snapshot_before or {}, fallback_owner_id=current_user.id
+            session, snap, fallback_owner_id=current_user.id
         )
         resource_name = resource.name
         resource_id = resource.id
@@ -642,7 +694,7 @@ async def restore_audit_log(
         action="update",
         resource_type=log.resource_type,
         resource_id=resource_id,
-        resource_name=f"[还原 #{log.id}] {resource_name}",
+        resource_name=f"[还原 #{log.id}] {resource_name}"[:200],
         snapshot_before=before_snapshot,
         snapshot_after=after_snapshot,
     )

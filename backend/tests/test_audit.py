@@ -775,6 +775,116 @@ async def test_restore_still_works_for_a_snapshot_that_was_not_truncated(session
 
 
 @pytest.mark.asyncio
+async def test_restore_placeholder_snapshot_is_rejected_not_fake_success(session):
+    """撤销留痕的占位快照不是列字段 → 明确 400，不能 setattr 后返回 200。
+
+    第三轮审计 P1-4：旧实现把快照每个键 setattr，`undone_action_id`/`via`
+    不是列，flush 成功、接口 200，实际零修改 —— 用户看到"已还原"被误导。
+    """
+    from app.services.recycle import RESTORE_BLOCKED_KEY
+
+    u = await _seed_user(session)
+    p = await _seed_project(session, u)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(f"/api/v1/projects/{p.id}/apis",
+                         headers=_bearer("alice"),
+                         json={"method": "GET", "path": "/ph"})
+        api_id = r.json()["id"]
+        r = await c.post(f"/api/v1/apis/{api_id}/examples",
+                         headers=_bearer("alice"),
+                         json={"name": "原", "response_body": '{"v":1}'})
+        ex_id = r.json()["id"]
+    log = AuditLog(
+        project_id=p.id, username="ai:alice", action="update",
+        resource_type="example", resource_id=ex_id, resource_name="原",
+        snapshot_before={"undone_action_id": 999, "via": "ai_assistant",
+                         RESTORE_BLOCKED_KEY: "ai_undo_marker"},
+    )
+    session.add(log)
+    await session.commit()
+    await session.refresh(log)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(f"/api/v1/audit-logs/{log.id}/restore",
+                         headers=_bearer("alice"))
+    assert r.status_code == 400, r.text[:300]
+    row = (await session.execute(
+        select(ApiExample).where(ApiExample.id == ex_id))).scalar_one()
+    assert row.response_body == '{"v":1}', "占位快照竟然改动了模板"
+
+
+@pytest.mark.asyncio
+async def test_restore_snapshot_with_only_unknown_keys_is_rejected(session):
+    """无标记但没有任何列字段的快照（历史占位）也不能假成功。
+
+    与上一条分开：上一条被 RESTORE_BLOCKED_KEY 提前拦下，走不到
+    `_apply_snapshot_columns` 的零字段守卫；这里用无标记快照验证守卫本身。
+    """
+    u = await _seed_user(session)
+    p = await _seed_project(session, u)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(f"/api/v1/projects/{p.id}/apis",
+                         headers=_bearer("alice"),
+                         json={"method": "GET", "path": "/unk"})
+        api_id = r.json()["id"]
+        r = await c.post(f"/api/v1/apis/{api_id}/examples",
+                         headers=_bearer("alice"),
+                         json={"name": "原", "response_body": '{"v":1}'})
+        ex_id = r.json()["id"]
+        log = AuditLog(
+            project_id=p.id, username="alice", action="update",
+            resource_type="example", resource_id=ex_id, resource_name="原",
+            snapshot_before={"foo": 1, "bar": "baz"},
+        )
+        session.add(log)
+        await session.commit()
+        await session.refresh(log)
+        r = await c.post(f"/api/v1/audit-logs/{log.id}/restore",
+                         headers=_bearer("alice"))
+    assert r.status_code == 400, r.text[:300]
+    assert "可还原" in (r.json().get("message") or "")
+    row = (await session.execute(
+        select(ApiExample).where(ApiExample.id == ex_id))).scalar_one()
+    assert row.response_body == '{"v":1}'
+
+
+@pytest.mark.asyncio
+async def test_restore_project_requires_delete_action_and_full_snapshot(session):
+    """项目 update/空快照不得被"还原"成同名空项目（第三轮审计 P1-4）。"""
+    await _seed_user(session, "root", is_admin=True)
+    u = await _seed_user(session)
+    p = await _seed_project(session, u)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        # update 审计：快照是 ProjectRead，不含结构 → 拒绝
+        upd = AuditLog(
+            project_id=p.id, username="alice", action="update",
+            resource_type="project", resource_id=p.id, resource_name="demo",
+            snapshot_before={"code": "demo", "name": "demo"},
+        )
+        # delete 审计但快照为空 → 拒绝（防建出名为 restored 的空壳）
+        empty = AuditLog(
+            project_id=None, username="ai:alice", action="delete",
+            resource_type="project", resource_id=10_000, resource_name="x",
+            snapshot_before={},
+        )
+        session.add_all([upd, empty])
+        await session.commit()
+        await session.refresh(upd)
+        await session.refresh(empty)
+        r1 = await c.post(f"/api/v1/audit-logs/{upd.id}/restore",
+                          headers=_bearer("root"))
+        r2 = await c.post(f"/api/v1/audit-logs/{empty.id}/restore",
+                          headers=_bearer("root"))
+    assert r1.status_code == 400, r1.text[:300]
+    assert r2.status_code == 400, r2.text[:300]
+    # 没有多出任何项目（包括 name="restored" 的空壳）
+    rows = (await session.execute(select(Project))).scalars().all()
+    assert [row.code for row in rows] == ["demo"]
+
+
+@pytest.mark.asyncio
 async def test_audit_export_never_selects_the_wide_snapshot_columns(session):
     """导出 CSV **不得**把两个快照 JSON 列拉进 SELECT。
 

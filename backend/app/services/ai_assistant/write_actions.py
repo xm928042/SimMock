@@ -1649,6 +1649,15 @@ async def confirm_and_delete_targets(
         for row in locked_rows:
             snapshots_before[row.id] = await dump_project_full(session, row)
 
+    # 快照只作留痕（第三轮审计 P1-1/P1-3）：C7 卡片本身 recoverable=False，
+    # 而 project/api 的级联删除面（数据源/令牌/评论/AI 会话等）不在快照结构里。
+    # 不标记的话审计页会把它当可还原对象，点下去返回成功却少数据。
+    if snapshots_before:
+        from app.services.recycle import RESTORE_BLOCKED_KEY
+
+        for _snap in snapshots_before.values():
+            _snap[RESTORE_BLOCKED_KEY] = "ai_assistant_delete"
+
     # 执行（同一事务；调用方 commit 前异常全回滚）。
     # 对账（D15 第 5 道）用 DELETE 的 rowcount：它是当前读、与删除原子，
     # 而删后 SELECT 在 REPEATABLE READ 快照下仍看到已删的行（实测假报

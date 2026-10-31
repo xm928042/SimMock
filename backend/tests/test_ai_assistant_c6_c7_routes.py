@@ -15,6 +15,7 @@ project_id 等授权键），授权键与目标键同源，无错位缝隙。
 """
 from __future__ import annotations
 
+import pytest
 from httpx import ASGITransport, AsyncClient
 
 from app.main import app
@@ -473,14 +474,25 @@ async def test_c7_apply_api_audit_has_restorable_snapshot(session):
     assert isinstance(snap, dict), "审计快照不能是占位/空值"
     assert snap["method"] == "GET" and snap["path"] == "/del"
     assert [e["name"] for e in snap["examples"]] == ["ex"]
-    # 真正走一遍还原函数（审计 P2-7）：只断言字段形状抓不到
-    # restore_api_from_snapshot 的回归。测试库每例清空，不落残留。
-    from app.services.recycle import restore_api_from_snapshot
+    # 第三轮审计 P1-3：API 级联删除还会带走评论/版本/上游快照/interface
+    # 变量，快照结构不含它们 —— 必须禁止"一键还原"的假成功。
+    from app.errors import AppError
+    from app.services.recycle import (
+        RESTORE_BLOCKED_KEY,
+        restore_api_from_snapshot,
+    )
 
-    restored = await restore_api_from_snapshot(session, proj.id, snap)
-    await session.flush()
-    assert restored.path == "/del" and restored.method == "GET"
-    assert restored.id is not None
+    assert snap[RESTORE_BLOCKED_KEY] == "ai_assistant_delete"
+    with pytest.raises(AppError) as ei:
+        await restore_api_from_snapshot(session, proj.id, snap)
+    assert ei.value.code_enum.value == "bad_request"
+    # 审计页入口同样拒绝（不是只有服务函数里才拦）。
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/audit-logs/{audit.id}/restore",
+            headers=_bearer("t7c7snap"),
+        )
+        assert r.status_code == 400, r.text[:300]
 
 
 async def test_c7_apply_without_token_rejected(session):

@@ -453,8 +453,8 @@ async def test_delete_project_action_keeps_ownership_keys_null(session):
     assert row is not None
     assert row.project_id is None
     assert row.conversation_id is None
-    # 项目删除也留全量审计快照（P1-2）：还原走 restore_project_from_snapshot，
-    # 需要 code/name/root_apis；占位字典只会建出一个名为 restored 的空壳。
+    # 项目删除也留全量审计快照（P1-2）：code/name/root_apis 必须在，
+    # 占位字典只会建出一个名为 restored 的空壳。
     from sqlalchemy import select
 
     from app.models.audit_log import AuditLog
@@ -469,14 +469,19 @@ async def test_delete_project_action_keeps_ownership_keys_null(session):
     assert snap["code"] == proj.code and snap["name"] == proj.name
     assert len(snap["root_apis"]) == 2
     assert row.snapshot_before is None
-    # 还原函数能吃下这份快照（审计 P2-7）：只断言字段形状抓不到空壳回归。
-    from app.services.recycle import restore_project_from_snapshot
+    # 第三轮审计 P1-1：快照不含数据源/令牌/评论/AI 会话等完整级联面，
+    # 必须显式禁止一键还原，不能返回"已还原"却丢数据。
+    from app.errors import AppError
+    from app.services.recycle import (
+        RESTORE_BLOCKED_KEY,
+        restore_project_from_snapshot,
+    )
 
-    restored = await restore_project_from_snapshot(
-        session, snap, fallback_owner_id=user.id)
-    await session.flush()
-    assert restored.name == proj.name
-    assert restored.code == proj.code
+    assert snap[RESTORE_BLOCKED_KEY] == "ai_assistant_delete"
+    with pytest.raises(AppError) as ei:
+        await restore_project_from_snapshot(
+            session, snap, fallback_owner_id=user.id)
+    assert ei.value.code_enum.value == "bad_request"
 
 
 async def _add_cascade_rows(session, user, proj, api1, ex, conv_id):

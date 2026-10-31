@@ -165,7 +165,7 @@ async def test_project_delete_then_admin_restore(session):
     session.add(p)
     await session.commit()
     await session.refresh(p)
-    session.add(ProjectMember(project_id=p.id, user_id=u.id))
+    session.add(ProjectMember(project_id=p.id, user_id=u.id, role="viewer"))
     d = Directory(project_id=p.id, parent_id=0, name="d")
     session.add(d)
     await session.commit()
@@ -217,6 +217,9 @@ async def test_project_delete_then_admin_restore(session):
             mems = (await s3.execute(
                 select(ProjectMember).where(ProjectMember.project_id == back[0].id))).scalars().all()
             assert [m.user_id for m in mems] == [u.id]
+            # 角色必须原样还原（第三轮审计 P1-2）：缺角色会落默认 member，
+            # 把只读成员静默提升为可写。
+            assert [m.role for m in mems] == ["viewer"]
 
 
 async def test_restore_old_snapshot_without_faker_locale_falls_back(session):
