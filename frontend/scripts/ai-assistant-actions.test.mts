@@ -160,6 +160,9 @@ yes(cardCode.includes("t('aiAssistant.actionSqlDiffTitle')"), 'SQL 卡标题走�
 yes(cardCode.includes("t('aiAssistant.actionSqlRunFailed')"), 'SQL 卡展示试运行未通过')
 // 变异锚点：把影响范围渲染删掉 → 此断言红
 yes(cardCode.includes("t('aiAssistant.actionImpact')"), '删除卡渲染影响范围标签（actionImpact）')
+// 删除没有撤销实现（M15：C7 依赖回收站）：applied 卡不能摆一个点了必失败的按钮。
+yes(/v-if="undoable"/.test(cardCode) && /capability !== 'delete'/.test(cardCode),
+  '删除动作的已执行卡不显示撤销按钮')
 
 console.log('\n== 消息渲染接卡 ==')
 yes(/ActionCard/.test(bubbleCode) || /ActionCard/.test(dockCode),

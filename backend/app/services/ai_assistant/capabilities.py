@@ -207,13 +207,17 @@ def extract_project_form(text: str) -> dict[str, Any]:
             if j > i:
                 name = text[i + len(lq):j]
                 break
-    # 「名称叫 X」「叫 X」形态（X 到句尾/标点为止）
+    # 「名称 X」「名称叫 X」「叫 X」形态（X 到句尾/标点为止）。
+    # 2026-11-01 实测：用户自然写法是「名称 AI验收项目」（空格而非冒号），
+    # 旧实现只认「名称：/名称叫」，于是 name=None，确认卡显示「—」且 apply 必失败。
     if name is None:
-        for kw in ("名称：", "名称:", "名称叫", "名字叫", "名字：", "名字:", "叫"):
-            idx = text.find(kw)
+        for kw in ("名称", "名字", "name", "叫"):
+            idx = text.lower().find(kw)
             if idx >= 0:
                 rest = text[idx + len(kw):]
-                m = _re.match(r"[\s]*([^，。,.;；!！?？\s]{1,100})", rest)
+                # 剥掉分隔符与「是/为/叫」等口语连接词；再取到标点/空白为止
+                rest = _re.sub(r"^[\s：:是为叫]+", "", rest)
+                m = _re.match(r"([^，。,.;；!！?？\s]{1,100})", rest)
                 if m and m.group(1):
                     name = m.group(1).strip()
                     break

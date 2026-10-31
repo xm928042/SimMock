@@ -53,6 +53,25 @@ yes(/defineProps<\{\s*message:/.test(bubbleCode), 'AssistantMessage 通过 props
 yes(/citations/.test(bubbleCode), 'AssistantMessage 渲染 citations')
 yes(/navigate/.test(bubbleCode), 'AssistantMessage 渲染 navigate')
 
+console.log('\n== 确认卡事件转发（2026-11-01 实测回归）==')
+// 取消按钮此前只转发 card、没有把消息对象传下去，onActionCancel 收到 undefined
+// 后什么也不做 —— 卡片留在会话里，用户以为取消了其实还能点「确认执行」。
+yes(
+  /@action-cancel="\(card\) => onActionCancel\(card, m\)"/.test(dockCode),
+  '取消事件必须带上消息对象（否则卡片摘不掉）',
+)
+// C6 spec §9.4 第 5 步：确认执行后跳转到新项目。此前只摘卡不改路由。
+yes(
+  /applyProjectCard\(card\)[\s\S]{0,400}card\.project_id[\s\S]{0,300}router\.push\(\{\s*name:\s*['"]project-workbench['"]/.test(dockCode),
+  'C6 执行成功后跳转到 project-workbench',
+)
+// 按钮文案是「同意并继续」：授权成功后要自动重发触发消息，否则用户得把
+// 同一句话再打一遍，grant 卡看起来像没生效（spec §9.4「同意 → 收集/生成」）。
+yes(
+  /onActionGrant[\s\S]{0,900}store\.send\(/.test(dockCode),
+  '授权成功后自动续跑触发授权卡的用户消息',
+)
+
 console.log('\n== 超长输入与草稿归还 ==')
 // 后端已改成截断继续（不再 422），但用户粘一段长文时仍要看得见「被截了」，
 // 否则他以为整段都发给了模型。maxlength + show-word-limit 是 el-input 里

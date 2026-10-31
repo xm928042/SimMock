@@ -67,7 +67,7 @@
           @open-manual="openManual"
           @navigate="onNavigate"
           @action-confirm="(card) => void onActionConfirm(card, m)"
-          @action-cancel="onActionCancel"
+          @action-cancel="(card) => onActionCancel(card, m)"
           @action-grant="(card) => void onActionGrant(card, m)"
           @action-undo="(card) => void onActionUndo(card, m)"
         />
@@ -106,7 +106,7 @@ import { useI18n } from 'vue-i18n'
 import { ChatDotRound, Clock, Close, Plus } from '@element-plus/icons-vue'
 
 import AssistantMessage from '@/components/assistant/AssistantMessage.vue'
-import { useAssistantStore } from '@/stores/assistant'
+import { useAssistantStore, type ChatItem } from '@/stores/assistant'
 import { isNavigationIntent } from '@/utils/assistantIntents'
 import { routeDiffCard } from '@/utils/assistantActionRoute'
 import type { ActionCardState, AssistantContext } from '@/api/aiAssistant'
@@ -217,7 +217,13 @@ async function onActionConfirm(card: ActionCardState, msg: { action: ActionCardS
   } else if (kind === 'delete') {
     await store.applyDeleteCard(card)
   } else if (kind === 'project') {
-    await store.applyProjectCard(card)
+    const result = await store.applyProjectCard(card)
+    // spec §9.4 第 5 步：确认 → 执行并跳转到新项目。project_id 来自 apply 响应，
+    // 不用 code 反查（同名/编码规则可能变化）。
+    if (result === 'applied' && card.project_id != null) {
+      store.closeAssistant()
+      void router.push({ name: 'project-workbench', params: { id: card.project_id } })
+    }
   }
   // card 是 reactive 的（挂在对应对上），方法内部已把 kind 改为 applied
   void msg
@@ -230,11 +236,21 @@ function onActionCancel(card: ActionCardState, msg?: { action: ActionCardState |
   if (target) target.action = null
 }
 
-async function onActionGrant(card: ActionCardState, msg: { action: ActionCardState | null }): Promise<void> {
+async function onActionGrant(card: ActionCardState, msg: ChatItem): Promise<void> {
   const ok = await store.grantAction(card)
   if (ok) {
-    // 授权成功：授权卡摘掉；后续流程由用户继续对话驱动（生成 → diff 卡）
+    // 授权卡摘掉后必须真的「继续」（按钮文案 = 同意并继续，spec §9.4）：
+    // 重发触发这张卡的最近一条用户消息，让生成/创建流程接着跑。
+    // 不自动续跑时用户得把同一句话再打一遍，grant 卡看起来像没生效。
     msg.action = null
+    const idx = store.messages.indexOf(msg)
+    for (let i = (idx < 0 ? store.messages.length : idx) - 1; i >= 0; i--) {
+      const prev = store.messages[i]
+      if (prev.role === 'user') {
+        await store.send(prev.content)
+        break
+      }
+    }
   }
 }
 

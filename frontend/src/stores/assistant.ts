@@ -381,6 +381,8 @@ export const useAssistantStore = defineStore('assistant', () => {
       })
       card.kind = 'applied'
       card.action_id = res.action_id
+      // C6 成功后必须能跳到新项目（spec §9.4 第 5 步）；project_id 由 apply 返回。
+      card.project_id = res.project_id
       return 'applied'
     } catch {
       return 'failed'

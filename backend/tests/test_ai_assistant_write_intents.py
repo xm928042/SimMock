@@ -84,6 +84,18 @@ def test_extract_form_colon_style():
     assert form["name"] == "演示项目"
 
 
+def test_extract_form_space_style():
+    """「名称 X」（空格分隔）是自然写法，必须提取到 name。
+
+    2026-11-01 实测回归：只认「名称：/名称叫」导致 name=None，
+    确认卡显示「—」、apply 校验必失败（C6 主流程走不通）。
+    """
+    form = extract_project_form(
+        "创建一个项目，编码 ai-accept-01，名称 AI验收项目，描述 验收用临时项目")
+    assert form["code"] == "ai-accept-01"
+    assert form["name"] == "AI验收项目"
+
+
 def test_extract_form_missing_fields_are_none():
     """提不出 → None（上层表单状态，不猜值）。"""
     form = extract_project_form("创建一个项目")
