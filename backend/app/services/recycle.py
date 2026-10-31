@@ -298,7 +298,11 @@ async def dump_project_full(session: AsyncSession, project) -> dict[str, Any]:
     # ProjectMember.role 的默认值 member —— 原 viewer 被静默提升为可写，
     # 原 admin 被降级。role 是授权状态，属于"删了再还原不能变"的字段。
     snap["members"] = [
-        {"user_id": m.user_id, "role": m.role or "member"} for m in members
+        {
+            "user_id": m.user_id,
+            "role": m.role if m.role in ("member", "viewer", "admin") else "viewer",
+        }
+        for m in members
     ]
     return snap
 

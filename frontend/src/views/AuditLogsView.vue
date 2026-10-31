@@ -504,9 +504,11 @@ function changeSummary(row: AuditLogEntry): string {
 const RESTORABLE_TYPES = new Set(['api', 'example', 'directory', 'project'])
 const restoringId = ref<number | null>(null)
 
-/** 只允许还原 update/delete；project 仅 admin 可还（后端 403 兜底） */
+/** 只允许还原 update/delete；project 仅 admin 可还（后端 403 兜底）。
+ *  AI 助手写入的审计快照只作留痕（后端同样拒绝）：不显示误导性的还原按钮。 */
 function canRestore(row: AuditLogEntry) {
   if (row.action === 'create') return false
+  if (row.username?.startsWith('ai:')) return false
   if (!RESTORABLE_TYPES.has(row.resource_type)) return false
   if (!row.snapshot_before) return false
   return true

@@ -885,6 +885,75 @@ async def test_restore_project_requires_delete_action_and_full_snapshot(session)
 
 
 @pytest.mark.asyncio
+async def test_restore_rejects_legacy_ai_snapshot_without_marker(session):
+    """升级前已落库的 AI 删除审计没有 marker，也必须拒绝（第四轮审计 P1）。
+
+    快照结构本身是完整的 dump 形状，截断检查也过；只靠 marker 的话存量行
+    仍会"返回 200 但只还原骨架"（dev 库 audit 386 实证）。读时按 username
+    前缀兜底，不依赖回填迁移。
+    """
+    await _seed_user(session, "root", is_admin=True)
+    u = await _seed_user(session)
+    p = await _seed_project(session, u)
+    legacy = AuditLog(
+        project_id=None, username="ai:admin", action="delete",
+        resource_type="project", resource_id=999, resource_name="旧项目",
+        snapshot_before={"code": "legacy-ai", "name": "旧项目",
+                         "directories": [], "root_apis": []},
+    )
+    session.add(legacy)
+    await session.commit()
+    await session.refresh(legacy)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(f"/api/v1/audit-logs/{legacy.id}/restore",
+                         headers=_bearer("root"))
+    assert r.status_code == 400, r.text[:300]
+    codes = (await session.execute(select(Project.code))).scalars().all()
+    assert codes == ["demo"], "存量 AI 快照竟然建出了项目"
+
+
+@pytest.mark.asyncio
+async def test_restore_legacy_ai_api_placeholder_is_400_not_500(session):
+    """更早的 C7 API 占位快照（无 method/path）不得 500（第四轮审计 P2-1）。"""
+    u = await _seed_user(session)
+    p = await _seed_project(session, u)
+    legacy = AuditLog(
+        project_id=p.id, username="ai:alice", action="delete",
+        resource_type="api", resource_id=999, resource_name="旧接口",
+        snapshot_before={"via": "ai_assistant", "confirm": True},
+    )
+    session.add(legacy)
+    await session.commit()
+    await session.refresh(legacy)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(f"/api/v1/audit-logs/{legacy.id}/restore",
+                         headers=_bearer("alice"))
+    assert r.status_code == 400, r.text[:300]
+    assert "AI 助手" in (r.json().get("message") or "")
+
+
+@pytest.mark.asyncio
+async def test_write_audit_truncates_long_resource_name(session):
+    """审计名称统一截到列宽，长 API path 不再把业务请求打成 1406。"""
+    from app.services.audit_writer import write_audit
+
+    u = await _seed_user(session)
+    p = await _seed_project(session, u)
+    long_name = "/" + "x" * 300
+    log = await write_audit(
+        session, project_id=p.id, user=u, action="create",
+        resource_type="api", resource_id=None, resource_name=long_name,
+        snapshot_before=None, snapshot_after=None,
+    )
+    await session.commit()
+    await session.refresh(log)
+    max_len = AuditLog.__table__.c.resource_name.type.length or 0
+    assert len(log.resource_name) == max_len
+
+
+@pytest.mark.asyncio
 async def test_audit_export_never_selects_the_wide_snapshot_columns(session):
     """导出 CSV **不得**把两个快照 JSON 列拉进 SELECT。
 

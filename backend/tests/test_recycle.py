@@ -155,8 +155,11 @@ async def test_project_delete_then_admin_restore(session):
     await session.refresh(admin)
     u = User(username="mem", password_hash=hash_password("p"))
     session.add(u)
+    u2 = User(username="mgr", password_hash=hash_password("p"))
+    session.add(u2)
     await session.commit()
     await session.refresh(u)
+    await session.refresh(u2)
     from app.models.project import ProjectMember
 
     p = Project(code="delme", name="删我", owner_id=admin.id, base_path="/b",
@@ -166,6 +169,7 @@ async def test_project_delete_then_admin_restore(session):
     await session.commit()
     await session.refresh(p)
     session.add(ProjectMember(project_id=p.id, user_id=u.id, role="viewer"))
+    session.add(ProjectMember(project_id=p.id, user_id=u2.id, role="admin"))
     d = Directory(project_id=p.id, parent_id=0, name="d")
     session.add(d)
     await session.commit()
@@ -216,10 +220,35 @@ async def test_project_delete_then_admin_restore(session):
             assert len(exs) == 1 and exs[0].match_query == {"q": "1"} and exs[0].is_default is True
             mems = (await s3.execute(
                 select(ProjectMember).where(ProjectMember.project_id == back[0].id))).scalars().all()
-            assert [m.user_id for m in mems] == [u.id]
+            assert {m.user_id: m.role for m in mems} == {
+                u.id: "viewer", u2.id: "admin"}
             # 角色必须原样还原（第三轮审计 P1-2）：缺角色会落默认 member，
-            # 把只读成员静默提升为可写。
-            assert [m.role for m in mems] == ["viewer"]
+            # 把只读成员静默提升为可写；两条不同角色防「fallback 掩盖」。
+
+
+async def test_restore_legacy_snapshot_without_role_falls_back_to_viewer(session):
+    """老快照没有 role：未知权限按 viewer 恢复，绝不默认 member 提权。"""
+    from app.models.project import ProjectMember
+    from app.services.recycle import restore_project_from_snapshot
+
+    admin = User(username="ladmin", password_hash=hash_password("p"), is_admin=True)
+    session.add(admin)
+    member = User(username="lmem", password_hash=hash_password("p"))
+    session.add(member)
+    await session.commit()
+    await session.refresh(admin)
+    await session.refresh(member)
+    restored = await restore_project_from_snapshot(
+        session,
+        {"code": "legacy-role", "name": "老快照",
+         "members": [{"user_id": member.id}]},
+        fallback_owner_id=admin.id,
+    )
+    await session.flush()
+    rows = (await session.execute(
+        select(ProjectMember).where(ProjectMember.project_id == restored.id)
+    )).scalars().all()
+    assert [(m.user_id, m.role) for m in rows] == [(member.id, "viewer")]
 
 
 async def test_restore_old_snapshot_without_faker_locale_falls_back(session):

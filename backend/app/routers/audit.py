@@ -628,12 +628,18 @@ async def restore_audit_log(
             params={"p1": str(listed)},
         )
 
-    # AI 助手删除/撤销写入的快照只作留痕：C7 不承诺撤销，快照也不含
-    # 完整级联面（数据源/令牌/评论/AI 会话等），"还原成功"会是假成功。
-    if (log.snapshot_before or {}).get(RESTORE_BLOCKED_KEY):
+    # AI 助手写入的快照只作留痕：C7 不承诺撤销，快照也不含完整级联面
+    # （数据源/令牌/评论/AI 会话等），"还原成功"会是假成功。
+    # 两个条件都要看：
+    # - marker：新快照自带的显式标记；
+    # - username 前缀：升级前已经落库的 AI 审计没有 marker（第四轮审计 P1），
+    #   不靠回填迁移，读时按来源兜底，存量行同样拒绝。
+    ai_authored = str(log.username or "").startswith("ai:")
+    if ai_authored or (log.snapshot_before or {}).get(RESTORE_BLOCKED_KEY):
         raise AppError(
             ErrorCode.BAD_REQUEST,
-            "这条审计来自 AI 助手删除或撤销，快照仅用于留痕，不支持一键还原",
+            "这条审计来自 AI 助手，快照仅用于留痕，不支持一键还原；"
+            "请使用该动作的撤销入口或手工重建",
             key="errors.audit.aiDeleteNotRestorable",
         )
 
@@ -694,7 +700,7 @@ async def restore_audit_log(
         action="update",
         resource_type=log.resource_type,
         resource_id=resource_id,
-        resource_name=f"[还原 #{log.id}] {resource_name}"[:200],
+        resource_name=f"[还原 #{log.id}] {resource_name}",
         snapshot_before=before_snapshot,
         snapshot_after=after_snapshot,
     )

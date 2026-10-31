@@ -1614,6 +1614,8 @@ const auditRestoringId = ref<number | null>(null)
 
 function canRestoreAudit(row: AuditLogEntry) {
   if (row.action === 'create') return false
+  // AI 助手写入的快照只作留痕，后端拒绝还原，这里不显示按钮。
+  if (row.username?.startsWith('ai:')) return false
   if (!AUDIT_RESTORABLE_TYPES.has(row.resource_type)) return false
   if (!row.snapshot_before) return false
   return true
