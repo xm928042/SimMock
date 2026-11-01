@@ -73,3 +73,13 @@ See docs/superpowers/specs/2026-11-02-ai-assistant-v2-architecture.md §10 and
 
 Current status: Phase 1 is committed, but its test run and independent review are
 not yet evidenced. Phase 2 has not started.
+
+
+### CI evidence (2026-11-02)
+
+- Repository-wide CI Run #153 / 41333585286 failed before tests: backend Ruff
+  reported 62 legacy findings and frontend typecheck reported missing composables
+  already absent from m1-foundation. Pytest was skipped. This is recorded as a
+  baseline blocker, not counted as a V2 pass or as a V2 regression.
+- A dedicated MySQL 8 phase-1 workflow now runs Ruff against V2 files and the
+  focused planner/registry tests. Its completed result is still required.

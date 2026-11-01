@@ -225,3 +225,15 @@ No code for phase N+1 may be started until phases N's three gates all read PASS,
 all high/critical findings are closed, and the review record references the final
 phase commit. Any post-review code change reopens the affected gates. The current
 phase remains BLOCKED while a gate is pending, unavailable or unverifiable.
+
+
+## 11. Continuous integration for phase gates
+
+The repository-wide CI remains authoritative for whole-repository health. A V2
+feature-branch run may additionally be blocked by legacy repository lint/typecheck
+failures. Those failures must be recorded, not hidden or silently waived.
+
+`.github/workflows/ai-assistant-v2.yml` separately runs the phase-specific Ruff
+and pytest matrix on MySQL 8. A focused green run proves only the V2 contract slice;
+it does not convert a red repository-wide CI run to green. Both results remain in
+the phase evidence record.
