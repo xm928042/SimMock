@@ -61,7 +61,8 @@ class StepOutputReference(StrictContract):
     def validate_restricted_path(self) -> "StepOutputReference":
         segments = self.path[1:].split("/")
         if any(
-            segment.startswith("__")
+            segment in {".", ".."}
+            or segment.startswith("__")
             or segment.lower() in {"constructor", "prototype"}
             for segment in segments
         ):
