@@ -16,7 +16,7 @@
 --    的版本戳（0001…0069、0007a），不动其它行；但若同库还有别的应用也用 alembic
 --    默认 version_table，多个版本戳会让 alembic 报「多 head」——这种库请勿共库。
 --
--- 建完即写入 alembic_version 版本戳（当前 0071），因此本脚本建的库可直接用
+-- 建完即写入 alembic_version 版本戳（当前 0072），因此本脚本建的库可直接用
 -- `alembic upgrade head` 接管后续升级（否则 upgrade 会从 0001 重放并报 1050）。
 -- 初始管理员：admin / admin123（登录后请立即修改密码）
 --
@@ -811,4 +811,4 @@ CREATE TABLE IF NOT EXISTS alembic_version (
   PRIMARY KEY (version_num)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 DELETE FROM alembic_version WHERE version_num REGEXP '^[0-9]{4}a?$';
-INSERT INTO alembic_version (version_num) VALUES ('0071');
+INSERT INTO alembic_version (version_num) VALUES ('0072');
