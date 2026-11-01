@@ -245,6 +245,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { specificErrorText } from '@/utils/errorText'
 import { useScrollHint } from '@/composables/useScrollHint'
 import { useTableColumnResize } from '@/utils/useContainerNarrow'
 import { useRouter } from 'vue-router'
@@ -365,7 +366,7 @@ async function loadProjects() {
   } catch (e: any) {
     // 拦截器的 toast 保留（用户在页面任何滚动位置都能看到）；这里再落一份到
     // 页面上，让"失败"与"空"在视觉上分得开，并给出重试入口。
-    error.value = e?.response?.data?.message || e?.message || t('projects.create.networkError')
+    error.value = specificErrorText(e) || t('projects.create.networkError')
     // ⚠️ 必须清空列表与计数：留着上一次成功的数据，页面会显示"共 N 个"+旧行，
     //    失败被伪装成"有数据"。（当前只有翻页会走到这里，第 1 页失败时本就没有数据，
     //    但「手动刷新按钮 + 将来加轮询」都可能触发这种脏状态。）
