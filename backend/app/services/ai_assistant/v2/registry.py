@@ -7,6 +7,7 @@ per-step approval immediately before each write.
 
 from __future__ import annotations
 
+import inspect
 import re
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Literal
@@ -21,6 +22,14 @@ GrantMode = Literal["none", "conversation_grant", "per_action"]
 ApprovalMode = Literal["none", "per_step"]
 ToolExecutor = Callable[..., Awaitable[dict[str, Any]]]
 _TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){1,3}$")
+_POLICY_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,119}$")
+
+
+def _is_async_callable(value: Any) -> bool:
+    """Accept coroutine functions and callable objects with async __call__."""
+    return inspect.iscoroutinefunction(value) or inspect.iscoroutinefunction(
+        getattr(value, "__call__", None)
+    )
 
 
 @dataclass(frozen=True)
@@ -65,8 +74,8 @@ class ToolDefinition:
             or self.input_model.model_config.get("strict") is not True
         ):
             raise ValueError("tool input models must be strict and forbid extra fields")
-        if self.executor is not None and not callable(self.executor):
-            raise TypeError("executor must be callable when provided")
+        if self.executor is not None and not _is_async_callable(self.executor):
+            raise TypeError("executor must be async-callable when provided")
         if self.schema_version != "1":
             raise ValueError("unsupported tool schema_version")
         if self.action not in ("read", "create", "update", "delete"):
@@ -75,8 +84,11 @@ class ToolDefinition:
             raise ValueError("unsupported grant mode")
         if self.approval not in ("none", "per_step"):
             raise ValueError("unsupported approval mode")
-        if not isinstance(self.required_rbac, str) or not self.required_rbac.strip():
-            raise ValueError("every tool must declare required_rbac")
+        if (
+            not isinstance(self.required_rbac, str)
+            or not _POLICY_KEY.fullmatch(self.required_rbac)
+        ):
+            raise ValueError("every tool must declare a valid required_rbac key")
         if any(
             not isinstance(value, bool)
             for value in (self.requires_project, self.idempotent, self.enabled)
@@ -99,7 +111,7 @@ class ToolDefinition:
             if (
                 self.grant_mode != "per_action"
                 or not isinstance(self.capability, str)
-                or not self.capability.strip()
+                or not _POLICY_KEY.fullmatch(self.capability)
                 or self.grant_action is not None
             ):
                 raise ValueError("delete tools require per-action approval, never a grant")
@@ -108,7 +120,7 @@ class ToolDefinition:
         if (
             self.grant_mode != "conversation_grant"
             or not isinstance(self.capability, str)
-            or not self.capability.strip()
+            or not _POLICY_KEY.fullmatch(self.capability)
             or self.grant_action != self.action
         ):
             raise ValueError(

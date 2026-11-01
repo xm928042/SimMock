@@ -313,6 +313,32 @@ def test_registry_rejects_non_callable_executor():
         )
 
 
+def test_registry_rejects_synchronous_executor():
+    def sync_executor(**kwargs):
+        return {"ok": True}
+
+    with pytest.raises(TypeError, match="async-callable"):
+        ToolDefinition(
+            name="project.read", description="Synchronous executor must not be advertised.",
+            input_model=CreateInput, action="read",
+            required_rbac="account.project.read", executor=sync_executor,
+        )
+
+
+@pytest.mark.parametrize("permission", [
+    "account.project.create\nother.permission",
+    "permission with spaces",
+    "x" * 121,
+])
+def test_registry_rejects_malformed_rbac_keys(permission):
+    with pytest.raises(ValueError, match="valid required_rbac"):
+        ToolDefinition(
+            name="project.read", description="Invalid policy key.",
+            input_model=CreateInput, action="read",
+            required_rbac=permission,
+        )
+
+
 def test_contracts_reject_coercion_and_duplicate_clarification_keys():
     with pytest.raises(ValidationError):
         TaskPlan.model_validate({
