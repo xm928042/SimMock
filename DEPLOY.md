@@ -230,14 +230,14 @@ curl -f http://localhost/api/v1/health/ready
 
 **禁止**：对任何**有业务数据**的存量库执行。存量库升级一律走 alembic（见下一节「存量升级」）。
 
-> 脚本执行完会**自动写入 `alembic_version = 0071`**（文件尾，与当前 alembic head 一致），
+> 脚本执行完会**自动写入 `alembic_version = 0072`**（文件尾，与当前 alembic head 一致），
 > 所以用它建的库可以直接 `alembic upgrade head` 接管后续升级，**不需要手工 `stamp`**。
 
 ---
 
 ## 存量升级（已有实例如何升级到新版本）
 
-> **schema 变更只有一条真源：alembic 迁移链**（`backend/alembic/versions/`，当前 head 为 **`0071`**）。
+> **schema 变更只有一条真源：alembic 迁移链**（`backend/alembic/versions/`，当前 head 为 **`0072`**）。
 > `mockapi_schema.sql` 只是"全新部署一次性建库"的**快照**，**不是升级工具**——
 > 它是**重建**语义（开头 `DROP TABLE IF EXISTS`，重跑 = 清库，见上一节）。升级一律用 alembic。
 
@@ -250,7 +250,7 @@ SELECT version_num FROM alembic_version;
 
 | 现场 | 判据 | 动作 |
 |---|---|---|
-| **新脚本建的库** | 表存在，且版本是 `0071` | **什么都不用做**，已经在 head 上（脚本尾部自动写了版本戳，不需要手工 `stamp`） |
+| **新脚本建的库** | 表存在，且版本是 `0072` | **什么都不用做**，已经在 head 上（脚本尾部自动写了版本戳，不需要手工 `stamp`） |
 | **旧脚本建的库**（老版本 `mockapi_schema.sql`） | 表不存在（`ERROR 1146`），**或**表存在但**一行都没有** | 先 `alembic stamp <旧脚本文件尾的版本号>`（如 `0067`），再 `alembic upgrade head`；**不要**直接 `upgrade`（没有版本戳时 upgrade 会从 `0001` 重放 → `1050`） |
 | **alembic 管的库** | 有其它版本号（`0001`…`0066`、`0007a` 等） | `alembic upgrade head` |
 
@@ -277,7 +277,7 @@ mysqldump -h MySQL-IP -P 3306 -u your-user -p \
 
 ```bash
 # 只有「旧脚本建的库」需要补版本戳：先 stamp 它自带的那版（如 0067），再 upgrade head
-# （新脚本建的库已有 0071，跳过；alembic 管的库也跳过）
+# （新脚本建的库已有 0072，跳过；alembic 管的库也跳过）
 docker exec mockapi-app sh -c 'MOCKAPI_JWT_SECRET=$(cat /app/data/jwt_secret) alembic stamp 0067'
 docker exec mockapi-app sh -c 'MOCKAPI_JWT_SECRET=$(cat /app/data/jwt_secret) alembic upgrade head'
 ```
@@ -302,6 +302,30 @@ MOCKAPI_JWT_SECRET='任意≥32字符的临时值' \
 > 宿主机这条路同样需要 `MOCKAPI_JWT_SECRET`（原因同上：`env.py` → `get_settings()`）。
 > 现有迁移里没有用该密钥加解密数据的地方，所以这里给一个 ≥32 字符的临时值即可；
 > 但如果你的 `backend/.env` 里已经有 `MOCKAPI_JWT_SECRET`，优先用它，别临时编。
+
+> ⚠️ **0072 的滚动升级要求（多副本部署必读）**
+>
+> `0072` 给 `mockplat_api_examples` 加了 `latest_version_no` 计数器列，ETag / `If-Match`
+> 只认这一列（不再读版本表）。**旧版本副本写模板时不会更新这个计数器**：滚动升级窗口内
+> 旧副本每写一版，计数器就落后一格（实测：版本表已有 v1/v2，计数器仍是 1）。
+> 落后期间，新副本会把**拿着正确 ETag `2`** 的保存 409 掉，却接受**过期的 ETag `1`**
+> 并覆盖掉 v2 的内容——正好是这次要堵的那个洞。
+>
+> 所以二选一：
+>
+> - **首选**：升级期间停写（摘流量或停应用），迁移完成、所有副本都切到新版本后再放流量；
+> - 无法停写时：全部副本换新后补跑一次对账（只前进、不回退）：
+>
+> ```sql
+> UPDATE mockplat_api_examples e JOIN (
+>   SELECT example_id, MAX(version_no) AS max_no
+>   FROM mockplat_example_versions GROUP BY example_id
+> ) v ON v.example_id = e.id
+> SET e.latest_version_no = v.max_no
+> WHERE e.latest_version_no < v.max_no;
+> ```
+>
+> 迁移本身已经对存量数据跑过同一条回填；滚动窗口里旧副本新写的版本只能靠这次补跑收口。
 
 ### 第四步：验证
 

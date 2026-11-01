@@ -187,6 +187,9 @@ async def _insert_version(
     # 锁，并发首版会 1213 死锁（2026-11-01 三轮审计 P1-1）。
     # 只前进不回退：_trim 删旧版本、或版本表被外部绕过写入导致编号回退时，
     # 倒退的 ETag 会让拿着更大号的客户端永远 409。
+    # synchronize_session=False：不用 ORM 内存同步。evaluate 在属性已 expire
+    # 时会触发异步 lazy load（MissingGreenlet，三轮审计 P3-4）；调用方本来
+    # 就必须在 commit + refresh 之后才读这个计数器（路由正是这么做的）。
     await session.execute(
         update(ApiExample)
         .where(
@@ -194,7 +197,7 @@ async def _insert_version(
             ApiExample.latest_version_no < version_no,
         )
         .values(latest_version_no=version_no)
-        .execution_options(synchronize_session="evaluate")
+        .execution_options(synchronize_session=False)
     )
     return (
         await session.execute(
@@ -238,7 +241,8 @@ async def ensure_initial_version(
     # 行锁只保证后续写入串行，不刷新调用方 identity map 里的旧对象。锁定读
     # 重取一次，漂移基线与 v1 才记「真正的改动前内容」而不是旧快照
     # （2026-11-01 三轮审计前的自查）。⚠️ 调用前不得有未 flush 的 example
-    # 改动：refresh 会丢弃它们；当前所有调用点都在写入之前。
+    # 改动：`refresh` 之前的 autoflush 会先把它们写进 DB，v1 记到的就是
+    # 改动后的内容（三轮审计 P3-3 实测）；当前所有调用点都在写入之前调用。
     await session.refresh(example, with_for_update=True)
     if await _latest_version(session, example.id) is not None:
         return
