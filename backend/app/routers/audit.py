@@ -628,17 +628,28 @@ async def restore_audit_log(
             params={"p1": str(listed)},
         )
 
-    # AI 助手写入的快照只作留痕：C7 不承诺撤销，快照也不含完整级联面
+    # AI 助手写入的删除快照只作留痕：C7 不承诺撤销，快照也不含完整级联面
     # （数据源/令牌/评论/AI 会话等），"还原成功"会是假成功。
-    # 两个条件都要看：
-    # - marker：新快照自带的显式标记；
-    # - username 前缀：升级前已经落库的 AI 审计没有 marker（第四轮审计 P1），
-    #   不靠回填迁移，读时按来源兜底，存量行同样拒绝。
-    ai_authored = str(log.username or "").startswith("ai:")
-    if ai_authored or (log.snapshot_before or {}).get(RESTORE_BLOCKED_KEY):
+    # 三个条件：
+    # - marker：新快照自带的显式标记（删除与撤销留痕）；
+    # - ai: + user_id 空 + delete：升级前已落库的 AI 删除审计没有 marker
+    #   （第四轮审计 P1），读时按来源兜底；user_id 空可避免误伤真实用户
+    #   恰好以 ai: 开头（第五轮审计 P2-2）。
+    # - undone_action_id：旧版撤销占位快照（无 marker、action=update），
+    #   没有真实列字段，放行只会零修改假成功。
+    # AI 的 C4/C5 apply 审计（update、含真实列字段）保持原可还原行为
+    # （第五轮审计 P2-1：不能一刀切拦掉所有 AI 审计）。
+    snapshot = log.snapshot_before or {}
+    ai_authored_delete = (
+        str(log.username or "").startswith("ai:")
+        and log.user_id is None
+        and log.action == "delete"
+    )
+    legacy_undo_marker = "undone_action_id" in snapshot
+    if ai_authored_delete or legacy_undo_marker or snapshot.get(RESTORE_BLOCKED_KEY):
         raise AppError(
             ErrorCode.BAD_REQUEST,
-            "这条审计来自 AI 助手，快照仅用于留痕，不支持一键还原；"
+            "这条审计来自 AI 助手的删除或撤销，快照仅用于留痕，不支持一键还原；"
             "请使用该动作的撤销入口或手工重建",
             key="errors.audit.aiDeleteNotRestorable",
         )

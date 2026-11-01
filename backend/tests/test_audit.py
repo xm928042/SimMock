@@ -935,6 +935,101 @@ async def test_restore_legacy_ai_api_placeholder_is_400_not_500(session):
 
 
 @pytest.mark.asyncio
+async def test_restore_allows_ai_update_audit(session):
+    """不能一刀切拦掉所有 AI 审计：C4/C5 apply 的 update 快照含真实列字段，
+    此前可还原，收窄守卫后必须保持（第五轮审计 P2-1）。"""
+    u = await _seed_user(session)
+    p = await _seed_project(session, u)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(f"/api/v1/projects/{p.id}/apis",
+                         headers=_bearer("alice"),
+                         json={"method": "GET", "path": "/ai-upd"})
+        api_id = r.json()["id"]
+        r = await c.post(f"/api/v1/apis/{api_id}/examples",
+                         headers=_bearer("alice"),
+                         json={"name": "原", "response_body": '{"v":2}'})
+        ex_id = r.json()["id"]
+        log = AuditLog(
+            project_id=p.id, user_id=None, username="ai:alice", action="update",
+            resource_type="example", resource_id=ex_id, resource_name="原",
+            snapshot_before={"response_body": '{"v":1}', "via": "ai_assistant"},
+        )
+        session.add(log)
+        await session.commit()
+        await session.refresh(log)
+        r = await c.post(f"/api/v1/audit-logs/{log.id}/restore",
+                         headers=_bearer("alice"))
+    assert r.status_code == 200, r.text[:300]
+    row = (await session.execute(
+        select(ApiExample).where(ApiExample.id == ex_id))).scalar_one()
+    assert row.response_body == '{"v":1}'
+
+
+@pytest.mark.asyncio
+async def test_restore_not_blocked_for_human_ai_prefixed_user(session):
+    """真实人类用户名以 ai: 开头时不能被误拦（第五轮审计 P2-2）。
+
+    只按 username 前缀判断会把这个人所有删除审计都锁死；AI 审计的
+    特征是 user_id 为空（write_audit 传字符串用户）。
+    """
+    u = await _seed_user(session, "ai:foo")
+    p = await _seed_project(session, u)
+    log = AuditLog(
+        project_id=p.id, user_id=u.id, username="ai:foo", action="delete",
+        resource_type="api", resource_id=999, resource_name="GET /human",
+        snapshot_before={"method": "GET", "path": "/human", "examples": []},
+    )
+    session.add(log)
+    await session.commit()
+    await session.refresh(log)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(f"/api/v1/audit-logs/{log.id}/restore",
+                         headers=_bearer("ai:foo"))
+    assert r.status_code == 200, r.text[:300]
+    from app.models.api import Api
+
+    paths = (await session.execute(
+        select(Api.path).where(Api.project_id == p.id))).scalars().all()
+    assert "/human" in paths
+
+
+@pytest.mark.asyncio
+async def test_restore_marker_blocks_even_human_username(session):
+    """marker 分支独立于 username 生效（第五轮审计 P2-4）。"""
+    from app.services.recycle import RESTORE_BLOCKED_KEY
+
+    u = await _seed_user(session)
+    p = await _seed_project(session, u)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(f"/api/v1/projects/{p.id}/apis",
+                         headers=_bearer("alice"),
+                         json={"method": "GET", "path": "/mk"})
+        api_id = r.json()["id"]
+        r = await c.post(f"/api/v1/apis/{api_id}/examples",
+                         headers=_bearer("alice"),
+                         json={"name": "原", "response_body": '{"v":1}'})
+        ex_id = r.json()["id"]
+        log = AuditLog(
+            project_id=p.id, user_id=u.id, username="alice", action="update",
+            resource_type="example", resource_id=ex_id, resource_name="原",
+            snapshot_before={"response_body": '{"v":9}',
+                             RESTORE_BLOCKED_KEY: "ai_undo_marker"},
+        )
+        session.add(log)
+        await session.commit()
+        await session.refresh(log)
+        r = await c.post(f"/api/v1/audit-logs/{log.id}/restore",
+                         headers=_bearer("alice"))
+    assert r.status_code == 400, r.text[:300]
+    row = (await session.execute(
+        select(ApiExample).where(ApiExample.id == ex_id))).scalar_one()
+    assert row.response_body == '{"v":1}'
+
+
+@pytest.mark.asyncio
 async def test_write_audit_truncates_long_resource_name(session):
     """审计名称统一截到列宽，长 API path 不再把业务请求打成 1406。"""
     from app.services.audit_writer import write_audit
@@ -950,7 +1045,8 @@ async def test_write_audit_truncates_long_resource_name(session):
     await session.commit()
     await session.refresh(log)
     max_len = AuditLog.__table__.c.resource_name.type.length or 0
-    assert len(log.resource_name) == max_len
+    assert log.resource_name == long_name[:max_len]
+    assert log.resource_name.startswith("/xxx"), "截断必须保留前缀，不能留尾部"
 
 
 @pytest.mark.asyncio

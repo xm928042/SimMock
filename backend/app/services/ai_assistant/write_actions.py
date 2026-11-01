@@ -1715,7 +1715,7 @@ async def confirm_and_delete_targets(
             resource_id=tid,
             # resource_name 列是 VARCHAR(200)，API path 最长 255；
             # 不截断会在 strict mode 抛 1406，把整个删除回滚成 500。
-            resource_name=str(name or "")[:200],
+            resource_name=str(name or ""),
             snapshot_before=snapshots_before.get(tid),
             snapshot_after=None,
         )
