@@ -121,7 +121,10 @@ async def _get_example_or_404(
     if for_update:
         # 乐观锁比较与版本号写入必须在同一行锁内完成，否则并发 PUT 会同时
         # 读到旧版本号，随后撞 uq_example_version_no 变成 500。
-        stmt = stmt.with_for_update()
+        # populate_existing：调用方通常已经普通读过一次（identity map 里有旧
+        # 实例），不加它这条锁定读只会拿回旧对象——锁拿到了，数据还是旧的
+        # （与 write_actions.py 审计 I-4 同一个陷阱）。
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
     ex = (await session.execute(stmt)).scalar_one_or_none()
     if ex is None:
         raise AppError(
@@ -294,11 +297,13 @@ async def update_example(
     # WP10 乐观锁：If-Match 用最新版本号；不传保持旧行为（last-write-wins）。
     # 注意用 `is not None`：空串也是"显式传了"，不能静默退化成 last-write-wins。
     if if_match is not None:
-        # 不能只用普通 SELECT MAX()。当前事务在鉴权阶段已经建立 REPEATABLE READ
-        # 快照，拿到 example 行锁后普通读仍可能看到旧版本号；latest_version_no
-        # 会在确认版本表非空后做锁定读，强制读最新已提交版本。
-        # 空版本集不取锁定读：唯一索引空范围的 gap 锁会让并发首版 1213 死锁。
-        current_rev = await latest_version_no(session, example.id)
+        # 读 example 行上的版本计数器，**不发新 SQL**：上面的锁定读
+        # （for_update=True + populate_existing）已经带回最新已提交值。
+        # 不能普通读版本表 MAX()：REPEATABLE READ 旧快照会返回旧号，空版本集
+        # 更会返回 0 —— 那样 `If-Match: "0"` 被接受、正确 ETag 反而 409
+        # （2026-11-01 三轮审计 P1-1）。也不能对版本表做锁定读：空范围的
+        # supremum gap 锁会让并发首版 1213 死锁。
+        current_rev = latest_version_no(example)
         raw = if_match.strip()
         if raw == "*":
             # RFC 9110：If-Match: * 表示"只要资源存在就匹配"，不做版本比较。
@@ -433,14 +438,10 @@ async def update_example(
     )
     await session.commit()
     await session.refresh(example)
-    new_rev = (
-        await session.execute(
-            select(sa_func.max(ExampleVersion.version_no)).where(
-                ExampleVersion.example_id == example.id
-            )
-        )
-    ).scalar_one()
-    response.headers["ETag"] = f'"{new_rev or 0}"'
+    # ETag 与 If-Match 同一真源：example 行上的计数器（refresh 后是提交值）。
+    # 不再查版本表 MAX()：那既可能踩旧快照，又把「版本号」定义在两个地方。
+    new_rev = latest_version_no(example)
+    response.headers["ETag"] = f'"{new_rev}"'
     return example
 
 
@@ -643,8 +644,7 @@ async def rollback_example(
     example, api = await _get_project_example_or_404(
         session, example_id, current_user, strict=True
     )
-    before = ExampleRead.model_validate(example).model_dump(mode="json")
-    example = await rollback_to_version(
+    example, before = await rollback_to_version(
         session, example, version_no, user_id=current_user.id
     )
     snapshot_after = ExampleRead.model_validate(example).model_dump(mode="json")

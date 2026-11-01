@@ -218,6 +218,9 @@ CREATE TABLE mockplat_api_examples (
   asset_delivery VARCHAR(10) NULL,
   upstream_refs JSON NULL,
   is_recorded TINYINT(1) NOT NULL DEFAULT 0,
+  -- 0072：最新版本号（ETag / If-Match 的唯一真源）。与 example 行同锁前进，
+  -- 只前进不回退；空版本集也不取版本索引的 gap 锁（并发首版死锁）。
+  latest_version_no INT NOT NULL DEFAULT 0,
   PRIMARY KEY (id),
   KEY ix_mockplat_api_examples_api_id (api_id),
   KEY ix_mockplat_api_examples_sort_order (sort_order)

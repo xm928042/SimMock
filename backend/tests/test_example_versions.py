@@ -379,3 +379,356 @@ async def test_rollback_records_drift_baseline(session):
     assert [(v["version_no"], v["source"]) for v in versions] == [
         (3, "rollback"), (2, "drift"), (1, "create"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_ensure_refreshes_stale_example_before_baseline(session):
+    """identity map 旧对象 + 别处已提交新内容：v1 必须记真实 DB 内容。
+
+    行锁只保证后续写入串行，不刷新调用方内存里的旧对象；不锁定读重取，
+    漂移基线会把「被覆盖掉的内容」记成更早的旧值，历史就失真了。
+    """
+    from app.services.example_versions import ensure_initial_version
+
+    u, p, api = await _setup(session)
+    ex = ApiExample(
+        api_id=api.id, name="stale", response_body='{"old":1}', is_default=True
+    )
+    session.add(ex)
+    await session.commit()
+    await session.refresh(ex)
+    # Core update 不更新 identity map：ex 仍是旧内容（模拟别的事务已提交）
+    await session.execute(
+        update(ApiExample)
+        .where(ApiExample.id == ex.id)
+        .values(response_body='{"new":1}')
+        .execution_options(synchronize_session=False)
+    )
+    await session.commit()
+    assert ex.response_body == '{"old":1}', "前置：对象确实陈旧"
+
+    await ensure_initial_version(session, ex)
+
+    row = (
+        await session.execute(
+            select(ExampleVersion).where(ExampleVersion.example_id == ex.id)
+        )
+    ).scalar_one()
+    assert row.snapshot["response_body"] == '{"new":1}'
+
+
+@pytest.mark.asyncio
+async def test_latest_version_no_survives_stale_snapshot(session):
+    """If-Match 的版本号必须来自锁定读的 example 行，不能普通读版本表。
+
+    复现三轮审计 P1-1：事务在「还没有任何版本」时建立快照 → 并发方提交
+    首版 → 普通读仍看到空集（旧实现返回 0，`If-Match: "0"` 被接受并覆盖
+    并发更新）；只有锁定读 example 行才能看到已前进的计数器。
+    """
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app.config import get_settings
+    from app.routers.examples import _get_example_or_404
+    from app.services.example_versions import latest_version_no, record_version
+
+    u, p, api = await _setup(session)
+    ex = ApiExample(
+        api_id=api.id, name="legacy", response_body='{"v":1}', is_default=True
+    )
+    session.add(ex)
+    await session.commit()
+    await session.refresh(ex)
+
+    engine = create_async_engine(get_settings().db_url)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with maker() as stale:
+            # 建立 REPEATABLE READ 快照：此时该 example 没有任何版本
+            await stale.execute(
+                select(ApiExample.id).where(ApiExample.id == ex.id)
+            )
+            # 并发方提交首版 → 计数器 1
+            async with maker() as writer:
+                w = await writer.get(ApiExample, ex.id)
+                await record_version(writer, w, source="create", user_id=u.id)
+                await writer.commit()
+            # 锁定读拿到最新已提交的计数器（旧实现这里会普通读 → 0）
+            fresh = await _get_example_or_404(stale, ex.id, for_update=True)
+            assert latest_version_no(fresh) == 1
+            # 普通读仍停在旧快照 —— 这正是不能普通读版本表/计数器的原因
+            plain = (
+                await stale.execute(
+                    select(ApiExample.latest_version_no).where(
+                        ApiExample.id == ex.id
+                    )
+                )
+            ).scalar_one()
+            assert plain == 0
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_if_match_empty_version_set_not_accepted_as_zero(session):
+    """并发首版后旧快照里的 `If-Match: "0"` 必须 409，不能覆盖别人的首版。"""
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app.config import get_settings
+    from app.db import get_session
+    from app.services.example_versions import record_version
+
+    u, p, api = await _setup(session)
+    ex = ApiExample(
+        api_id=api.id, name="legacy", response_body='{"v":1}', is_default=True
+    )
+    session.add(ex)
+    await session.commit()
+    await session.refresh(ex)
+
+    engine = create_async_engine(get_settings().db_url)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with maker() as stale:
+            # 请求事务的旧快照：example 尚无版本
+            await stale.execute(
+                select(ApiExample.id).where(ApiExample.id == ex.id)
+            )
+            async with maker() as writer:
+                w = await writer.get(ApiExample, ex.id)
+                await record_version(writer, w, source="create", user_id=u.id)
+                await writer.commit()
+
+            async def _stale_session():
+                yield stale
+
+            app.dependency_overrides[get_session] = _stale_session
+            try:
+                async with AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://test"
+                ) as c:
+                    conflict = await c.put(
+                        f"/api/v1/examples/{ex.id}",
+                        headers={**_bearer("alice"), "If-Match": '"0"'},
+                        json={"response_body": '{"overwrite":true}'},
+                    )
+                    assert conflict.status_code == 409, conflict.text
+                    assert "当前版本 1" in conflict.text
+                    ok = await c.put(
+                        f"/api/v1/examples/{ex.id}",
+                        headers={**_bearer("alice"), "If-Match": '"1"'},
+                        json={"response_body": '{"v":2}'},
+                    )
+                    assert ok.status_code == 200, ok.text
+                    assert ok.headers["etag"] == '"2"'
+            finally:
+                app.dependency_overrides.pop(get_session, None)
+            await stale.rollback()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_rollback_audit_before_is_real_db_content(session):
+    """回滚审计的 before 必须是回滚前**真实 DB 内容**，不是 identity map 旧值。
+
+    复现三轮审计 P1-2：请求事务里先普通读加载了对象（快照旧内容），随后
+    别的写入把 DB 改脏；回滚把它覆盖掉时，审计若记旧值，事后看不出丢了
+    什么。快照必须在服务内部、锁定读刷新之后取。
+    """
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app.config import get_settings
+    from app.db import get_session
+    from app.models.audit_log import AuditLog
+    from app.routers.examples import _get_example_or_404
+
+    u, p, api = await _setup(session)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        ex = await _create(c, api.id, '{"v":1}')
+        r = await c.put(
+            f"/api/v1/examples/{ex['id']}",
+            headers=_bearer("alice"),
+            json={"response_body": '{"v":2}'},
+        )
+        assert r.status_code == 200, r.text
+
+    engine = create_async_engine(get_settings().db_url)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with maker() as stale:
+            # 请求事务先普通读一次 → identity map 里是 {"v":2}
+            loaded = await _get_example_or_404(stale, ex["id"])
+            assert loaded.response_body == '{"v":2}'
+            # 别的写入把 DB 改脏（不经过版本历史）
+            await session.execute(
+                update(ApiExample)
+                .where(ApiExample.id == ex["id"])
+                .values(response_body='{"drift":1}')
+            )
+            await session.commit()
+            assert loaded.response_body == '{"v":2}', "前置：对象确实陈旧"
+
+            async def _stale_session():
+                yield stale
+
+            app.dependency_overrides[get_session] = _stale_session
+            try:
+                async with AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://test"
+                ) as c:
+                    r = await c.post(
+                        f"/api/v1/examples/{ex['id']}/versions/1/rollback",
+                        headers=_bearer("alice"),
+                    )
+                    assert r.status_code == 200, r.text
+                    assert r.json()["response_body"] == '{"v":1}'
+            finally:
+                app.dependency_overrides.pop(get_session, None)
+            await stale.rollback()
+    finally:
+        await engine.dispose()
+
+    row = (
+        await session.execute(
+            select(AuditLog)
+            .where(
+                AuditLog.resource_type == "example",
+                AuditLog.resource_id == ex["id"],
+                AuditLog.action == "rollback",
+            )
+            .order_by(AuditLog.id.desc())
+            .limit(1)
+        )
+    ).scalar_one()
+    assert row.snapshot_before["response_body"] == '{"drift":1}', (
+        "审计 before 记成了 identity map 旧值，真实被覆盖的内容丢失"
+    )
+
+
+@pytest.mark.asyncio
+async def test_record_version_retries_after_duplicate_key(session):
+    """旧快照把空版本集看成空 → 插 v1 撞唯一键 → 重试读最新并写 v2。
+
+    覆盖 record_version 的 attempt>0 分支（三轮审计 P2-2：把 range(5)
+    改成 range(1) 曾不红）。首版必须由**另一个事务**在快照之后提交。
+    """
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app.config import get_settings
+    from app.services.example_versions import record_version
+
+    u, p, api = await _setup(session)
+    ex = ApiExample(
+        api_id=api.id, name="race", response_body='{"v":0}', is_default=True
+    )
+    session.add(ex)
+    await session.commit()
+    await session.refresh(ex)
+
+    engine = create_async_engine(get_settings().db_url)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with maker() as stale:
+            # 旧快照：此刻该 example 没有任何版本
+            await stale.execute(
+                select(ApiExample.id).where(ApiExample.id == ex.id)
+            )
+            async with maker() as writer:
+                w = await writer.get(ApiExample, ex.id)
+                await record_version(writer, w, source="create", user_id=u.id)
+                await writer.commit()
+            b = await stale.get(ApiExample, ex.id)
+            b.response_body = '{"v":"b"}'
+            version = await record_version(stale, b, source="manual", user_id=u.id)
+            await stale.commit()
+    finally:
+        await engine.dispose()
+
+    assert version is not None and version.version_no == 2
+    rows = (
+        await session.execute(
+            select(ExampleVersion.version_no)
+            .where(ExampleVersion.example_id == ex.id)
+            .order_by(ExampleVersion.version_no)
+        )
+    ).scalars().all()
+    assert rows == [1, 2]
+    counter = (
+        await session.execute(
+            select(ApiExample.latest_version_no).where(ApiExample.id == ex.id)
+        )
+    ).scalar_one()
+    assert counter == 2
+
+
+@pytest.mark.asyncio
+async def test_record_version_on_connection_level_autocommit(session):
+    """连接级 AUTOCOMMIT 也要识别，否则 SAVEPOINT RELEASE 报 1305（P3-1）。"""
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app.config import get_settings
+    from app.services.example_versions import record_version
+
+    u, p, api = await _setup(session)
+    ex = ApiExample(
+        api_id=api.id, name="conn-autocommit", response_body='{"v":1}',
+        is_default=True,
+    )
+    session.add(ex)
+    await session.commit()
+    await session.refresh(ex)
+
+    engine = create_async_engine(get_settings().db_url)
+    try:
+        async with engine.connect() as conn:
+            # 只写在连接上：dialect._on_connect_isolation_level 仍是 None
+            await conn.execution_options(isolation_level="AUTOCOMMIT")
+            async with async_sessionmaker(bind=conn, expire_on_commit=False)() as s:
+                row = await s.get(ApiExample, ex.id)
+                version = await record_version(
+                    s, row, source="create", user_id=u.id
+                )
+                assert version is not None and version.version_no == 1
+    finally:
+        await engine.dispose()
+
+    rows = (
+        await session.execute(
+            select(ExampleVersion.version_no).where(
+                ExampleVersion.example_id == ex.id
+            )
+        )
+    ).scalars().all()
+    assert rows == [1]
+
+
+@pytest.mark.asyncio
+async def test_locking_example_load_refreshes_identity_map(session):
+    """锁定读必须 populate_existing，否则拿回 identity map 里的旧对象。
+
+    update_example 先普通读一次拿 api_id，再按 If-Match 锁定读同一行；
+    不加 populate_existing 时锁拿到了、数据还是旧的（write_actions I-4
+    同一个陷阱），snapshot_before 与漂移基线都会失真。
+    """
+    from app.routers.examples import _get_example_or_404
+
+    u, p, api = await _setup(session)
+    ex = ApiExample(
+        api_id=api.id, name="before", response_body='{"v":1}', is_default=True
+    )
+    session.add(ex)
+    await session.commit()
+    await session.refresh(ex)
+
+    first = await _get_example_or_404(session, ex.id)
+    await session.execute(
+        update(ApiExample)
+        .where(ApiExample.id == ex.id)
+        .values(name="after")
+        .execution_options(synchronize_session=False)
+    )
+    await session.commit()
+    assert first.name == "before", "前置：identity map 里是旧对象"
+
+    locked = await _get_example_or_404(session, ex.id, for_update=True)
+    assert locked.name == "after"

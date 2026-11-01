@@ -14,6 +14,7 @@ savepoint（测试夹具是 AUTOCOMMIT，失败语句本身不污染事务）兜
 from __future__ import annotations
 
 import asyncio
+import uuid
 
 import pytest
 from sqlalchemy import select, text
@@ -30,15 +31,18 @@ from app.services.example_versions import ensure_initial_version, record_version
 
 
 async def _seed(session, n_examples: int = 2) -> list[int]:
-    u = User(username="conc", password_hash=hash_password("p"))
+    # 唯一后缀：同一测试库上并行跑会话/重跑时，固定用户名与项目 code 会撞
+    # 唯一键（三轮审计 P3-3）。
+    tag = uuid.uuid4().hex[:8]
+    u = User(username=f"conc_{tag}", password_hash=hash_password("p"))
     session.add(u)
     await session.commit()
     await session.refresh(u)
-    p = Project(code="conc", name="conc", owner_id=u.id)
+    p = Project(code=f"conc_{tag}", name=f"conc_{tag}", owner_id=u.id)
     session.add(p)
     await session.commit()
     await session.refresh(p)
-    a = Api(project_id=p.id, method="GET", path="/conc")
+    a = Api(project_id=p.id, method="GET", path=f"/conc/{tag}")
     session.add(a)
     await session.commit()
     await session.refresh(a)
@@ -84,8 +88,9 @@ async def _run_pair(fn) -> list[BaseException | None]:
 
 
 async def _wait(barrier: asyncio.Barrier) -> None:
+    # 15s：机器忙时两个 worker 的启动间隔可能超过 5s（三轮审计 P3-3 曾偶发）
     try:
-        await asyncio.wait_for(barrier.wait(), timeout=5)
+        await asyncio.wait_for(barrier.wait(), timeout=15)
     except asyncio.TimeoutError:
         raise AssertionError("并发双方没能同时到达屏障（测试自身超时）")
 

@@ -146,6 +146,18 @@ class ApiExample(Base):
     # 0059：由未命中透传自动录制（前端显示徽标；手工编辑后仍保留标记）
     is_recorded = Column(Boolean, nullable=False, default=False, server_default="0")
 
+    # 0072：最新版本号（ETag / If-Match 的唯一真源）。
+    #
+    # 为什么冗余到 example 行：If-Match 必须在持有 example 行锁时读到**最新
+    # 已提交**的版本号。REPEATABLE READ 下普通读会沿用旧快照；而对版本表
+    # `(example_id, version_no)` 做锁定读，在「还没有任何版本」的空范围上会取
+    # supremum gap 锁，两个不同 example 并发首版时互相死锁（实测 1213）。
+    # 版本号跟 example 行同锁更新，读它就是当前读，且不碰版本索引的 gap。
+    # 只能由 example_versions 服务前进（_trim 删除旧版本不回退）。
+    latest_version_no = Column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+
     def __repr__(self) -> str:  # pragma: no cover
         return f"<ApiExample({self.id}, api={self.api_id}, name={self.name!r})>"
 

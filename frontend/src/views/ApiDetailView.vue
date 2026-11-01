@@ -886,8 +886,9 @@ async function refreshAfterAssistantApply(
   const pid = workbenchProject?.value?.id
   if (detail.project_id != null && pid != null && detail.project_id !== pid) return
   if (!examples.value.some((e) => e.id === detail.example_id)) return
-  // 序号必须在任何提前返回之前自增：否则本次因「有草稿」提前返回时，前一次
-  // 仍在途的刷新不会被作废，回来后会把用户草稿覆盖掉。
+  // 序号必须在**脏检查**提前返回之前自增：否则本次因「有草稿」提前返回时，
+  // 前一次仍在途的刷新不会被作废，回来后会把用户草稿覆盖掉。（前面三个
+  // return 是「这条广播与我无关」，不会启动刷新，无需作废在途请求。）
   const seq = ++assistantRefreshSeq
   if (editorRef.value?.hasUnsavedChanges?.()) {
     ElMessage.warning(t('apiDetail.assistantAppliedDirty'))

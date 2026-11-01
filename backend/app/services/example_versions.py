@@ -15,7 +15,7 @@ import json
 import logging
 from typing import Any
 
-from sqlalchemy import func, insert, select
+from sqlalchemy import func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -115,13 +115,24 @@ async def _latest_version_safe(
     return await _latest_version(session, example_id, for_update=True)
 
 
-def _autocommit_session(session: AsyncSession) -> bool:
-    """测试夹具用 AUTOCOMMIT 引擎；自动提交下 SAVEPOINT 会被立即释放。"""
+async def _autocommit_session(session: AsyncSession) -> bool:
+    """会话是否处于自动提交隔离（SAVEPOINT 在自动提交下会被立即释放）。
+
+    两种来源都要认：引擎级 ``create_engine(isolation_level="AUTOCOMMIT")``
+    写在 dialect 上；连接级 ``conn.execution_options(isolation_level=...)``
+    只写在连接上，dialect 看不出来（三轮审计 P3-1：只认引擎级会让这种
+    会话走 savepoint，RELEASE 报 1305）。
+    """
     bind = session.get_bind()
     dialect = getattr(bind, "dialect", None) or getattr(
         getattr(bind, "engine", None), "dialect", None
     )
-    return getattr(dialect, "_on_connect_isolation_level", None) == "AUTOCOMMIT"
+    if getattr(dialect, "_on_connect_isolation_level", None) == "AUTOCOMMIT":
+        return True
+    conn = await session.connection()
+    # AsyncConnection 本身没有 get_execution_options()，走底层同步连接
+    sync_conn = conn.sync_connection
+    return sync_conn.get_execution_options().get("isolation_level") == "AUTOCOMMIT"
 
 
 def _is_duplicate_key(err: IntegrityError) -> bool:
@@ -153,7 +164,7 @@ async def _insert_version(
         "source": source,
         "created_by": user_id,
     }
-    if _autocommit_session(session):
+    if await _autocommit_session(session):
         try:
             await session.execute(insert(ExampleVersion.__table__).values(**values))
         except IntegrityError as e:
@@ -170,6 +181,21 @@ async def _insert_version(
             if _is_duplicate_key(e):
                 return None
             raise
+    # 版本号计数器（0072）：与 example 行同锁前进，ETag / If-Match 只读它。
+    # 为什么不能读版本表：REPEATABLE READ 下普通读 MAX() 会沿用旧快照，
+    # 空版本集时更会返回 0；而对版本索引做锁定读在空范围上取 supremum gap
+    # 锁，并发首版会 1213 死锁（2026-11-01 三轮审计 P1-1）。
+    # 只前进不回退：_trim 删旧版本、或版本表被外部绕过写入导致编号回退时，
+    # 倒退的 ETag 会让拿着更大号的客户端永远 409。
+    await session.execute(
+        update(ApiExample)
+        .where(
+            ApiExample.id == example_id,
+            ApiExample.latest_version_no < version_no,
+        )
+        .values(latest_version_no=version_no)
+        .execution_options(synchronize_session="evaluate")
+    )
     return (
         await session.execute(
             select(ExampleVersion).where(
@@ -180,15 +206,17 @@ async def _insert_version(
     ).scalar_one()
 
 
-async def latest_version_no(session: AsyncSession, example_id: int) -> int:
-    """最新版本号（0 = 还没有任何版本）。
+def latest_version_no(example: ApiExample) -> int:
+    """example 行上的版本计数器（0 = 还没有任何版本）。
 
-    供 If-Match 比较使用。调用方必须已持有该 example 的行锁（否则读到
-    最新版本后仍可能被并发写者插队）。空版本集返回 0 而不取锁定读：
-    否则会重新引入上面说的 supremum gap 死锁。
+    供 If-Match 比较使用。**只读传入对象，不发 SQL**：调用方必须传入
+    锁定读 + populate_existing 拿到的对象（`_get_example_or_404(...,
+    for_update=True)`），那一次当前读会带回最新已提交的计数器。自己再发
+    普通 SELECT 会踩 REPEATABLE READ 旧快照（2026-11-01 三轮审计 P1-1：
+    空版本集被误判为 0，`If-Match: "0"` 被接受、正确的 ETag 反而 409）。
+    锁定读版本表也不行：空范围的 supremum gap 锁会让并发首版死锁。
     """
-    latest = await _latest_version_safe(session, example_id)
-    return latest.version_no if latest is not None else 0
+    return int(example.latest_version_no or 0)
 
 
 async def ensure_initial_version(
@@ -207,6 +235,11 @@ async def ensure_initial_version(
     # 1062 Duplicate entry（票据已消费 → 用户只能重新预览重试）。
     # 同一事务已持锁时这里是 no-op。
     await _lock_example_row(session, example.id)
+    # 行锁只保证后续写入串行，不刷新调用方 identity map 里的旧对象。锁定读
+    # 重取一次，漂移基线与 v1 才记「真正的改动前内容」而不是旧快照
+    # （2026-11-01 三轮审计前的自查）。⚠️ 调用前不得有未 flush 的 example
+    # 改动：refresh 会丢弃它们；当前所有调用点都在写入之前。
+    await session.refresh(example, with_for_update=True)
     if await _latest_version(session, example.id) is not None:
         return
     # 旧快照可能看不到并发方已提交的 v1；插入撞唯一键等价于「已有 v1」，
@@ -326,10 +359,16 @@ async def rollback_to_version(
     version_no: int,
     *,
     user_id: int | None = None,
-) -> ApiExample:
+) -> tuple[ApiExample, dict[str, Any]]:
     """回滚到指定版本：写回快照字段并记录 rollback 版本。
 
     is_default=True 回滚时与手动保存同语义：清掉同 API 其它 default。
+
+    返回 ``(回滚后的 example, 回滚前的审计快照)``。快照**必须在服务内部
+    取**：调用方在进来之前拿到的对象可能来自普通读（identity map 旧值），
+    而这里 `ensure_current_state_versioned` 会用锁定读刷新它；在那之后
+    再取才是真正的「改动前内容」（2026-11-01 三轮审计 P1-2：审计里的
+    before 曾记成旧值，回滚把人改的内容覆盖掉时看不出丢了什么）。
     """
     version = (
         await session.execute(
@@ -357,6 +396,10 @@ async def rollback_to_version(
     # 等于最新快照，record_version 会跳过 → ETag 不前进、旧编辑器仍可覆盖。
     # 必须在拿父 API 锁之后调用（保持 api→example 锁序）。
     await ensure_current_state_versioned(session, example, user_id=user_id)
+    # 刷新后、写回前取审计快照：这是真正的「回滚前的 DB 内容」。
+    from app.schemas.example import ExampleRead  # 局部导入避免 services→schemas 模块级依赖
+
+    before = ExampleRead.model_validate(example).model_dump(mode="json")
     for field in SNAPSHOT_FIELDS:
         if field in snap:
             setattr(example, field, snap[field])
@@ -389,7 +432,7 @@ async def rollback_to_version(
         "模板回滚：example=%s api=%s -> v%s（source=rollback）",
         example.id, example.api_id, version_no,
     )
-    return example
+    return example, before
 
 
 async def count_versions(session: AsyncSession, example_id: int) -> int:
