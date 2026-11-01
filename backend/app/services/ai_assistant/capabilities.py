@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -21,7 +22,57 @@ _NAV_VERBS = ("打开", "跳到", "跳转", "去", "看看", "进入")
 _QUERY_WORDS = ("哪些", "列表", "我的", "查", "有什么", "多少")
 
 # 写能力意图词（确定性规则，与 C2 导航同构）：
-_CREATE_VERBS = ("创建项目", "新建项目", "建个项目", "建项目", "创建一个项目")
+# 创建项目用**模式**而不是整串：旧词表只认「创建项目/新建项目/建个项目/
+# 建项目/创建一个项目」五种，动词与「项目」之间插个量词/修饰词就漏
+# （「新建一个测试项目」），同义词也漏（「新增/加/建」）。实测用户说
+# 「新增一个项目…」落进手册问答，模型按提示词回答「我不能直接替你创建
+# 或修改数据」——产品明明能做，用户看到的却是拒绝（2026-11-02）。
+#
+# 两条模式分工：
+# - 多字动词（创建/新建/新增/建立/添加/搞/弄/整）允许 8 字以内的修饰
+#   （「创建一个新项目」「新增一个订单中心项目」）；
+# - 单字动词（加/建）只允许量词，且「加」排除 参加/增加/追加/附加 等
+#   复合词——否则「参加项目」「增加项目预算」都会弹创建卡（审计实测）。
+# 动词必须在「项目」之前：「项目新增了哪些接口」不是创建意图。
+_CREATE_MULTI_RE = re.compile(
+    r"(?:创建|新建|新增|建立|添加|搞|弄|整)"
+    r"(?:一个|个|一|1|两|几)?[^，。；,;:：]{0,16}?项目"
+)
+# 单字动词只允许短修饰（「建一个新的项目」），并用前后排除挡住复合词：
+# 参加/增加/追加/附加（前）、建议/建设/建成（后）、开发/开展（后）。
+_CREATE_SINGLE_RE = re.compile(
+    r"(?<![参增追附叠外强])"
+    r"(?:加|建(?!议|设|成)|开(?!发|展|始))"
+    r"(?:一个|个)?[^，。；,;:：]{0,6}?项目"
+)
+# 「…项目」后面接这些成分时是名词短语或问句，不是「让我建项目」：
+# 新增项目组 / 添加项目成员 / 新增项目后接口报错 / 创建项目需要什么权限 /
+# 创建项目在哪 / 新建项目有什么限制 / 创建项目的接口有哪些。
+# 注意：只在这一条创建分支里判定，**不能**提升成全局 is_question——那会把
+# 「删除有什么风险的变量」「生成模板，字段有什么都行」一起排掉（审计实测
+# 11 条既有写意图回归）。
+_CREATE_OBJECT_SUFFIXES = (
+    "组", "成员", "文档", "依赖", "字段", "变量", "接口", "流程", "规则",
+    "规范", "按钮", "日志", "缓存", "页面", "名称", "会议", "模板", "说明",
+    "需求", "预算", "计划", "进度", "列表", "详情", "设置", "配置", "信息",
+    "管理", "培训", "后", "前", "里", "中", "的", "有", "在", "需", "要",
+    "难", "吗", "呢", "之", "会",
+)
+
+
+def _looks_like_create_project(text: str) -> bool:
+    """创建项目意图：动词 +（量词/短修饰）+ 项目，且「项目」后不是名词/问句成分。
+
+    逐个候选看，不只看第一个：「新增项目组，帮我新增一个测试项目」的第一个
+    候选被「组」挡掉，但后半句仍是真创建请求。
+    """
+    for pattern in (_CREATE_MULTI_RE, _CREATE_SINGLE_RE):
+        for m in pattern.finditer(text):
+            if not text.startswith(_CREATE_OBJECT_SUFFIXES, m.end()):
+                return True
+    return False
+
+
 _DELETE_VERBS = ("删除", "删掉", "删了", "移除")
 _DELETE_OBJECTS = ("项目", "接口", "变量", "api", "示例")
 _DELETE_FILLERS = ("这个", "那个", "一下", "把", "的", "这个变量", "个")
@@ -79,9 +130,16 @@ def plan_capability(message: str, context: dict[str, Any] | None = None) -> Plan
 
     # 0) 写能力意图（优先于读类：用户说「创建」时不会是想问「怎么创建」——
     #    问句会带「怎么/如何/能不能」，先排掉））
-    is_question = any(w in text for w in ("怎么", "如何", "能不能", "吗", "?", "？"))
+    # 问句先排掉写意图。**只放问句标记，不要放「有什么/有哪些/哪里/
+    # 是什么」**：这些词是统一前置门，加进来会把「删除有什么风险的变量」
+    # 「生成模板，字段有什么都行」「写个 SQL 查有哪些订单」一起排掉
+    # （2026-11-02 审计实测 11 条回归）。「创建项目在哪」这类问句由创建
+    # 分支自己的 _CREATE_OBJECT_SUFFIXES 判定。
+    is_question = any(
+        w in text for w in ("怎么", "如何", "能不能", "吗", "?", "？")
+    )
     if not is_question:
-        if any(verb in text for verb in _CREATE_VERBS):
+        if _looks_like_create_project(text):
             return Plan("create_project", extract_project_form(text))
         if (any(n in text for n in _PRE_STEP_NOUNS)
                 and any(v in text for v in _PRE_STEP_VERBS)
@@ -190,9 +248,17 @@ def extract_project_form(text: str) -> dict[str, Any]:
             if m:
                 code = m.group(0)
                 break
-    # 兜底：正文里第一个独立英文 token（「创建项目 demo_x」形态）
+    # 兜底：正文里第一个独立英文 token（「创建项目 demo_x」形态）。
+    # 只在**名称关键词之前**找：没有「编码/code」时，「新增一个项目名为
+    # test0101 的项目」里的 test0101 是名称不是编码，按表单契约
+    # （提不出 → None，不猜值，Task 5 口径）不能拿来当 code。
     if code is None:
-        m = _re.search(_CODE_TOKEN_RE, text)
+        name_positions = [
+            pos for kw in ("名称", "名字", "name", "名为", "叫")
+            if (pos := lowered.find(kw)) >= 0
+        ]
+        limit = min(name_positions) if name_positions else len(text)
+        m = _re.search(_CODE_TOKEN_RE, text[:limit])
         if m:
             token = m.group(0)
             # 排除关键词本身（code/code: 命中上面的分支；api/ai 等泛词不算）
@@ -211,13 +277,17 @@ def extract_project_form(text: str) -> dict[str, Any]:
     # 2026-11-01 实测：用户自然写法是「名称 AI验收项目」（空格而非冒号），
     # 旧实现只认「名称：/名称叫」，于是 name=None，确认卡显示「—」且 apply 必失败。
     if name is None:
-        for kw in ("名称", "名字", "name", "叫"):
+        # 「名为 X」是自然说法（「新增一个项目名为 test0101 的项目」），
+        # 旧表只有「名称/名字/name/叫」，这类消息的 name 恒为 None。
+        for kw in ("名称", "名字", "name", "名为", "叫"):
             idx = text.lower().find(kw)
             if idx >= 0:
                 rest = text[idx + len(kw):]
                 # 剥掉分隔符与「是/为/叫」等口语连接词；再取到标点/空白为止
                 rest = _re.sub(r"^[\s：:是为叫]+", "", rest)
-                m = _re.match(r"([^，。,.;；!！?？\s]{1,100})", rest)
+                # 取到标点/空白/「的」为止：无空格写法「名为test0101的项目」
+                # 不能把「的项目」一起吞进 name（2026-11-02 审计实测）。
+                m = _re.match(r"([^，。,.;；!！?？\s的]{1,100})", rest)
                 if m and m.group(1):
                     name = m.group(1).strip()
                     break

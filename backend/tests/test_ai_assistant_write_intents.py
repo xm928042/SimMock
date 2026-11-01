@@ -35,6 +35,118 @@ def test_create_project_with_explicit_code_keyword():
     assert plan.capability == "create_project"
 
 
+def test_create_project_natural_phrasings():
+    """自然说法（同义动词、量词、修饰词、口语）都命中 create_project。
+
+    2026-11-02 实测：旧词表只认 5 个整串，「新增一个项目…」直接落手册问答，
+    模型按提示词回答「我不能直接替你创建或修改数据」——用户看到的是拒绝。
+    """
+    for msg in (
+        "新增一个项目名为 test0101 的项目",
+        "新建一个项目",
+        "帮我加一个项目",
+        "新增项目 test0101",
+        "建一个项目",
+        "新建一个测试项目",
+        "创建一个新项目",
+        "建立一个新的项目",
+        "新增1个项目",
+        "新增两个项目",
+        "帮我整一个项目",
+        "搞一个项目",
+    ):
+        assert plan_capability(msg).capability == "create_project", msg
+
+
+def test_create_project_not_triggered_by_compound_nouns():
+    """「参加项目/增加项目预算/新增项目组/创建项目需要什么权限」不是创建意图。
+
+    单字动词「加」必须排除 参加/增加/追加/附加 等复合词；「…项目」后面
+    接 组/成员/字段/流程/需要/在/有 等成分时是名词短语或问句，不是指令。
+    """
+    for msg in (
+        "参加项目",
+        "增加项目预算",
+        "追加项目",
+        "附加项目说明",
+        "参加新增项目培训",
+        "新增项目组",
+        "添加项目成员",
+        "添加项目依赖",
+        "接口新增项目字段",
+        "模板新增项目变量",
+        "新增项目字段说明",
+        "我在新增项目页面",
+        "新增项目后接口报错",
+        "新增项目流程说明",
+        "查看新增项目日志",
+        "清理新增项目缓存",
+        "创建项目需要什么权限",
+        "新建项目名称规则",
+        "创建项目规范",
+        "建项目流程",
+        "新建项目按钮",
+        "创建项目的接口有哪些",
+        "新建项目有什么限制",
+        "创建项目在哪",
+        "建议项目结构怎么设计",
+    ):
+        assert plan_capability(msg).capability != "create_project", msg
+
+
+def test_create_project_after_a_blocked_candidate():
+    """第一个候选被挡（新增项目组）不影响后半句的真创建请求。"""
+    assert plan_capability(
+        "新增项目组，帮我新增一个测试项目").capability == "create_project"
+
+
+def test_create_question_words_do_not_swallow_other_write_intents():
+    """问句词只在创建分支局部生效，不能排掉删除/模板/SQL/前置步骤。
+
+    2026-11-02 审计实测：把「有什么/有哪些/哪里/是什么」加进全局
+    is_question 后，11 条既有写意图（删除/模板/前置步骤/SQL）全变成
+    manual_answer——修一个洞换一个洞。
+    """
+    assert plan_capability("删除有什么风险的变量 g1").capability == "delete_targets"
+    assert plan_capability(
+        "生成模板，字段有什么都行", {"api_id": 7}
+    ).capability == "generate_template"
+    assert plan_capability("写个 SQL 查有哪些订单").capability == "generate_sql"
+    assert plan_capability(
+        "生成前置步骤，参数有什么要求都行", {"api_id": 7}
+    ).capability == "generate_pre_steps"
+
+
+def test_create_project_natural_phrasing_extracts_name():
+    """「项目名为 X」也要能提出 name（旧实现只认「名称/名字/name/叫」）。
+
+    没有「编码/code」关键词时 code 保持 None：裸 token 是名称不是编码，
+    「提不出 → None，不猜值」是表单契约（Task 5 口径）。
+    """
+    plan = plan_capability(
+        "新增一个项目名为 test0101 的项目，增加 test01 和test02 接口")
+    assert plan.capability == "create_project"
+    assert plan.args["name"] == "test0101"
+    assert plan.args["code"] is None
+
+
+def test_extract_name_without_space_does_not_swallow_suffix():
+    """「名为test0101的项目」无空格时不能把「的项目」吞进 name。"""
+    form = extract_project_form("新增一个项目名为test0101的项目")
+    assert form["name"] == "test0101"
+
+
+def test_create_button_question_is_not_create_intent():
+    """问「新增项目按钮在哪」不是让我建项目：问句先排掉。"""
+    for msg in ("新增项目按钮在哪", "创建项目在哪", "怎么新建项目"):
+        assert plan_capability(msg).capability != "create_project", msg
+
+
+def test_project_verb_after_object_is_not_create():
+    """动词在「项目」之后（「项目新增了哪些接口」）不算创建意图。"""
+    assert plan_capability("项目新增了哪些接口").capability == "query_apis"
+
+
 def test_query_projects_still_wins_for_list_question():
     """查询意图不被创建规则吃掉：「有哪些项目」仍走 query_projects。"""
     plan = plan_capability("我有哪些项目")
