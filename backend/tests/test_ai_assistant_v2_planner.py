@@ -111,7 +111,7 @@ def test_task_plan_rejects_output_reference_without_dependency():
             "steps": [
                 {"step_id": "step_a", "tool": "project.create", "title": "A"},
                 {"step_id": "step_b", "tool": "project.create", "title": "B",
-                 "input": {"source": {"$ref": "step_output", "step_id": "step_a", "path": "id"}}},
+                 "input": {"source": {"$ref": "step_output", "step_id": "step_a", "path": "/id"}}},
             ],
         })
 
@@ -389,6 +389,16 @@ def test_registry_rejects_invalid_tool_names(name):
             input_model=CreateInput, action="read",
             required_rbac="account.project.read",
         )
+
+
+@pytest.mark.parametrize("name", ["project.create", "api.example.create", "data_bank.operation.read"])
+def test_registry_accepts_valid_namespaced_tool_names(name):
+    tool = ToolDefinition(
+        name=name, description="Valid read-only tool.",
+        input_model=CreateInput, action="read",
+        required_rbac="account.project.read",
+    )
+    assert tool.name == name
 
 
 def test_registry_rejects_unsupported_runtime_action_value():

@@ -49,6 +49,7 @@ class ToolDefinition:
             not isinstance(self.name, str)
             or len(self.name) > 120
             or not _TOOL_NAME.fullmatch(self.name)
+            or self.name.split(".", 1)[0] in {"exec", "shell", "python", "sql", "system"}
         ):
             raise ValueError("tool name must be a valid namespaced identifier")
         if not isinstance(self.description, str) or not self.description.strip():
