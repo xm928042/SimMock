@@ -20,7 +20,7 @@ ToolAction = Literal["read", "create", "update", "delete"]
 GrantMode = Literal["none", "conversation_grant", "per_action"]
 ApprovalMode = Literal["none", "per_step"]
 ToolExecutor = Callable[..., Awaitable[dict[str, Any]]]
-_TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]*(?:\\.[a-z][a-z0-9_]*){1,3}$")
+_TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){1,3}$")
 
 
 @dataclass(frozen=True)
@@ -28,9 +28,9 @@ class ToolDefinition:
     name: str
     description: str
     input_model: type[BaseModel]
-    schema_version: str = "1"
     action: ToolAction
     required_rbac: str
+    schema_version: str = "1"
     capability: str | None = None
     grant_mode: GrantMode = "none"
     grant_action: Literal["create", "update"] | None = None
@@ -45,7 +45,11 @@ class ToolDefinition:
         return self.enabled and self.executor is not None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.name, str) or not _TOOL_NAME.fullmatch(self.name):
+        if (
+            not isinstance(self.name, str)
+            or len(self.name) > 120
+            or not _TOOL_NAME.fullmatch(self.name)
+        ):
             raise ValueError("tool name must be a valid namespaced identifier")
         if not isinstance(self.description, str) or not self.description.strip():
             raise ValueError("tool description is required")

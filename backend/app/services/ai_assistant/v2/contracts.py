@@ -16,6 +16,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 _STEP_ID = re.compile(r"^[a-z][a-z0-9_-]{0,47}$")
 _TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){1,3}$")
+_OUTPUT_PATH = re.compile(r"^/[A-Za-z0-9_.-]{1,128}(?:/[A-Za-z0-9_.-]{1,128}){0,7}$")
+MAX_PLAN_JSON_CHARS = 65_536
 
 
 class StrictContract(BaseModel):
@@ -48,6 +50,17 @@ class StepOutputReference(StrictContract):
         pattern=_OUTPUT_PATH.pattern,
         description="Restricted JSON Pointer, e.g. /id or /data/username",
     )
+
+    @model_validator(mode="after")
+    def validate_restricted_path(self) -> "StepOutputReference":
+        forbidden = {
+            "__class__", "__dict__", "__globals__", "__mro__",
+            "__proto__", "__subclasses__", "constructor", "prototype",
+        }
+        segments = self.path[1:].split("/")
+        if any(segment in forbidden for segment in segments):
+            raise ValueError("step output path contains a forbidden segment")
+        return self
 
 
 class PlannedStep(StrictContract):

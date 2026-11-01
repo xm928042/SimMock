@@ -313,6 +313,24 @@ def test_step_output_reference_accepts_restricted_json_pointer():
     })
     assert ref.path == "/id"
 
+@pytest.mark.parametrize("path", [
+    "/__class__", "/__dict__", "/__globals__", "/__mro__",
+    "/__proto__", "/constructor", "/prototype", "/safe/" + ("x" * 129),
+])
+def test_step_output_reference_rejects_forbidden_or_oversized_segments(path):
+    with pytest.raises(ValidationError):
+        StepOutputReference.model_validate({
+            "$ref": "step_output", "step_id": "step_a", "path": path,
+        })
+
+
+def test_step_output_reference_accepts_nested_safe_fields():
+    ref = StepOutputReference.model_validate({
+        "$ref": "step_output", "step_id": "create_user",
+        "path": "/data/user_name",
+    })
+    assert ref.path == "/data/user_name"
+
 
 @pytest.mark.parametrize("path", [
     "id", "/__class__", "/__proto__/polluted", "/profile~1username",
