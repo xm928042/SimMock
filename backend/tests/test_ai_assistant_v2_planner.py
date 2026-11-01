@@ -541,6 +541,16 @@ def test_parse_task_plan_rejects_non_finite_json_numbers():
         parse_task_plan(raw)
 
 
+def test_parse_task_plan_rejects_float_overflow():
+    raw = (
+        '{"plan_version":"2","goal":"safe","summary":"x","steps":['
+        '{"step_id":"read_data","tool":"data.read","title":"Read",'
+        '"input":{"limit":1e10000}}]}'
+    )
+    with pytest.raises(TaskPlanValidationError, match="contract"):
+        parse_task_plan(raw)
+
+
 def test_parse_task_plan_rejects_oversized_model_output():
     with pytest.raises(TaskPlanValidationError) as exc:
         parse_task_plan(" " + ("x" * (MAX_PLAN_JSON_CHARS + 1)))

@@ -7,6 +7,7 @@ decisions, database identifiers as trusted facts, or confirmation tokens.
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections import defaultdict, deque
 from typing import Any, Literal
@@ -211,6 +212,13 @@ def _reject_non_finite_json(value: str):
     raise ValueError(f"non-finite JSON number is not allowed: {value}")
 
 
+def _parse_finite_json_float(value: str) -> float:
+    parsed = float(value)
+    if not math.isfinite(parsed):
+        raise ValueError("non-finite JSON number is not allowed")
+    return parsed
+
+
 def parse_task_plan(payload: str) -> TaskPlan:
     """Parse bounded, strict JSON into a graph; never repair or execute it."""
     if payload is None:
@@ -248,6 +256,7 @@ def parse_task_plan(payload: str) -> TaskPlan:
             raw,
             object_pairs_hook=_unique_json_object,
             parse_constant=_reject_non_finite_json,
+            parse_float=_parse_finite_json_float,
         )
         return TaskPlan.model_validate(parsed)
     except (ValidationError, ValueError, RecursionError) as exc:
