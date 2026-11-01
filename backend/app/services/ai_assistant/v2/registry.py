@@ -95,7 +95,8 @@ class ToolDefinition:
         if self.action == "delete":
             if (
                 self.grant_mode != "per_action"
-                or not self.capability
+                or not isinstance(self.capability, str)
+                or not self.capability.strip()
                 or self.grant_action is not None
             ):
                 raise ValueError("delete tools require per-action approval, never a grant")
@@ -204,9 +205,6 @@ class ToolRegistry:
                 ))
                 continue
 
-            if tool.approval == "per_step":
-                approvals.append(step.step_id)
-
             try:
                 tool.input_model.model_validate(step.input)
             except ValidationError as exc:
@@ -226,6 +224,9 @@ class ToolRegistry:
                         ),
                         severity="clarification" if missing else "error",
                     ))
+            else:
+                if tool.approval == "per_step":
+                    approvals.append(step.step_id)
 
         return PlanReview(
             issues=tuple(issues),

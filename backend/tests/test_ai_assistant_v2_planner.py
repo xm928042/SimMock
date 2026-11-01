@@ -159,6 +159,7 @@ def test_registry_converts_missing_fields_to_clarification_issue():
     assert review.ready is False
     assert review.needs_clarification is True
     assert review.issues[0].path == ("name",)
+    assert review.required_approval_steps == ()
 
 
 def test_registry_requires_approval_for_each_write():
