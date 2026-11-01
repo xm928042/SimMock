@@ -996,9 +996,75 @@ async def test_restore_rejects_untrusted_legacy_ai_update_snapshot(session):
         r = await c.post(f"/api/v1/audit-logs/{log.id}/restore",
                          headers=_bearer("alice"))
     assert r.status_code == 400, r.text[:300]
+    assert r.json().get("message_key") == "errors.audit.aiSnapshotUntrusted"
     row = (await session.execute(
         select(ApiExample).where(ApiExample.id == ex_id))).scalar_one()
     assert row.response_body == '{"v":3}', "假 before 覆盖了当前内容"
+
+
+@pytest.mark.asyncio
+async def test_restore_not_blocked_for_human_ai_user_update_same_snapshot(session):
+    """人类 ai: 用户、user_id 非空：即使 before==after 也必须放行。
+
+    锁定守卫的 user_id is None 负向条件，防"一刀切拦 AI 审计"回归。
+    """
+    u = await _seed_user(session, "ai:bar")
+    p = await _seed_project(session, u)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(f"/api/v1/projects/{p.id}/apis",
+                         headers=_bearer("ai:bar"),
+                         json={"method": "GET", "path": "/human-upd"})
+        api_id = r.json()["id"]
+        r = await c.post(f"/api/v1/apis/{api_id}/examples",
+                         headers=_bearer("ai:bar"),
+                         json={"name": "原", "response_body": '{"v":3}'})
+        ex_id = r.json()["id"]
+        log = AuditLog(
+            project_id=p.id, user_id=u.id, username="ai:bar", action="update",
+            resource_type="example", resource_id=ex_id, resource_name="原",
+            snapshot_before={"response_body": '{"v":1}'},
+            snapshot_after={"response_body": '{"v":1}'},
+        )
+        session.add(log)
+        await session.commit()
+        await session.refresh(log)
+        r = await c.post(f"/api/v1/audit-logs/{log.id}/restore",
+                         headers=_bearer("ai:bar"))
+    assert r.status_code == 200, r.text[:300]
+    row = (await session.execute(
+        select(ApiExample).where(ApiExample.id == ex_id))).scalar_one()
+    assert row.response_body == '{"v":1}'
+
+
+@pytest.mark.asyncio
+async def test_restore_ai_update_ignores_via_when_comparing(session):
+    """before/after 只有 via 不同 → 仍视为失真快照（锁定 via 过滤）。"""
+    u = await _seed_user(session)
+    p = await _seed_project(session, u)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(f"/api/v1/projects/{p.id}/apis",
+                         headers=_bearer("alice"),
+                         json={"method": "GET", "path": "/via"})
+        api_id = r.json()["id"]
+        r = await c.post(f"/api/v1/apis/{api_id}/examples",
+                         headers=_bearer("alice"),
+                         json={"name": "原", "response_body": '{"v":3}'})
+        ex_id = r.json()["id"]
+        log = AuditLog(
+            project_id=p.id, user_id=None, username="ai:alice", action="update",
+            resource_type="example", resource_id=ex_id, resource_name="原",
+            snapshot_before={"response_body": '{"v":2}', "via": "ai_assistant"},
+            snapshot_after={"response_body": '{"v":2}', "via": "ai_undo"},
+        )
+        session.add(log)
+        await session.commit()
+        await session.refresh(log)
+        r = await c.post(f"/api/v1/audit-logs/{log.id}/restore",
+                         headers=_bearer("alice"))
+    assert r.status_code == 400, r.text[:300]
+    assert r.json().get("message_key") == "errors.audit.aiSnapshotUntrusted"
 
 
 @pytest.mark.asyncio
@@ -1051,7 +1117,7 @@ async def test_restore_ai_update_can_restore_pre_steps(session):
             project_id=p.id, user_id=None, username="ai:alice", action="update",
             resource_type="example", resource_id=ex_id, resource_name="原",
             snapshot_before={"pre_steps": [{"op_id": 1}], "via": "ai_assistant"},
-            snapshot_after={"pre_steps": [], "via": "ai_assistant"},
+            snapshot_after={"pre_steps": [{"op_id": 2}], "via": "ai_assistant"},
         )
         session.add(log)
         await session.commit()

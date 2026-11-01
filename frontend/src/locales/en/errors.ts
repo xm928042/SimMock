@@ -90,6 +90,7 @@ export default {
     actionNotRestorable: "Restore is not supported for action={p1}",
     adminOnlyProjectRestore: "Only an administrator can restore a deleted project",
     aiDeleteNotRestorable: "This entry was written by the AI assistant for delete or undo traceability. Its snapshot is informational only and cannot be restored; use the action’s undo entry or recreate the resource manually",
+    aiSnapshotUntrusted: "This AI execution entry has identical before/after snapshots (an old-version defect), so it cannot be used to restore; edit the current content manually",
     apiGoneForUpdate: "API {p1} no longer exists, so this update cannot be restored",
     createNotRestorable: "A create action cannot be restored — delete the resource instead",
     directoryGone: "Directory {p1} no longer exists",

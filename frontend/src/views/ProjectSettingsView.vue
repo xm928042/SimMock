@@ -721,7 +721,7 @@ import {
   listProjectTokens,
   revokeProjectToken,
 } from '@/api/project-tokens'
-import { summarizeAuditDiff } from '@/utils/auditDiff'
+import { snapshotPayloadEqual, summarizeAuditDiff } from '@/utils/auditDiff'
 import { listFakerLocales, type FakerLocale } from '@/api/template'
 import { copyToClipboard } from '@/utils/clipboard'
 import { formatTime, utcTitle } from '@/utils/datetime'
@@ -1618,6 +1618,13 @@ function canRestoreAudit(row: AuditLogEntry) {
   if (row.action === 'delete' && row.user_id == null && row.username?.startsWith('ai:')) return false
   const snap = row.snapshot_before
   if (snap && (snap.undone_action_id !== undefined || snap.__restore_blocked__)) return false
+  // 旧 M-2 AI update：before/after 双双失真成新值，后端拒绝，前端同口径隐藏。
+  if (
+    row.action === 'update' &&
+    row.user_id == null &&
+    row.username?.startsWith('ai:') &&
+    snapshotPayloadEqual(row.snapshot_before, row.snapshot_after)
+  ) return false
   if (!AUDIT_RESTORABLE_TYPES.has(row.resource_type)) return false
   if (!row.snapshot_before) return false
   return true

@@ -94,6 +94,7 @@ export default {
     actionNotRestorable: "action={p1} 不支持还原",
     adminOnlyProjectRestore: "仅管理员可还原已删除的项目",
     aiDeleteNotRestorable: "这条审计来自 AI 助手的删除或撤销，快照仅用于留痕，不支持一键还原；请使用该动作的撤销入口或手工重建",
+    aiSnapshotUntrusted: "这条 AI 执行审计的改前/改后快照相同（旧版本缺陷），不能作为还原依据；请手工编辑当前内容",
     apiGoneForUpdate: "API {p1} 已不存在，无法还原 update",
     createNotRestorable: "create 操作不支持还原，请直接删除资源",
     directoryGone: "目录 {p1} 已不存在",

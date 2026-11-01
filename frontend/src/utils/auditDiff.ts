@@ -172,3 +172,36 @@ export function summarizeAuditDiff(
   }
   return head
 }
+
+/** 稳定序列化：对象键排序，数组保序，用于快照深比较。 */
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'undefined'
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`
+  const obj = value as Record<string, unknown>
+  const body = Object.keys(obj)
+    .sort()
+    .map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`)
+    .join(',')
+  return `{${body}}`
+}
+
+/**
+ * 审计 before/after 的载荷是否完全相同（忽略来源键 via）。
+ *
+ * 与后端 `_snapshot_payload_equal` 同口径：M-2 修复前的 AI update 审计
+ * 把应用后的新值同时写进 before/after，这类行不能当还原依据。
+ * 前端据此隐藏注定被 400 拒绝的还原按钮。
+ */
+export function snapshotPayloadEqual(
+  before: Record<string, any> | null | undefined,
+  after: Record<string, any> | null | undefined,
+): boolean {
+  if (!before || !after) return false
+  const strip = (v: Record<string, any>) => {
+    const { via: _via, ...rest } = v
+    return rest
+  }
+  const b = strip(before)
+  if (Object.keys(b).length === 0) return false
+  return stableStringify(b) === stableStringify(strip(after))
+}

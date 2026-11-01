@@ -670,12 +670,14 @@ async def restore_audit_log(
         and log.action == "update"
         and _snapshot_payload_equal(log.snapshot_before, log.snapshot_after)
     )
-    if (
-        ai_authored_delete
-        or legacy_undo_marker
-        or untrusted_ai_update
-        or snapshot.get(RESTORE_BLOCKED_KEY)
-    ):
+    if untrusted_ai_update:
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "这条 AI 执行审计的改前/改后快照相同（旧版本缺陷），不能作为还原依据；"
+            "请手工编辑当前内容",
+            key="errors.audit.aiSnapshotUntrusted",
+        )
+    if ai_authored_delete or legacy_undo_marker or snapshot.get(RESTORE_BLOCKED_KEY):
         raise AppError(
             ErrorCode.BAD_REQUEST,
             "这条审计来自 AI 助手的删除或撤销，快照仅用于留痕，不支持一键还原；"
