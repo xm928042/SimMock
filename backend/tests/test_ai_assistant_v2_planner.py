@@ -304,6 +304,23 @@ def test_registry_rejects_input_models_that_ignore_extra_fields():
         )
 
 
+def test_registry_rejects_nested_input_models_that_ignore_extra_fields():
+    class LooseNested(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        value: int
+
+    class NestedInput(BaseModel):
+        model_config = ConfigDict(extra="forbid", strict=True)
+        payload: list[LooseNested]
+
+    with pytest.raises(ValueError, match="input model trees"):
+        ToolDefinition(
+            name="project.read", description="Nested models must be strict.",
+            input_model=NestedInput, action="read",
+            required_rbac="account.project.read",
+        )
+
+
 def test_registry_rejects_non_callable_executor():
     with pytest.raises(TypeError, match="callable"):
         ToolDefinition(

@@ -10,7 +10,7 @@ from __future__ import annotations
 import inspect
 import re
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Literal
+from typing import Any, Awaitable, Callable, Literal, get_args
 
 from pydantic import BaseModel, ValidationError
 
@@ -30,6 +30,30 @@ def _is_async_callable(value: Any) -> bool:
     return inspect.iscoroutinefunction(value) or inspect.iscoroutinefunction(
         getattr(value, "__call__", None)
     )
+
+
+def _annotation_models_are_strict(
+    annotation: Any,
+    seen: set[type[BaseModel]],
+) -> bool:
+    """Require every nested Pydantic model in unions/containers to be strict."""
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        if annotation in seen:
+            return True
+        seen.add(annotation)
+        config = annotation.model_config
+        if config.get("extra") != "forbid" or config.get("strict") is not True:
+            return False
+        return all(
+            _annotation_models_are_strict(field.annotation, seen)
+            for field in annotation.model_fields.values()
+        )
+    return all(_annotation_models_are_strict(arg, seen) for arg in get_args(annotation))
+
+
+def _input_model_tree_is_strict(model: type[BaseModel]) -> bool:
+    """Validate strict/no-extra policy recursively, not just on the root model."""
+    return _annotation_models_are_strict(model, set())
 
 
 @dataclass(frozen=True)
@@ -69,11 +93,10 @@ class ToolDefinition:
             raise ValueError("tool description is required and must be at most 1000 characters")
         if not isinstance(self.input_model, type) or not issubclass(self.input_model, BaseModel):
             raise TypeError("input_model must be a Pydantic model")
-        if (
-            self.input_model.model_config.get("extra") != "forbid"
-            or self.input_model.model_config.get("strict") is not True
-        ):
-            raise ValueError("tool input models must be strict and forbid extra fields")
+        if not _input_model_tree_is_strict(self.input_model):
+            raise ValueError(
+                "tool input model trees must be strict and forbid extra fields"
+            )
         if self.executor is not None and not _is_async_callable(self.executor):
             raise TypeError("executor must be async-callable when provided")
         if self.schema_version != "1":
