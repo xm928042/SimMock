@@ -192,6 +192,59 @@ def test_planner_prompt_contains_only_available_tools_and_allowlisted_context():
     assert "must-not-be-included" not in body
 
 
+def test_registry_requires_freeze_before_manifest_or_review():
+    registry = ToolRegistry()
+    with pytest.raises(RuntimeError, match="frozen"):
+        registry.model_manifest()
+    plan = TaskPlan.model_validate({"goal": "x", "summary": "y", "steps": []})
+    with pytest.raises(RuntimeError, match="frozen"):
+        registry.review(plan)
+
+
+def test_registry_rejects_input_models_that_ignore_extra_fields():
+    class LooseInput(BaseModel):
+        name: str
+
+    with pytest.raises(ValueError, match="forbid extra"):
+        ToolDefinition(
+            name="project.create", description="Invalid loose input model.",
+            input_model=LooseInput, action="create",
+            required_rbac="account.project.create", capability="project",
+            grant_mode="conversation_grant", grant_action="create",
+            approval="per_step", executor=_execute,
+        )
+
+
+def test_registry_rejects_non_callable_executor():
+    with pytest.raises(TypeError, match="callable"):
+        ToolDefinition(
+            name="project.read", description="Invalid executor.",
+            input_model=CreateInput, action="read",
+            required_rbac="account.project.read", executor=object(),
+        )
+
+
+def test_contracts_reject_coercion_and_duplicate_clarification_keys():
+    with pytest.raises(ValidationError):
+        TaskPlan.model_validate({
+            "goal": "x", "summary": "y",
+            "clarifications": [{"key": "project.name", "prompt": "Name?", "required": "false"}],
+        })
+    with pytest.raises(ValidationError):
+        TaskPlan.model_validate({
+            "goal": "x", "summary": "y",
+            "clarifications": [
+                {"key": "project.name", "prompt": "Name?"},
+                {"key": "project.name", "prompt": "Again?"},
+            ],
+        })
+
+
+def test_parser_rejects_non_text_payload():
+    with pytest.raises(TaskPlanValidationError, match="must be text"):
+        parse_task_plan(123)
+
+
 def test_registry_freeze_prevents_runtime_tool_injection():
     registry = _registry()
     with pytest.raises(RuntimeError, match="frozen"):

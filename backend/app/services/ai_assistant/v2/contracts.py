@@ -23,6 +23,7 @@ MAX_PLAN_JSON_CHARS = 65_536
 class StrictContract(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
+        strict=True,
         str_strip_whitespace=True,
         validate_assignment=True,
     )
@@ -35,7 +36,11 @@ class ClarificationQuestion(StrictContract):
     prompt: str = Field(min_length=1, max_length=500)
     required: bool = True
     step_id: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_-]{0,47}$")
-    field_path: str | None = Field(default=None, max_length=160)
+    field_path: str | None = Field(
+        default=None,
+        max_length=160,
+        pattern=r"^[A-Za-z][A-Za-z0-9_.-]{0,159}$",
+    )
     reason: str | None = Field(default=None, max_length=500)
 
 
@@ -100,6 +105,9 @@ class TaskPlan(StrictContract):
         if len(ids) != len(set(ids)):
             raise ValueError("step_id values must be unique")
         known = set(ids)
+        clarification_keys = [question.key for question in self.clarifications]
+        if len(clarification_keys) != len(set(clarification_keys)):
+            raise ValueError("clarification keys must be unique")
 
         for step in self.steps:
             missing = set(step.depends_on) - known
@@ -205,7 +213,11 @@ def _reject_non_finite_json(value: str):
 
 def parse_task_plan(payload: str) -> TaskPlan:
     """Parse bounded, strict JSON into a graph; never repair or execute it."""
-    raw = (payload or "").strip()
+    if payload is None:
+        payload = ""
+    if not isinstance(payload, str):
+        raise TaskPlanValidationError("planner response must be text")
+    raw = payload.strip()
     if len(raw) > MAX_PLAN_JSON_CHARS:
         raise TaskPlanValidationError(
             "planner response exceeds the maximum size",

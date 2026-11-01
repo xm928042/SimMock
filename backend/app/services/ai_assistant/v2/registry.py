@@ -52,10 +52,18 @@ class ToolDefinition:
             or self.name.split(".", 1)[0] in {"exec", "shell", "python", "sql", "system"}
         ):
             raise ValueError("tool name must be a valid namespaced identifier")
-        if not isinstance(self.description, str) or not self.description.strip():
-            raise ValueError("tool description is required")
+        if (
+            not isinstance(self.description, str)
+            or not self.description.strip()
+            or len(self.description) > 1000
+        ):
+            raise ValueError("tool description is required and must be at most 1000 characters")
         if not isinstance(self.input_model, type) or not issubclass(self.input_model, BaseModel):
             raise TypeError("input_model must be a Pydantic model")
+        if self.input_model.model_config.get("extra") != "forbid":
+            raise ValueError("tool input models must forbid extra fields")
+        if self.executor is not None and not callable(self.executor):
+            raise TypeError("executor must be callable when provided")
         if self.schema_version != "1":
             raise ValueError("unsupported tool schema_version")
         if self.action not in ("read", "create", "update", "delete"):
@@ -66,8 +74,11 @@ class ToolDefinition:
             raise ValueError("unsupported approval mode")
         if not isinstance(self.required_rbac, str) or not self.required_rbac.strip():
             raise ValueError("every tool must declare required_rbac")
-        if not isinstance(self.idempotent, bool) or not isinstance(self.enabled, bool):
-            raise ValueError("idempotent and enabled must be booleans")
+        if any(
+            not isinstance(value, bool)
+            for value in (self.requires_project, self.idempotent, self.enabled)
+        ):
+            raise ValueError("requires_project, idempotent and enabled must be booleans")
 
         if self.action == "read":
             if (
@@ -92,7 +103,8 @@ class ToolDefinition:
 
         if (
             self.grant_mode != "conversation_grant"
-            or not self.capability
+            or not isinstance(self.capability, str)
+            or not self.capability.strip()
             or self.grant_action != self.action
         ):
             raise ValueError(
@@ -153,6 +165,8 @@ class ToolRegistry:
 
     def model_manifest(self) -> list[dict[str, Any]]:
         """Return only wired tools; unimplemented descriptors are never advertised."""
+        if not self._frozen:
+            raise RuntimeError("tool registry must be frozen before publication")
         result: list[dict[str, Any]] = []
         for tool in self.available():
             result.append({
@@ -168,6 +182,8 @@ class ToolRegistry:
 
     def review(self, plan: TaskPlan) -> PlanReview:
         """Validate tool allow-list and input schemas without executing anything."""
+        if not self._frozen:
+            raise RuntimeError("tool registry must be frozen before plan review")
         issues: list[ToolValidationIssue] = []
         approvals: list[str] = []
 
