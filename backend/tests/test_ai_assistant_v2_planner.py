@@ -1,0 +1,220 @@
+"""Pure-contract tests for the V2 task planner and tool registry."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.services.ai_assistant.v2.contracts import (
+    TaskPlan,
+    TaskPlanValidationError,
+    parse_task_plan,
+)
+from app.services.ai_assistant.v2.planner import build_planner_messages, parse_and_review_plan
+from app.services.ai_assistant.v2.registry import ToolDefinition, ToolRegistry
+
+
+class CreateInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=3, max_length=40)
+    parent_id: int | None = None
+
+
+async def _execute(*, context: Any, payload: BaseModel) -> dict[str, Any]:
+    return {"ok": True}
+
+
+def _registry() -> ToolRegistry:
+    registry = ToolRegistry()
+    registry.register(ToolDefinition(
+        name="project.create",
+        description="Create a project in the current account.",
+        input_model=CreateInput,
+        action="create",
+        required_rbac="account.project.create",
+        capability="project",
+        grant_mode="conversation_grant",
+        grant_action="create",
+        approval="per_step",
+        executor=_execute,
+    ))
+    return registry.freeze()
+
+
+def test_task_plan_uses_stable_topological_order():
+    plan = TaskPlan.model_validate({
+        "goal": "Create a project and then use its id.",
+        "summary": "Two dependent steps.",
+        "steps": [
+            {
+                "step_id": "create_api",
+                "tool": "api.create",
+                "title": "Create API",
+                "input": {
+                    "project_id": {
+                        "$ref": "step_output",
+                        "step_id": "create_project",
+                        "path": "id",
+                    }
+                },
+                "depends_on": ["create_project"],
+            },
+            {
+                "step_id": "create_project",
+                "tool": "project.create",
+                "title": "Create project",
+                "input": {"name": "test0101"},
+                "depends_on": [],
+            },
+        ],
+    })
+    assert plan.topological_order() == ("create_project", "create_api")
+
+
+def test_task_plan_rejects_missing_dependency():
+    with pytest.raises(ValueError, match="unknown step"):
+        TaskPlan.model_validate({
+            "goal": "x",
+            "summary": "y",
+            "steps": [{
+                "step_id": "step_a",
+                "tool": "project.create",
+                "title": "Create",
+                "depends_on": ["does_not_exist"],
+            }],
+        })
+
+
+def test_task_plan_rejects_dependency_cycle():
+    with pytest.raises(ValidationErrorCompat):
+        TaskPlan.model_validate({
+            "goal": "x",
+            "summary": "y",
+            "steps": [
+                {"step_id": "step_a", "tool": "project.create", "title": "A",
+                 "depends_on": ["step_b"]},
+                {"step_id": "step_b", "tool": "project.create", "title": "B",
+                 "depends_on": ["step_a"]},
+            ],
+        })
+
+
+class ValidationErrorCompat(Exception):
+    """Base-independent alias used only to keep the expected validation assertion explicit."""
+
+
+def test_task_plan_rejects_output_reference_without_dependency():
+    with pytest.raises(ValueError, match="must declare dependency"):
+        TaskPlan.model_validate({
+            "goal": "x",
+            "summary": "y",
+            "steps": [
+                {"step_id": "step_a", "tool": "project.create", "title": "A"},
+                {"step_id": "step_b", "tool": "project.create", "title": "B",
+                 "input": {"source": {"$ref": "step_output", "step_id": "step_a", "path": "id"}}},
+            ],
+        })
+
+
+def test_parse_task_plan_accepts_json_fence_but_not_preamble():
+    raw = """```json
+{
+  "plan_version": "2",
+  "goal": "Create a project",
+  "summary": "One step",
+  "steps": [],
+  "clarifications": [{"key": "project.code", "prompt": "What code?", "required": true}]
+}
+```"""
+    assert parse_task_plan(raw).needs_input is True
+    with pytest.raises(TaskPlanValidationError):
+        parse_task_plan("Here is your plan: " + raw)
+
+
+def test_registry_only_advertises_wired_tools():
+    registry = _registry()
+    manifest = registry.model_manifest()
+    assert [item["name"] for item in manifest] == ["project.create"]
+
+
+def test_registry_rejects_unregistered_tools():
+    plan = TaskPlan.model_validate({
+        "goal": "Do something",
+        "summary": "One step",
+        "steps": [{"step_id": "step_a", "tool": "api.create", "title": "Create"}],
+    })
+    review = _registry().review(plan)
+    assert review.ready is False
+    assert review.blocking_errors[0].code == "unknown_tool"
+
+
+def test_registry_converts_missing_fields_to_clarification_issue():
+    plan = TaskPlan.model_validate({
+        "goal": "Create a project",
+        "summary": "A code is required.",
+        "steps": [{"step_id": "step_a", "tool": "project.create", "title": "Create",
+                   "input": {}}],
+    })
+    review = _registry().review(plan)
+    assert review.ready is False
+    assert review.needs_clarification is True
+    assert review.issues[0].path == ("name",)
+
+
+def test_registry_requires_approval_for_each_write():
+    plan = TaskPlan.model_validate({
+        "goal": "Create a project",
+        "summary": "A valid create step.",
+        "steps": [{"step_id": "step_a", "tool": "project.create", "title": "Create",
+                   "input": {"name": "test0101"}}],
+    })
+    review = _registry().review(plan)
+    assert review.ready is True
+    assert review.required_approval_steps == ("step_a",)
+
+
+def test_planner_prompt_contains_only_available_tools_and_allowlisted_context():
+    registry = _registry()
+    messages = build_planner_messages(
+        request="Create a project named test0101.",
+        context={
+            "route": "/projects",
+            "project_id": 17,
+            "api_id": 9,
+            "access_token": "must-not-be-included",
+        },
+        registry=registry,
+    )
+    body = messages[1]["content"]
+    assert "project.create" in body
+    assert "17" in body
+    assert "access_token" not in body
+    assert "must-not-be-included" not in body
+
+
+def test_registry_freeze_prevents_runtime_tool_injection():
+    registry = _registry()
+    with pytest.raises(RuntimeError, match="frozen"):
+        registry.register(ToolDefinition(
+            name="fake.exec",
+            description="Not allowed after boot.",
+            input_model=CreateInput,
+            action="read",
+            required_rbac="",
+        ))
+
+
+def test_parse_and_review_combines_contract_and_registry_validation():
+    output = """{
+      "plan_version": "2",
+      "goal": "Create a project",
+      "summary": "Create one project.",
+      "steps": [{"step_id":"make_project","tool":"project.create","title":"Create",
+                 "input":{"name":"test0101"},"depends_on":[]}],
+      "clarifications": []
+    }"""
+    plan, review = parse_and_review_plan(output, registry=_registry())
+    assert plan.goal == "Create a project"
+    assert review.ready is True
