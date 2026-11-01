@@ -1618,15 +1618,55 @@ def _parse_refeed_text(
     )
 
 
-async def _fetch_schema_digest(session: AsyncSession, datasource: Any) -> str:
-    """从数据源拉取表结构摘要（information_schema，限 500 行），供 AI 上下文。"""
-    from app.services.step_runner import run_db_query
+def _schema_digest_sql(db_type: str) -> str | None:
+    """表结构探测语句（与 run_db_query 的方言分发同口径）。
 
-    schema_sql = (
+    2026-11-01 实测：固定发 information_schema.COLUMNS 时，SQLite 数据源
+    直接报 no such table，统一助手只能回落手册并显示「查询执行失败」。
+    redis 没有表结构，返回 None 由调用方给出明确说明。
+    """
+    if db_type == "sqlite":
+        # pragma_table_list（SQLite 3.37+）能区分 table/view/shadow/virtual：
+        # 视图要收（MySQL/Postgres 的 information_schema 同样包含视图），
+        # FTS 的 _data/_idx/_content 等影子表要排除，虚拟表本身保留。
+        # 保留前缀用 ESCAPE 写，避免 LIKE 里 `_` 当通配符误杀 sqliteX_*。
+        return (
+            "SELECT t.name AS TABLE_NAME, p.name AS COLUMN_NAME, "
+            "p.type AS COLUMN_TYPE FROM pragma_table_list AS t "
+            "JOIN pragma_table_info(t.name) AS p "
+            "WHERE t.schema = 'main' "
+            "AND t.type IN ('table', 'view', 'virtual') "
+            "AND t.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' "
+            "ORDER BY t.name, p.cid LIMIT 500"
+        )
+    if db_type == "postgres":
+        # 别名必须加引号：Postgres 会把未引用的标识符折成小写，
+        # 解析层按 TABLE_NAME/COLUMN_NAME/COLUMN_TYPE 取值。
+        # current_schemas(false) 覆盖 search_path 的全部真实 schema，
+        # 只取第一个（current_schema()）会漏掉 public / 租户 schema 的表。
+        return (
+            'SELECT table_name AS "TABLE_NAME", column_name AS "COLUMN_NAME", '
+            'data_type AS "COLUMN_TYPE" FROM information_schema.columns '
+            "WHERE table_schema = ANY(current_schemas(false)) "
+            "ORDER BY table_name, ordinal_position LIMIT 500"
+        )
+    if db_type == "redis":
+        return None
+    return (
         "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE FROM "
         "information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
         "ORDER BY TABLE_NAME, ORDINAL_POSITION LIMIT 500"
     )
+
+
+async def _fetch_schema_digest(session: AsyncSession, datasource: Any) -> str:
+    """从数据源拉取表结构摘要（按方言，限 500 行），供 AI 上下文。"""
+    from app.services.step_runner import normalize_db_type, run_db_query
+
+    db_type = normalize_db_type(getattr(datasource, "db_type", None))
+    schema_sql = _schema_digest_sql(db_type)
+    if schema_sql is None:
+        return "（Redis 数据源没有 SQL 表结构）"
     result = await run_db_query(datasource, schema_sql, timeout_ms=5000, max_rows=500)
     rows = result.get("rows", [])
     if not rows:
@@ -1640,10 +1680,25 @@ async def _fetch_schema_digest(session: AsyncSession, datasource: Any) -> str:
                 lines.append(f"- {cur_table}({', '.join(cols)})")
             cur_table = str(r["TABLE_NAME"])
             cols = []
-        cols.append(f"{r['COLUMN_NAME']} {r['COLUMN_TYPE']}")
+        # 无类型列（SQLite 允许 CREATE TABLE t(x)）不要留下 `x ` 的
+        # 尾随空格；模型会把空类型当成信息缺失，而不是当字符串处理。
+        typ = str(r["COLUMN_TYPE"] or "").strip()
+        cols.append(f"{r['COLUMN_NAME']} {typ}".rstrip())
     if cur_table:
         lines.append(f"- {cur_table}({', '.join(cols)})")
-    return "\n".join(lines)[:_MAX_SCHEMA_CHARS]
+    text = "\n".join(lines)
+    # 截断必须对模型可见（审计 2026-11-01）：原实现直接 [:12000] 会从
+    # 半个列名中间硬切，也没有任何提示，模型会把被截掉的表当成不存在。
+    if len(rows) >= 500:
+        text += "\n（表结构达到 500 行上限，可能仍有未列出的表或列）"
+    if len(text) > _MAX_SCHEMA_CHARS:
+        marker = "\n（表结构过长，已截断；未列出的表不代表不存在）"
+        budget = max(0, _MAX_SCHEMA_CHARS - len(marker))
+        cut = text[:budget]
+        if "\n" in cut:
+            cut = cut.rsplit("\n", 1)[0]
+        text = cut + marker
+    return text
 
 
 # ---------------------------------------------------------------------------

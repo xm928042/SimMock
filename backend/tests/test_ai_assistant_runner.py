@@ -520,6 +520,31 @@ async def test_c8_generation_respects_project_datasource_gate(
     assert calls["datasource_id"] == blocked.id
 
 
+async def test_c8_skips_redis_datasource_without_calling_llm(
+    session, _mock_llm, monkeypatch,
+):
+    """Redis 没有 SQL 表结构：C8 必须在选源阶段排除，不能烧模型。
+
+    变异验证：删掉 _c8_datasource_usable 的 redis 分支 →
+    calls["n"] 变 1 且可能出卡 → 本用例红。
+    """
+    from app.services.ai_assistant.conversations import create_global_conversation
+
+    u, proj, api, ex, ds = await _seed_c8(session, "r4redis")
+    ds.db_type = "redis"
+    await session.commit()
+    conv = await create_global_conversation(session, user_id=u.id, title="t")
+    await _grant_create(session, u, proj, conv.id)
+    calls = _fake_generate(monkeypatch)
+
+    turn = await run_assistant_turn(
+        session, u, conversation_id=conv.id, message=_SQL_MSG, locale="zh-CN",
+        context={"route": "/api", "project_id": proj.id, "api_id": api.id},
+    )
+    assert turn.action is None, "Redis 源不应产出 SQL 卡"
+    assert calls["n"] == 0, "选源阶段就该排除，不能白跑模型"
+
+
 async def test_c8_card_discloses_binding_targets(session, _mock_llm, monkeypatch):
     """I-5：卡片必须能让用户核对「挂到哪、用哪个库」。
 
