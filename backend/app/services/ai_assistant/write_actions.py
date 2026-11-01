@@ -424,6 +424,9 @@ async def undo_template_apply(
         )
         return False, "目标模板已被删除，无法撤销"
 
+    # 存量示例（应用前没有任何版本）先补 v1：撤销前的状态才是可回滚基线，
+    # 否则下面的 rollback 快照会把「撤销后」误记成第 1 版。
+    await ensure_initial_version(session, ex, user_id=user.id)
     if "pre_steps" in (action.snapshot_after or {}):
         # C5 撤销：内容判据同 C4（pre_steps != snapshot_after 即人改过）
         after_steps = action.snapshot_after.get("pre_steps")
@@ -677,6 +680,10 @@ async def confirm_and_apply_sql_operation(
                 "请先移除部分前置步骤"
             ), None
 
+        # 版本历史（与 C4/C5 同口径）：C8 改的也是示例的 pre_steps——不落
+        # 版本则版本历史不可见、ETag 不前进，旧编辑器保存会用旧 pre_steps
+        # 静默覆盖 AI 刚挂上的步骤。先补 v1（改动前），再在写后落 ai_apply。
+        await ensure_initial_version(session, locked_ex, user_id=user.id)
         op = BankOperation(
             project_id=project_id,
             name=payload["name"],
@@ -697,6 +704,9 @@ async def confirm_and_apply_sql_operation(
         steps.append({"op_id": op.id, "order": len(steps),
                       "continue_on_error": False})
         locked_ex.pre_steps = steps
+        # 落版本（source=ai_apply）：版本历史可见 + ETag 前进，旧编辑器
+        # 再保存会 409 而不是静默覆盖挂接。
+        await record_version(session, locked_ex, source="ai_apply", user_id=user.id)
         action = AIAction(
             user_id=user.id, conversation_id=conversation_id,
             project_id=project_id, capability="sql",
@@ -864,8 +874,13 @@ async def undo_sql_operation(
                     "撤销会连同你的改动一起删除；请手动处理"
                 )
             await session.delete(op)
-        if ex is not None and ex.pre_steps:
-            ex.pre_steps = [s for s in ex.pre_steps if s.get("op_id") != op_id]
+        if ex is not None:
+            # 版本（与 C4/C5 撤销同口径）：先补 v1（撤销前基线），摘掉挂接后
+            # 落 rollback——否则版本历史看不到这次撤销、ETag 也不前进。
+            await ensure_initial_version(session, ex, user_id=user.id)
+            if ex.pre_steps:
+                ex.pre_steps = [s for s in ex.pre_steps if s.get("op_id") != op_id]
+            await record_version(session, ex, source="rollback", user_id=user.id)
     else:
         if op is None:
             return False, "目标操作已被删除，无法撤销"

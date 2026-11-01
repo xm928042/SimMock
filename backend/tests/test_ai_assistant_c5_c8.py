@@ -253,6 +253,63 @@ async def test_c8_create_operation_with_binding(session):
     assert all(s.get("op_id") != op.id for s in (ex.pre_steps or []))
 
 
+async def test_c8_create_and_undo_record_versions(session):
+    """C8 创建/撤销同样落示例版本（与 C4/C5 同口径）。
+
+    缺陷（2026-11-01 UI 实测同族）：C8 创建把新操作 append 进示例
+    pre_steps，却不落版本——版本历史看不到、ETag 不前进，开着旧编辑器
+    的用户再保存会用自己的旧 pre_steps 静默覆盖掉 AI 刚挂上的步骤。
+    """
+    from sqlalchemy import select
+
+    from app.models.example_version import ExampleVersion
+
+    user, proj, api, ex, ds = await _seed(session)
+    conv = await _conv(session, user, proj.id)
+    await _grant(session, user, proj, conv, "sql", action="create")
+
+    payload = build_sql_operation_payload(
+        project_id=proj.id, name="查最新配置", datasource_id=ds.id,
+        sql_text="SELECT id, config_value FROM app_config ORDER BY id DESC LIMIT 1",
+        bind_example_id=ex.id,
+        creating=True,
+    )
+    token = issue_token(
+        sql_payload_digest(payload, ex=ex), None,
+        {"project_id": proj.id, "bind_example_id": ex.id}, True,
+    )
+    ok, err, action_id = await confirm_and_apply_sql_operation(
+        session, user=user, conversation_id=conv.id,
+        project_id=proj.id, payload=payload, token=token,
+    )
+    assert ok is True, err
+
+    async def _versions():
+        rows = (await session.execute(
+            select(ExampleVersion)
+            .where(ExampleVersion.example_id == ex.id)
+            .order_by(ExampleVersion.version_no)
+        )).scalars().all()
+        return [(r.version_no, r.source) for r in rows], rows
+
+    action_row = await session.get(AIAction, action_id)
+    op_id = action_row.target_id
+    pairs, rows = await _versions()
+    assert pairs == [(1, "create"), (2, "ai_apply")]
+    # 快照包含挂接后的 pre_steps：版本历史回滚才能把这一步也恢复/回退
+    assert any(s.get("op_id") == op_id for s in (rows[1].snapshot["pre_steps"] or []))
+
+    from app.services.ai_assistant.write_actions import undo_sql_operation
+    ok2, err2 = await undo_sql_operation(
+        session, user=user, conversation_id=conv.id,
+        project_id=proj.id, action_id=action_id,
+    )
+    assert ok2 is True, err2
+    pairs, rows = await _versions()
+    assert pairs == [(1, "create"), (2, "ai_apply"), (3, "rollback")]
+    assert not (rows[2].snapshot["pre_steps"] or [])
+
+
 async def test_c8_update_operation_sql(session):
     """C8 update：改既有操作的 sql_text；撤销恢复原 SQL。"""
     user, proj, api, ex, ds = await _seed(session)
