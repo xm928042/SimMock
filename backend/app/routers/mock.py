@@ -34,13 +34,7 @@ from app.db import get_session
 from app.errors import AppError, ErrorCode
 from app.models.asset import Asset
 from app.models.bank_operation import BankOperation
-from app.models.bank_variable import (
-    VALUE_MAX_BYTES,
-    BankVariable,
-    value_fits_column,
-    value_size_facts,
-    value_size_message,
-)
+from app.models.bank_variable import BankVariable
 from app.models.data_source import DataSource
 from app.models.api import Api
 from app.models.example import ApiExample
@@ -62,10 +56,8 @@ from app.services.upstream_snapshots import (
     load_snapshots,
     normalize_session,
     record_snapshot,
-    refs_from_any,
     refs_for_save_template,
     refs_from_column,
-    refs_from_template,
     refs_meta,
     refs_to_column,
 )
@@ -115,9 +107,7 @@ POST_RESPONSE_TRUNCATE = 4096
 # bank.py 的「写入变量」（无接口上下文时渲染成「写入全局」）要复用同一套判据/还原，各写一份必然漂。
 # 下面的别名让本模块与既有测试的原引用不变。
 from app.services.project_var_writeback import (  # noqa: E402
-    MAX_WRITE_VALUE_BYTES,
     coerce_var_value,
-    serialize_write_value as _serialize_write_value,
     upsert_project_writes as _upsert_project_writes,
 )
 
@@ -1535,7 +1525,7 @@ async def mock_entry(
     # （例如 `client_ip`）时，"响应头用的 ctx"与"响应体用的 ctx"就会**静默分叉** ——
     # 真跑拿到 `null`、预览拿到真值，正是"预览绿、真跑错"那一类。
     # 现在只有一处真源：改 `_ctx_payload` 就同时改了父进程 ctx 与子进程重建的 ctx。
-    ctx = build_default_context(**_ctx_payload)
+    build_default_context(**_ctx_payload)
 
     # ---- Stub 级响应头模板渲染（ctx 构建之后）----
     # 仅 example.response_headers 参与渲染；project.global_headers 保持原样。

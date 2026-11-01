@@ -13,8 +13,6 @@ from datetime import datetime, timezone
 
 from sqlalchemy import Column, ForeignKey, Index, Integer, JSON, String, text
 
-from sqlalchemy.dialects.mysql import MEDIUMTEXT
-
 from app.db import Base
 from app.models.types import UTCDateTime
 

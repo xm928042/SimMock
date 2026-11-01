@@ -782,8 +782,6 @@ async def _delete_action(
     project_id = await resolve_visible_project(
         session, user, ctx.get("project_id"),
     )
-    lowered = (plan.args.get("raw") or "").lower()
-
     targets: list[dict[str, Any]] = []
     if obj_type == "project":
         # project 定位只搜**用户拥有的**项目（与删除口径 require_owner

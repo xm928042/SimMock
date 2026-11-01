@@ -54,6 +54,8 @@ __all__ = [
     "DataSourceUserGrant",
     "AIConversation",
     "AIMessage",
+    "AICapabilityGrant",
+    "AIAction",
     "SystemSetting",
     "ConfirmTokenUse",
     "Asset",

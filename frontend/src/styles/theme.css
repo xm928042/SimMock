@@ -1904,3 +1904,15 @@ a:not([class]),
 .monaco-editor .suggest-widget { z-index: 70 !important; }
 .monaco-editor .suggest-details-container { z-index: 71 !important; }
 .monaco-editor .monaco-hover { z-index: 70 !important; }
+
+/* Horizontal overflow affordance for single-row list action bars. The hint fades
+   only the edge that still has hidden content; scrolling to an edge restores it. */
+.mp-bar.mp-bar--scrollable[data-scroll-right="true"] {
+  mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 26px), transparent 100%);
+}
+.mp-bar.mp-bar--scrollable[data-scroll-left="true"][data-scroll-right="true"] {
+  mask-image: linear-gradient(to right, transparent 0%, #000 26px, #000 calc(100% - 26px), transparent 100%);
+}
+.mp-bar.mp-bar--scrollable[data-scroll-left="true"][data-scroll-right="false"] {
+  mask-image: linear-gradient(to right, transparent 0%, #000 26px, #000 100%);
+}

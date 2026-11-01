@@ -173,6 +173,6 @@ class ApiExample(Base):
 # 的代码都自动带上这个不变量，不依赖某个路由有没有 import 到服务。
 # 代价是 app.models → app.services 这条边，因此 asset_refs 模块**不得**在模块级
 # import app.models（会成环）—— 它内部的模型 import 全在函数体内。
-from app.services.asset_refs import install_asset_refs_listener as _install_refs
+from app.services.asset_refs import install_asset_refs_listener as _install_refs  # noqa: E402
 
 _install_refs()
