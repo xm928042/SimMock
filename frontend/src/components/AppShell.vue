@@ -837,7 +837,9 @@ async function onChangePassword() {
   align-items: center;
   gap: 6px;
   padding: 5px 10px;
-  width: 100%;
+  /* Compensate horizontal padding in content-box sizing so the endpoint row
+     fits the .proj-box inner width instead of being clipped by overflow:hidden. */
+  width: calc(100% - 20px);
   border: none;
   border-top: 1px solid var(--mp-color-border-light);
   border-radius: 0;
