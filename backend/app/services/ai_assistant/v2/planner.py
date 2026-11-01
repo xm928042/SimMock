@@ -7,10 +7,42 @@ This module only builds a constrained planning request and validates its respons
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
+from urllib.parse import urlsplit
 
 from app.services.ai_assistant.v2.contracts import TaskPlan, parse_task_plan
 from app.services.ai_assistant.v2.registry import PlanReview, ToolRegistry
+
+
+_ROUTE_ROOT = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
+_MAX_ROUTE_CHARS = 512
+_MAX_CONTEXT_ID = (1 << 63) - 1
+
+
+def _safe_page_context(context: dict[str, Any] | None) -> dict[str, Any]:
+    """Keep only typed IDs and a root route label; never forward query strings."""
+    supplied = context or {}
+    safe: dict[str, Any] = {}
+    route = supplied.get("route")
+    if isinstance(route, str) and 0 < len(route) <= _MAX_ROUTE_CHARS:
+        candidate = route.strip()
+        if candidate.startswith("/") and not candidate.startswith("//"):
+            try:
+                parsed = urlsplit(candidate)
+            except ValueError:
+                parsed = None
+            if parsed is not None and not parsed.scheme and not parsed.netloc:
+                segments = parsed.path.split("/")
+                root = segments[1] if len(segments) > 1 else ""
+                if _ROUTE_ROOT.fullmatch(root):
+                    safe["route"] = "/" + root
+
+    for key in ("project_id", "api_id"):
+        value = supplied.get(key)
+        if type(value) is int and 0 < value <= _MAX_CONTEXT_ID:
+            safe[key] = value
+    return safe
 
 
 _PLANNER_SYSTEM = """You are the task planner for MockPlatfrom AI Assistant.
@@ -83,12 +115,7 @@ def build_planner_messages(
     if len(user_text) > 4000:
         user_text = user_text[-4000:]
 
-    supplied_context = context or {}
-    safe_context = {
-        key: supplied_context.get(key)
-        for key in ("route", "project_id", "api_id")
-        if key in supplied_context
-    }
+    safe_context = _safe_page_context(context)
     manifest = registry.model_manifest()
     language = "English" if (locale or "").lower().startswith("en") else "简体中文"
     content = {

@@ -173,6 +173,42 @@ def test_registry_requires_approval_for_each_write():
     assert review.required_approval_steps == ("step_a",)
 
 
+def test_planner_context_redacts_query_strings_and_untyped_ids():
+    messages = build_planner_messages(
+        request="List the APIs in this project.",
+        context={
+            "route": "/projects/17/apis/9?access_token=secret-value#fragment",
+            "project_id": 17,
+            "api_id": True,
+            "access_token": "must-not-be-included",
+        },
+        registry=_registry(),
+    )
+    body = messages[1]["content"]
+    assert '"route":"/projects"' in body
+    assert '"project_id":17' in body
+    assert '"api_id"' not in body
+    assert "secret-value" not in body
+    assert "must-not-be-included" not in body
+
+
+def test_planner_context_omits_absolute_url_and_string_ids():
+    messages = build_planner_messages(
+        request="List APIs.",
+        context={
+            "route": "https://example.invalid/projects?api_key=secret-value",
+            "project_id": "17",
+            "api_id": -1,
+        },
+        registry=_registry(),
+    )
+    body = messages[1]["content"]
+    assert '"route"' not in body
+    assert '"project_id"' not in body
+    assert '"api_id"' not in body
+    assert "secret-value" not in body
+
+
 def test_planner_prompt_contains_only_available_tools_and_allowlisted_context():
     registry = _registry()
     messages = build_planner_messages(
