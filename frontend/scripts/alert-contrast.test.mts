@@ -210,18 +210,18 @@ console.log('\n== 6) danger 语义色（20 按钮 + 9 tag，用户批准一并�
   for (const [file, anchor, labelKey] of USERS) {
     const source = read(file)
     /* 切出所有非自闭合 el-alert 块（自闭合的没有 default 插槽，不会有按钮）。 */
-    const blocks = [...source.matchAll(/<el-alert\\b[\\s\\S]*?<\\/el-alert>/g)].map((x) => x[0])
+    const blocks = [...source.matchAll(/<el-alert\b[\s\S]*?<\/el-alert>/g)].map((x) => x[0])
     const hit = blocks.find((block) => block.includes(anchor))
     yes(!!hit, `${file} 里含 ${anchor} 的 el-alert 块切得出来（切不出=守卫失效，必须红）`)
     if (!hit) continue
-    const buttons = [...hit.matchAll(/<el-button\\b[^>]*size="small"[^>]*>[\\s\\S]*?<\\/el-button>/g)]
+    const buttons = [...hit.matchAll(/<el-button\b[^>]*size="small"[^>]*>[\s\S]*?<\/el-button>/g)]
       .map((match) => match[0])
     yes(buttons.some((button) => button.includes(labelKey)),
       `${file} 的 ${labelKey} 按钮位于目标 alert 内且声明 size="small"`)
   }
 
   /* ④ 元断言：4 个唯一 alert 条件与翻译 key 必须仍然存在，防止 USERS 表自身腐烂。 */
-  const allSrc = USERS.map(([file]) => read(file)).join('\\n')
+  const allSrc = USERS.map(([file]) => read(file)).join('\n')
   const found = USERS.filter(([file, anchor, labelKey]) => {
     const source = read(file)
     return source.includes(anchor) && source.includes(labelKey)
