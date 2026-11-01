@@ -47,6 +47,7 @@ from app.models.project_token import ProjectApiToken
 from app.models.upstream_snapshot import UpstreamSnapshot
 from app.services.ai_assistant.authorize import check_grant, filter_payload
 from app.services.confirm_token import verify as verify_token
+from app.services.example_versions import ensure_initial_version, record_version
 
 # C4 载荷白名单：ExampleUpdate 中 AI 可写的字段子集。
 # C4 只改响应体（模板生成的主产物）；其余字段留给 C5（pre_steps）扩展，
@@ -317,6 +318,11 @@ async def confirm_and_apply_template(
     # 与人类保存路径同口径（审计 I4）：正文变化时 strict 扫描（截断抛错，
     # 不落残缺引用）+ 重算 upstream_refs——运行时按列路由上游快照，
     # AI 绕过重算会让引用漂移。
+    # 版本历史（UI 实测缺陷）：AI 应用必须与人类保存一样落版本——否则
+    # 版本历史看不到这次改动、ETag 不前进，开着页面的旧编辑器点 Save
+    # （If-Match 命中旧版本）会用旧正文静默覆盖 AI 改动。存量示例先补
+    # v1（改动前），与 PUT 路径的 ensure_initial_version 同口径。
+    await ensure_initial_version(session, ex, user_id=user.id)
     if capability == "pre_steps":
         before = {"pre_steps": ex.pre_steps}
         after = {"pre_steps": payload["pre_steps"]}
@@ -331,6 +337,9 @@ async def confirm_and_apply_template(
     # apply 时点记下，undo 原样读，两侧同源。
     before["example_name"] = ex.name
     after["example_name"] = ex.name
+    # 落版本（source=ai_apply）：版本历史可见 + ETag 前进（前端旧编辑器
+    # 再保存会 409，而不是静默覆盖）。快照含 pre_steps，C5 同一条路径覆盖。
+    await record_version(session, ex, source="ai_apply", user_id=user.id)
     action = AIAction(
         user_id=user.id,
         conversation_id=conversation_id,
@@ -426,6 +435,9 @@ async def undo_template_apply(
         if ex.response_body != after_body:
             return False, "模板在应用后已被手动修改，撤销会覆盖你的改动；请手动处理"
         ex.response_body = (action.snapshot_before or {}).get("response_body")
+    # 撤销也落版本（source=rollback，与人类回滚同口径）：时间线完整，
+    # 用户还能从版本历史再回到被撤销的 AI 版。
+    await record_version(session, ex, source="rollback", user_id=user.id)
     action.status = "undone"
     from datetime import datetime, timezone
 

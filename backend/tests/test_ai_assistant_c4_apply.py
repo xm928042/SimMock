@@ -12,10 +12,12 @@
 from __future__ import annotations
 
 import pytest
+from sqlalchemy import select
 
 from app.models.ai_action import AIAction
 from app.models.api import Api
 from app.models.example import ApiExample
+from app.models.example_version import ExampleVersion
 from app.models.project import Project
 from app.models.user import User
 from app.services.ai_assistant.authorize import authorize_grant, check_grant
@@ -246,6 +248,75 @@ async def test_apply_writes_via_example_update_semantics(session):
     assert row.payload_digest == c4_payload_digest(
         payload, before={"response_body": '{"old": 1}',
                          "response_headers": None})
+
+
+async def test_apply_records_ai_version(session):
+    """AI 应用必须落示例版本（source=ai_apply）。
+
+    UI 实测缺陷：应用后版本历史仍只有 v1 → ETag 不前进，开着页面的
+    旧编辑器点 Save 会用旧正文静默覆盖 AI 改动（If-Match 命中旧版本）。
+    版本历史 UI 早有 ai_apply 标签与回滚入口，缺的只是这一笔落库。
+    """
+    user, proj, api, ex = await _member(session)
+    conv = await _conversation(session, user, proj.id)
+    await authorize_grant(
+        session, user_id=user.id, conversation_id=conv.id,
+        project_id=proj.id, capability="response_template", action="update",
+    )
+    payload = build_template_payload(
+        example_id=ex.id, project_id=proj.id, response_body='{"new": 1}')
+    token = issue_token(template_payload_digest(payload, ex), None,
+                        {"example_id": ex.id, "project_id": proj.id}, True)
+    ok, err, _ = await confirm_and_apply_template(
+        session, user=user, conversation_id=conv.id,
+        project_id=proj.id, payload=payload, token=token,
+    )
+    assert ok is True, err
+
+    rows = (await session.execute(
+        select(ExampleVersion)
+        .where(ExampleVersion.example_id == ex.id)
+        .order_by(ExampleVersion.version_no)
+    )).scalars().all()
+    assert [(v.version_no, v.source) for v in rows] == [
+        (1, "create"), (2, "ai_apply"),
+    ], "应用前后各一版：v1 兜底记改动前，v2 记 AI 应用"
+    assert rows[0].snapshot["response_body"] == '{"old": 1}'
+    assert rows[1].snapshot["response_body"] == '{"new": 1}'
+
+
+async def test_undo_records_rollback_version(session):
+    """撤销也要落版本（source=rollback）：时间线完整，可再回滚到 AI 版。"""
+    user, proj, api, ex = await _member(session)
+    conv = await _conversation(session, user, proj.id)
+    await authorize_grant(
+        session, user_id=user.id, conversation_id=conv.id,
+        project_id=proj.id, capability="response_template", action="update",
+    )
+    payload = build_template_payload(
+        example_id=ex.id, project_id=proj.id, response_body='{"new": 1}')
+    token = issue_token(template_payload_digest(payload, ex), None,
+                        {"example_id": ex.id, "project_id": proj.id}, True)
+    ok, _, action_id = await confirm_and_apply_template(
+        session, user=user, conversation_id=conv.id,
+        project_id=proj.id, payload=payload, token=token,
+    )
+    assert ok is True
+    ok2, err2 = await undo_template_apply(
+        session, user=user, conversation_id=conv.id,
+        project_id=proj.id, action_id=action_id,
+    )
+    assert ok2 is True, err2
+
+    rows = (await session.execute(
+        select(ExampleVersion)
+        .where(ExampleVersion.example_id == ex.id)
+        .order_by(ExampleVersion.version_no)
+    )).scalars().all()
+    assert [(v.version_no, v.source) for v in rows] == [
+        (1, "create"), (2, "ai_apply"), (3, "rollback"),
+    ]
+    assert rows[2].snapshot["response_body"] == '{"old": 1}'
 
 
 # ---------------------------------------------------------------------------

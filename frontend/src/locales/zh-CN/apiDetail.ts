@@ -51,6 +51,7 @@ export default {
   stubNotFound: '模板 #{n} 不存在或已删除，已定位默认模板',
   apiGone: '上次看的接口已不存在，已回到工作台',
   stubGone: '模板 #{n} 不存在或已删除',
+  assistantAppliedDirty: 'AI 已更新该模板，但你有未保存的修改，页面未自动刷新；保存会覆盖 AI 的改动，请先处理你的草稿',
   discardConfirm: '当前接口或响应模板有未保存的修改（包含基本信息、名称、状态码、响应模板、匹配条件等），离开后将丢失。是否继续？',
   discardTitle: '未保存的修改',
   leaveConfirm: '放弃修改并离开',

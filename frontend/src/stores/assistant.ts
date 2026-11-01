@@ -38,6 +38,7 @@ import {
 } from '@/api/aiAssistant'
 import { currentLocaleTag } from '@/locales'
 import { buildSqlCardRequest, parsePreSteps, routeDiffCard } from '@/utils/assistantActionRoute'
+import { emitAssistantApplied } from '@/utils/assistantApplied'
 
 /** 面板里的一条消息；本地乐观插入的用户消息还没有服务端 id。 */
 export interface ChatItem {
@@ -457,6 +458,11 @@ export const useAssistantStore = defineStore('assistant', () => {
       })
       card.kind = 'applied'
       card.action_id = res.action_id
+      emitAssistantApplied({
+        capability: String(card.capability ?? 'response_template'),
+        project_id: card.project_id ?? null,
+        example_id: card.example_id ?? null,
+      })
       return 'applied'
     } catch {
       refreshAfterFailure(card, cid)
@@ -486,6 +492,14 @@ export const useAssistantStore = defineStore('assistant', () => {
       const res = await applySqlAction({ ...base, confirm_token: tokenRes.token })
       card.kind = 'applied'
       card.action_id = res.action_id
+      // C8 新建操作会把它挂成目标示例的 pre_steps：当前页持有的 example
+      // 数据（试运行风险项、变量补全名单）需要刷新。注意编辑器「Pre-steps」
+      // 页签编辑的是**接口级**步骤，不渲染示例级 pre_steps（2026-11-01 实测）。
+      emitAssistantApplied({
+        capability: String(card.capability ?? 'sql'),
+        project_id: card.project_id ?? null,
+        example_id: card.example_id ?? null,
+      })
       return 'applied'
     } catch {
       refreshAfterFailure(card, cid!)
@@ -564,6 +578,12 @@ export const useAssistantStore = defineStore('assistant', () => {
       await undoAssistantAction({
         action_id: card.action_id,
         conversation_id: conversationId.value,
+      })
+      // 撤销同样改了目标（模板正文 / 前置步骤 / 数据银行操作）：页面要跟着刷新。
+      emitAssistantApplied({
+        capability: String(card.capability ?? ''),
+        project_id: card.project_id ?? null,
+        example_id: card.example_id ?? null,
       })
       return true
     } catch {

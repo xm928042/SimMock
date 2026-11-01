@@ -307,11 +307,16 @@ import {
   createExample,
   deleteExample,
   batchDeleteExamples,
+  getExample,
   listExamples,
   reorderExamples,
   updateExample,
   type ApiExample,
 } from '@/api/examples'
+import {
+  onAssistantApplied,
+  type AssistantAppliedDetail,
+} from '@/utils/assistantApplied'
 import ExampleEditor from '@/components/workbench/ExampleEditor.vue'
 import { buildMockUrl, buildMockBaseUrl } from '@/utils/mockUrl'
 import { stubTemplates, type StubTemplateKind } from '@/utils/stubTemplates'
@@ -862,6 +867,39 @@ async function load() {
     loading.value = false
   }
 }
+
+/**
+ * 助手应用 / 撤销后的刷新（2026-11-01 真实 UI 实测）。
+ *
+ * 不刷新时编辑器停在旧数据（响应体、名称、示例级 pre_steps），Save 却仍可点——
+ * 后端已改成落 ai_apply 版本（旧编辑器再保存会 409），但显示仍然骗人。这里按
+ * example_id 重新拉一次：有未保存修改时**不覆盖**用户草稿，只提示；否则替换
+ * 列表项，ExampleEditor 的 modelValue watcher 会重置表单与干净基线。
+ */
+async function refreshAfterAssistantApply(
+  detail: AssistantAppliedDetail,
+): Promise<void> {
+  if (detail.example_id == null) return
+  const pid = workbenchProject?.value?.id
+  if (detail.project_id != null && pid != null && detail.project_id !== pid) return
+  if (!examples.value.some((e) => e.id === detail.example_id)) return
+  if (editorRef.value?.hasUnsavedChanges?.()) {
+    ElMessage.warning(t('apiDetail.assistantAppliedDirty'))
+    return
+  }
+  try {
+    const { data } = await getExample(detail.example_id)
+    // await 期间列表可能变了：按 id 重新定位，不按旧下标写回
+    const at = examples.value.findIndex((e) => e.id === detail.example_id)
+    if (at >= 0) examples.value.splice(at, 1, data)
+  } catch {
+    // 刷新失败不打断当前编辑：下次切换 / 保存时的版本冲突检查会兜住
+  }
+}
+const stopAssistantApplied = onAssistantApplied((detail) => {
+  void refreshAfterAssistantApply(detail)
+})
+onBeforeUnmount(stopAssistantApplied)
 
 /**
  * 日志跳转用：从 ?exampleId= 解析目标模板 id。
