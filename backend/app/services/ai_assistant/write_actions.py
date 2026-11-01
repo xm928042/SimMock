@@ -47,7 +47,7 @@ from app.models.project_token import ProjectApiToken
 from app.models.upstream_snapshot import UpstreamSnapshot
 from app.services.ai_assistant.authorize import check_grant, filter_payload
 from app.services.confirm_token import verify as verify_token
-from app.services.example_versions import ensure_initial_version, record_version
+from app.services.example_versions import ensure_current_state_versioned, record_version
 
 # C4 载荷白名单：ExampleUpdate 中 AI 可写的字段子集。
 # C4 只改响应体（模板生成的主产物）；其余字段留给 C5（pre_steps）扩展，
@@ -320,9 +320,9 @@ async def confirm_and_apply_template(
     # AI 绕过重算会让引用漂移。
     # 版本历史（UI 实测缺陷）：AI 应用必须与人类保存一样落版本——否则
     # 版本历史看不到这次改动、ETag 不前进，开着页面的旧编辑器点 Save
-    # （If-Match 命中旧版本）会用旧正文静默覆盖 AI 改动。存量示例先补
-    # v1（改动前），与 PUT 路径的 ensure_initial_version 同口径。
-    await ensure_initial_version(session, ex, user_id=user.id)
+    # （If-Match 命中旧版本）会用旧正文静默覆盖 AI 改动。先把改动前的
+    # 当前内容变成基线（存量补 v1；历史漂移补一版）。
+    await ensure_current_state_versioned(session, ex, user_id=user.id)
     if capability == "pre_steps":
         before = {"pre_steps": ex.pre_steps}
         after = {"pre_steps": payload["pre_steps"]}
@@ -424,20 +424,21 @@ async def undo_template_apply(
         )
         return False, "目标模板已被删除，无法撤销"
 
-    # 存量示例（应用前没有任何版本）先补 v1：撤销前的状态才是可回滚基线，
-    # 否则下面的 rollback 快照会把「撤销后」误记成第 1 版。
-    await ensure_initial_version(session, ex, user_id=user.id)
     if "pre_steps" in (action.snapshot_after or {}):
         # C5 撤销：内容判据同 C4（pre_steps != snapshot_after 即人改过）
         after_steps = action.snapshot_after.get("pre_steps")
         if ex.pre_steps != after_steps:
             return False, "前置步骤在应用后已被手动修改，撤销会覆盖你的改动；请手动处理"
-        ex.pre_steps = action.snapshot_before.get("pre_steps")
+        field, restored = "pre_steps", action.snapshot_before.get("pre_steps")
     else:
         after_body = (action.snapshot_after or {}).get("response_body")
         if ex.response_body != after_body:
             return False, "模板在应用后已被手动修改，撤销会覆盖你的改动；请手动处理"
-        ex.response_body = (action.snapshot_before or {}).get("response_body")
+        field, restored = "response_body", action.snapshot_before.get("response_body")
+    # 判据通过后才落基线（拒绝路径不留副作用）：撤销前的内容记一版，
+    # 否则下面的 rollback 快照会把「撤销后」误记成第 1 版。
+    await ensure_current_state_versioned(session, ex, user_id=user.id)
+    setattr(ex, field, restored)
     # 撤销也落版本（source=rollback，与人类回滚同口径）：时间线完整，
     # 用户还能从版本历史再回到被撤销的 AI 版。
     await record_version(session, ex, source="rollback", user_id=user.id)
@@ -682,8 +683,8 @@ async def confirm_and_apply_sql_operation(
 
         # 版本历史（与 C4/C5 同口径）：C8 改的也是示例的 pre_steps——不落
         # 版本则版本历史不可见、ETag 不前进，旧编辑器保存会用旧 pre_steps
-        # 静默覆盖 AI 刚挂上的步骤。先补 v1（改动前），再在写后落 ai_apply。
-        await ensure_initial_version(session, locked_ex, user_id=user.id)
+        # 静默覆盖 AI 刚挂上的步骤。先落改动前基线，再在写后落 ai_apply。
+        await ensure_current_state_versioned(session, locked_ex, user_id=user.id)
         op = BankOperation(
             project_id=project_id,
             name=payload["name"],
@@ -875,9 +876,9 @@ async def undo_sql_operation(
                 )
             await session.delete(op)
         if ex is not None:
-            # 版本（与 C4/C5 撤销同口径）：先补 v1（撤销前基线），摘掉挂接后
+            # 版本（与 C4/C5 撤销同口径）：先落撤销前基线，摘掉挂接后
             # 落 rollback——否则版本历史看不到这次撤销、ETag 也不前进。
-            await ensure_initial_version(session, ex, user_id=user.id)
+            await ensure_current_state_versioned(session, ex, user_id=user.id)
             if ex.pre_steps:
                 ex.pre_steps = [s for s in ex.pre_steps if s.get("op_id") != op_id]
             await record_version(session, ex, source="rollback", user_id=user.id)

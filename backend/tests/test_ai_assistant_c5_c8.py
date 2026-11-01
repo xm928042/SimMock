@@ -310,6 +310,89 @@ async def test_c8_create_and_undo_record_versions(session):
     assert not (rows[2].snapshot["pre_steps"] or [])
 
 
+async def test_c8_undo_without_versions_records_baseline(session):
+    """存量 C8 动作（应用时没有版本）撤销：先补基线再落 rollback。"""
+    from sqlalchemy import delete as sa_delete, select
+
+    from app.models.example_version import ExampleVersion
+
+    user, proj, api, ex, ds = await _seed(session)
+    conv = await _conv(session, user, proj.id)
+    await _grant(session, user, proj, conv, "sql", action="create")
+    payload = build_sql_operation_payload(
+        project_id=proj.id, name="查最新配置", datasource_id=ds.id,
+        sql_text="SELECT id, config_value FROM app_config ORDER BY id DESC LIMIT 1",
+        bind_example_id=ex.id,
+        creating=True,
+    )
+    token = issue_token(
+        sql_payload_digest(payload, ex=ex), None,
+        {"project_id": proj.id, "bind_example_id": ex.id}, True,
+    )
+    ok, err, action_id = await confirm_and_apply_sql_operation(
+        session, user=user, conversation_id=conv.id,
+        project_id=proj.id, payload=payload, token=token,
+    )
+    assert ok is True, err
+    op_id = (await session.get(AIAction, action_id)).target_id
+    # 模拟存量动作：应用时还没有版本历史
+    await session.execute(
+        sa_delete(ExampleVersion).where(ExampleVersion.example_id == ex.id)
+    )
+    await session.flush()
+
+    from app.services.ai_assistant.write_actions import undo_sql_operation
+    ok2, err2 = await undo_sql_operation(
+        session, user=user, conversation_id=conv.id,
+        project_id=proj.id, action_id=action_id,
+    )
+    assert ok2 is True, err2
+    rows = (await session.execute(
+        select(ExampleVersion)
+        .where(ExampleVersion.example_id == ex.id)
+        .order_by(ExampleVersion.version_no)
+    )).scalars().all()
+    assert [(v.version_no, v.source) for v in rows] == [
+        (1, "create"), (2, "rollback"),
+    ]
+    assert any(s.get("op_id") == op_id for s in rows[0].snapshot["pre_steps"]), \
+        "v1 是撤销前（挂接着 AI 步骤）"
+    assert not (rows[1].snapshot["pre_steps"] or [])
+
+
+async def test_c8_update_does_not_touch_example_versions(session):
+    """C8 update 只改 BankOperation，不碰示例——不应新增版本。"""
+    from sqlalchemy import select
+
+    from app.models.example_version import ExampleVersion
+
+    user, proj, api, ex, ds = await _seed(session)
+    conv = await _conv(session, user, proj.id)
+    op = BankOperation(project_id=proj.id, name="op1", op_type="db_query",
+                       datasource_id=ds.id, sql_text="SELECT a FROM t1")
+    session.add(op)
+    await session.flush()
+    await _grant(session, user, proj, conv, "sql", action="update")
+    payload = build_sql_operation_payload(
+        project_id=proj.id, name="op1", datasource_id=ds.id,
+        sql_text="SELECT a, b FROM t1 WHERE id = 1",
+        operation_id=op.id, bind_example_id=None, creating=False,
+    )
+    token = issue_token(
+        sql_payload_digest(payload, op=op), None,
+        {"project_id": proj.id, "operation_id": op.id}, True,
+    )
+    ok, err, _ = await confirm_and_apply_sql_operation(
+        session, user=user, conversation_id=conv.id,
+        project_id=proj.id, payload=payload, token=token,
+    )
+    assert ok is True, err
+    rows = (await session.execute(
+        select(ExampleVersion).where(ExampleVersion.example_id == ex.id)
+    )).scalars().all()
+    assert rows == []
+
+
 async def test_c8_update_operation_sql(session):
     """C8 update：改既有操作的 sql_text；撤销恢复原 SQL。"""
     user, proj, api, ex, ds = await _seed(session)

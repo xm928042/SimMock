@@ -55,7 +55,7 @@ export default {
   stubNotFound: 'Template #{n} does not exist or was deleted; jumped to the default template',
   apiGone: 'The API you were viewing no longer exists — back to the workbench',
   stubGone: 'Template #{n} does not exist or was deleted',
-  assistantAppliedDirty: 'AI updated this template, but you have unsaved changes, so the page was not refreshed. Saving would overwrite the AI change — resolve your draft first.',
+  assistantAppliedDirty: 'AI updated this template, but you have unsaved changes, so the page was not refreshed. Saving now would be rejected as a version conflict — resolve your draft first.',
   discardConfirm: 'This API or its response template has unsaved changes (basic info, name, status code, response body, match conditions and more); they will be lost after leaving. Continue?',
   discardTitle: 'Unsaved Changes',
   leaveConfirm: 'Discard changes and leave',

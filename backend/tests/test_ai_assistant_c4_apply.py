@@ -319,6 +319,95 @@ async def test_undo_records_rollback_version(session):
     assert rows[2].snapshot["response_body"] == '{"old": 1}'
 
 
+async def test_apply_records_drift_baseline(session):
+    """历史漂移时先补记当前内容，保证 ETag 前进。
+
+    缺陷场景（审计 Important）：最新快照与 DB 当前内容早已不一致（旧写入
+    绕过版本历史），AI 又把内容写回最新快照那一版——record_version 会因
+    「内容相同」跳过，ETag 不前进，旧编辑器的 If-Match 仍被接受。
+    """
+    from app.services.example_versions import snapshot_of
+
+    user, proj, api, ex = await _member(session)
+    conv = await _conversation(session, user, proj.id)
+    await authorize_grant(
+        session, user_id=user.id, conversation_id=conv.id,
+        project_id=proj.id, capability="response_template", action="update",
+    )
+    # v1 记的是 old，但 DB 已被绕过版本历史的写入改成 drift
+    session.add(ExampleVersion(
+        example_id=ex.id, version_no=1, snapshot=snapshot_of(ex),
+        source="create", created_by=user.id,
+    ))
+    await session.flush()
+    ex.response_body = '{"drift": 1}'
+    await session.flush()
+
+    # AI 把内容写回 v1 快照那一版（old）：若无漂移基线，record 会跳过
+    payload = build_template_payload(
+        example_id=ex.id, project_id=proj.id, response_body='{"old": 1}')
+    token = issue_token(template_payload_digest(payload, ex), None,
+                        {"example_id": ex.id, "project_id": proj.id}, True)
+    ok, err, _ = await confirm_and_apply_template(
+        session, user=user, conversation_id=conv.id,
+        project_id=proj.id, payload=payload, token=token,
+    )
+    assert ok is True, err
+
+    rows = (await session.execute(
+        select(ExampleVersion)
+        .where(ExampleVersion.example_id == ex.id)
+        .order_by(ExampleVersion.version_no)
+    )).scalars().all()
+    assert [(v.version_no, v.source) for v in rows] == [
+        (1, "create"), (2, "manual"), (3, "ai_apply"),
+    ], "漂移态先补一版，AI 版再落一版：ETag 必然前进"
+    assert rows[1].snapshot["response_body"] == '{"drift": 1}'
+    assert rows[2].snapshot["response_body"] == '{"old": 1}'
+
+
+async def test_undo_without_versions_records_baseline(session):
+    """存量动作（应用前没有版本）撤销时先补基线，别把「撤销后」记成 v1。"""
+    from sqlalchemy import delete as sa_delete
+
+    user, proj, api, ex = await _member(session)
+    conv = await _conversation(session, user, proj.id)
+    await authorize_grant(
+        session, user_id=user.id, conversation_id=conv.id,
+        project_id=proj.id, capability="response_template", action="update",
+    )
+    payload = build_template_payload(
+        example_id=ex.id, project_id=proj.id, response_body='{"new": 1}')
+    token = issue_token(template_payload_digest(payload, ex), None,
+                        {"example_id": ex.id, "project_id": proj.id}, True)
+    ok, _, action_id = await confirm_and_apply_template(
+        session, user=user, conversation_id=conv.id,
+        project_id=proj.id, payload=payload, token=token,
+    )
+    assert ok is True
+    # 模拟存量动作：应用时还没有版本历史
+    await session.execute(
+        sa_delete(ExampleVersion).where(ExampleVersion.example_id == ex.id)
+    )
+    await session.flush()
+
+    ok2, err2 = await undo_template_apply(
+        session, user=user, conversation_id=conv.id,
+        project_id=proj.id, action_id=action_id,
+    )
+    assert ok2 is True, err2
+    rows = (await session.execute(
+        select(ExampleVersion)
+        .where(ExampleVersion.example_id == ex.id)
+        .order_by(ExampleVersion.version_no)
+    )).scalars().all()
+    assert [(v.version_no, v.source) for v in rows] == [
+        (1, "create"), (2, "rollback"),
+    ]
+    assert rows[0].snapshot["response_body"] == '{"new": 1}', "v1 是撤销前（AI 版）"
+    assert rows[1].snapshot["response_body"] == '{"old": 1}'
+
+
 # ---------------------------------------------------------------------------
 # 撤销（undo）：一次有效；人改过拒绝
 # ---------------------------------------------------------------------------

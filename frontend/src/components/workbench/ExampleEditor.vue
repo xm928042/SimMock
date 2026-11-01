@@ -3065,7 +3065,15 @@ onBeforeUnmount(() => {
 
 // 通过 defineExpose 把 hasUnsavedChanges / onSave / saving 暴露给父组件，
  // 父组件的「保存」按钮与离开确认统一调用按需对比
-defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
+// refreshVersion：AI 应用后父组件替换了 modelValue 但 id 不变，watcher 不会
+// 重跑——不刷新 latestVersion 的话，用户下一次保存会拿旧 If-Match 必 409。
+defineExpose({
+  hasUnsavedChanges,
+  onSave,
+  saving,
+  openTry: onOpenTry,
+  refreshVersion: loadLatestVersion,
+})
 </script>
 
 <style scoped>

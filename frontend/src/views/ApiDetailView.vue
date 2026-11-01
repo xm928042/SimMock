@@ -876,6 +876,9 @@ async function load() {
  * example_id 重新拉一次：有未保存修改时**不覆盖**用户草稿，只提示；否则替换
  * 列表项，ExampleEditor 的 modelValue watcher 会重置表单与干净基线。
  */
+/** 连续两次 AI 应用时，慢的旧响应不能覆盖快的新响应 */
+let assistantRefreshSeq = 0
+
 async function refreshAfterAssistantApply(
   detail: AssistantAppliedDetail,
 ): Promise<void> {
@@ -887,11 +890,24 @@ async function refreshAfterAssistantApply(
     ElMessage.warning(t('apiDetail.assistantAppliedDirty'))
     return
   }
+  const seq = ++assistantRefreshSeq
   try {
     const { data } = await getExample(detail.example_id)
+    // await 期间可能：① 又来了一次应用（seq 过期）；② 用户开始编辑
+    // （草稿会被下面的 splice 重置丢掉）。两者都必须放弃本次刷新。
+    if (seq !== assistantRefreshSeq) return
+    if (editorRef.value?.hasUnsavedChanges?.()) {
+      ElMessage.warning(t('apiDetail.assistantAppliedDirty'))
+      return
+    }
     // await 期间列表可能变了：按 id 重新定位，不按旧下标写回
     const at = examples.value.findIndex((e) => e.id === detail.example_id)
     if (at >= 0) examples.value.splice(at, 1, data)
+    // id 不变 → ExampleEditor 的 id watcher 不会重跑；必须显式刷新
+    // latestVersion，否则下一次保存拿旧 If-Match 必 409。
+    if (currentExampleId.value === detail.example_id) {
+      await editorRef.value?.refreshVersion?.()
+    }
   } catch {
     // 刷新失败不打断当前编辑：下次切换 / 保存时的版本冲突检查会兜住
   }
