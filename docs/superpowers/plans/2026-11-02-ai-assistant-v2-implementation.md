@@ -2,7 +2,7 @@
 
 Base branch: m1-foundation
 Work branch: feature/ai-assistant-v2
-Status: phase 1 started
+Status: Phase 1 implementation committed; phase gate BLOCKED pending test execution and independent review
 
 ## Phase 1 — Planning contracts and registry foundation
 
@@ -10,13 +10,13 @@ Status: phase 1 started
 - [x] Validate dependency graphs and output references.
 - [x] Add a server-owned ToolRegistry with immutable startup semantics.
 - [x] Add LLM planner prompt construction and strict JSON parsing.
-- [x] Add pure-contract tests.
-- [ ] Run backend tests and ruff in the project MySQL test environment.
-- [ ] Challenger review of the first implementation diff.
+- [x] Add pure-contract tests (authored; execution is a separate gate).
+- [ ] Test-engineering acceptance PASS: focused pytest + Ruff in MySQL 8 CI; record exit codes and counts.
+- [ ] Adversarial audit PASS record (must cite exact final phase-1 commit range).
 
 ## Phase 2 — Durable workflow state
 
-- [ ] Add AIWorkflowTask and AIWorkflowStep ORM models.
+- [ ] Add AIWorkflowTask and AIWorkflowStep ORM models. NOT STARTED — blocked by phase 1 gates.
 - [ ] Add reversible Alembic migration after 0072.
 - [ ] Synchronize mockapi_schema.sql and model metadata.
 - [ ] Add transactional step claiming, leases and idempotency keys.
@@ -56,4 +56,20 @@ Status: phase 1 started
 - [ ] Run vue-tsc and frontend tests/build.
 - [ ] Run challenger security review and boundary test engineer matrix.
 - [ ] Review migration paths and schema parity.
-- [ ] Open a draft PR to m1-foundation only after all phase gates pass.
+- [ ] Phase transition sign-off: all three mandatory gates PASS before phase N+1; only then mark PR ready/mergeable.
+
+
+## Mandatory phase gates (all required)
+
+See docs/superpowers/specs/2026-11-02-ai-assistant-v2-architecture.md §10 and
+.codex/AI_ASSISTANT_V2_GATES.md.
+
+- Model floor: GPT-6 or higher for implementation and every review role. No
+  lower-tier delegation; unverifiable model identity means BLOCKED.
+- Adversarial audit: PASS with commit range and closed findings.
+- Test engineer: PASS with real MySQL 8 commands, exit codes and test counts.
+- Independent reviewer: separate GPT-6+ session, PASS with commit range.
+- No next phase starts until all three are PASS.
+
+Current status: Phase 1 is committed, but its test run and independent review are
+not yet evidenced. Phase 2 has not started.

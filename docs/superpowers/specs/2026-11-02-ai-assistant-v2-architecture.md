@@ -187,3 +187,41 @@ conversation, AIAction, grant, API, example or upstream snapshot data.
   rendered username.
 - Frontend tests: plan editing, clarification input, per-step approval, progress,
   refresh/resume, small viewport and wide task workspace.
+
+
+## 10. Mandatory implementation and review governance
+
+### Model floor
+
+All AI-assisted code changes, challenger audits, test-engineering reviews and
+independent reviews for this V2 work must use GPT-6 or a higher model. Do not
+delegate any part of this work to a lower-tier model. The responsible session must
+record the model/version it can actually verify. If GPT-6-or-higher execution or
+identity cannot be verified, pause the affected gate and mark it BLOCKED; never
+silently downgrade or label a lower-tier review as equivalent. GitHub/file tools
+are transport and repository operations, not independent code-review models.
+
+### Three mandatory gates for every phase
+
+A phase is not complete until all three gates have a PASS record tied to the exact
+commit range:
+
+1. **Adversarial code audit** — read-only challenge of correctness, authorization,
+   tenant/project isolation, TOCTOU, injection, data exposure, retry/idempotency,
+   migration compatibility, error handling and frontend/backend contracts.
+   Findings must be fixed and re-audited or explicitly accepted by the user.
+2. **Test-engineering acceptance** — run the phase test matrix in the documented
+   supported environment, include boundary/equivalence tests, and record exact
+   commands, environment, exit codes and pass/fail counts. A test that was merely
+   authored or collected is not a passing test.
+3. **Independent review record** — a separate GPT-6-or-higher reviewer/session,
+   not the implementation session, inspects the exact diff and the first two gate
+   reports. Record reviewer/session, verifiable model, commit range, findings and
+   disposition. The implementation author cannot mark this gate PASS on its own.
+
+### Phase transition rule
+
+No code for phase N+1 may be started until phases N's three gates all read PASS,
+all high/critical findings are closed, and the review record references the final
+phase commit. Any post-review code change reopens the affected gates. The current
+phase remains BLOCKED while a gate is pending, unavailable or unverifiable.

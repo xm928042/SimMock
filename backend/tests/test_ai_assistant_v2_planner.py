@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.services.ai_assistant.v2.contracts import (
     TaskPlan,
@@ -88,7 +88,7 @@ def test_task_plan_rejects_missing_dependency():
 
 
 def test_task_plan_rejects_dependency_cycle():
-    with pytest.raises(ValidationErrorCompat):
+    with pytest.raises(ValidationError):
         TaskPlan.model_validate({
             "goal": "x",
             "summary": "y",
@@ -99,10 +99,6 @@ def test_task_plan_rejects_dependency_cycle():
                  "depends_on": ["step_a"]},
             ],
         })
-
-
-class ValidationErrorCompat(Exception):
-    """Base-independent alias used only to keep the expected validation assertion explicit."""
 
 
 def test_task_plan_rejects_output_reference_without_dependency():
@@ -218,3 +214,92 @@ def test_parse_and_review_combines_contract_and_registry_validation():
     plan, review = parse_and_review_plan(output, registry=_registry())
     assert plan.goal == "Create a project"
     assert review.ready is True
+
+
+def test_task_plan_rejects_duplicate_step_ids():
+    with pytest.raises(ValidationError):
+        TaskPlan.model_validate({
+            "goal": "x", "summary": "y",
+            "steps": [
+                {"step_id": "same_step", "tool": "project.create", "title": "A"},
+                {"step_id": "same_step", "tool": "project.create", "title": "B"},
+            ],
+        })
+
+
+def test_task_plan_rejects_malformed_output_reference():
+    with pytest.raises(ValidationError):
+        TaskPlan.model_validate({
+            "goal": "x", "summary": "y",
+            "steps": [
+                {"step_id": "step_a", "tool": "project.create", "title": "A"},
+                {"step_id": "step_b", "tool": "project.create", "title": "B",
+                 "depends_on": ["step_a"],
+                 "input": {"source": {"$ref": "step_output", "step_id": "step_a"}}},
+            ],
+        })
+
+
+def test_task_plan_rejects_unknown_clarification_step():
+    with pytest.raises(ValidationError):
+        TaskPlan.model_validate({
+            "goal": "x", "summary": "y", "steps": [],
+            "clarifications": [{
+                "key": "project.code",
+                "prompt": "What project code should I use?",
+                "step_id": "create_project",
+            }],
+        })
+
+
+def test_task_plan_rejects_extra_model_control_fields():
+    with pytest.raises(ValidationError):
+        TaskPlan.model_validate({
+            "goal": "x", "summary": "y",
+            "execution_state": "approved", "steps": [],
+        })
+
+
+def test_parse_task_plan_rejects_empty_and_non_json_payloads():
+    with pytest.raises(TaskPlanValidationError, match="empty"):
+        parse_task_plan("  ")
+    with pytest.raises(TaskPlanValidationError, match="contract"):
+        parse_task_plan("{not-json}")
+
+
+def test_registry_rejects_duplicate_tool_names():
+    registry = ToolRegistry()
+    tool = ToolDefinition(
+        name="project.create", description="Create a project.",
+        input_model=CreateInput, action="create",
+        required_rbac="account.project.create", capability="project",
+        grant_mode="conversation_grant", grant_action="create",
+        approval="per_step", executor=_execute,
+    )
+    registry.register(tool)
+    with pytest.raises(ValueError, match="already registered"):
+        registry.register(tool)
+
+
+def test_registry_does_not_advertise_unwired_tools():
+    registry = ToolRegistry()
+    registry.register(ToolDefinition(
+        name="project.create", description="Not wired yet.",
+        input_model=CreateInput, action="create",
+        required_rbac="account.project.create", capability="project",
+        grant_mode="conversation_grant", grant_action="create",
+        approval="per_step", executor=None,
+    ))
+    registry.freeze()
+    assert registry.model_manifest() == []
+
+
+def test_registry_rejects_write_without_per_step_approval():
+    with pytest.raises(ValueError, match="per-step"):
+        ToolDefinition(
+            name="project.create", description="Unsafe write descriptor.",
+            input_model=CreateInput, action="create",
+            required_rbac="account.project.create", capability="project",
+            grant_mode="conversation_grant", grant_action="create",
+            approval="none", executor=_execute,
+        )
