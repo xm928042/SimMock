@@ -967,6 +967,104 @@ async def test_restore_allows_ai_update_audit(session):
 
 
 @pytest.mark.asyncio
+async def test_restore_rejects_untrusted_legacy_ai_update_snapshot(session):
+    """M-2 修复前的 AI update 审计 before==after，都是应用后的新值。
+
+    还原它等于把 AI 新值当"改前值"覆盖当前人工内容（第六轮审计 P2-A）。
+    """
+    u = await _seed_user(session)
+    p = await _seed_project(session, u)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(f"/api/v1/projects/{p.id}/apis",
+                         headers=_bearer("alice"),
+                         json={"method": "GET", "path": "/m2"})
+        api_id = r.json()["id"]
+        r = await c.post(f"/api/v1/apis/{api_id}/examples",
+                         headers=_bearer("alice"),
+                         json={"name": "原", "response_body": '{"v":3}'})
+        ex_id = r.json()["id"]
+        log = AuditLog(
+            project_id=p.id, user_id=None, username="ai:alice", action="update",
+            resource_type="example", resource_id=ex_id, resource_name="原",
+            snapshot_before={"response_body": '{"v":2}', "via": "ai_assistant"},
+            snapshot_after={"response_body": '{"v":2}', "via": "ai_assistant"},
+        )
+        session.add(log)
+        await session.commit()
+        await session.refresh(log)
+        r = await c.post(f"/api/v1/audit-logs/{log.id}/restore",
+                         headers=_bearer("alice"))
+    assert r.status_code == 400, r.text[:300]
+    row = (await session.execute(
+        select(ApiExample).where(ApiExample.id == ex_id))).scalar_one()
+    assert row.response_body == '{"v":3}', "假 before 覆盖了当前内容"
+
+
+@pytest.mark.asyncio
+async def test_restore_legacy_undo_snapshot_blocked_by_its_own_guard(session):
+    """无 marker 的旧撤销占位快照：命中 undone_action_id 守卫，而非零字段兜底。"""
+    u = await _seed_user(session)
+    p = await _seed_project(session, u)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(f"/api/v1/projects/{p.id}/apis",
+                         headers=_bearer("alice"),
+                         json={"method": "GET", "path": "/undo-old"})
+        api_id = r.json()["id"]
+        r = await c.post(f"/api/v1/apis/{api_id}/examples",
+                         headers=_bearer("alice"),
+                         json={"name": "原", "response_body": '{"v":1}'})
+        ex_id = r.json()["id"]
+        log = AuditLog(
+            project_id=p.id, user_id=u.id, username="alice", action="update",
+            resource_type="example", resource_id=ex_id, resource_name="原",
+            snapshot_before={"undone_action_id": 7, "via": "ai_assistant"},
+        )
+        session.add(log)
+        await session.commit()
+        await session.refresh(log)
+        r = await c.post(f"/api/v1/audit-logs/{log.id}/restore",
+                         headers=_bearer("alice"))
+    assert r.status_code == 400, r.text[:300]
+    # 零字段兜底的文案不同：必须命中"AI 助手"守卫，证明 undone_action_id
+    # 分支独立生效（去掉它测试仍然 400 但消息不同）。
+    assert "AI 助手" in (r.json().get("message") or "")
+
+
+@pytest.mark.asyncio
+async def test_restore_ai_update_can_restore_pre_steps(session):
+    """C5（pre_steps）的 AI update 审计同样可还原（第五轮 P2-1 的 C5 侧）。"""
+    u = await _seed_user(session)
+    p = await _seed_project(session, u)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(f"/api/v1/projects/{p.id}/apis",
+                         headers=_bearer("alice"),
+                         json={"method": "GET", "path": "/pre"})
+        api_id = r.json()["id"]
+        r = await c.post(f"/api/v1/apis/{api_id}/examples",
+                         headers=_bearer("alice"),
+                         json={"name": "原", "response_body": '{"v":1}'})
+        ex_id = r.json()["id"]
+        log = AuditLog(
+            project_id=p.id, user_id=None, username="ai:alice", action="update",
+            resource_type="example", resource_id=ex_id, resource_name="原",
+            snapshot_before={"pre_steps": [{"op_id": 1}], "via": "ai_assistant"},
+            snapshot_after={"pre_steps": [], "via": "ai_assistant"},
+        )
+        session.add(log)
+        await session.commit()
+        await session.refresh(log)
+        r = await c.post(f"/api/v1/audit-logs/{log.id}/restore",
+                         headers=_bearer("alice"))
+    assert r.status_code == 200, r.text[:300]
+    row = (await session.execute(
+        select(ApiExample).where(ApiExample.id == ex_id))).scalar_one()
+    assert row.pre_steps == [{"op_id": 1}]
+
+
+@pytest.mark.asyncio
 async def test_restore_not_blocked_for_human_ai_prefixed_user(session):
     """真实人类用户名以 ai: 开头时不能被误拦（第五轮审计 P2-2）。
 

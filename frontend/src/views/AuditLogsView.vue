@@ -504,13 +504,15 @@ function changeSummary(row: AuditLogEntry): string {
 const RESTORABLE_TYPES = new Set(['api', 'example', 'directory', 'project'])
 const restoringId = ref<number | null>(null)
 
-/** 只允许还原 update/delete；project 仅 admin 可还（后端 403 兜底）。
- *  AI 助手写入的删除快照只作留痕（后端同样拒绝）：不显示误导性的还原按钮。
- *  仅拦 ai: + user_id 空 + delete，避免误伤真实用户名以 ai: 开头的人类审计
- *  和可还原的 AI update 审计。 */
+/** 只允许还原 update/delete；project 仅 admin 且仅 delete 可还（后端兜底）。
+ *  AI 助手写入的删除/撤销留痕快照不显示还原按钮，与后端同口径：
+ *  ai:+user_id 空+delete、marker、undone_action_id 三种情况。 */
 function canRestore(row: AuditLogEntry) {
   if (row.action === 'create') return false
   if (row.action === 'delete' && row.user_id == null && row.username?.startsWith('ai:')) return false
+  const snap = row.snapshot_before
+  if (snap && (snap.undone_action_id !== undefined || snap.__restore_blocked__)) return false
+  if (row.resource_type === 'project' && row.action !== 'delete') return false
   if (!RESTORABLE_TYPES.has(row.resource_type)) return false
   if (!row.snapshot_before) return false
   return true

@@ -1614,9 +1614,10 @@ const auditRestoringId = ref<number | null>(null)
 
 function canRestoreAudit(row: AuditLogEntry) {
   if (row.action === 'create') return false
-  // AI 助手写入的删除快照只作留痕，后端拒绝还原，这里不显示按钮。
-  // 与后端同口径：ai: + user_id 空 + delete，不误伤人类 ai: 用户名和 AI update。
+  // AI 助手写入的删除/撤销留痕快照不显示还原按钮，与后端同口径。
   if (row.action === 'delete' && row.user_id == null && row.username?.startsWith('ai:')) return false
+  const snap = row.snapshot_before
+  if (snap && (snap.undone_action_id !== undefined || snap.__restore_blocked__)) return false
   if (!AUDIT_RESTORABLE_TYPES.has(row.resource_type)) return false
   if (!row.snapshot_before) return false
   return true

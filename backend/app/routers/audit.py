@@ -385,6 +385,22 @@ def _apply_snapshot_columns(row: Any, snapshot: dict[str, Any], model: Any) -> i
     return applied
 
 
+def _snapshot_payload_equal(
+    before: Any, after: Any
+) -> bool:
+    """两个审计快照除来源键外是否完全相同。
+
+    用于识别 M-2 修复前写入的 AI update 审计：当时 before 与 after 都读
+    同一个已赋新值的 ORM 实例，两条快照双双失真成新值（第六轮审计
+    P2-A）。这类行一旦被"还原"，会把 AI 应用后的值当作改前值写回去。
+    """
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return False
+    b = {k: v for k, v in before.items() if k != "via"}
+    a = {k: v for k, v in after.items() if k != "via"}
+    return bool(b) and b == a
+
+
 async def _restore_api(
     session: AsyncSession, log: AuditLog, current_user: User
 ) -> tuple[Api, dict, dict | None]:
@@ -646,7 +662,20 @@ async def restore_audit_log(
         and log.action == "delete"
     )
     legacy_undo_marker = "undone_action_id" in snapshot
-    if ai_authored_delete or legacy_undo_marker or snapshot.get(RESTORE_BLOCKED_KEY):
+    # M-2 修复前的 AI update 审计：before/after 双双是应用后的新值，快照
+    # 不承载改前状态，还原等于写回"假 before"（第六轮审计 P2-A）。
+    untrusted_ai_update = (
+        str(log.username or "").startswith("ai:")
+        and log.user_id is None
+        and log.action == "update"
+        and _snapshot_payload_equal(log.snapshot_before, log.snapshot_after)
+    )
+    if (
+        ai_authored_delete
+        or legacy_undo_marker
+        or untrusted_ai_update
+        or snapshot.get(RESTORE_BLOCKED_KEY)
+    ):
         raise AppError(
             ErrorCode.BAD_REQUEST,
             "这条审计来自 AI 助手的删除或撤销，快照仅用于留痕，不支持一键还原；"
