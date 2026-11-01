@@ -12,7 +12,7 @@ npm test
 ```
 
 CI（`.github/workflows/ci.yml` 的 frontend job）跑的就是这条。
-`npm test` 依次跑 83 个脚本（**数法**：`package.json` 的 `test` 里 `&&` 分段数；`scripts/` 下的 `.test.mts` 有 85 个，多出的几个走单独的 `test:*` 脚本），任一条红则整条退出码非 0。
+`npm test` 依次跑 85 个脚本（**数法**：`package.json` 的 `test` 里 `&&` 分段数；`scripts/` 下恢复本次缺失的 7 个守卫后共有 87 个，多出的几个走单独的 `test:*` 脚本），任一条红则整条退出码非 0。
 想单跑某一个，就用「逐个跑法」里的命令。
 
 ⚠️ **这个数字已经漂过六次**（21 → 29 → 31 → 39 → 38 → 39 → 72）。

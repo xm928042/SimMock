@@ -29,7 +29,7 @@ export function useScrollHint(
   }
 
   onMounted(() => {
-    element = target.value
+    element = target.value ?? null
     if (!element) return
 
     element.addEventListener('scroll', schedule, { passive: true })
