@@ -191,6 +191,21 @@ class ToolRegistry:
         issues: list[ToolValidationIssue] = []
         approvals: list[str] = []
 
+        if plan.is_empty:
+            issues.append(ToolValidationIssue(
+                step_id="__task__",
+                code="empty_plan",
+                message="The plan contains no actionable steps or clarifications.",
+            ))
+        for question in plan.clarifications:
+            if question.required:
+                issues.append(ToolValidationIssue(
+                    step_id=question.step_id or "__task__",
+                    code="required_clarification",
+                    message="The plan contains an unanswered required clarification.",
+                    severity="clarification",
+                ))
+
         for step in plan.steps:
             tool = self.get(step.tool)
             if tool is None:

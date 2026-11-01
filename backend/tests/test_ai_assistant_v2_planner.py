@@ -162,6 +162,41 @@ def test_registry_converts_missing_fields_to_clarification_issue():
     assert review.required_approval_steps == ()
 
 
+def test_registry_blocks_required_planner_clarifications():
+    plan = TaskPlan.model_validate({
+        "goal": "Create a project",
+        "summary": "The user must answer one question first.",
+        "steps": [{
+            "step_id": "create_project", "tool": "project.create",
+            "title": "Create project", "input": {"name": "project_a"},
+        }],
+        "clarifications": [{
+            "key": "project.owner",
+            "prompt": "Who should own this project?",
+            "required": True,
+            "step_id": "create_project",
+            "field_path": "owner_id",
+        }],
+    })
+    review = _registry().review(plan)
+    assert review.ready is False
+    assert review.needs_clarification is True
+    assert review.required_approval_steps == ()
+    assert any(issue.code == "required_clarification" for issue in review.issues)
+
+
+def test_registry_rejects_empty_plan_without_clarification():
+    plan = TaskPlan.model_validate({
+        "goal": "Do something",
+        "summary": "No actionable work was returned.",
+        "steps": [],
+        "clarifications": [],
+    })
+    review = _registry().review(plan)
+    assert review.ready is False
+    assert review.blocking_errors[0].code == "empty_plan"
+
+
 def test_registry_withholds_all_approvals_until_entire_plan_is_valid():
     plan = TaskPlan.model_validate({
         "goal": "Create two projects",
