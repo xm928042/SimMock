@@ -15,7 +15,8 @@ import json
 import logging
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, insert, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.errors import (
@@ -73,6 +74,123 @@ def _canonical(snap: dict[str, Any]) -> str:
     return json.dumps(normalized, ensure_ascii=False, sort_keys=True, default=str)
 
 
+async def _lock_example_row(session: AsyncSession, example_id: int) -> None:
+    """锁 example 行：同一 example 的「读版本号 → 插入」跨事务串行。
+
+    只锁这一行，不锁版本表。版本唯一索引 (example_id, version_no) 上的
+    空范围锁定读会取 supremum gap 锁：两个不同 example 并发首版时，
+    双方各持 gap 锁再各自插入，实测 1213 死锁 10/10（2026-11-01 审计）。
+    """
+    await session.execute(
+        select(ApiExample.id).where(ApiExample.id == example_id).with_for_update()
+    )
+
+
+async def _latest_version(
+    session: AsyncSession, example_id: int, *, for_update: bool = False
+) -> ExampleVersion | None:
+    stmt = (
+        select(ExampleVersion)
+        .where(ExampleVersion.example_id == example_id)
+        .order_by(ExampleVersion.version_no.desc())
+        .limit(1)
+    )
+    if for_update:
+        stmt = stmt.with_for_update()
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def _latest_version_safe(
+    session: AsyncSession, example_id: int
+) -> ExampleVersion | None:
+    """读最新版本，能看最新已提交、且绝不对空版本集加 gap 锁。
+
+    先普通读探测：REPEATABLE READ 下旧快照可能看不到并发方刚提交的行，
+    但「探测到有行」意味着索引范围非空，此时锁定读不会取 supremum gap
+    锁，可以安全地拿到最新已提交版本。探测不到则返回 None；调用方插入
+    若撞唯一键，再走强制锁定读重试（那时已知范围非空）。
+    """
+    if await _latest_version(session, example_id) is None:
+        return None
+    return await _latest_version(session, example_id, for_update=True)
+
+
+def _autocommit_session(session: AsyncSession) -> bool:
+    """测试夹具用 AUTOCOMMIT 引擎；自动提交下 SAVEPOINT 会被立即释放。"""
+    bind = session.get_bind()
+    dialect = getattr(bind, "dialect", None) or getattr(
+        getattr(bind, "engine", None), "dialect", None
+    )
+    return getattr(dialect, "_on_connect_isolation_level", None) == "AUTOCOMMIT"
+
+
+def _is_duplicate_key(err: IntegrityError) -> bool:
+    """只把 MySQL 1062 当「并发方先插了」；外键等其它完整性错误必须上抛。"""
+    orig = getattr(err, "orig", None)
+    args = getattr(orig, "args", ())
+    return bool(args) and args[0] == 1062
+
+
+async def _insert_version(
+    session: AsyncSession,
+    *,
+    example_id: int,
+    version_no: int,
+    snapshot: dict[str, Any],
+    source: str,
+    user_id: int | None,
+) -> ExampleVersion | None:
+    """插一版；唯一键冲突（并发方先插了同号）返回 None。
+
+    生产事务里用 savepoint 隔离失败：冲突只回滚这条 INSERT，不污染外层
+    业务事务。测试夹具是 AUTOCOMMIT：SAVEPOINT 在自动提交模式下会被立即
+    释放（RELEASE 报 1305），但失败语句本身不会污染事务，直接插即可。
+    """
+    values = {
+        "example_id": example_id,
+        "version_no": version_no,
+        "snapshot": snapshot,
+        "source": source,
+        "created_by": user_id,
+    }
+    if _autocommit_session(session):
+        try:
+            await session.execute(insert(ExampleVersion.__table__).values(**values))
+        except IntegrityError as e:
+            if _is_duplicate_key(e):
+                return None
+            raise
+    else:
+        try:
+            async with session.begin_nested():
+                await session.execute(
+                    insert(ExampleVersion.__table__).values(**values)
+                )
+        except IntegrityError as e:
+            if _is_duplicate_key(e):
+                return None
+            raise
+    return (
+        await session.execute(
+            select(ExampleVersion).where(
+                ExampleVersion.example_id == example_id,
+                ExampleVersion.version_no == version_no,
+            )
+        )
+    ).scalar_one()
+
+
+async def latest_version_no(session: AsyncSession, example_id: int) -> int:
+    """最新版本号（0 = 还没有任何版本）。
+
+    供 If-Match 比较使用。调用方必须已持有该 example 的行锁（否则读到
+    最新版本后仍可能被并发写者插队）。空版本集返回 0 而不取锁定读：
+    否则会重新引入上面说的 supremum gap 死锁。
+    """
+    latest = await _latest_version_safe(session, example_id)
+    return latest.version_no if latest is not None else 0
+
+
 async def ensure_initial_version(
     session: AsyncSession,
     example: ApiExample,
@@ -88,29 +206,19 @@ async def ensure_initial_version(
     # 无 If-Match 保存（不加行锁）与 AI apply 会同时插入 v1，后者实测
     # 1062 Duplicate entry（票据已消费 → 用户只能重新预览重试）。
     # 同一事务已持锁时这里是 no-op。
-    await session.execute(
-        select(ApiExample.id).where(ApiExample.id == example.id).with_for_update()
+    await _lock_example_row(session, example.id)
+    if await _latest_version(session, example.id) is not None:
+        return
+    # 旧快照可能看不到并发方已提交的 v1；插入撞唯一键等价于「已有 v1」，
+    # 目标已达成，无需报错。
+    await _insert_version(
+        session,
+        example_id=example.id,
+        version_no=1,
+        snapshot=snapshot_of(example),
+        source="create",
+        user_id=user_id,
     )
-    # 锁定读：REPEATABLE READ 下普通 SELECT 会沿用本事务早先的快照，
-    # 即使行锁已等到并发写者提交，也看不到对方刚插入的 v1 → 仍会重复插入。
-    exists = (
-        await session.execute(
-            select(ExampleVersion.id)
-            .where(ExampleVersion.example_id == example.id)
-            .limit(1)
-            .with_for_update()
-        )
-    ).scalar_one_or_none()
-    if exists is None:
-        version = ExampleVersion(
-            example_id=example.id,
-            version_no=1,
-            snapshot=snapshot_of(example),
-            source="create",
-            created_by=user_id,
-        )
-        session.add(version)
-        await session.flush()
 
 
 async def record_version(
@@ -126,34 +234,37 @@ async def record_version(
     """
     # 与 ensure_initial_version 同一把行锁：version_no = max+1 的读与插入
     # 必须跨事务串行，否则两个写者会算出同一个 version_no（唯一键冲突）。
-    await session.execute(
-        select(ApiExample.id).where(ApiExample.id == example.id).with_for_update()
-    )
+    await _lock_example_row(session, example.id)
     snap = snapshot_of(example)
-    # 锁定读：同上，普通 SELECT 的旧快照会算出已存在的 version_no。
-    latest = (
-        await session.execute(
-            select(ExampleVersion)
-            .where(ExampleVersion.example_id == example.id)
-            .order_by(ExampleVersion.version_no.desc())
-            .limit(1)
-            .with_for_update()
+    for attempt in range(5):
+        # 首次安全读（空集不锁 gap）；撞唯一键后已知范围非空，强制锁定读
+        # 才能看到并发方刚提交的版本，重新计算 next_no。
+        if attempt == 0:
+            latest = await _latest_version_safe(session, example.id)
+        else:
+            latest = await _latest_version(
+                session, example.id, for_update=True
+            )
+        if latest is not None and _canonical(latest.snapshot) == _canonical(snap):
+            return None
+        next_no = (latest.version_no + 1) if latest is not None else 1
+        version = await _insert_version(
+            session,
+            example_id=example.id,
+            version_no=next_no,
+            snapshot=snap,
+            source=source,
+            user_id=user_id,
         )
-    ).scalar_one_or_none()
-    if latest is not None and _canonical(latest.snapshot) == _canonical(snap):
-        return None
-    next_no = (latest.version_no + 1) if latest is not None else 1
-    version = ExampleVersion(
-        example_id=example.id,
-        version_no=next_no,
-        snapshot=snap,
-        source=source,
-        created_by=user_id,
+        if version is not None:
+            await _trim(session, example.id)
+            return version
+    # 持有 example 行锁时不应走到这里；真到了说明版本表被外部绕过锁写入。
+    raise AppError(
+        ErrorCode.CONFLICT,
+        "版本号并发冲突，重试后仍失败，请刷新后重试",
+        key="errors.example.versionRetryExhausted",
     )
-    session.add(version)
-    await session.flush()
-    await _trim(session, example.id)
-    return version
 
 
 async def ensure_current_state_versioned(
@@ -173,29 +284,31 @@ async def ensure_current_state_versioned(
     AI 改动被静默覆盖。先把漂移态记一版，ETag 必然前进。
     """
     await ensure_initial_version(session, example, user_id=user_id)
-    latest = (
-        await session.execute(
-            select(ExampleVersion)
-            .where(ExampleVersion.example_id == example.id)
-            .order_by(ExampleVersion.version_no.desc())
-            .limit(1)
-            .with_for_update()
-        )
-    ).scalar_one_or_none()
+    # ensure 之后本 example 至少有一版（自己刚插，或并发方已插且锁定读
+    # 能看到）→ 索引范围非空，这里的锁定读不会取 supremum gap 锁。
+    latest = await _latest_version(session, example.id, for_update=True)
     if latest is not None and _canonical(latest.snapshot) != _canonical(
         snapshot_of(example)
     ):
-        await record_version(session, example, source="manual", user_id=user_id)
+        # source=drift：这一版是「发现 DB 已漂移」时补的基线，不是用户手动保存。
+        # 与 manual 分开，审计时间线才看得出是谁改的（2026-11-01 审计 P3）。
+        await record_version(session, example, source="drift", user_id=user_id)
 
 
 async def _trim(session: AsyncSession, example_id: int) -> None:
-    """超出上限时删除最旧的版本（保留最近 MAX_VERSIONS 条）。"""
+    """超出上限时删除最旧的版本（保留最近 MAX_VERSIONS 条）。
+
+    锁定读：普通读的旧快照可能看不到并发方刚提交的版本，导致 keep_ids
+    漏掉它们、下面的 DELETE 把最新版本删掉。调用前本事务刚插入过版本，
+    范围非空，不会取 supremum gap 锁。
+    """
     keep_ids = (
         await session.execute(
             select(ExampleVersion.id)
             .where(ExampleVersion.example_id == example_id)
             .order_by(ExampleVersion.version_no.desc())
             .limit(MAX_VERSIONS)
+            .with_for_update()
         )
     ).scalars().all()
     if len(keep_ids) >= MAX_VERSIONS:
@@ -240,6 +353,10 @@ async def rollback_to_version(
     from app.services.example_defaults import lock_api_for_write
 
     await lock_api_for_write(session, example.api_id)
+    # 回滚也是「改动前先保基线」：若 DB 已漂移，回滚写回的目标内容可能恰好
+    # 等于最新快照，record_version 会跳过 → ETag 不前进、旧编辑器仍可覆盖。
+    # 必须在拿父 API 锁之后调用（保持 api→example 锁序）。
+    await ensure_current_state_versioned(session, example, user_id=user_id)
     for field in SNAPSHOT_FIELDS:
         if field in snap:
             setattr(example, field, snap[field])

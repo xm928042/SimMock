@@ -360,8 +360,8 @@ async def test_apply_records_drift_baseline(session):
         .order_by(ExampleVersion.version_no)
     )).scalars().all()
     assert [(v.version_no, v.source) for v in rows] == [
-        (1, "create"), (2, "manual"), (3, "ai_apply"),
-    ], "漂移态先补一版，AI 版再落一版：ETag 必然前进"
+        (1, "create"), (2, "drift"), (3, "ai_apply"),
+    ], "漂移态先补一版（source=drift），AI 版再落一版：ETag 必然前进"
     assert rows[1].snapshot["response_body"] == '{"drift": 1}'
     assert rows[2].snapshot["response_body"] == '{"old": 1}'
 

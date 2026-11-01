@@ -51,7 +51,8 @@ from app.services.upstream_snapshots import (
     refs_to_column,
 )
 from app.services.example_versions import (
-    ensure_initial_version,
+    ensure_current_state_versioned,
+    latest_version_no,
     record_version,
     rollback_to_version,
 )
@@ -294,17 +295,10 @@ async def update_example(
     # 注意用 `is not None`：空串也是"显式传了"，不能静默退化成 last-write-wins。
     if if_match is not None:
         # 不能只用普通 SELECT MAX()。当前事务在鉴权阶段已经建立 REPEATABLE READ
-        # 快照，拿到 example 行锁后普通读仍可能看到旧版本号；这里用锁定读强制读
-        # 最新已提交版本（与上面的行锁配合，串行化 If-Match 比较与版本写入）。
-        latest_rev = (
-            await session.execute(
-                select(ExampleVersion.version_no)
-                .where(ExampleVersion.example_id == example.id)
-                .order_by(ExampleVersion.version_no.desc())
-                .limit(1)
-                .with_for_update()
-            )
-        ).scalar_one_or_none()
+        # 快照，拿到 example 行锁后普通读仍可能看到旧版本号；latest_version_no
+        # 会在确认版本表非空后做锁定读，强制读最新已提交版本。
+        # 空版本集不取锁定读：唯一索引空范围的 gap 锁会让并发首版 1213 死锁。
+        current_rev = await latest_version_no(session, example.id)
         raw = if_match.strip()
         if raw == "*":
             # RFC 9110：If-Match: * 表示"只要资源存在就匹配"，不做版本比较。
@@ -326,7 +320,6 @@ async def update_example(
                     "If-Match 版本号必须是数字",
                     key="errors.example.ifMatchNotNumeric",
                 )
-        current_rev = int(latest_rev or 0)
         if expected is not None and expected != str(current_rev):
             raise AppError(
                 ErrorCode.CONFLICT,
@@ -384,8 +377,9 @@ async def update_example(
             )
 
     # 写回字段（仅传入字段才覆盖）
-    # 存量 example 兜底：没有版本历史时先记「修改前」为 v1，保证可回滚
-    await ensure_initial_version(session, example, user_id=current_user.id)
+    # 改动前保基线：没有版本补 v1；DB 已漂移（最新快照 ≠ 当前内容）补记一版，
+    # 否则本次保存若恰好写回最新快照内容，record_version 会跳过、ETag 不前进。
+    await ensure_current_state_versioned(session, example, user_id=current_user.id)
     snapshot_before = ExampleRead.model_validate(example).model_dump(mode="json")
     for field, value in provided.items():
         setattr(example, field, value)

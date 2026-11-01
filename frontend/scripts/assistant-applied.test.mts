@@ -64,28 +64,65 @@ delete (globalThis as any).window
 // ---------------------------------------------------------------------------
 // 接线守卫：工具本身对了，但没人调用 / 调用点被删也会让修复失效。
 // 只钉“必须有”，并用变异验证过（删任一调用点 → 本段红）。
+// 先剥注释再匹配：把调用挪进注释里也必须红（否则注释里的字样能骗过守卫）。
 // ---------------------------------------------------------------------------
 console.log('\n== 接线：store 三处应用/撤销都广播 ==')
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8')
-const store = read('../src/stores/assistant.ts')
+/** 去掉 // 与 /* *\/ 注释；守卫只读我们自己的源码，不处理字符串里的伪注释。 */
+function stripComments(src: string): string {
+  return src
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:])\/\/.*$/gm, '$1')
+}
+function bodyOf(src: string, marker: string): string {
+  const start = src.indexOf(marker)
+  if (start < 0) return ''
+  const next = src.indexOf('\n  async function ', start + marker.length)
+  return next < 0 ? src.slice(start) : src.slice(start, next)
+}
+const store = stripComments(read('../src/stores/assistant.ts'))
 const emitCalls = store.match(/emitAssistantApplied\(\{/g)?.length ?? 0
-eq(emitCalls, 3, 'applyTemplateCard / applySqlCard / undoAction 各广播一次')
-yes(/card\.kind = 'applied'[\s\S]{0,400}?emitAssistantApplied\(/.test(store),
-  '模板应用成功后广播（在 applied 之后）')
+eq(emitCalls, 3, 'applyTemplateCard / applySqlCard(create) / undoAction 各广播一次')
 
-console.log('\n== 接线：详情页订阅、await 后复检、刷新 latestVersion ==')
-const view = read('../src/views/ApiDetailView.vue')
+for (const fn of ['applyTemplateCard', 'applySqlCard']) {
+  const body = bodyOf(store, `async function ${fn}(`)
+  const appliedAt = body.indexOf("card.kind = 'applied'")
+  const emitAt = body.indexOf('emitAssistantApplied(')
+  yes(appliedAt >= 0 && emitAt > appliedAt,
+    `${fn}：先置 applied 再广播（失败路径不会误刷新）`)
+}
+const payloads = store.match(/example_id: card\.example_id \?\? null/g)?.length ?? 0
+eq(payloads, 3, '三处广播都带 example_id（否则详情页不知道刷新谁）')
+yes(/if \(card\.operation_id == null\) \{[\s\S]{0,200}?emitAssistantApplied\(/.test(store),
+  'C8 update 不广播（不碰示例级 pre_steps，避免误报“AI 已更新该模板”）')
+yes(/const sqlUpdateUndo =[\s\S]{0,200}?if \(!sqlUpdateUndo\) \{[\s\S]{0,200}?emitAssistantApplied\(/.test(store),
+  'C8 update 的撤销也不广播')
+
+console.log('\n== 接线：详情页订阅、await 后复检、内容与版本一起落地 ==')
+const view = stripComments(read('../src/views/ApiDetailView.vue'))
 yes(/onAssistantApplied\(/.test(view), '详情页订阅 mp-assistant-applied')
 yes(/onBeforeUnmount\(stopAssistantApplied\)/.test(view), '卸载时取消订阅')
-const awaitAt = view.indexOf('await getExample(detail.example_id)')
-const dirtyAfterAwait = view.indexOf('hasUnsavedChanges?.()', awaitAt)
+const refreshAt = view.indexOf('async function refreshAfterAssistantApply')
+const refreshBody = view.slice(refreshAt, view.indexOf('const stopAssistantApplied'))
+const seqAt = refreshBody.indexOf('++assistantRefreshSeq')
+const firstDirtyAt = refreshBody.indexOf('hasUnsavedChanges?.()')
+yes(seqAt >= 0 && firstDirtyAt > seqAt,
+  '序号在任何提前返回之前自增（前一次在途刷新必须被作废）')
+const versionAt = refreshBody.indexOf('fetchLatestVersion')
+const getAt = refreshBody.indexOf('await getExample(detail.example_id)')
+yes(versionAt >= 0 && versionAt < getAt,
+  '先取版本、后取内容（顺序反过来会静默覆盖并发写）')
+const awaitAt = refreshBody.indexOf('await getExample(detail.example_id)')
+const dirtyAfterAwait = refreshBody.indexOf('hasUnsavedChanges?.()', awaitAt)
 yes(awaitAt >= 0 && dirtyAfterAwait > awaitAt,
   'await getExample 之后再次检查未保存修改（防刷新期间输入被覆盖）')
-yes(/seq !== assistantRefreshSeq/.test(view), '旧响应按序号丢弃（防乱序覆盖）')
-const spliceAt = view.indexOf('examples.value.splice(at, 1, data)')
-const refreshVersionAt = view.indexOf('refreshVersion', spliceAt)
-yes(spliceAt >= 0 && refreshVersionAt > spliceAt,
-  '替换列表项后刷新编辑器 latestVersion（否则下一次保存必 409）')
+yes(/seq !== assistantRefreshSeq/.test(refreshBody), '旧响应按序号丢弃（防乱序覆盖）')
+const spliceAt = refreshBody.indexOf('examples.value.splice(at, 1, data)')
+const setVersionAt = refreshBody.indexOf('setLatestVersion', spliceAt)
+yes(spliceAt >= 0 && setVersionAt > spliceAt,
+  '替换列表项后才落 latestVersion（否则下一次保存必 409）')
+yes(/version !== undefined/.test(refreshBody),
+  '取版本失败（undefined）时不落版本，保留旧 If-Match')
 
 console.log(`\n${fails === 0 ? '全部通过' : `${fails} 条失败`}（${pass} 条通过）`)
 process.exit(fails === 0 ? 0 : 1)

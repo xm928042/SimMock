@@ -886,15 +886,26 @@ async function refreshAfterAssistantApply(
   const pid = workbenchProject?.value?.id
   if (detail.project_id != null && pid != null && detail.project_id !== pid) return
   if (!examples.value.some((e) => e.id === detail.example_id)) return
+  // 序号必须在任何提前返回之前自增：否则本次因「有草稿」提前返回时，前一次
+  // 仍在途的刷新不会被作废，回来后会把用户草稿覆盖掉。
+  const seq = ++assistantRefreshSeq
   if (editorRef.value?.hasUnsavedChanges?.()) {
     ElMessage.warning(t('apiDetail.assistantAppliedDirty'))
     return
   }
-  const seq = ++assistantRefreshSeq
+  const isCurrent = currentExampleId.value === detail.example_id
   try {
+    // 先取版本、后取内容：两次请求之间若发生并发写，得到「旧版本 + 新内容」，
+    // 保存会 409（安全）；反过来「新版本 + 旧内容」会以新 If-Match 静默覆盖。
+    // undefined = 取版本失败 → 不落版本，保留编辑器旧值（宁可 409）。
+    const version = isCurrent
+      ? await editorRef.value?.fetchLatestVersion?.()
+      : undefined
+    if (seq !== assistantRefreshSeq) return
     const { data } = await getExample(detail.example_id)
     // await 期间可能：① 又来了一次应用（seq 过期）；② 用户开始编辑
-    // （草稿会被下面的 splice 重置丢掉）。两者都必须放弃本次刷新。
+    // （草稿会被下面的 splice 重置丢掉）；③ 切走了示例（版本不能串号）。
+    // 三者都必须放弃本次刷新。
     if (seq !== assistantRefreshSeq) return
     if (editorRef.value?.hasUnsavedChanges?.()) {
       ElMessage.warning(t('apiDetail.assistantAppliedDirty'))
@@ -903,10 +914,14 @@ async function refreshAfterAssistantApply(
     // await 期间列表可能变了：按 id 重新定位，不按旧下标写回
     const at = examples.value.findIndex((e) => e.id === detail.example_id)
     if (at >= 0) examples.value.splice(at, 1, data)
-    // id 不变 → ExampleEditor 的 id watcher 不会重跑；必须显式刷新
-    // latestVersion，否则下一次保存拿旧 If-Match 必 409。
-    if (currentExampleId.value === detail.example_id) {
-      await editorRef.value?.refreshVersion?.()
+    // id 不变 → ExampleEditor 的 id watcher 不会重跑；内容与版本都取到后才
+    // 显式落版本，否则下一次保存拿旧 If-Match 必 409。
+    if (
+      isCurrent &&
+      currentExampleId.value === detail.example_id &&
+      version !== undefined
+    ) {
+      editorRef.value?.setLatestVersion?.(version ?? null)
     }
   } catch {
     // 刷新失败不打断当前编辑：下次切换 / 保存时的版本冲突检查会兜住

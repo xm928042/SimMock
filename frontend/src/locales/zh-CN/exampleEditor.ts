@@ -109,6 +109,7 @@ export default {
   srcManual: '手动保存',
   srcAi: 'AI 应用',
   srcRollback: '回滚',
+  srcDrift: '漂移基线',
 
   // ---- 评论 ----
   commentsTitle: '模板评论',

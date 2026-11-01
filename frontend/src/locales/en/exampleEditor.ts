@@ -109,6 +109,7 @@ export default {
   srcManual: 'Manual save',
   srcAi: 'AI apply',
   srcRollback: 'Rollback',
+  srcDrift: 'Drift baseline',
 
   // ---- Comments ----
   commentsTitle: 'Template comments',

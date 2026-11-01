@@ -1494,20 +1494,54 @@ async function confirmAiApply(template: string): Promise<boolean> {
 const exampleId = computed(() => form.id)
 /** WP10：当前最新版本号，保存时作为 If-Match；null=未取到，退回 last-write-wins */
 const latestVersion = ref<number | null>(null)
+/** latestVersion 对应的 example id：区分「同一示例刷新失败」与「切换示例」 */
+let latestVersionForId: number | null = null
 
 async function loadLatestVersion() {
   const id = props.modelValue?.id
   if (!id) {
     latestVersion.value = null
+    latestVersionForId = null
     return
   }
   try {
     const { data } = await listExampleVersions(id)
+    // 请求期间切换了 example：丢弃过期响应
+    if (props.modelValue?.id !== id) return
     latestVersion.value = data[0]?.version_no ?? null
+    latestVersionForId = id
   } catch {
-    latestVersion.value = null
+    // 同一示例刷新失败时保留上一次有效值：置 null 会让下一次保存退化为
+    // last-write-wins（不带 If-Match），宁可拿旧版本触发 409 也不静默覆盖。
+    // 切换示例后的首次加载失败仍置 null（没有可信的旧值可沿用）。
+    if (latestVersionForId !== id) latestVersion.value = null
   }
 }
+
+/**
+ * 只取最新版本号、不落盘：父组件要在内容也拉取成功后再一起应用，
+ * 避免「版本已前进、内容还是旧的」导致旧内容以新 If-Match 保存成功。
+ * 返回 undefined = 取失败（调用方应保留旧值）；null = 确实还没有版本。
+ */
+async function fetchLatestVersion(): Promise<number | null | undefined> {
+  const id = props.modelValue?.id
+  if (!id) return undefined
+  try {
+    const { data } = await listExampleVersions(id)
+    if (props.modelValue?.id !== id) return undefined
+    return data[0]?.version_no ?? null
+  } catch {
+    return undefined
+  }
+}
+
+function setLatestVersion(v: number | null) {
+  const id = props.modelValue?.id
+  if (!id) return
+  latestVersion.value = v
+  latestVersionForId = id
+}
+
 watch(() => props.modelValue?.id, loadLatestVersion, { immediate: true })
 
 // ===== 路由匹配条件（参考 wiremock-ui predicate 设计） =====
@@ -2171,13 +2205,14 @@ const SOURCE_KEY: Record<string, string> = {
   manual: 'exampleEditor.srcManual',
   ai_apply: 'exampleEditor.srcAi',
   rollback: 'exampleEditor.srcRollback',
+  drift: 'exampleEditor.srcDrift',
 }
 function sourceLabel(s: string): string {
   const key = SOURCE_KEY[s]
   return key ? t(key) : s
 }
 function sourceTagType(s: string): string {
-  return ({ create: 'info', manual: '', ai_apply: 'success', rollback: 'warning' })[s] || 'info'
+  return ({ create: 'info', manual: '', ai_apply: 'success', rollback: 'warning', drift: 'info' })[s] || 'info'
 }
 function prettyBody(body: unknown): string {
   if (typeof body !== 'string' || !body) return ''
@@ -2878,7 +2913,10 @@ async function onSave(opts: { silent?: boolean; source?: 'manual' | 'ai_apply' }
     const resp = await updateExample(payload.id, payload, opts.source, latestVersion.value)
     const data = resp.data
     const etag = String(resp.headers?.etag || '').replace(/"/g, '')
-    if (etag && Number.isFinite(Number(etag))) latestVersion.value = Number(etag)
+    if (etag && Number.isFinite(Number(etag))) {
+      latestVersion.value = Number(etag)
+      latestVersionForId = payload.id
+    }
     // silent：被「保存并试一试/填入并保存」等复合动作复用时不弹本提示，
     // 由调用方弹一个带完整语义的提示（避免双弹窗，2026-08-31 用户反馈）
     if (!opts.silent) {
@@ -3065,14 +3103,16 @@ onBeforeUnmount(() => {
 
 // 通过 defineExpose 把 hasUnsavedChanges / onSave / saving 暴露给父组件，
  // 父组件的「保存」按钮与离开确认统一调用按需对比
-// refreshVersion：AI 应用后父组件替换了 modelValue 但 id 不变，watcher 不会
-// 重跑——不刷新 latestVersion 的话，用户下一次保存会拿旧 If-Match 必 409。
+// fetchLatestVersion + setLatestVersion：AI 应用后父组件替换了 modelValue 但
+// id 不变，watcher 不会重跑。父组件先取版本、再取内容，内容成功后才落版本，
+// 避免「新版本 + 旧内容」以新 If-Match 保存成功。
 defineExpose({
   hasUnsavedChanges,
   onSave,
   saving,
   openTry: onOpenTry,
-  refreshVersion: loadLatestVersion,
+  fetchLatestVersion,
+  setLatestVersion,
 })
 </script>
 

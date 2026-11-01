@@ -15,7 +15,7 @@ import json
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 import app.services.example_versions as ev_mod
 from app.main import app
@@ -320,3 +320,62 @@ def test_canonical_ignores_missing_vs_none_asset_delivery():
     assert _canonical(old) == _canonical(new)
     changed = {"name": "e", "response_body": "{}", "asset_delivery": "attachment"}
     assert _canonical(old) != _canonical(changed)
+
+
+@pytest.mark.asyncio
+async def test_manual_save_records_drift_baseline(session):
+    """DB 已漂移时人类保存：先补 drift 基线再记 manual，ETag 必然前进。
+
+    否则本次保存若恰好写回最新快照内容，record_version 会跳过 → 旧编辑器
+    的 If-Match 仍被接受，AI/他人改动被静默覆盖（二轮审计 P2）。
+    """
+    u, p, api = await _setup(session)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        ex = await _create(c, api.id, '{"v":1}')
+        # 绕过版本历史直接改库，模拟历史漂移
+        await session.execute(
+            update(ApiExample)
+            .where(ApiExample.id == ex["id"])
+            .values(response_body='{"drift":1}')
+        )
+        await session.commit()
+
+        r = await c.put(
+            f"/api/v1/examples/{ex['id']}",
+            headers=_bearer("alice"),
+            json={"response_body": '{"v":2}'},
+        )
+        assert r.status_code == 200, r.text
+        versions = await _versions(c, ex["id"])
+    assert [(v["version_no"], v["source"]) for v in versions] == [
+        (3, "manual"), (2, "drift"), (1, "create"),
+    ]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        snap = await c.get(
+            f"/api/v1/examples/{ex['id']}/versions/2", headers=_bearer("alice")
+        )
+    assert snap.json()["snapshot"]["response_body"] == '{"drift":1}'
+
+
+@pytest.mark.asyncio
+async def test_rollback_records_drift_baseline(session):
+    """DB 已漂移时回滚：先补 drift 基线再记 rollback，旧编辑器同样失效。"""
+    u, p, api = await _setup(session)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        ex = await _create(c, api.id, '{"v":1}')
+        await session.execute(
+            update(ApiExample)
+            .where(ApiExample.id == ex["id"])
+            .values(response_body='{"drift":1}')
+        )
+        await session.commit()
+
+        r = await c.post(
+            f"/api/v1/examples/{ex['id']}/versions/1/rollback",
+            headers=_bearer("alice"),
+        )
+        assert r.status_code == 200, r.text
+        versions = await _versions(c, ex["id"])
+    assert [(v["version_no"], v["source"]) for v in versions] == [
+        (3, "rollback"), (2, "drift"), (1, "create"),
+    ]

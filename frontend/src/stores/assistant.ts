@@ -495,11 +495,15 @@ export const useAssistantStore = defineStore('assistant', () => {
       // C8 新建操作会把它挂成目标示例的 pre_steps：当前页持有的 example
       // 数据（试运行风险项、变量补全名单）需要刷新。注意编辑器「Pre-steps」
       // 页签编辑的是**接口级**步骤，不渲染示例级 pre_steps（2026-11-01 实测）。
-      emitAssistantApplied({
-        capability: String(card.capability ?? 'sql'),
-        project_id: card.project_id ?? null,
-        example_id: card.example_id ?? null,
-      })
+      // update（operation_id 非空）不碰示例级 pre_steps：广播会让当前页
+      // 误报「AI 已更新该模板」并做一次无意义重拉。
+      if (card.operation_id == null) {
+        emitAssistantApplied({
+          capability: String(card.capability ?? 'sql'),
+          project_id: card.project_id ?? null,
+          example_id: card.example_id ?? null,
+        })
+      }
       return 'applied'
     } catch {
       refreshAfterFailure(card, cid!)
@@ -580,11 +584,16 @@ export const useAssistantStore = defineStore('assistant', () => {
         conversation_id: conversationId.value,
       })
       // 撤销同样改了目标（模板正文 / 前置步骤 / 数据银行操作）：页面要跟着刷新。
-      emitAssistantApplied({
-        capability: String(card.capability ?? ''),
-        project_id: card.project_id ?? null,
-        example_id: card.example_id ?? null,
-      })
+      // 例外：C8 update 的撤销只回写操作本身，不动示例级 pre_steps。
+      const sqlUpdateUndo =
+        String(card.capability ?? '') === 'sql' && card.operation_id != null
+      if (!sqlUpdateUndo) {
+        emitAssistantApplied({
+          capability: String(card.capability ?? ''),
+          project_id: card.project_id ?? null,
+          example_id: card.example_id ?? null,
+        })
+      }
       return true
     } catch {
       return false
