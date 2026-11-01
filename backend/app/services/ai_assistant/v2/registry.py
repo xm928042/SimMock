@@ -60,8 +60,11 @@ class ToolDefinition:
             raise ValueError("tool description is required and must be at most 1000 characters")
         if not isinstance(self.input_model, type) or not issubclass(self.input_model, BaseModel):
             raise TypeError("input_model must be a Pydantic model")
-        if self.input_model.model_config.get("extra") != "forbid":
-            raise ValueError("tool input models must forbid extra fields")
+        if (
+            self.input_model.model_config.get("extra") != "forbid"
+            or self.input_model.model_config.get("strict") is not True
+        ):
+            raise ValueError("tool input models must be strict and forbid extra fields")
         if self.executor is not None and not callable(self.executor):
             raise TypeError("executor must be callable when provided")
         if self.schema_version != "1":

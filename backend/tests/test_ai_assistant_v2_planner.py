@@ -19,7 +19,7 @@ from app.services.ai_assistant.v2.registry import ToolDefinition, ToolRegistry
 
 
 class CreateInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True)
     name: str = Field(min_length=3, max_length=40)
     parent_id: int | StepOutputReference | None = None
 
@@ -256,9 +256,10 @@ def test_registry_requires_freeze_before_manifest_or_review():
 
 def test_registry_rejects_input_models_that_ignore_extra_fields():
     class LooseInput(BaseModel):
+        model_config = ConfigDict(extra="forbid")
         name: str
 
-    with pytest.raises(ValueError, match="forbid extra"):
+    with pytest.raises(ValueError, match="strict and forbid extra"):
         ToolDefinition(
             name="project.create", description="Invalid loose input model.",
             input_model=LooseInput, action="create",
