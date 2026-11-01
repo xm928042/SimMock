@@ -200,16 +200,19 @@ async def _c8_datasource_usable(session: AsyncSession, project, ds) -> bool:
     分支不必复制一份判据——两处各写一份，将来必然漂移。
     """
     from app.errors import AppError
-    from app.services.step_runner import (
-        check_datasource_project_access, normalize_db_type,
-    )
+    from app.services.step_runner import check_datasource_project_access
 
     if not getattr(ds, "is_enabled", True):
         return False
+    if not getattr(ds, "db_type", None):
+        return False
     # C8 是 SQL 能力：Redis 没有表结构，选它只会带着空结构调模型、再在
     # 试跑阶段被只读命令白名单拒掉（审计 2026-11-01）。排除后回落手册，
-    # 与「无唯一可用源」同口径。
-    if normalize_db_type(getattr(ds, "db_type", None)) == "redis":
+    # 与「无唯一可用源」同口径。这里**不用** normalize_db_type：脏 db_type
+    # 会让它抛 AppError，而这个函数没有调用方接——旧路径里脏类型会在
+    # generate_sql 内部抛出并被 _sql_action 降级为手册，不能把抛出点
+    # 提前到无人接的位置。白名单外的类型留给后面那条链路按原样报错。
+    if str(getattr(ds, "db_type", "")).strip().lower() == "redis":
         return False
     try:
         await check_datasource_project_access(session, project, ds)

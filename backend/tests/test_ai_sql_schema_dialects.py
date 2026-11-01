@@ -45,7 +45,8 @@ async def test_sqlite_schema_digest_uses_table_list(monkeypatch):
 
 async def test_postgres_schema_digest_uses_search_path_schemas(monkeypatch):
     seen = await _capture(monkeypatch, [
-        {"TABLE_NAME": "t", "COLUMN_NAME": "id", "COLUMN_TYPE": "integer"},
+        {"TABLE_SCHEMA": "public", "TABLE_NAME": "t",
+         "COLUMN_NAME": "id", "COLUMN_TYPE": "integer"},
     ])
     out = await ai_mod._fetch_schema_digest(None, _DS("postgres"))
     sql = seen["sql"]
@@ -56,7 +57,32 @@ async def test_postgres_schema_digest_uses_search_path_schemas(monkeypatch):
     assert 'AS "TABLE_NAME"' in sql
     assert 'AS "COLUMN_NAME"' in sql
     assert 'AS "COLUMN_TYPE"' in sql
-    assert "- t(id integer)" in out
+    # 多 schema 同名表必须带 schema 分组（审计二轮：不带会并成一行）
+    assert 'AS "TABLE_SCHEMA"' in sql
+    assert "- public.t(id integer)" in out
+
+
+async def test_postgres_schema_digest_groups_same_name_tables(monkeypatch):
+    await _capture(monkeypatch, [
+        {"TABLE_SCHEMA": "public", "TABLE_NAME": "users",
+         "COLUMN_NAME": "id", "COLUMN_TYPE": "integer"},
+        {"TABLE_SCHEMA": "public", "TABLE_NAME": "users",
+         "COLUMN_NAME": "email", "COLUMN_TYPE": "text"},
+        {"TABLE_SCHEMA": "tenant", "TABLE_NAME": "users",
+         "COLUMN_NAME": "id", "COLUMN_TYPE": "integer"},
+    ])
+    out = await ai_mod._fetch_schema_digest(None, _DS("postgres"))
+    assert "- public.users(id integer, email text)" in out
+    assert "- tenant.users(id integer)" in out
+
+
+async def test_mysql_schema_digest_has_no_schema_column(monkeypatch):
+    """mysql 行没有 TABLE_SCHEMA：分组退化为表名，输出不带前缀。"""
+    await _capture(monkeypatch, [
+        {"TABLE_NAME": "t", "COLUMN_NAME": "id", "COLUMN_TYPE": "INT"},
+    ])
+    out = await ai_mod._fetch_schema_digest(None, _DS("mysql"))
+    assert out == "- t(id INT)"
 
 
 async def test_mysql_schema_digest_keeps_existing_query(monkeypatch):
@@ -140,3 +166,14 @@ async def test_schema_digest_omits_empty_column_type(monkeypatch):
     ])
     out = await ai_mod._fetch_schema_digest(None, _DS("sqlite"))
     assert "- typeless(x, y)" in out
+
+
+async def test_schema_digest_row_cap_note_survives_char_truncation(monkeypatch):
+    """双截断时行数提示不能被字符截断吃掉（审计二轮发现 4）。"""
+    rows = [
+        {"TABLE_NAME": "t", "COLUMN_NAME": "c" * 200, "COLUMN_TYPE": "INT"}
+    ] * 500
+    await _capture(monkeypatch, rows)
+    out = await ai_mod._fetch_schema_digest(None, _DS("mysql"))
+    assert "500 行上限" in out
+    assert "已截断" in out

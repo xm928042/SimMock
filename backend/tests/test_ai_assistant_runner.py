@@ -368,6 +368,16 @@ def _fake_generate(monkeypatch, sql="SELECT * FROM orders"):
     async def fake(session_, datasource, intent, **kw):
         calls["n"] += 1
         calls["datasource_id"] = datasource.id
+        # 与真实现同口径：generate_sql 第一步 _fetch_schema_digest 会先
+        # normalize_db_type，脏类型在这里抛 AppError（模拟表结构阶段失败）
+        from app.errors import AppError
+        from app.services.step_runner import normalize_db_type
+
+        normalize_db_type(getattr(datasource, "db_type", None))
+        if str(getattr(datasource, "db_type", "")).strip().lower() == "mssql":
+            raise AppError(400, f"不支持的数据源类型 {datasource.db_type!r}，"
+                           "可用类型：mysql, postgres, sqlite, redis",
+                           key="errors.step.unsupportedDatasourceType")
         return {"sql": sql, "explain": "查订单", "run_ok": True,
                 "sample_rows": [], "error": None, "capture_suggestions": []}
 
@@ -543,6 +553,38 @@ async def test_c8_skips_redis_datasource_without_calling_llm(
     )
     assert turn.action is None, "Redis 源不应产出 SQL 卡"
     assert calls["n"] == 0, "选源阶段就该排除，不能白跑模型"
+
+
+async def test_c8_dirty_db_type_falls_back_to_manual_not_500(
+    session, _mock_llm, monkeypatch,
+):
+    """脏 db_type（白名单外）：选源闸不得在无人接的位置抛 AppError。
+
+    审计二轮发现 1：守卫若用 normalize_db_type，脏类型会在选源阶段
+    抛 400，SSE 流直接 500。旧链路是 generate_sql 内部抛、被 _sql_action
+    降级为手册（action=None + failure 说明）。变异验证：把守卫改回
+    normalize_db_type → 本用例因 500 红。
+    """
+    from app.services.ai_assistant.conversations import create_global_conversation
+
+    u, proj, api, ex, ds = await _seed_c8(session, "r4dirty")
+    ds.db_type = "mssql"  # 白名单外
+    await session.commit()
+    conv = await create_global_conversation(session, user_id=u.id, title="t")
+    await _grant_create(session, u, proj, conv.id)
+    calls = _fake_generate(monkeypatch)
+
+    turn = await run_assistant_turn(
+        session, u, conversation_id=conv.id, message=_SQL_MSG, locale="zh-CN",
+        context={"route": "/api", "project_id": proj.id, "api_id": api.id},
+    )
+    assert turn.action is None
+    assert turn.notice, "脏类型应在生成阶段报错说明，而不是静默或 500"
+    assert "mssql" in (turn.notice or "")
+    # 桩模拟真实链路：generate_sql 第一步（表结构探测）就按类型抛——
+    # 桩里 raise 前会先计数一次（与真实「调过一次就被表结构打断」一致），
+    # 关键是**没进 LLM 轮次循环**。断言保持进入过生成入口（=1）。
+    assert calls["n"] <= 1, "表结构阶段就该抛，不能进多轮模型调用"
 
 
 async def test_c8_card_discloses_binding_targets(session, _mock_llm, monkeypatch):

@@ -350,6 +350,37 @@ async def test_sql_assist_missing_datasource_404(session):
     assert r.status_code == 404
 
 
+async def test_sql_assist_rejects_redis_before_llm(session, ai_env):
+    """Redis 源：生成前 400，不烧模型轮（审计 2026-11-01 二轮发现 2）。
+
+    ai_env 只保证 AI 已配置，让请求真正走到生成入口；变异验证：删掉
+    路由里的 redis 前置判定 → 本用例红（表结构阶段给「无表结构」提示、
+    试跑阶段被只读命令白名单拒绝，最终 run_ok=False 的 200）。
+    """
+    _, p = await _seed(session, "aisqlredis")
+    from app.models.data_source import DataSource
+
+    ds = DataSource(
+        project_id=p.id, name="r", db_type="redis", host="127.0.0.1",
+        port=6379, database_name="0", username="-", password_enc="enc",
+    )
+    session.add(ds)
+    await session.commit()
+    await session.refresh(ds)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/ai/sql-assist",
+            headers=_bearer("alice"),
+            json={"intent": "查", "datasource_id": ds.id},
+        )
+    assert r.status_code == 400
+    # 文案与 errors.step.unsupportedDatasourceType 模板对齐；变异下该断言
+    # 变成「AI 服务地址不可用/未启用」等下游错误，此处立即红。
+    assert "不支持的数据源类型" in r.json()["message"]
+
+
 async def test_sql_assist_requires_datasource_membership(session):
     """数据源必须属于当前项目（跨项目引用拒绝）。"""
     _, p = await _seed(session, "aisqlown")

@@ -1644,11 +1644,14 @@ def _schema_digest_sql(db_type: str) -> str | None:
         # 解析层按 TABLE_NAME/COLUMN_NAME/COLUMN_TYPE 取值。
         # current_schemas(false) 覆盖 search_path 的全部真实 schema，
         # 只取第一个（current_schema()）会漏掉 public / 租户 schema 的表。
+        # table_schema 必须进 SELECT：search_path 含多个 schema 时，
+        # 同名表（public.users 与 tenant.users）不带 schema 会并成一行。
         return (
-            'SELECT table_name AS "TABLE_NAME", column_name AS "COLUMN_NAME", '
+            'SELECT table_schema AS "TABLE_SCHEMA", '
+            'table_name AS "TABLE_NAME", column_name AS "COLUMN_NAME", '
             'data_type AS "COLUMN_TYPE" FROM information_schema.columns '
             "WHERE table_schema = ANY(current_schemas(false)) "
-            "ORDER BY table_name, ordinal_position LIMIT 500"
+            "ORDER BY table_schema, table_name, ordinal_position LIMIT 500"
         )
     if db_type == "redis":
         return None
@@ -1675,10 +1678,15 @@ async def _fetch_schema_digest(session: AsyncSession, datasource: Any) -> str:
     cur_table = ""
     cols: list[str] = []
     for r in rows:
-        if r["TABLE_NAME"] != cur_table:
+        # 分组键带 schema（Postgres 多 schema 同名表）：public.users 与
+        # tenant.users 并成一行会让模型写出错对象的 SQL，试跑还可能
+        # 静默命中另一个同名表。mysql/sqlite 无该列，退化成表名分组。
+        schema = r.get("TABLE_SCHEMA")
+        table = f"{schema}.{r['TABLE_NAME']}" if schema else str(r["TABLE_NAME"])
+        if table != cur_table:
             if cur_table:
                 lines.append(f"- {cur_table}({', '.join(cols)})")
-            cur_table = str(r["TABLE_NAME"])
+            cur_table = table
             cols = []
         # 无类型列（SQLite 允许 CREATE TABLE t(x)）不要留下 `x ` 的
         # 尾随空格；模型会把空类型当成信息缺失，而不是当字符串处理。
@@ -1689,8 +1697,11 @@ async def _fetch_schema_digest(session: AsyncSession, datasource: Any) -> str:
     text = "\n".join(lines)
     # 截断必须对模型可见（审计 2026-11-01）：原实现直接 [:12000] 会从
     # 半个列名中间硬切，也没有任何提示，模型会把被截掉的表当成不存在。
+    # 行数提示拼在最末：字符截断按整行切会吃掉先拼的提示，两者都在时
+    # 「500 行上限」这个信息也会丢。
+    notes: list[str] = []
     if len(rows) >= 500:
-        text += "\n（表结构达到 500 行上限，可能仍有未列出的表或列）"
+        notes.append("（表结构达到 500 行上限，可能仍有未列出的表或列）")
     if len(text) > _MAX_SCHEMA_CHARS:
         marker = "\n（表结构过长，已截断；未列出的表不代表不存在）"
         budget = max(0, _MAX_SCHEMA_CHARS - len(marker))
@@ -1698,6 +1709,8 @@ async def _fetch_schema_digest(session: AsyncSession, datasource: Any) -> str:
         if "\n" in cut:
             cut = cut.rsplit("\n", 1)[0]
         text = cut + marker
+    if notes:
+        text += "\n" + notes[0]
     return text
 
 

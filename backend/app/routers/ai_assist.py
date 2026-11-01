@@ -1416,6 +1416,23 @@ async def sql_assist(
                 key="errors.bankOp.notFound",
                 params={"p1": str(payload.op_id)},
             )
+    # Redis 源没有 SQL 可生成（审计 2026-11-01）：放过去会让模型带着
+    # 「没有表结构」的提示空转最多 3 轮，再被只读命令白名单拒绝。前置
+    # 400 与 C8 选源排除同一口径——该错误重试不会好转，不值得烧模型。
+    # 文案与 errors.step.unsupportedDatasourceType 模板逐字对齐
+    # （错误契约守卫按调用点文案比对模板占位符；对 SQL 生成而言，
+    # redis 就是不支持的类型）。
+    if (getattr(ds, "db_type", "") or "").strip().lower() == "redis":
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"不支持的数据源类型 {ds.db_type!r}，"
+            f"可用类型：{', '.join(('mysql', 'postgres', 'sqlite'))}",
+            key="errors.step.unsupportedDatasourceType",
+            params={
+                "p1": repr(ds.db_type),
+                "p2": str(', '.join(('mysql', 'postgres', 'sqlite'))),
+            },
+        )
     conv: AIConversation | None = None
     history: list[dict[str, str]] = []
     if payload.conversation_id:
