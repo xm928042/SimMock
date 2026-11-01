@@ -148,10 +148,12 @@ async def write_audit(
     # 名称也在这里收口（第三轮审计 P2-4）：此前各路由各写各的，超长 API
     # path（最长 255）撞上 resource_name String(200) → MySQL 1406 → 整个
     # 业务请求 500。审计名称只是展示名，截断不丢关键信息；长度从列定义取。
-    name_max = AuditLog.__table__.c.resource_name.type.length or 0
-    resource_name = str(resource_name or "")
-    if name_max:
-        resource_name = resource_name[:name_max]
+    # None 保持 None（列本身 nullable），不把缺失名称变成空字符串。
+    if resource_name is not None:
+        name_max = AuditLog.__table__.c.resource_name.type.length or 0
+        resource_name = str(resource_name)
+        if name_max:
+            resource_name = resource_name[:name_max]
     log = AuditLog(
         project_id=project_id,
         user_id=user_id,
