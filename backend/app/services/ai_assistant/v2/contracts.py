@@ -59,12 +59,12 @@ class StepOutputReference(StrictContract):
 
     @model_validator(mode="after")
     def validate_restricted_path(self) -> "StepOutputReference":
-        forbidden = {
-            ".", "..", "__class__", "__dict__", "__globals__", "__mro__",
-            "__proto__", "__subclasses__", "constructor", "prototype",
-        }
         segments = self.path[1:].split("/")
-        if any(segment in forbidden for segment in segments):
+        if any(
+            segment.startswith("__")
+            or segment.lower() in {"constructor", "prototype"}
+            for segment in segments
+        ):
             raise ValueError("step output path contains a forbidden segment")
         return self
 

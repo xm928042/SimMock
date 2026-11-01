@@ -500,7 +500,8 @@ def test_step_output_reference_accepts_restricted_json_pointer():
 
 @pytest.mark.parametrize("path", [
     "/__class__", "/__dict__", "/__globals__", "/__mro__",
-    "/__proto__", "/constructor", "/prototype", "/safe/" + ("x" * 129),
+    "/__proto__", "/constructor", "/prototype", "/Constructor", "/Prototype",
+    "/__shadow__", "/data/__toString__", "/safe/" + ("x" * 129),
 ])
 def test_step_output_reference_rejects_forbidden_or_oversized_segments(path):
     with pytest.raises(ValidationError):
