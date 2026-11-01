@@ -198,7 +198,7 @@ The project setting "upstream fallback" can forward requests that hit no mock to
 
 - **Comments**: `GET/POST /api/v1/projects/{id}/comments?api_id=&example_id=`; comments can hang off an API or a template; posting requires project membership (viewers and public-project guests cannot write), and deletes by non-members uniformly return 404 to prevent enumeration by id; `DELETE /api/v1/comments/{id}` may only be done by the author, the project owner or a platform admin. Body 1–4000 characters, the list returns at most the latest 200. The "Comments" button at the top right of the template editor opens a drawer for posting and deleting.
 - **Version diff**: `GET /api/v1/examples/{id}/versions/{base}/diff/{target}` returns `changes[]` (field/base/target) listing only the fields that differ; each row in the version history dialog has a "Compare" button that shows the left/right field differences.
-- **Optimistic locking**: `PUT /api/v1/examples/{id}` supports `If-Match: "<version>"` (also accepts `W/"..."`). The version number is the latest `ExampleVersion.version_no`; a mismatch returns 409 and reports the current version. Successful responses carry `ETag: "<new version>"`. Without `If-Match` the old behavior (last-write-wins) is preserved for existing callers.
+- **Optimistic locking**: `PUT /api/v1/examples/{id}` supports `If-Match: "<version>"` (also accepts `W/"..."`). The version number is the `latest_version_no` counter on the example row (the single source of truth since 0072; normally equal to the latest `ExampleVersion.version_no`); a mismatch returns 409 and reports the current version. Successful responses carry `ETag: "<new version>"`. Without `If-Match` the old behavior (last-write-wins) is preserved for existing callers.
 
 ---
 

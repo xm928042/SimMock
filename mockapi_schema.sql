@@ -20,7 +20,7 @@
 -- `alembic upgrade head` 接管后续升级（否则 upgrade 会从 0001 重放并报 1050）。
 -- 初始管理员：admin / admin123（登录后请立即修改密码）
 --
--- 与 alembic head（0071）的**已知**结构差异（不影响建库，但别把它当逐字节等价）：
+-- 与 alembic head（0072）的**已知**结构差异（不影响建库，但别把它当逐字节等价）：
 --   * 外键：本脚本 0 条；alembic 建的开发库有 46 条（见 DEPLOY.md 两条建库路径说明）。
 --   * 索引：除命名外还有**存在性**差异 —— 本脚本独有 api_examples(sort_order)、
 --     datasource_user_grants(preset_id)；alembic 独有 projects(code) 非唯一索引。
@@ -797,8 +797,8 @@ VALUES ('admin', '$2b$12$aDkyrLgDt9MzFTQDdu2OSecl/I9Fs/4Qt4QEmSmClBP/bMtvbwXYi',
 
 -- ============================================================
 -- alembic 版本戳（P0-3）
--- 本脚本建出的结构与 alembic head（0071）等价（文件头列出的已知差异除外），
--- 故直接标记为已升级到 0071。没有这段时，用本脚本建的库跑 `alembic upgrade head`
+-- 本脚本建出的结构与 alembic head（0072）等价（文件头列出的已知差异除外），
+-- 故直接标记为已升级到 0072。没有这段时，用本脚本建的库跑 `alembic upgrade head`
 -- 会从 0001 重放，立刻因 mockplat_users 已存在报 1050，运维只能手工 stamp。
 -- ⚠️ 新增迁移时同步改这里的版本号（与 alembic head 保持一致）。
 -- ⚠️ 下面的 DELETE 只清「本应用形态」的版本戳（4 位数字 / 0007a），刻意不写成

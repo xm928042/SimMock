@@ -187,9 +187,10 @@ async def _insert_version(
     # 锁，并发首版会 1213 死锁（2026-11-01 三轮审计 P1-1）。
     # 只前进不回退：_trim 删旧版本、或版本表被外部绕过写入导致编号回退时，
     # 倒退的 ETag 会让拿着更大号的客户端永远 409。
-    # synchronize_session=False：不用 ORM 内存同步。evaluate 在属性已 expire
-    # 时会触发异步 lazy load（MissingGreenlet，三轮审计 P3-4）；调用方本来
-    # 就必须在 commit + refresh 之后才读这个计数器（路由正是这么做的）。
+    # synchronize_session=False：不做 ORM 内存同步。这里本来就不需要同步——
+    # 调用方只在 commit + refresh 之后读计数器（路由正是这么做的）；而 evaluate
+    # 要在内存里对 WHERE 条件求值，对已 expire 属性的行为依赖 SQLAlchemy 版本
+    # （2026-11-01 四轮审计在 2.0.36 上未复现 MissingGreenlet，但同步没有收益）。
     await session.execute(
         update(ApiExample)
         .where(

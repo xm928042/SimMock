@@ -198,7 +198,7 @@
 
 - **评论**：`GET/POST /api/v1/projects/{id}/comments?api_id=&example_id=`，评论可挂在接口或模板上；发表要求项目成员（viewer 与公开项目访客不可写），非成员删除统一返回 404 以避免按 id 枚举；`DELETE /api/v1/comments/{id}` 仅作者、项目 owner 或平台管理员可删。正文 1–4000 字符，列表最多返回最近 200 条。前端模板编辑器右上角「评论」按钮打开抽屉，可发表/删除。
 - **版本 diff**：`GET /api/v1/examples/{id}/versions/{base}/diff/{target}` 返回 `changes[]`（field/base/target），只列有差异字段；前端历史版本弹窗每行有「对比」按钮，展示左右字段差异。
-- **乐观锁**：`PUT /api/v1/examples/{id}` 支持 `If-Match: "<版本号>"`（也接受 `W/"..."`）。版本号取最新 `ExampleVersion.version_no`；不匹配返回 409 并提示当前版本。成功响应带 `ETag: "<新版本号>"`。不传 `If-Match` 时保持旧行为（last-write-wins），兼容存量调用。
+- **乐观锁**：`PUT /api/v1/examples/{id}` 支持 `If-Match: "<版本号>"`（也接受 `W/"..."`）。版本号取 example 行上的 `latest_version_no` 计数器（0072 起为唯一真源，正常与最新 `ExampleVersion.version_no` 相等）；不匹配返回 409 并提示当前版本。成功响应带 `ETag: "<新版本号>"`。不传 `If-Match` 时保持旧行为（last-write-wins），兼容存量调用。
 
 ---
 
