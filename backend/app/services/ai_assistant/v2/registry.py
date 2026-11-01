@@ -228,6 +228,11 @@ class ToolRegistry:
                 if tool.approval == "per_step":
                     approvals.append(step.step_id)
 
+        # Never surface partial write approvals while any plan step needs
+        # clarification or has a blocking validation error.
+        if issues:
+            approvals.clear()
+
         return PlanReview(
             issues=tuple(issues),
             required_approval_steps=tuple(approvals),

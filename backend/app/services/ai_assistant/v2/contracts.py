@@ -59,7 +59,7 @@ class StepOutputReference(StrictContract):
     @model_validator(mode="after")
     def validate_restricted_path(self) -> "StepOutputReference":
         forbidden = {
-            "__class__", "__dict__", "__globals__", "__mro__",
+            ".", "..", "__class__", "__dict__", "__globals__", "__mro__",
             "__proto__", "__subclasses__", "constructor", "prototype",
         }
         segments = self.path[1:].split("/")
@@ -217,6 +217,11 @@ def parse_task_plan(payload: str) -> TaskPlan:
         payload = ""
     if not isinstance(payload, str):
         raise TaskPlanValidationError("planner response must be text")
+    if len(payload) > MAX_PLAN_JSON_CHARS:
+        raise TaskPlanValidationError(
+            "planner response exceeds the maximum size",
+            code="plan_too_large",
+        )
     raw = payload.strip()
     if len(raw) > MAX_PLAN_JSON_CHARS:
         raise TaskPlanValidationError(

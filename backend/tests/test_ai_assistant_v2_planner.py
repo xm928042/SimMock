@@ -162,6 +162,22 @@ def test_registry_converts_missing_fields_to_clarification_issue():
     assert review.required_approval_steps == ()
 
 
+def test_registry_withholds_all_approvals_until_entire_plan_is_valid():
+    plan = TaskPlan.model_validate({
+        "goal": "Create two projects",
+        "summary": "One valid write and one invalid write.",
+        "steps": [
+            {"step_id": "valid_project", "tool": "project.create", "title": "Valid",
+             "input": {"name": "project_a"}},
+            {"step_id": "invalid_project", "tool": "project.create", "title": "Invalid",
+             "input": {"name": "ab"}},
+        ],
+    })
+    review = _registry().review(plan)
+    assert review.ready is False
+    assert review.required_approval_steps == ()
+
+
 def test_registry_requires_approval_for_each_write():
     plan = TaskPlan.model_validate({
         "goal": "Create a project",
@@ -423,7 +439,7 @@ def test_step_output_reference_accepts_nested_safe_fields():
 
 
 @pytest.mark.parametrize("path", [
-    "id", "/__class__", "/__proto__/polluted", "/profile~1username",
+    "id", ".", "..", "/.", "/..", "/__class__", "/__proto__/polluted", "/profile~1username",
     "/a/b/c/d/e/f/g/h/i",
 ])
 def test_step_output_reference_rejects_unsafe_or_ambiguous_paths(path):
@@ -466,6 +482,11 @@ def test_parse_task_plan_rejects_non_finite_json_numbers():
 def test_parse_task_plan_rejects_oversized_model_output():
     with pytest.raises(TaskPlanValidationError) as exc:
         parse_task_plan(" " + ("x" * (MAX_PLAN_JSON_CHARS + 1)))
+    assert exc.value.code == "plan_too_large"
+
+def test_parse_task_plan_rejects_oversized_whitespace_before_trimming():
+    with pytest.raises(TaskPlanValidationError) as exc:
+        parse_task_plan(" " * (MAX_PLAN_JSON_CHARS + 1))
     assert exc.value.code == "plan_too_large"
 
 
