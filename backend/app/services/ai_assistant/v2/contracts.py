@@ -6,6 +6,7 @@ decisions, database identifiers as trusted facts, or confirmation tokens.
 
 from __future__ import annotations
 
+import json
 import re
 from collections import defaultdict, deque
 from typing import Any, Literal
@@ -41,7 +42,12 @@ class StepOutputReference(StrictContract):
 
     ref: Literal["step_output"] = Field(alias="$ref")
     step_id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,47}$")
-    path: str = Field(min_length=1, max_length=240)
+    path: str = Field(
+        min_length=2,
+        max_length=656,
+        pattern=_OUTPUT_PATH.pattern,
+        description="Restricted JSON Pointer, e.g. /id or /data/username",
+    )
 
 
 class PlannedStep(StrictContract):
@@ -170,9 +176,28 @@ class TaskPlanValidationError(ValueError):
         self.code = code
 
 
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Reject duplicate object keys instead of accepting parser-dependent values."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON object key")
+        result[key] = value
+    return result
+
+
+def _reject_non_finite_json(value: str):
+    raise ValueError(f"non-finite JSON number is not allowed: {value}")
+
+
 def parse_task_plan(payload: str) -> TaskPlan:
-    """Parse strict JSON into a graph; no repair or tool execution is attempted."""
+    """Parse bounded, strict JSON into a graph; never repair or execute it."""
     raw = (payload or "").strip()
+    if len(raw) > MAX_PLAN_JSON_CHARS:
+        raise TaskPlanValidationError(
+            "planner response exceeds the maximum size",
+            code="plan_too_large",
+        )
     if raw.startswith("```"):
         first_newline = raw.find("\n")
         if first_newline < 0 or not raw.endswith("```"):
@@ -183,9 +208,19 @@ def parse_task_plan(payload: str) -> TaskPlan:
         raw = raw[first_newline + 1 : -3].strip()
     if not raw:
         raise TaskPlanValidationError("planner response is empty")
+    if len(raw) > MAX_PLAN_JSON_CHARS:
+        raise TaskPlanValidationError(
+            "planner response exceeds the maximum size",
+            code="plan_too_large",
+        )
     try:
-        return TaskPlan.model_validate_json(raw)
-    except (ValidationError, ValueError) as exc:
+        parsed = json.loads(
+            raw,
+            object_pairs_hook=_unique_json_object,
+            parse_constant=_reject_non_finite_json,
+        )
+        return TaskPlan.model_validate(parsed)
+    except (ValidationError, ValueError, RecursionError) as exc:
         raise TaskPlanValidationError(
             "planner response does not match the task-plan contract"
         ) from exc

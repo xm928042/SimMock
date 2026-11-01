@@ -47,7 +47,7 @@ Return exactly one JSON object matching this shape:
 Rules:
 1. Use only tools in the supplied AVAILABLE TOOLS list. Never invent a tool.
 2. Never invent project, API, example, data-source or database IDs. Use a step-output
-   reference such as {"$ref":"step_output","step_id":"create_api","path":"id"} when
+   reference using a restricted JSON Pointer such as {"$ref":"step_output","step_id":"create_api","path":"/id"} when
    a later step needs an earlier step's output, and declare that dependency.
 3. If a required value is not explicit and cannot be resolved from trusted context,
    leave it out and ask a clarification question. Do not guess names, paths, HTTP

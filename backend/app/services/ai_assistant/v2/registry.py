@@ -7,6 +7,7 @@ per-step approval immediately before each write.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Literal
 
@@ -19,6 +20,7 @@ ToolAction = Literal["read", "create", "update", "delete"]
 GrantMode = Literal["none", "conversation_grant", "per_action"]
 ApprovalMode = Literal["none", "per_step"]
 ToolExecutor = Callable[..., Awaitable[dict[str, Any]]]
+_TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]*(?:\\.[a-z][a-z0-9_]*){1,3}$")
 
 
 @dataclass(frozen=True)
@@ -26,6 +28,7 @@ class ToolDefinition:
     name: str
     description: str
     input_model: type[BaseModel]
+    schema_version: str = "1"
     action: ToolAction
     required_rbac: str
     capability: str | None = None
@@ -42,28 +45,54 @@ class ToolDefinition:
         return self.enabled and self.executor is not None
 
     def __post_init__(self) -> None:
-        if not self.name or "." not in self.name:
-            raise ValueError("tool name must be a namespaced name")
-        if not self.description.strip():
+        if not isinstance(self.name, str) or not _TOOL_NAME.fullmatch(self.name):
+            raise ValueError("tool name must be a valid namespaced identifier")
+        if not isinstance(self.description, str) or not self.description.strip():
             raise ValueError("tool description is required")
-        if not issubclass(self.input_model, BaseModel):
+        if not isinstance(self.input_model, type) or not issubclass(self.input_model, BaseModel):
             raise TypeError("input_model must be a Pydantic model")
+        if self.schema_version != "1":
+            raise ValueError("unsupported tool schema_version")
+        if self.action not in ("read", "create", "update", "delete"):
+            raise ValueError("unsupported tool action")
+        if self.grant_mode not in ("none", "conversation_grant", "per_action"):
+            raise ValueError("unsupported grant mode")
+        if self.approval not in ("none", "per_step"):
+            raise ValueError("unsupported approval mode")
+        if not isinstance(self.required_rbac, str) or not self.required_rbac.strip():
+            raise ValueError("every tool must declare required_rbac")
+        if not isinstance(self.idempotent, bool) or not isinstance(self.enabled, bool):
+            raise ValueError("idempotent and enabled must be booleans")
+
         if self.action == "read":
-            if self.grant_mode != "none" or self.approval != "none":
+            if (
+                self.grant_mode != "none"
+                or self.approval != "none"
+                or self.capability is not None
+                or self.grant_action is not None
+            ):
                 raise ValueError("read tools cannot request write grants or approval")
-        else:
-            if not self.required_rbac:
-                raise ValueError("write tools must declare required_rbac")
-            if self.approval != "per_step":
-                raise ValueError("write tools must require per-step user approval")
-            if self.grant_mode == "conversation_grant":
-                if not self.capability or self.grant_action not in ("create", "update"):
-                    raise ValueError("conversation grants need capability and create/update action")
-            elif self.grant_mode == "per_action":
-                if not self.capability or self.grant_action is not None:
-                    raise ValueError("per-action approval must not create a persistent grant")
-            elif self.grant_mode == "none":
-                raise ValueError("write tools need a grant mode")
+            return
+
+        if self.approval != "per_step":
+            raise ValueError("write tools must require per-step user approval")
+        if self.action == "delete":
+            if (
+                self.grant_mode != "per_action"
+                or not self.capability
+                or self.grant_action is not None
+            ):
+                raise ValueError("delete tools require per-action approval, never a grant")
+            return
+
+        if (
+            self.grant_mode != "conversation_grant"
+            or not self.capability
+            or self.grant_action != self.action
+        ):
+            raise ValueError(
+                "create/update tools require a matching conversation grant"
+            )
 
 
 @dataclass(frozen=True)
@@ -124,6 +153,7 @@ class ToolRegistry:
             result.append({
                 "name": tool.name,
                 "description": tool.description,
+                "schema_version": tool.schema_version,
                 "input_schema": tool.input_model.model_json_schema(),
                 "action": tool.action,
                 "requires_project": tool.requires_project,

@@ -8,6 +8,8 @@ import pytest
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.services.ai_assistant.v2.contracts import (
+    MAX_PLAN_JSON_CHARS,
+    StepOutputReference,
     TaskPlan,
     TaskPlanValidationError,
     parse_task_plan,
@@ -19,7 +21,7 @@ from app.services.ai_assistant.v2.registry import ToolDefinition, ToolRegistry
 class CreateInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=3, max_length=40)
-    parent_id: int | None = None
+    parent_id: int | StepOutputReference | None = None
 
 
 async def _execute(*, context: Any, payload: BaseModel) -> dict[str, Any]:
@@ -56,7 +58,7 @@ def test_task_plan_uses_stable_topological_order():
                     "project_id": {
                         "$ref": "step_output",
                         "step_id": "create_project",
-                        "path": "id",
+                        "path": "/id",
                     }
                 },
                 "depends_on": ["create_project"],
@@ -198,7 +200,7 @@ def test_registry_freeze_prevents_runtime_tool_injection():
             description="Not allowed after boot.",
             input_model=CreateInput,
             action="read",
-            required_rbac="",
+            required_rbac="account.project.read",
         ))
 
 
@@ -303,3 +305,94 @@ def test_registry_rejects_write_without_per_step_approval():
             grant_mode="conversation_grant", grant_action="create",
             approval="none", executor=_execute,
         )
+
+
+def test_step_output_reference_accepts_restricted_json_pointer():
+    ref = StepOutputReference.model_validate({
+        "$ref": "step_output", "step_id": "create_project", "path": "/id",
+    })
+    assert ref.path == "/id"
+
+
+@pytest.mark.parametrize("path", [
+    "id", "/__class__", "/__proto__/polluted", "/profile~1username",
+    "/a/b/c/d/e/f/g/h/i",
+])
+def test_step_output_reference_rejects_unsafe_or_ambiguous_paths(path):
+    with pytest.raises(ValidationError):
+        StepOutputReference.model_validate({
+            "$ref": "step_output", "step_id": "step_a", "path": path,
+        })
+
+
+def test_registry_accepts_typed_step_reference_when_schema_declares_it():
+    plan = TaskPlan.model_validate({
+        "goal": "Create two linked projects",
+        "summary": "The second uses the first output.",
+        "steps": [
+            {"step_id": "first_project", "tool": "project.create", "title": "First",
+             "input": {"name": "project_a"}},
+            {"step_id": "second_project", "tool": "project.create", "title": "Second",
+             "input": {"name": "project_b", "parent_id": {
+                 "$ref": "step_output", "step_id": "first_project", "path": "/id"
+             }}, "depends_on": ["first_project"]},
+        ],
+    })
+    review = _registry().review(plan)
+    assert review.ready is True
+    assert review.required_approval_steps == ("first_project", "second_project")
+
+
+def test_parse_task_plan_rejects_duplicate_json_object_keys():
+    raw = '{"plan_version":"2","goal":"safe","goal":"overwritten","summary":"x","steps":[]}'
+    with pytest.raises(TaskPlanValidationError, match="contract"):
+        parse_task_plan(raw)
+
+
+def test_parse_task_plan_rejects_non_finite_json_numbers():
+    raw = '{"plan_version":"2","goal":"safe","summary":"x","steps":[],"extra_number":NaN}'
+    with pytest.raises(TaskPlanValidationError, match="contract"):
+        parse_task_plan(raw)
+
+
+def test_parse_task_plan_rejects_oversized_model_output():
+    with pytest.raises(TaskPlanValidationError) as exc:
+        parse_task_plan(" " + ("x" * (MAX_PLAN_JSON_CHARS + 1)))
+    assert exc.value.code == "plan_too_large"
+
+
+@pytest.mark.parametrize("name", [
+    "exec.run", "../project.create", "Project.create", "x." + ("a" * 130),
+])
+def test_registry_rejects_invalid_tool_names(name):
+    with pytest.raises(ValueError, match="namespaced"):
+        ToolDefinition(
+            name=name, description="Invalid tool identifier.",
+            input_model=CreateInput, action="read",
+            required_rbac="account.project.read",
+        )
+
+
+def test_registry_rejects_unsupported_runtime_action_value():
+    with pytest.raises(ValueError, match="action"):
+        ToolDefinition(
+            name="project.exec", description="Not a supported action.",
+            input_model=CreateInput, action="execute",
+            required_rbac="account.project.read",
+        )
+
+
+def test_registry_delete_must_not_use_conversation_grant():
+    with pytest.raises(ValueError, match="per-action"):
+        ToolDefinition(
+            name="project.delete", description="Delete a project.",
+            input_model=CreateInput, action="delete",
+            required_rbac="account.project.delete", capability="delete",
+            grant_mode="conversation_grant", grant_action="delete",
+            approval="per_step", executor=_execute,
+        )
+
+
+def test_registry_manifest_pins_schema_version():
+    manifest = _registry().model_manifest()
+    assert manifest[0]["schema_version"] == "1"
