@@ -204,20 +204,31 @@ def plan_capability(message: str, context: dict[str, Any] | None = None) -> Plan
                 else "create"
             )
             return Plan("generate_sql", {"keyword": text, "sql_mode": sql_mode})
-        if any(v in text for v in _DELETE_VERBS) and any(o in text or o in lowered
-                                                        for o in _DELETE_OBJECTS):
-            # 从消息里推断对象类型与定位关键词（Task 8 C7 接线）：
-            # 「删除变量 x」→ bank_variable + x；「删除项目 x」→ project + x。
-            obj: str | None = None
-            if "变量" in text:
-                obj = "bank_variable"
-            elif "项目" in text:
-                obj = "project"
-            elif "接口" in text or "api" in lowered:
-                obj = "api"
+        # 删除意图按分句检查：否定/讨论句不弹危险操作卡；多种对象类型同句
+        # 出现时不猜目标类型（例如「删项目里的接口」不能选一个类型硬执行）。
+        for clause in re.split(r"[，。；,;:：\n!?！？]", text):
+            verb_positions = [
+                (clause.find(v), v) for v in _DELETE_VERBS if v in clause
+            ]
+            if not verb_positions:
+                continue
+            verb_pos, _verb = min(verb_positions)
+            prefix = clause[:verb_pos].strip()
+            if (_CREATE_NEGATED_PREFIX_RE.search(prefix)
+                    or _CREATE_NON_ACTION_PREFIX_RE.search(prefix)):
+                continue
+            object_types: list[str] = []
+            if "变量" in clause:
+                object_types.append("bank_variable")
+            if "项目" in clause:
+                object_types.append("project")
+            if "接口" in clause or "api" in clause.lower():
+                object_types.append("api")
+            if len(object_types) != 1:
+                continue
             return Plan("delete_targets", {
-                "keyword": extract_delete_keyword(text),
-                "object_type": obj,
+                "keyword": extract_delete_keyword(clause),
+                "object_type": object_types[0],
             })
 
     # 1) 导航：动词 + 目标别名同时出现才算（避免「设置怎么配」被当成跳转）

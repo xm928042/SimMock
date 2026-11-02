@@ -221,6 +221,26 @@ def test_delete_intent_detected():
     plan = plan_capability("删除这个接口", {"project_id": 3})
     assert plan.capability == "delete_targets"
 
+def test_delete_intent_rejects_negated_discussion_and_mixed_targets():
+    """否定/讨论语句不生成删除卡；同句混合对象类型时不猜目标。"""
+    for message in (
+        "不要删除接口 /users",
+        "不需要删除变量 g1",
+        "请勿删除项目 demo-99",
+        "讨论删除接口 /users 的风险",
+        "建议删除项目 demo-99",
+        "删除项目 demo-99 和接口 /users",
+    ):
+        assert plan_capability(message).capability != "delete_targets", message
+
+
+def test_delete_intent_after_negated_clause_is_still_detected():
+    """前一分句否定、后一分句明确删除时，只识别后一条指令。"""
+    plan = plan_capability("不要删除接口 /users；请删除变量 g1")
+    assert plan.capability == "delete_targets"
+    assert plan.args["object_type"] == "bank_variable"
+    assert plan.args["keyword"] == "g1"
+
 
 def test_delete_with_var_keyword():
     """删除变量/项目也命中。"""
