@@ -387,7 +387,9 @@ class ToolRegistry:
                         ),
                         severity="clarification" if missing else "error",
                     ))
-            except (TypeError, ValueError):
+            except Exception:
+                # Input schemas are application-owned, but a broken custom
+                # validator must still fail closed without leaking exception text.
                 issues.append(ToolValidationIssue(
                     step_id=step.step_id,
                     code="invalid_input",

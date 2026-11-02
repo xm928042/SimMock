@@ -227,7 +227,7 @@ def test_registry_resolves_clarification_path_through_nested_model():
     assert not any(issue.code == "invalid_clarification_field" for issue in review.issues)
 
 
-def test_registry_converts_validator_typeerror_to_blocking_issue():
+def test_registry_converts_validator_runtime_error_to_blocking_issue():
     class BrokenInput(BaseModel):
         model_config = ConfigDict(extra="forbid", strict=True)
         name: str
@@ -235,7 +235,7 @@ def test_registry_converts_validator_typeerror_to_blocking_issue():
         @field_validator("name")
         @classmethod
         def reject_due_to_bug(cls, value: str) -> str:
-            raise TypeError("internal validator detail")
+            raise RuntimeError("internal validator detail")
 
     registry = ToolRegistry()
     registry.register(ToolDefinition(
@@ -391,6 +391,24 @@ def test_planner_context_omits_absolute_url_and_string_ids():
     assert '"project_id"' not in body
     assert '"api_id"' not in body
     assert "secret-value" not in body
+
+
+def test_planner_rejects_non_text_request():
+    with pytest.raises(ValueError, match="must be text"):
+        build_planner_messages(
+            request=123,  # type: ignore[arg-type]
+            context=None,
+            registry=_registry(),
+        )
+
+
+def test_planner_rejects_oversized_request_without_silent_truncation():
+    with pytest.raises(ValueError, match="4000-character limit"):
+        build_planner_messages(
+            request="x" * 4001,
+            context=None,
+            registry=_registry(),
+        )
 
 
 def test_planner_prompt_does_not_ask_for_unavailable_capability():
