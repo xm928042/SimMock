@@ -28,6 +28,7 @@
               <el-tag size="small" :type="statusType(step.status)">{{ statusLabel(step.status) }}</el-tag>
             </div>
             <pre v-if="step.error_code" class="v2-error">{{ step.error_code }}</pre>
+            <div class="v2-input-preview"><small>{{ t('aiAssistant.v2Inputs') }}</small><pre>{{ JSON.stringify(step.input, null, 2) }}</pre><small v-if="step.depends_on.length">{{ t('aiAssistant.v2DependsOn') }}: {{ step.depends_on.join(', ') }}</small></div>
             <div v-if="step.status === 'awaiting_approval' && step.approval_digest" class="v2-approval">
               <span>{{ t('aiAssistant.v2ApprovalRequired') }}</span>
               <el-button size="small" type="primary" @click="approve(task, step)">
@@ -134,6 +135,8 @@ onUnmounted(() => { if (refreshHandle) clearInterval(refreshHandle) })
 .v2-steps { display:flex; flex-direction:column; gap:10px; padding-left:22px; }
 .v2-steps li { padding:8px 0; border-bottom:1px solid var(--mp-color-border-light); }
 .v2-step-name { font-size:13px; overflow-wrap:anywhere; }
+.v2-input-preview { margin-top:8px; padding:8px; border-radius:var(--mp-radius-sm); background:var(--mp-color-bg-soft); }
+.v2-input-preview pre { max-height:160px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font-size:11px; }
 .v2-error { color:var(--mp-color-danger); }
 .v2-output,.v2-error { max-height:180px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; }
 .v2-approval { justify-content:flex-start; flex-wrap:wrap; margin-top:8px; }
