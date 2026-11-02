@@ -377,6 +377,43 @@ async def test_delete_action_unique_match_builds_card(session):
     ]
 
 
+async def test_delete_api_action_preserves_leading_slash(session):
+    """API path `/users` 必须原样定位，不能被 token 提取器剥成 `users`。"""
+    from app.models.api import Api
+    from app.models.project import Project
+    from app.models.user import User
+    from app.models.ai_conversation import AIConversation
+    from app.services.ai_assistant.runner import run_assistant_turn
+
+    u = User(username="t7delapi", password_hash="x")
+    session.add(u)
+    await session.commit()
+    await session.refresh(u)
+    p = Project(code="t7delapi", name="t7delapi", owner_id=u.id)
+    session.add(p)
+    await session.commit()
+    await session.refresh(p)
+    api = Api(project_id=p.id, directory_id=0, method="GET", path="/users")
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    conv = AIConversation(project_id=p.id, user_id=u.id, scope="global",
+                          kind="assistant", title="t")
+    session.add(conv)
+    await session.commit()
+    await session.refresh(conv)
+
+    turn = await run_assistant_turn(
+        session, u, conversation_id=conv.id,
+        message="删除接口 /users", locale="zh-CN",
+        context={"project_id": p.id},
+    )
+    assert turn.action is not None, "唯一 API path 应生成 delete 卡"
+    assert turn.action["target_type"] == "api"
+    assert turn.action["targets"] == [
+        {"id": api.id, "type": "api", "name": "/users"},
+    ]
+
 async def test_delete_action_ambiguous_or_missing_falls_back(session):
     """零匹配/多匹配不猜（D15）：action 为 None 回手册，不执行任何删除。"""
     from app.models.bank_variable import BankVariable
