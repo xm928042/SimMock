@@ -1669,7 +1669,7 @@ async def plan_v2_task(
     if payload.project_id is not None and target is None:
         raise AppError(ErrorCode.FORBIDDEN, "无权访问指定项目")
     settings = await resolve_ai_settings(
-        session, await session.get(Project, target) if target else None,
+        session, target,
         user=current_user,
         preferred_config_id=conversation.selected_config_id if target is None else None,
     )
