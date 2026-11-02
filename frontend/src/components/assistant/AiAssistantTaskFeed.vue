@@ -80,6 +80,8 @@ const loading = ref(false)
 let timer: ReturnType<typeof setInterval> | undefined
 
 async function refresh() {
+  if (loading.value) return
+  const conversationId = props.conversationId
   loading.value = true
   try {
     // A new/empty chat has no task history of its own. Never fall back to the
@@ -89,7 +91,9 @@ async function refresh() {
       tasks.value = []
       return
     }
-    tasks.value = await listV2Tasks(props.conversationId)
+    const nextTasks = await listV2Tasks(conversationId)
+    if (props.conversationId !== conversationId) return
+    tasks.value = nextTasks
     for (const task of tasks.value) {
       planDrafts.value[task.id] ??= JSON.stringify(task.plan, null, 2)
       clarificationDrafts.value[task.id] ??= {}
@@ -113,7 +117,8 @@ async function submitClarifications(task: V2Task) {
       .map(q => [q.key, clarificationDrafts.value[task.id][q.key].trim()]),
   )
   try {
-    await answerV2Clarifications(task.id, answers)
+    const updated = await answerV2Clarifications(task.id, answers)
+    planDrafts.value[task.id] = JSON.stringify(updated.plan, null, 2)
     await refresh()
     ElMessage.success(t('aiAssistant.v2AnswersSaved'))
   } catch { /* API interceptor displays the error */ }
@@ -121,7 +126,8 @@ async function submitClarifications(task: V2Task) {
 async function savePlan(task: V2Task) {
   try {
     const plan = JSON.parse(planDrafts.value[task.id] || '') as Record<string,unknown>
-    await updateV2TaskPlan(task.id, plan)
+    const updated = await updateV2TaskPlan(task.id, plan)
+    planDrafts.value[task.id] = JSON.stringify(updated.plan, null, 2)
     await refresh()
     ElMessage.success(t('aiAssistant.v2PlanSaved'))
   } catch { ElMessage.error(t('aiAssistant.v2PlanEditFailed')) }
