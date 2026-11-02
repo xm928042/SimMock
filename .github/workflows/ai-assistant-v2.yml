@@ -53,7 +53,10 @@ jobs:
           MOCKAPI_TEST_DB_URL: mysql+aiomysql://root:root@127.0.0.1:13306/mockapi_test
         run: pytest -q tests/test_ai_assistant_v2_planner.py
 
+  # Full regression is a PR/phase-acceptance gate, not a duplicate on every push.
+  # The ordinary CI backend job already runs it when backend paths change.
   backend-regression:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     services:
       mysql:
