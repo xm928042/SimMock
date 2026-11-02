@@ -139,7 +139,9 @@ onUnmounted(() => { if (refreshHandle) clearInterval(refreshHandle) })
 .v2-header,.v2-task-head,.v2-step-main,.v2-task-actions,.v2-approval { display:flex; align-items:center; justify-content:space-between; gap:12px; }
 .v2-header h2 { margin:0; font-size:20px; }
 .v2-header p,.v2-task-title small { margin:4px 0 0; color:var(--mp-color-text-secondary); font-size:12px; }
-.v2-plan-editor { margin:10px 0; padding:10px; border:1px solid var(--mp-color-border); border-radius:var(--mp-radius-sm); }\n.v2-plan-editor summary { cursor:pointer; margin-bottom:8px; font-size:13px; }\n.v2-planner { display:flex; flex-direction:column; gap:8px; padding:14px; border:1px solid var(--mp-color-border); border-radius:var(--mp-radius-lg); background:var(--mp-color-bg-card); }
+.v2-plan-editor { margin:10px 0; padding:10px; border:1px solid var(--mp-color-border); border-radius:var(--mp-radius-sm); }
+.v2-plan-editor summary { cursor:pointer; margin-bottom:8px; font-size:13px; }
+.v2-planner { display:flex; flex-direction:column; gap:8px; padding:14px; border:1px solid var(--mp-color-border); border-radius:var(--mp-radius-lg); background:var(--mp-color-bg-card); }
 .v2-planner-actions { display:flex; justify-content:flex-end; }
 .v2-task-list { display:flex; flex-direction:column; gap:12px; }
 .v2-task { padding:16px; border:1px solid var(--mp-color-border); border-radius:var(--mp-radius-lg); background:var(--mp-color-bg-card); }
