@@ -118,7 +118,7 @@
           </button>
           <template #dropdown>
             <el-dropdown-menu>
-              <el-dropdown-item command="0">{{ t('aiAssistant.settingsDefault') }}</el-dropdown-item>
+              <el-dropdown-item command="0">{{ t('aiAssistant.modelPersonalDefault') }}</el-dropdown-item>
               <el-dropdown-item v-for="item in modelOptions" :key="item.id" :command="String(item.id)">
                 {{ item.name }} · {{ item.model }}
               </el-dropdown-item>
