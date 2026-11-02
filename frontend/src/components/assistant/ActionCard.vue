@@ -157,14 +157,17 @@
       <ul class="ai-del-list">
         <li>
           <span class="ai-del-name">{{ t('aiAssistant.actionProjectCode') }}</span>
-          <span class="ai-del-meta">{{ card.code ?? '—' }}</span>
+          <input v-model="projectCode" class="ai-project-input" :placeholder="t('aiAssistant.actionProjectCodePlaceholder')" />
         </li>
         <li>
           <span class="ai-del-name">{{ t('aiAssistant.actionProjectName') }}</span>
-          <span class="ai-del-meta">{{ card.name ?? '—' }}</span>
+          <input v-model="projectName" class="ai-project-input" :placeholder="t('aiAssistant.actionProjectNamePlaceholder')" />
         </li>
       </ul>
       <div class="ai-card-acts">
+        <button type="button" class="ai-btn ai-btn--primary" :disabled="!projectCode.trim() || !projectName.trim()" @click="emit('complete-project', { code: projectCode, name: projectName })">
+          {{ t('aiAssistant.actionProjectComplete') }}
+        </button>
         <button type="button" class="ai-btn ai-btn--primary" :disabled="!card.payload_digest" @click="emit('confirm')">
           {{ t('aiAssistant.actionConfirm') }}
         </button>
@@ -188,7 +191,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { CircleCheck, Document, Key, WarningFilled } from '@element-plus/icons-vue'
 
@@ -213,9 +216,12 @@ const emit = defineEmits<{
   (e: 'cancel'): void
   (e: 'grant'): void
   (e: 'undo'): void
+  (e: 'complete-project', values: { code: string; name: string }): void
 }>()
 
 const { t } = useI18n()
+const projectCode = ref(props.card.code ?? '')
+const projectName = ref(props.card.name ?? '')
 
 /** 删除动作没有撤销实现（M15），不显示必失败的「撤销」。 */
 const undoable = computed(() => props.card.capability !== 'delete')
@@ -427,6 +433,16 @@ const recoverText = computed(() =>
 }
 .ai-impact-recover {
   color: var(--mp-color-danger);
+}
+.ai-project-input {
+  width: 100%;
+  min-width: 0;
+  padding: 4px 7px;
+  border: 1px solid var(--mp-color-border);
+  border-radius: var(--mp-radius-sm);
+  background: var(--mp-color-bg-card);
+  color: var(--mp-color-text-primary);
+  font-size: 12px;
 }
 .ai-card-warning {
   margin: 0 0 4px;
