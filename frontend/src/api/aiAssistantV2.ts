@@ -5,6 +5,7 @@ export interface V2Step {
   tool_name: string
   status: string
   input: Record<string, unknown>
+  depends_on: string[]
   output: Record<string, unknown> | null
   error_code: string | null
   approval_digest: string | null
