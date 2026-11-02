@@ -101,7 +101,14 @@ def _looks_like_create_project(text: str) -> bool:
             # 标点后的描述仍属于同一候选的后缀（「新增项目，为什么…」），
             # 不能因逗号打断 startswith 检查而把问句误认成创建。
             suffix = suffix.lstrip("，。；,;:： 　")
-            if not suffix.startswith(_CREATE_OBJECT_SUFFIXES):
+            # 字段赋值是创建指令的一部分（「新增项目，名称叫 X」），不是
+            # 「项目名称规范」这类名词短语；只有字段名后跟赋值连接词才放行。
+            field_assignment = any(
+                suffix.startswith(field)
+                and suffix[len(field):].startswith(("叫", "为", "是", ":", "：", " "))
+                for field in ("项目名称", "项目名字", "项目名", "名称", "名字")
+            )
+            if field_assignment or not suffix.startswith(_CREATE_OBJECT_SUFFIXES):
                 return True
     return False
 
