@@ -120,7 +120,17 @@ async def request_cancel(session: AsyncSession, *, task_id: int,
     if task.status in {"completed", "cancelled"}:
         raise WorkflowError("task_not_cancellable")
     task.cancel_requested = 1
-    task.status = "cancelling"
+    steps = await task_steps(session, task_id=task.id)
+    running = False
+    for step in steps:
+        if step.status == "running":
+            running = True
+        elif step.status in {"pending", "awaiting_approval", "failed", "blocked"}:
+            step.status = "cancelled"
+            step.finished_at = _utcnow()
+    task.status = "cancelling" if running else "cancelled"
+    if not running:
+        task.completed_at = _utcnow()
     await session.commit()
     await session.refresh(task)
     return task
