@@ -40,6 +40,8 @@ class TupleClarificationInput(BaseModel):
     mixed: tuple[int, UnionBranchA]
     uniform: tuple[UnionBranchA, UnionBranchB]
     variadic: tuple[UnionBranchA, ...]
+    mixed_items: list[int | UnionBranchA]
+    uniform_items: list[UnionBranchA | UnionBranchB]
 
 
 class CreateInput(BaseModel):
@@ -1172,3 +1174,15 @@ def test_clarification_path_in_fixed_tuple_requires_every_position_to_support_it
     assert not _input_field_path_exists(TupleClarificationInput, "input.mixed.shared")
     assert _input_field_path_exists(TupleClarificationInput, "input.uniform.shared")
     assert _input_field_path_exists(TupleClarificationInput, "input.variadic.shared")
+
+
+def test_clarification_path_in_collection_union_requires_every_element_variant():
+    assert not _input_field_path_exists(
+        TupleClarificationInput, "input.mixed_items.shared"
+    )
+    assert _input_field_path_exists(
+        TupleClarificationInput, "input.uniform_items.shared"
+    )
+    assert not _input_field_path_exists(
+        TupleClarificationInput, "input.uniform_items.only_a"
+    )
