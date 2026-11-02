@@ -11,6 +11,7 @@
     个人 AI 配置：从右上角用户菜单打开。挂在 AppShell 之外，确保所有登录页
     都能显示该对话框。
   -->
+  <AiAssistantDock v-if="showDock" />
   <PersonalAiSettings v-if="showDock" v-model:visible="personalAiVisible" />
   <!--
     手册抽屉：v-if 而非 v-show —— ManualDrawer 靠 visible 的 false→true 重新
@@ -28,6 +29,7 @@ import { computed, provide, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
 import PersonalAiSettings from '@/components/assistant/PersonalAiSettings.vue'
+import AiAssistantDock from '@/components/assistant/AiAssistantDock.vue'
 import ManualDrawer from '@/components/workbench/ManualDrawer.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useManualStore } from '@/stores/manual'
