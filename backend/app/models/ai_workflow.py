@@ -6,7 +6,7 @@ remain proposals until reviewed by the registry and authorized at execution.
 """
 from datetime import datetime, timezone
 
-from sqlalchemy import Column, ForeignKey, Index, Integer, JSON, String, Text, text
+from sqlalchemy import Column, Index, Integer, JSON, String, Text, text
 
 from app.db import Base
 from app.models.types import UTCDateTime
@@ -20,12 +20,9 @@ class AIWorkflowTask(Base):
     __tablename__ = "mockplat_ai_workflow_tasks"
 
     id = Column(Integer, primary_key=True)
-    user_id = Column(Integer, ForeignKey("mockplat_users.id", ondelete="CASCADE"),
-                     nullable=False, index=True)
-    conversation_id = Column(Integer, ForeignKey("mockplat_ai_conversations.id",
-                         ondelete="SET NULL"), nullable=True, index=True)
-    project_id = Column(Integer, ForeignKey("mockplat_projects.id", ondelete="SET NULL"),
-                        nullable=True, index=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    conversation_id = Column(Integer, nullable=True, index=True)
+    project_id = Column(Integer, nullable=True, index=True)
     request_text = Column(Text, nullable=False)
     context_json = Column(JSON, nullable=True)
     goal = Column(String(1000), nullable=False)
@@ -54,8 +51,7 @@ class AIWorkflowStep(Base):
     __tablename__ = "mockplat_ai_workflow_steps"
 
     id = Column(Integer, primary_key=True)
-    task_id = Column(Integer, ForeignKey("mockplat_ai_workflow_tasks.id",
-                     ondelete="CASCADE"), nullable=False, index=True)
+    task_id = Column(Integer, nullable=False, index=True)
     step_key = Column(String(48), nullable=False)
     tool_name = Column(String(120), nullable=False)
     schema_version = Column(String(16), nullable=False, default="1", server_default="1")
