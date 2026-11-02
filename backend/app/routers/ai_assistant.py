@@ -1574,7 +1574,8 @@ async def plan_v2_task(
     )
     from app.services.ai_assistant.v2.tools import build_registry
     from app.services.ai_assistant.v2.workflow import create_task as create_v2_task
-    from app.services.ai_assist import _call_llm
+    from app.services.ai_assist import _call_llm, get_last_model, get_last_usage
+    from app.services.ai_usage import record_usage
 
     conversation = None
     if payload.conversation_id is not None:
@@ -1601,6 +1602,12 @@ async def plan_v2_task(
     )
     try:
         raw = await _call_llm(settings, messages)
+        cfg = await session.get(AIConfig, settings.ai_config_id) if settings.ai_config_id else None
+        await record_usage(
+            session, project_id=target, user_id=current_user.id,
+            model=get_last_model() or settings.model,
+            usage=get_last_usage(), cfg=cfg,
+        )
         plan, review = parse_and_review_plan(raw, registry=registry)
     except Exception as exc:
         raise AppError(ErrorCode.BAD_REQUEST, "AI 任务规划失败，请调整描述后重试") from exc
