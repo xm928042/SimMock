@@ -55,3 +55,13 @@ export async function grantV2Step(taskId: number, stepKey: string): Promise<V2Ta
 export async function runV2TaskStep(taskId: number): Promise<V2Task> {
   return (await api.post<V2Task>(`${BASE}/${taskId}/run`)).data
 }
+
+export async function pauseV2Task(id: number): Promise<V2Task> {
+  return (await api.post<V2Task>(`${BASE}/${id}/pause`)).data
+}
+export async function resumeV2Task(id: number): Promise<V2Task> {
+  return (await api.post<V2Task>(`${BASE}/${id}/resume`)).data
+}
+export async function retryV2Step(taskId: number, stepKey: string): Promise<V2Task> {
+  return (await api.post<V2Task>(`${BASE}/${taskId}/steps/${encodeURIComponent(stepKey)}/retry`)).data
+}
