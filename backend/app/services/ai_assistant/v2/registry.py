@@ -74,11 +74,11 @@ def _input_key_to_model_field(model: type[BaseModel], key: str) -> str | None:
 
 
 
-def _input_field_path_exists(model: type[BaseModel], path: str) -> bool:
-    """Resolve clarification paths against the declared tool input schema."""
-    if not path.startswith("input."):
-        return False
-    segments = path[len("input.") :].split(".")
+def _model_field_path_exists(
+    model: type[BaseModel],
+    segments: list[str],
+) -> bool:
+    """Resolve dot-separated field segments inside a Pydantic model."""
     current_model = model
     for index, segment in enumerate(segments):
         field_name = _input_key_to_model_field(current_model, segment)
@@ -94,8 +94,8 @@ def _input_field_path_exists(model: type[BaseModel], path: str) -> bool:
             if isinstance(candidate, type)
             and issubclass(candidate, BaseModel)
         ]
-        remaining = ".".join(segments[index + 1 :])
-        if any(_input_field_path_exists(nested, remaining) for nested in nested_models):
+        remaining = segments[index + 1 :]
+        if any(_model_field_path_exists(nested, remaining) for nested in nested_models):
             return True
         mapping_annotations = (annotation, *get_args(annotation))
         if any(get_origin(candidate) is dict for candidate in mapping_annotations):
@@ -104,6 +104,13 @@ def _input_field_path_exists(model: type[BaseModel], path: str) -> bool:
             return True
         return False
     return False
+
+
+def _input_field_path_exists(model: type[BaseModel], path: str) -> bool:
+    """Resolve an input-prefixed clarification path against the tool schema."""
+    if not path.startswith("input."):
+        return False
+    return _model_field_path_exists(model, path[len("input.") :].split("."))
 
 
 def _has_untyped_step_output_reference(raw: Any, validated: Any) -> bool:
