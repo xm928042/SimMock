@@ -33,6 +33,7 @@ class AIWorkflowTask(Base):
     status = Column(String(32), nullable=False, default="draft", server_default="draft",
                      index=True)
     cancel_requested = Column(Integer, nullable=False, default=0, server_default="0")
+    pause_requested = Column(Integer, nullable=False, default=0, server_default="0")
     lease_owner = Column(String(100), nullable=True)
     lease_expires_at = Column(UTCDateTime, nullable=True)
     last_error_code = Column(String(80), nullable=True)
