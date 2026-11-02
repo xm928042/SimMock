@@ -231,7 +231,7 @@ const required = [
   'actionGrantBody', 'actionDiffTitle', 'actionDeleteTitle',
   'actionIrrecoverable', 'actionImpact', 'actionApplied', 'actionApplyFailed',
   'actionUndone', 'actionUndoFailed', 'actionExpired', 'actionManualHint',
-  'actionPreviewing', 'actionPreviewFailed',
+  'actionPreviewing', 'actionPreviewFailed', 'actionPreviewRetry',
   // C8 SQL 卡（M-3 接线）：标题、保存说明、名称、试运行两态、生成说明
   'actionSqlDiffTitle', 'actionSqlSaveHint', 'actionSqlName',
   'actionSqlRunOk', 'actionSqlRunFailed', 'actionSqlExplain',
