@@ -306,6 +306,8 @@ def test_extract_delete_keyword_strips_verb_and_object():
     assert extract_delete_keyword("删除变量 t7delvar") == "t7delvar"
     assert extract_delete_keyword("把 g1 这个变量删掉") == "g1"
     assert extract_delete_keyword("删除项目 demo-99") == "demo-99"
+    assert extract_delete_keyword("删除接口 /users") == "/users"
+    assert extract_delete_keyword("删除接口 /users/{id}。") == "/users/{id}"
     assert extract_delete_keyword("删除这个接口") == ""
 
 
@@ -327,6 +329,7 @@ def test_delete_plan_carries_object_type():
     assert plan2.args["object_type"] == "project"
     plan3 = plan_capability("删除接口 /users")
     assert plan3.args["object_type"] == "api"
+    assert plan3.args["keyword"] == "/users"
 
 
 # ---------------------------------------------------------------------------
