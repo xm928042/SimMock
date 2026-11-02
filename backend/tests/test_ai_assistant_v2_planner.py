@@ -872,6 +872,33 @@ def test_task_plan_rejects_unknown_clarification_step():
         })
 
 
+def test_registry_revalidates_plan_after_nested_list_mutation():
+    plan = TaskPlan.model_validate({
+        "goal": "Create a project",
+        "summary": "One proposed write.",
+        "steps": [{
+            "step_id": "create_project",
+            "tool": "project.create",
+            "title": "Create project",
+            "input": {"name": "demo"},
+        }],
+        "clarifications": [{
+            "key": "project.name",
+            "prompt": "Which name?",
+            "required": False,
+            "step_id": "create_project",
+            "field_path": "input.name",
+        }],
+    })
+    # validate_assignment cannot intercept mutation inside a nested list.
+    plan.clarifications[0].step_id = "missing_step"
+
+    review = _registry().review(plan)
+    assert review.ready is False
+    assert review.required_approval_steps == ()
+    assert review.blocking_errors[0].code == "invalid_plan_state"
+
+
 def test_task_plan_rejects_extra_model_control_fields():
     with pytest.raises(ValidationError):
         TaskPlan.model_validate({
