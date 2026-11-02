@@ -344,8 +344,11 @@ async def execute_next_step(
         await session.commit()
 
     refreshed_steps = await task_steps(session, task_id=task.id)
+    await session.refresh(task)
     if task.cancel_requested:
         task.status = "cancelling"
+    elif task.pause_requested:
+        task.status = "paused"
     elif all(item.status == "completed" for item in refreshed_steps):
         task.status = "completed"
         task.completed_at = _utcnow()
