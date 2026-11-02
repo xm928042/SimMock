@@ -93,6 +93,7 @@ export interface AssistantStreamPayload {
   message: string
   /** 缺省取当前界面语言；错误与确认卡的文案由后端按它本地化。 */
   locale?: string
+  selected_config_id?: number | null
   context?: AssistantContext | Record<string, never>
   /** 用户点「停止」时中断读取（P1 只停渲染，上游调用已完成）。 */
   signal?: AbortSignal
