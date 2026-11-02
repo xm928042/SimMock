@@ -4,7 +4,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
@@ -12,7 +11,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.ai_workflow import AIWorkflowTask, AIWorkflowStep
-from app.services.ai_assistant.v2.contracts import StepOutputReference, TaskPlan
+from app.services.ai_assistant.v2.contracts import TaskPlan
 from app.services.ai_assistant.v2.registry import ToolRegistry
 
 
@@ -301,7 +300,6 @@ async def execute_next_step(
             stale.finished_at = now
         else:
             stale.status = "pending"
-    by_key = {step.step_key: step for step in steps}
     outputs = {step.step_key: step.output_json for step in steps
                if step.status == "completed"}
     plan = TaskPlan.model_validate(task.plan_json)
@@ -328,7 +326,7 @@ async def execute_next_step(
             ):
                 step.status = "awaiting_approval"
                 continue
-        ready = (step, planned, definition)
+        ready = (step, definition)
         break
 
     if ready is None:
@@ -345,7 +343,7 @@ async def execute_next_step(
         await session.refresh(task)
         return task
 
-    step, planned, definition = ready
+    step, definition = ready
     if step.lease_expires_at and step.lease_expires_at > _utcnow() and step.lease_owner != worker_id:
         raise WorkflowError("step_already_leased")
     step.status = "running"
