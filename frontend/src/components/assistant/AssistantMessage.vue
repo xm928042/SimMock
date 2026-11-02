@@ -47,6 +47,7 @@
         @cancel="emit('action-cancel', message.action)"
         @grant="emit('action-grant', message.action)"
         @undo="emit('action-undo', message.action)"
+        @complete-project="(values) => emit('project-complete', message.action, values)"
       />
     </div>
   </div>
@@ -69,6 +70,7 @@ const emit = defineEmits<{
   (e: 'action-cancel', card: ActionCardState): void
   (e: 'action-grant', card: ActionCardState): void
   (e: 'action-undo', card: ActionCardState): void
+  (e: 'project-complete', card: ActionCardState, values: { code: string; name: string }): void
 }>()
 
 const { t } = useI18n()
