@@ -10,7 +10,8 @@ from __future__ import annotations
 import inspect
 import re
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Literal, get_args, get_origin
+import types
+from typing import Any, Awaitable, Callable, Literal, Union, get_args, get_origin
 
 from pydantic import BaseModel, ValidationError
 
@@ -98,6 +99,14 @@ def _annotation_field_path_exists(annotation: Any, segments: list[str]) -> bool:
         # as valid (dict[str, str] must not accept input.meta.owner.name).
         value_type = args[1] if len(args) > 1 else Any
         return _annotation_field_path_exists(value_type, segments[1:])
+    if origin in (Union, types.UnionType):
+        # A path is safe only when every possible union variant declares it.
+        # Otherwise clarification validity depends on an unresolved runtime variant.
+        variants = [arg for arg in args if arg is not type(None)]
+        return bool(variants) and all(
+            _annotation_field_path_exists(arg, segments)
+            for arg in variants
+        )
     if origin is not None:
         return any(
             _annotation_field_path_exists(arg, segments)
