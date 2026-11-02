@@ -19,9 +19,17 @@
     <p v-if="showPreviewState && card.hydrating" class="ai-card-meta">
       {{ t('aiAssistant.actionPreviewing') }}
     </p>
-    <p v-else-if="showPreviewState && card.preview_failed" class="ai-card-warning">
-      {{ t('aiAssistant.actionPreviewFailed') }}
-    </p>
+    <div v-else-if="showPreviewState && card.preview_failed" class="ai-preview-recovery" role="alert">
+      <p class="ai-card-warning">{{ t('aiAssistant.actionPreviewFailed') }}</p>
+      <button
+        type="button"
+        class="ai-btn"
+        :disabled="card.hydrating"
+        @click="emit('retry')"
+      >
+        {{ card.hydrating ? t('aiAssistant.actionPreviewing') : t('aiAssistant.actionPreviewRetry') }}
+      </button>
+    </div>
 
     <!-- 授权卡 -->
     <template v-if="card.kind === 'grant'">
@@ -213,6 +221,7 @@ const emit = defineEmits<{
   (e: 'cancel'): void
   (e: 'grant'): void
   (e: 'undo'): void
+  (e: 'retry'): void
 }>()
 
 const { t } = useI18n()
@@ -427,6 +436,16 @@ const recoverText = computed(() =>
 }
 .ai-impact-recover {
   color: var(--mp-color-danger);
+}
+.ai-preview-recovery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.ai-preview-recovery .ai-card-warning {
+  margin: 0;
 }
 .ai-card-warning {
   margin: 0 0 4px;
