@@ -23,7 +23,8 @@ const requiredTokens = [
   '--mp-shadow-lg',
 ]
 for (const token of requiredTokens) {
-  assert.match(root, new RegExp(`^\\s*${token.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}\\s*:`, 'm'), `root token ${token} must remain declared`)
+  assert.ok(root.split('\n').some((line) => line.trimStart().startsWith(`${token}:`)), `root token ${token} must remain declared`)
+  assertions += 1
 }
 
 for (const alias of [

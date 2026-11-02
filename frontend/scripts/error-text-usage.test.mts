@@ -175,6 +175,13 @@ for (const abs of walk(SRC).sort()) {
 yes(hits.length === 0, `没有绕过真源的错误文案取值（${hits.length} 处）`,
   hits.join('\n    '))
 
+const clientSource = readFileSync(join(SRC, 'api/client.ts'), 'utf8')
+yes(clientSource.includes('appErrorText(objectData)'),
+  'Axios 响应拦截器先解析 message_key，再回退后端 message')
+const projectListSource = readFileSync(join(SRC, 'views/ProjectListView.vue'), 'utf8')
+yes(projectListSource.includes('specificErrorText(e)'),
+  '项目列表错误态走 specificErrorText，保留页面自己的最终兜底')
+
 /* ALLOW 里的条目必须真的还在文件里：否则就是腐烂的豁免。 */
 const stale: string[] = []
 for (const [key, why] of Object.entries(ALLOW)) {

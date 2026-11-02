@@ -21,6 +21,7 @@ export function useScrollHint(target: Ref<HTMLElement | null | undefined>) {
   let observedElement: HTMLElement | null = null
   let resizeObserver: ResizeObserver | null = null
   let mutationObserver: MutationObserver | null = null
+  const observedChildren = new Set<Element>()
 
   const sync = () => {
     const element = target.value
@@ -30,8 +31,18 @@ export function useScrollHint(target: Ref<HTMLElement | null | undefined>) {
 
   const observeChildren = () => {
     if (!resizeObserver || !observedElement) return
-    for (const child of Array.from(observedElement.children)) {
-      resizeObserver.observe(child)
+    const current = new Set(Array.from(observedElement.children))
+    for (const child of observedChildren) {
+      if (!current.has(child)) {
+        resizeObserver.unobserve(child)
+        observedChildren.delete(child)
+      }
+    }
+    for (const child of current) {
+      if (!observedChildren.has(child)) {
+        resizeObserver.observe(child)
+        observedChildren.add(child)
+      }
     }
   }
 
@@ -40,11 +51,12 @@ export function useScrollHint(target: Ref<HTMLElement | null | undefined>) {
       observedElement.removeEventListener('load', sync, true)
       observedElement.classList.remove(SCROLL_HINT_CLASS)
     }
-    window.removeEventListener('resize', sync)
+    if (typeof window !== 'undefined') window.removeEventListener('resize', sync)
     resizeObserver?.disconnect()
     mutationObserver?.disconnect()
     resizeObserver = null
     mutationObserver = null
+    observedChildren.clear()
     observedElement = null
   }
 

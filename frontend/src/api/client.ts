@@ -12,7 +12,7 @@
  */
 import axios, { type AxiosRequestConfig } from 'axios'
 import { ElMessage } from 'element-plus'
-import { detailToUserText, transportErrorText } from '@/utils/errorText'
+import { appErrorText, detailToUserText, transportErrorText } from '@/utils/errorText'
 import { i18n } from '../locales/index.ts'
 
 declare module 'axios' {
@@ -104,9 +104,11 @@ api.interceptors.response.use(
     // - 避免弹 “[object Object]”
     // - 不把 pydantic 英文原文（"Input should be less than or equal to 100"）透给用户；
     //   映射表里没有的 type 走通用兜底「参数不合法」，而不是原样透传 msg
-    const detailMsg = detailToUserText(data?.detail)
+    const objectData = data && typeof data === 'object' ? data as Record<string, unknown> : null
     const backendText =
-      data?.message || detailMsg || (typeof data === 'string' ? data : '')
+      appErrorText(objectData) ||
+      detailToUserText(objectData?.detail) ||
+      (typeof data === 'string' ? data : '')
     // ⚠️ 这里**不兜 error.message**：它恒为 axios 的英文引擎原文 ——
     //   无响应时是 "timeout of 60000ms exceeded" / "Network Error"，
     //   有响应但响应体没文案时是 "Request failed with status code 500"。

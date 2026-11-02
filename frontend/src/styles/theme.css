@@ -1208,6 +1208,11 @@ body,
   flex-wrap: nowrap;
   overflow-x: auto;
 }
+.mp-bar.mp-bar--scrollable {
+  /* 提醒用户右侧仍有操作项；渐隐只作用于工具栏，不裁切表格或页面内容。 */
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 24px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 24px), transparent 100%);
+}
 .mp-bar-l {
   display: flex;
   align-items: center;

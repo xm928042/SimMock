@@ -1615,7 +1615,7 @@ def apply_capture_regex_document(
             params={"p1": str(prefix), "p2": str(e.reason)},
         )
     try:
-        rx = re.compile(str(pattern))
+        re.compile(str(pattern))
     except re.error:
         # 引擎原文含用户原串片段且不可操作（换版本就变），只报自己的话术
         raise AppError(

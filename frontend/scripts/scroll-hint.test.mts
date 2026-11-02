@@ -50,6 +50,7 @@ const logList = await readFile(new URL('../src/views/LogListView.vue', import.me
 assert.ok(logList.includes('watch(selectedCount, () => nextTick(syncBarHint))'), 'selection changes resync after DOM update')
 assertions += 1
 const css = await readFile(new URL('../src/styles/theme.css', import.meta.url), 'utf8')
-assert.ok(css.includes('.mp-bar--scrollable'), 'theme.css styles the synchronized class')
-assertions += 1
+assert.ok(css.includes('.mp-bar.mp-bar--scrollable'), 'theme.css styles the synchronized class')
+assert.ok(css.includes('mask-image: linear-gradient(to right'), 'scroll hint fades the right edge only')
+assertions += 2
 console.log(`scroll-hint: ${assertions} assertions passed`)

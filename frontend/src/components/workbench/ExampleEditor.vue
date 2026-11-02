@@ -870,7 +870,6 @@
 </template>
 
 <script setup lang="ts">
-import { useDrawerSize } from '@/composables/useDrawerSize'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch, inject, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 // ⚠️ 图标必须逐个 import：本仓没有 `app.component()` 全局注册图标（main.ts 只装
