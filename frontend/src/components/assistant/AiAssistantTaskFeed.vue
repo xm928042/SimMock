@@ -102,7 +102,7 @@ async function refresh() {
 watch(() => [props.refreshKey, props.conversationId] as const, () => { void refresh() })
 function canSubmitClarifications(task: V2Task): boolean {
   const questions = task.clarifications ?? []
-  if (!questions.length || questions.some(q => !q.step_id || !q.field_path)) return false
+  if (!questions.length || questions.some(q => q.required && (!q.step_id || !q.field_path))) return false
   return questions.every(q => !q.required || Boolean(clarificationDrafts.value[task.id]?.[q.key]?.trim()))
 }
 async function submitClarifications(task: V2Task) {
