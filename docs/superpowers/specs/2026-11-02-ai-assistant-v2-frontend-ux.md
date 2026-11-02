@@ -1,5 +1,17 @@
 # AI Assistant V2 — Frontend Interaction & Visual Design
 
+## Superseding product decision (2026-11-02)
+
+This is a pre-launch V2-only product. The user explicitly rejected V1 frontend
+compatibility and opted for a single V2 assistant entry point. The implemented
+entry is the authenticated `/ai-assistant` workspace route in the global
+navigation; the V1 floating dock is not mounted. The earlier opt-in/V1 fallback
+language below is historical and no longer applies.
+
+The user also superseded phase-by-phase CI gates: finish the V2 backend/frontend,
+perform one consolidated final audit, then merge to `m1-foundation`. The user
+will run local Agent-based runtime tests after delivery.
+
 Date: 2026-11-02
 Status: design baseline for Phase 5; implementation remains gated by Phases 1–4.
 Applies to: frontend assistant components, stores/API contracts, and authenticated application shell.
