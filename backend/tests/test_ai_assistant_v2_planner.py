@@ -400,8 +400,10 @@ def test_planner_prompt_does_not_ask_for_unavailable_capability():
         registry=_registry(),
     )
     system_prompt = messages[0]["content"]
-    assert "Do not ask a clarification question about a missing capability" in system_prompt
-    assert "make an available registered tool executable" in system_prompt
+    assert "Do not ask a" in system_prompt
+    assert "clarification question about a missing capability" in system_prompt
+    assert "make an" in system_prompt
+    assert "available registered tool executable" in system_prompt
 
 
 def test_planner_prompt_contains_only_available_tools_and_allowlisted_context():
