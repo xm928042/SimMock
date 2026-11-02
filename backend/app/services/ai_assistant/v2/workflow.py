@@ -381,7 +381,12 @@ async def execute_next_step(
     refreshed_steps = await task_steps(session, task_id=task.id)
     await session.refresh(task)
     if task.cancel_requested:
-        task.status = "cancelling"
+        for item in refreshed_steps:
+            if item.status in {"pending", "awaiting_approval", "failed", "blocked"}:
+                item.status = "cancelled"
+                item.finished_at = _utcnow()
+        task.status = "cancelled"
+        task.completed_at = _utcnow()
     elif task.pause_requested:
         task.status = "paused"
     elif all(item.status == "completed" for item in refreshed_steps):
