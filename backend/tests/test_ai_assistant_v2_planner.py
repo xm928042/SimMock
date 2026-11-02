@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections.abc
+import typing
 
 from typing import Annotated, Callable, Any, Generator, Iterator, NewType, Sequence, TypeVar
 
@@ -1232,6 +1233,18 @@ def test_clarification_path_in_collection_union_requires_every_element_variant()
     assert not _input_field_path_exists(
         TupleClarificationInput, "input.uniform_items.only_a"
     )
+
+
+def test_pep695_type_aliases_are_unwrapped_for_schema_checks():
+    class LooseModel(BaseModel):
+        value: str
+
+    LooseAlias = typing.TypeAliasType("LooseAlias", LooseModel)
+    BranchAliasType = typing.TypeAliasType("BranchAliasType", UnionBranchA)
+
+    assert not _annotation_models_are_strict(LooseAlias, set())
+    assert _annotation_field_path_exists(BranchAliasType, ["shared"])
+    assert not _annotation_field_path_exists(BranchAliasType, ["only_a"])
 
 
 def test_typevar_bound_models_must_also_be_strict():
