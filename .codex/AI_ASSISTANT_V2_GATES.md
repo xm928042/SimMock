@@ -99,6 +99,29 @@ sign-off, and explicit phase transition decision.
 - Phase 1 remains BLOCKED. No Phase 2 work is authorized.
 
 
+## Latest CI refresh — 2026-11-02 (candidate `4ba41501b42fdf1b1fc65f53d6b8c392727722c2`)
+
+- V2 workflow run `41412303921` completed successfully. Job
+  `phase-1-contracts` (`125167889364`) passed Ruff, generated diagnostics /
+  locale-map checks, and `pytest -q tests/test_ai_assistant_v2_planner.py`:
+  **113 passed in 4.60s**, Python 3.13.17, MySQL 8.0.46, test DB
+  `mockapi_test`. A non-fatal pytest-asyncio fixture-loop-scope deprecation
+  warning remains. Job `backend-regression` (`125167891756`) was skipped.
+- Ordinary CI run `41412303890` completed successfully. Backend Ruff,
+  diagnostics, locale-map and compile checks passed. Frontend typecheck passed,
+  script assertions reported **35 passed**, and production build succeeded.
+  Build emitted existing Rollup annotation and large-chunk warnings.
+- These results are scoped evidence only. Full backend regression is not
+  established for this SHA; Gate B remains PENDING.
+- The additional review of legacy delete-impact snapshots and write/undo paths
+  found careful snapshot binding and post-token row-lock/recheck patterns in
+  the inspected paths. This remains a scoped legacy V1 observation, not proof
+  of V2 runtime authorization or concurrency correctness. No new confirmed
+  exploitable issue is recorded from this pass.
+- Gate A remains PENDING pending complete V2 threat-model and runtime-path
+  coverage. Gate C remains PENDING pending a separate GPT-6+ reviewer on the
+  exact final SHA. Phase 1 remains BLOCKED; Phase 2 remains NOT STARTED.
+
 ## Latest CI refresh — 2026-11-02
 
 - Candidate commit: `0ba0a2129ee03d07ba87de1dac6996b9ad45a90d`.
