@@ -1615,7 +1615,8 @@ async def plan_v2_task(
         raise AppError(ErrorCode.BAD_REQUEST, "AI 生成的任务计划未通过工具参数校验")
     task = await create_v2_task(
         session, user_id=current_user.id, conversation_id=conversation.id,
-        project_id=target, plan=plan,
+        project_id=target, plan=plan, request_text=payload.message,
+        context=payload.context,
     )
     return V2PlanResponse(
         task=await _v2_task_response(session, task),
