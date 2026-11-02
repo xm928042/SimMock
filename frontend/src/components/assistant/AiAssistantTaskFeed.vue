@@ -66,6 +66,13 @@ let timer: ReturnType<typeof setInterval> | undefined
 async function refresh() {
   loading.value = true
   try {
+    // A new/empty chat has no task history of its own. Never fall back to the
+    // unfiltered endpoint here, or tasks from other conversations leak into
+    // this panel and appear to belong to the selected conversation.
+    if (props.conversationId == null) {
+      tasks.value = []
+      return
+    }
     tasks.value = await listV2Tasks(props.conversationId)
     for (const task of tasks.value) planDrafts.value[task.id] ??= JSON.stringify(task.plan, null, 2)
   } finally { loading.value = false }
@@ -84,11 +91,34 @@ async function approve(task: V2Task, step: V2Step) {
   try {
     await grantV2Step(task.id, step.step_key)
     await approveV2Step(task.id, step.step_key, step.approval_digest)
-    await runV2TaskStep(task.id)
-    await refresh()
+    const queued = await refreshTask(task.id)
+    if (queued) await continueTask(queued)
+    else await refresh()
   } catch { /* API interceptor displays the error */ }
 }
-async function continueTask(task: V2Task) { try { await runV2TaskStep(task.id); await refresh() } catch { /* API interceptor */ } }
+async function refreshTask(id: number): Promise<V2Task | null> {
+  try {
+    const task = await (await import('@/api/aiAssistantV2')).getV2Task(id)
+    const index = tasks.value.findIndex(item => item.id === id)
+    if (index >= 0) tasks.value[index] = task
+    return task
+  } catch { return null }
+}
+async function continueTask(task: V2Task) {
+  try {
+    // The API intentionally executes one step per request. Advance the ready
+    // dependency chain here, stopping at any human gate or terminal state.
+    let current = task
+    for (let count = 0; count < 100; count += 1) {
+      if (!['queued', 'running'].includes(current.status)) break
+      current = await runV2TaskStep(task.id)
+      if (current.status === 'awaiting_approval' || current.status === 'needs_clarification'
+        || current.status === 'blocked' || current.status === 'paused'
+        || ['completed', 'failed', 'cancelled', 'cancelling'].includes(current.status)) break
+    }
+    await refresh()
+  } catch { /* API interceptor */ }
+}
 async function pause(task: V2Task) { try { await pauseV2Task(task.id); await refresh() } catch { /* API interceptor */ } }
 async function resume(task: V2Task) { try { await resumeV2Task(task.id); await refresh() } catch { /* API interceptor */ } }
 async function retry(task: V2Task, step: V2Step) { try { await retryV2Step(task.id, step.step_key); await refresh() } catch { /* API interceptor */ } }
