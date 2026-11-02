@@ -948,7 +948,10 @@ async def run_assistant_turn(
         await _persist(session, conv, answer="", meta={"navigate": navigate})
         return turn
 
-    settings = await resolve_ai_settings(session, target_project_id, user=user)
+    settings = await resolve_ai_settings(
+        session, target_project_id, user=user,
+        preferred_config_id=conv.selected_config_id if target_project_id is None else None,
+    )
     if settings is None:
         turn.error = ERROR_NOT_CONFIGURED
         await _persist(session, conv, answer="", meta={
