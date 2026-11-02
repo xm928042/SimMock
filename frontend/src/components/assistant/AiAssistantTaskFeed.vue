@@ -78,9 +78,10 @@ const planDrafts = ref<Record<number,string>>({})
 const clarificationDrafts = ref<Record<number, Record<string,string>>>({})
 const loading = ref(false)
 let timer: ReturnType<typeof setInterval> | undefined
+let refreshSequence = 0
 
 async function refresh() {
-  if (loading.value) return
+  const sequence = ++refreshSequence
   const conversationId = props.conversationId
   loading.value = true
   try {
@@ -92,7 +93,7 @@ async function refresh() {
       return
     }
     const nextTasks = await listV2Tasks(conversationId)
-    if (props.conversationId !== conversationId) return
+    if (sequence !== refreshSequence || props.conversationId !== conversationId) return
     tasks.value = nextTasks
     for (const task of tasks.value) {
       planDrafts.value[task.id] ??= JSON.stringify(task.plan, null, 2)
@@ -101,7 +102,9 @@ async function refresh() {
         clarificationDrafts.value[task.id][question.key] ??= ''
       }
     }
-  } finally { loading.value = false }
+  } finally {
+    if (sequence === refreshSequence) loading.value = false
+  }
 }
 watch(() => [props.refreshKey, props.conversationId] as const, () => { void refresh() })
 function canSubmitClarifications(task: V2Task): boolean {
