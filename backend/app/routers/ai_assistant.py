@@ -156,6 +156,7 @@ async def create_conversation(
     return await conv_service.create_global_conversation(
         session, user_id=current_user.id, title=payload.title or "",
         selected_config_id=payload.selected_config_id,
+        selected_config_provided="selected_config_id" in payload.model_fields_set,
     )
 
 
