@@ -68,7 +68,16 @@
           </div>
         </aside>
         <div v-if="viewMode === 'chat'" ref="bodyEl" class="ai-body">
-          <p v-if="!store.messages.length" class="ai-empty">{{ t('aiAssistant.empty') }}</p>
+          <div v-if="!store.messages.length" class="ai-empty">
+            <div class="welcome-mark"><el-icon><ChatDotRound /></el-icon></div>
+            <strong>{{ t('aiAssistant.welcomeTitle') }}</strong>
+            <p>{{ t('aiAssistant.empty') }}</p>
+            <div class="quick-prompts">
+              <button type="button" @click="useQuickPrompt('aiAssistant.quickCreateProject')">{{ t('aiAssistant.quickCreateProject') }}</button>
+              <button type="button" @click="useQuickPrompt('aiAssistant.quickAddApi')">{{ t('aiAssistant.quickAddApi') }}</button>
+              <button type="button" @click="useQuickPrompt('aiAssistant.quickCreateTemplate')">{{ t('aiAssistant.quickCreateTemplate') }}</button>
+            </div>
+          </div>
           <AssistantMessage v-for="(m, i) in store.messages" :key="m.id ?? ('local-' + i)" :message="m"
             @open-manual="openManual" @navigate="onNavigate"
             @action-confirm="(card) => void onActionConfirm(card, m)"
@@ -197,6 +206,11 @@ function currentContext(): AssistantContext {
 
 function toggle() {
   void store.openAssistant(currentContext())
+}
+
+function useQuickPrompt(key: string) {
+  draft.value = t(key)
+  void nextTick(() => inputRef.value?.focus?.())
 }
 
 // 上下文随页面更新（spec D3）：会话不丢，但提问打向当前这一页。
@@ -427,7 +441,13 @@ watch(
 .ai-model-row { display:flex; flex:0 0 auto; align-items:center; justify-content:space-between; padding:8px 14px; border-top:1px solid #edf0f6; color:#7b879a; font-size:11px; }
 .model-trigger { display:flex; align-items:center; gap:8px; max-width:75%; border:1px solid #e7edf6; border-radius:9px; padding:7px 10px; background:#f8faff; color:#34425c; font-size:11px; cursor:pointer; }
 .model-trigger span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.ai-empty { margin:28px 12px; color:#8b98ad; font-size:12px; line-height:1.7; text-align:center; }
+.ai-empty { display:flex; flex-direction:column; align-items:center; gap:9px; margin:34px 12px; color:#8b98ad; font-size:12px; line-height:1.7; text-align:center; }
+.ai-empty strong { color:#263650; font-size:15px; }
+.ai-empty p { max-width:280px; margin:0; }
+.welcome-mark { display:grid; place-items:center; width:42px; height:42px; border-radius:50%; background:linear-gradient(145deg,#edf4ff,#dceaff); color:#2474ef; font-size:20px; }
+.quick-prompts { display:flex; flex-wrap:wrap; justify-content:center; gap:7px; margin-top:8px; }
+.quick-prompts button { border:1px solid #e6edf8; border-radius:18px; padding:7px 11px; background:#f8faff; color:#52627a; font-size:11px; cursor:pointer; }
+.quick-prompts button:hover { border-color:#b9d1fb; background:#edf4ff; color:#2169d8; }
 .ai-warn { display:flex; flex:0 0 auto; align-items:center; gap:8px; padding:8px 14px; border-top:1px solid #f2e2bf; background:#fff9ec; }
 .ai-warn-text { flex:1; color:#7c5a22; font-size:12px; line-height:1.5; }
 .ai-foot { display:flex; flex:0 0 auto; align-items:flex-end; gap:8px; padding:12px 14px 14px; border-top:1px solid #edf0f6; background:#fff; }
