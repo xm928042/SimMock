@@ -1445,6 +1445,7 @@ class V2StepRead(BaseModel):
     tool_name: str
     status: str
     input: dict[str, Any]
+    depends_on: list[str] = Field(default_factory=list)
     output: dict[str, Any] | None = None
     error_code: str | None = None
     approval_digest: str | None = None
@@ -1480,7 +1481,7 @@ async def _v2_task_response(session: AsyncSession, task: AIWorkflowTask) -> V2Ta
         clarifications=(task.plan_json or {}).get('clarifications', []),
         steps=[V2StepRead(
             step_key=s.step_key, tool_name=s.tool_name, status=s.status,
-            input=s.input_json, output=s.output_json, error_code=s.error_code,
+            input=s.input_json, depends_on=s.dependency_keys or [], output=s.output_json, error_code=s.error_code,
             approval_digest=(v2_step_approval_digest(task, s)
                              if s.status in {"pending", "awaiting_approval"} else None),
             attempts=s.attempts,
