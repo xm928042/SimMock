@@ -694,9 +694,6 @@ def test_parse_task_plan_rejects_oversized_whitespace_before_trimming():
     assert exc.value.code == "plan_too_large"
 
 
-@pytest.mark.parametrize("name", [
-    "exec.run", "../project.create", "Project.create", "x." + ("a" * 130),
-])
 def test_parse_task_plan_rejects_non_text_payload():
     with pytest.raises(TaskPlanValidationError, match="must be text"):
         parse_task_plan({"goal": "not raw model output"})  # type: ignore[arg-type]
@@ -748,6 +745,9 @@ def test_task_plan_rejects_more_than_fifty_steps():
         })
 
 
+@pytest.mark.parametrize("name", [
+    "exec.run", "../project.create", "Project.create", "x." + ("a" * 130),
+])
 def test_registry_rejects_invalid_tool_names(name):
     with pytest.raises(ValueError, match="namespaced"):
         ToolDefinition(
