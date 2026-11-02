@@ -120,7 +120,7 @@ yes(/\.ai-body\s*\{[^}]*flex:\s*1\s+1\s+auto;[^}]*min-height:\s*0;/s.test(dock),
   '消息区占用剩余高度并允许内部滚动')
 for (const section of ['ai-head', 'ai-warn', 'ai-foot']) {
   const css = dock.match(new RegExp('\\.' + section + '\\s*\\{([^}]*)\\}', 's'))?.[1] ?? ''
-  yes(/flex:\\s*0\\s+0\\s+auto;/.test(css), `${section} 不允许被 flex 压缩`)
+  yes(/flex:\s*0\s+0\s+auto;/.test(css), `${section} 不允许被 flex 压缩`)
 }
 
 console.log('\n== 无配置时确定性导航仍可用 ==')
