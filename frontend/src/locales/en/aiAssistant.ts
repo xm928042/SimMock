@@ -115,6 +115,7 @@ export default {
   modelLabel: 'Model',
   projectModelHint: 'This project uses its authorized AI configuration; personal models cannot be selected here.',
   modelDefault: 'Personal default',
+  modelPersonalDefault: 'Use personal default',
   modelUnavailable: 'Selected model is unavailable. Choose another model.',
   v2Output: 'Output',
   v2PlanSaved: 'Plan saved',
