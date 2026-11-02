@@ -1928,6 +1928,8 @@ async def answer_v2_task_clarifications(
             session, task_id=task_id, user_id=current_user.id,
         )
         plan = TaskPlan.model_validate(task.plan_json)
+        if task.status != "needs_clarification" or not plan.needs_input:
+            raise ValueError("task does not need clarification")
         questions = {item.key: item for item in plan.clarifications}
         unknown = set(payload.answers) - set(questions)
         if unknown:
