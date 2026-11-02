@@ -6,7 +6,7 @@
 """
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.errors import AppError, ErrorCode
@@ -35,15 +35,25 @@ async def create_global_conversation(
 
 
 async def list_global_conversations(
-    session: AsyncSession, *, user_id: int,
+    session: AsyncSession, *, user_id: int, query: str = "", limit: int = 100,
 ) -> list[AIConversation]:
-    rows = (await session.execute(
-        select(AIConversation)
-        .where(
-            AIConversation.scope == "global",
-            AIConversation.user_id == user_id,
+    stmt = select(AIConversation).where(
+        AIConversation.scope == "global",
+        AIConversation.user_id == user_id,
+    )
+    needle = (query or "").strip()[:120]
+    if needle:
+        like = f"%{needle}%"
+        message_matches = select(AIMessage.conversation_id).where(
+            AIMessage.content.ilike(like),
         )
-        .order_by(AIConversation.updated_at.desc(), AIConversation.id.desc())
+        stmt = stmt.where(or_(
+            AIConversation.title.ilike(like),
+            AIConversation.id.in_(message_matches),
+        ))
+    rows = (await session.execute(
+        stmt.order_by(AIConversation.updated_at.desc(), AIConversation.id.desc())
+        .limit(max(1, min(limit, 100)))
     )).scalars().all()
     return list(rows)
 
