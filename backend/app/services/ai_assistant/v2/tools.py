@@ -5,7 +5,7 @@ import json
 import re
 from typing import Any
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from app.models.api import ALLOWED_METHODS, Api
 from app.models.example import ApiExample
@@ -57,6 +57,9 @@ class TemplateCreateInput(StrictContract):
     status_code: int = Field(default=200, ge=100, le=599)
     response_format: str = "json"
     response_body: str = Field(min_length=1, max_length=20000, description="Mock response template source. Faker expressions use parentheses, e.g. ${faker.user_name()} for a random username.")
+    upstream_api_id: int | StepOutputReference | None = None
+    upstream_response_field: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
+    output_field: str = Field(default="username", pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 
     @field_validator("response_format")
     @classmethod
@@ -74,6 +77,12 @@ class TemplateCreateInput(StrictContract):
             except (TypeError, ValueError) as exc:
                 raise ValueError("JSON response templates must contain valid JSON text") from exc
         return value
+
+    @model_validator(mode="after")
+    def upstream_fields_paired(self):
+        if (self.upstream_api_id is None) != (self.upstream_response_field is None):
+            raise ValueError("upstream_api_id and upstream_response_field must be provided together")
+        return self
 
 
 def build_registry(session, user) -> ToolRegistry:
@@ -105,9 +114,16 @@ def build_registry(session, user) -> ToolRegistry:
         api_id = data.api_id
         if not isinstance(api_id, int) or isinstance(api_id, bool):
             raise ValueError("API reference was not resolved")
+        response_body = data.response_body
+        if data.upstream_api_id is not None:
+            upstream_api_id = data.upstream_api_id
+            if not isinstance(upstream_api_id, int) or isinstance(upstream_api_id, bool):
+                raise ValueError("upstream API reference was not resolved")
+            upstream_expr = "$" + "{upstream.api[" + str(upstream_api_id) + "].body." + data.upstream_response_field + "}"
+            response_body = json.dumps({data.output_field: upstream_expr}, ensure_ascii=False)
         row = ApiExample(
             api_id=api_id, name=data.name, status_code=data.status_code,
-            response_format=data.response_format, response_body=data.response_body,
+            response_format=data.response_format, response_body=response_body,
             is_default=True,
         )
         session.add(row)
