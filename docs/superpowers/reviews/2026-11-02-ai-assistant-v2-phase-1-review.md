@@ -301,3 +301,45 @@ review of the entire input-validation and authorization boundary.
   upgrade/downgrade have not been demonstrated on this candidate.
 - Gate A remains in progress; Gate C remains pending independent GPT-6+ review.
   Phase 1 remains BLOCKED; no phase transition is approved.
+
+
+## Caller-path and legacy write-boundary review — 2026-11-02
+
+Reviewed the global assistant router, legacy assistant router, conversation
+ownership service, grant service, confirmation-token consumer, project
+authorization dependencies, and write-action paths for template, SQL, undo,
+and delete operations.
+
+### Evidence observed
+
+- Global assistant stream binds conversations through
+  `get_owned_conversation(conversation_id, user_id)`; action endpoints use
+  `_conversation_of` before proceeding.
+- Project-scoped writes resolve the resource's project and call
+  `assert_member_strict`; this rejects public-project visitors and
+  viewer-only members, while allowing owners, write-capable members, and
+  explicitly audited global-admin takeover.
+- Write services independently re-check the exact
+  user/conversation/project/capability/action grant tuple. Delete is excluded
+  from durable grants and requires a one-time confirmation token.
+- Confirmation tokens are signed, time-limited, bound to payload/context
+  digests, and consumed through a persisted token-use row. Consumption commits
+  separately so business rollback cannot make a token reusable.
+- Template/SQL/delete paths re-read under row locks after token consumption
+  and compare pre-images or impact snapshots before mutation. Undo paths lock
+  targets and compare current state with the applied snapshot.
+
+### Disposition
+
+No confirmed authorization bypass was established in these inspected legacy
+caller paths. This is a scoped review result, not blanket security approval:
+concurrency behavior still depends on database isolation, lock coverage, and
+cascade implementation, requiring targeted integration tests. Legacy routes
+are not evidence that the V2 planner/registry has an execution runtime. V2
+runtime authorization, tenant binding, output-reference resolution,
+idempotency, pause/cancel and recovery remain unimplemented/unverified.
+
+Gate A remains PENDING until the complete V2 threat model and all relevant
+callers are reviewed. Gate B remains PENDING pending full backend regression
+and isolated migration upgrade/downgrade evidence. Gate C remains pending
+independent review.
