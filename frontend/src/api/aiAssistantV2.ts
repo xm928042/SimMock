@@ -1,0 +1,38 @@
+import api from '@/api/client'
+
+export interface V2Step {
+  step_key: string
+  tool_name: string
+  status: string
+  input: Record<string, unknown>
+  output: Record<string, unknown> | null
+  error_code: string | null
+  approval_digest: string | null
+  attempts: number
+}
+export interface V2Task {
+  id: number
+  goal: string
+  summary: string
+  status: string
+  project_id: number | null
+  created_at: string
+  updated_at: string
+  steps: V2Step[]
+}
+const BASE = '/api/v1/ai/assistant/v2/tasks'
+
+export async function listV2Tasks(): Promise<V2Task[]> {
+  return (await api.get<V2Task[]>(BASE)).data
+}
+export async function getV2Task(id: number): Promise<V2Task> {
+  return (await api.get<V2Task>(`${BASE}/${id}`)).data
+}
+export async function cancelV2Task(id: number): Promise<V2Task> {
+  return (await api.post<V2Task>(`${BASE}/${id}/cancel`)).data
+}
+export async function approveV2Step(taskId: number, stepKey: string, digest: string): Promise<V2Task> {
+  return (await api.post<V2Task>(
+    `${BASE}/${taskId}/steps/${encodeURIComponent(stepKey)}/approve`, { digest },
+  )).data
+}
