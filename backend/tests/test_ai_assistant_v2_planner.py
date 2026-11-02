@@ -263,6 +263,56 @@ def test_registry_converts_validator_runtime_error_to_blocking_issue():
     assert "internal validator detail" not in review.blocking_errors[0].message
 
 
+def test_registry_does_not_treat_any_dictionary_values_as_nested_schemas():
+    class MetadataInput(BaseModel):
+        model_config = ConfigDict(extra="forbid", strict=True)
+        metadata: dict[str, Any]
+
+    registry = ToolRegistry()
+    registry.register(ToolDefinition(
+        name="project.read_metadata",
+        description="Read project metadata.",
+        input_model=MetadataInput,
+        action="read",
+        required_rbac="account.project.read",
+        executor=_execute,
+    ))
+    registry.freeze()
+
+    def make_plan(field_path: str) -> TaskPlan:
+        return TaskPlan.model_validate({
+            "goal": "Read metadata",
+            "summary": "Clarify one dynamic metadata value.",
+            "steps": [{
+                "step_id": "read_metadata",
+                "tool": "project.read_metadata",
+                "title": "Read metadata",
+                "input": {"metadata": {"owner": "admin"}},
+            }],
+            "clarifications": [{
+                "key": "metadata.owner",
+                "prompt": "What is the metadata value?",
+                "required": True,
+                "step_id": "read_metadata",
+                "field_path": field_path,
+            }],
+        })
+
+    direct_key_review = registry.review(make_plan("input.metadata.owner"))
+    assert not any(
+        issue.code == "invalid_clarification_field"
+        for issue in direct_key_review.issues
+    )
+
+    nested_path_review = registry.review(
+        make_plan("input.metadata.owner.name")
+    )
+    assert any(
+        issue.code == "invalid_clarification_field"
+        for issue in nested_path_review.issues
+    )
+
+
 def test_registry_checks_nested_dictionary_value_types_in_clarification_paths():
     class MetadataInput(BaseModel):
         model_config = ConfigDict(extra="forbid", strict=True)
