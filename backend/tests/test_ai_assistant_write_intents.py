@@ -103,6 +103,9 @@ def test_create_project_not_triggered_by_negation_or_description():
     """否定/讨论/已发生状态不能生成带写能力的创建卡。"""
     for msg in (
         "不要新增一个项目",
+"不是创建项目",
+"并非新增项目",
+"不会创建项目",
         "不新增项目",
         "不创建项目",
         "我不建项目",
@@ -230,6 +233,8 @@ def test_delete_intent_rejects_negated_discussion_and_mixed_targets():
     """否定/讨论语句不生成删除卡；同句混合对象类型时不猜目标。"""
     for message in (
         "不要删除接口 /users",
+"不是删除接口 /users",
+"并非删除项目 demo-99",
         "不需要删除变量 g1",
         "请勿删除项目 demo-99",
         "讨论删除接口 /users 的风险",
@@ -269,6 +274,9 @@ def test_template_pre_steps_and_sql_reject_negated_or_descriptive_intents():
     ctx = {"api_id": 7, "project_id": 1}
     for message in (
         "不要生成响应模板",
+"不是生成响应模板",
+"并非给模板加前置步骤",
+"并不是写 SQL 查订单",
         "讨论生成响应模板",
         "我已经修改响应模板",
         "不要给模板加前置步骤",
