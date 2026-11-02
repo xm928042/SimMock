@@ -21,7 +21,7 @@
         </div>
         <p v-if="task.summary" class="v2-summary">{{ task.summary }}</p>
         <details v-if="!['running', 'completed', 'cancelled'].includes(task.status)" class="v2-plan-editor"><summary>{{ t('aiAssistant.v2EditPlan') }}</summary><el-input v-model="planDrafts[task.id]" type="textarea" :rows="8" /><el-button size="small" @click="savePlan(task)">{{ t('aiAssistant.v2SavePlan') }}</el-button></details>
-        <div v-if="task.clarifications?.length" class="v2-clarifications"><strong>{{ t('aiAssistant.v2NeedsInput') }}</strong><p v-for="q in task.clarifications" :key="q.key">{{ q.prompt }}</p></div>
+        <div v-if="task.clarifications?.length" class="v2-clarifications"><strong>{{ t('aiAssistant.v2NeedsInput') }}</strong><p v-for="q in task.clarifications" :key="q.key">{{ q.prompt }}<small v-if="q.step_id && q.field_path"> · {{ q.step_id }} / {{ q.field_path }}</small></p></div>
         <ol class="v2-steps">
           <li v-for="step in task.steps" :key="step.step_key">
             <div class="v2-step-main">
