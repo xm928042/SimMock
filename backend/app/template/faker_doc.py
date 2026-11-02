@@ -450,17 +450,12 @@ _EXAMPLES: dict[str, str] = {
     "zip": "${faker.zip(65536)}",
 }
 
-#: 需要**可选第三方库**才能跑的方法 → 缺哪个包。
+#: 仍需**可选第三方库**才能跑的方法 → 缺哪个包。
 #:
-#: 这些方法在当前部署里必然报错（实测 `image()` 抛 ``image` requires the `Pillow`
-#: python library.`，`xml()` 抛 `requires the `xmltodict` Python library.`，两者
-#: 都没装）。三条路：删掉文档、换个示例、或者如实标注。
-#:
-#: 选**如实标注**：它们是 Faker 官方能力，装了包就能用，藏起来等于「明明支持
-#: 却不给用」。描述里写清缺什么包，`test_every_documented_example_renders`
-#: 按这张表豁免渲染检查（而不是把断言改松）。
-#:
-#: ⚠️ 装上包之后要把对应条目从这张表里删掉，否则渲染守卫就名存实亡了。
+#: `image()` 依赖 Pillow，现已纳入项目运行时依赖（pyproject.toml），因此必须由
+#: `test_every_documented_example_renders` 真正渲染验证，不能放进这张豁免表。
+#: `xml()` 依赖 `xmltodict`，它仍是可选能力：未安装时在文案中明确标注，并由
+#: 本表豁免渲染检查。装上可选包后要把对应条目从表里删除，恢复真实渲染守卫。
 _NEEDS_OPTIONAL_DEP: dict[str, str] = {
     "xml": "xmltodict",
 }
