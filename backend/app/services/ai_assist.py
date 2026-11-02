@@ -593,6 +593,7 @@ async def resolve_ai_settings(
     session: AsyncSession, project_id: int | None = None,
     override: dict | None = None,
     user: Any | None = None,
+    preferred_config_id: int | None = None,
 ) -> AISettings | None:
     """解析当前生效的 AI 配置（拍平后，2026-09-22）。
 
@@ -730,6 +731,20 @@ async def resolve_ai_settings(
     # 只能用管理员显式标记 allow_personal_use 的系统行；项目行与未标记的
     # 系统行一律不参与（避免项目配置被挪用到个人动作）。
     if project_id is None and user is not None:
+        # A conversation may pin an explicitly selected personal config. It is
+        # revalidated on every request; if it was revoked, fail closed rather
+        # than silently switching the conversation to another provider.
+        if preferred_config_id is not None:
+            candidate = (await session.execute(
+                select(AIConfig).where(AIConfig.id == preferred_config_id)
+            )).scalar_one_or_none()
+            if (candidate is None or candidate.scope != "system"
+                    or not candidate.allow_personal_use or not candidate.is_enabled):
+                return None
+            dkey = _row_key(candidate)
+            if dkey is None:
+                return None
+            return await _row_settings(session, candidate, dkey, "personal")
         default_id = getattr(user, "default_ai_config_id", None)
         if default_id is not None:
             candidate = (await session.execute(
