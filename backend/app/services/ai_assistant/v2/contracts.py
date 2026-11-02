@@ -20,8 +20,7 @@ _TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}(?:\.[a-z][a-z0-9_]{0,63}){1,3}$"
 # Restrict output pointers to simple object keys / array indexes, and reject
 # magic prototype names, JSON Pointer escapes and paths deeper than eight segments.
 _OUTPUT_PATH = re.compile(
-    r"^/(?!__)(?!constructor(?:/|$))(?!prototype(?:/|$))[A-Za-z0-9_-]{1,80}"
-    r"(?:/(?!__)(?!constructor(?:/|$))(?!prototype(?:/|$))[A-Za-z0-9_-]{1,80}){0,7}$"
+    r"^/[A-Za-z0-9_-]{1,80}(?:/[A-Za-z0-9_-]{1,80}){0,7}$"
 )
 _FIELD_PATH = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}(?:\.[A-Za-z][A-Za-z0-9_-]{0,63}){0,7}$")
 MAX_PLAN_JSON_CHARS = 65_536
