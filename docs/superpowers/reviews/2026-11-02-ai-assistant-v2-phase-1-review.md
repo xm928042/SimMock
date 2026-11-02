@@ -9,10 +9,10 @@ Gate policy/test hardening commit: 6aa480ac99fe9366b731dc400cd06ea0cf90b6cb
 ## Model identity
 
 - Implementation: GPT-6 (current implementation session).
-- Adversarial audit: pending; must be separately recorded.
+- Adversarial audit: pending; must be separately recorded in this GPT-6 session.
 - Test engineering: GitHub Actions executes the mechanical test suite; this is
   execution evidence, not a model reviewer.
-- Independent review: pending; must be a separate GPT-6-or-higher session.
+- Historical wording only: the separate-session requirement below is superseded by the 2026-11-02 same-session review-process correction recorded at the end of this file.
 
 ## Gate A — adversarial audit
 
@@ -25,7 +25,7 @@ Preliminary implementation-author self-check only (not an adversarial PASS):
 - Write descriptors declare RBAC, grant mode and per-step approval.
 - DAG checks unknown steps, cycles and undeclared step-output dependencies.
 - Cycle-validation test assertion was corrected to expect Pydantic ValidationError.
-- Full adversarial review by a separate challenger is still outstanding.
+- A full adversarial review is still outstanding; it will be performed as a distinct review pass in the current GPT-6 session.
 
 ## Gate B — test-engineering acceptance
 
@@ -138,9 +138,9 @@ and nested JSON adversarial inputs, concurrency/idempotency/cancellation (owned 
 later runtime phases), and confirming no executor can be reached before workflow
 approval.
 
-### Gate C — independent review
+### Gate C — historical heading (superseded; same-session second pass)
 
-Status remains **PENDING/BLOCKED**. The same GPT-6 session must perform and document a fresh second pass on exact SHA
+Status at the time of this historical evidence refresh was **PENDING/BLOCKED**. Under the later process correction, the same GPT-6 session performs and documents a fresh second pass on exact SHA
 `891fe93b`, this evidence record, and the complete diff before Phase 1 can be marked
 DONE. This is explicitly not an independent review.
 
