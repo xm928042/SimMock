@@ -46,7 +46,16 @@ from app.services.openapi_export import build_openapi
 
 
 def import_error_reason_en(e: ValueError) -> str:
-    """Return a stable English reason for import validation errors."""
+    """badApi / badStub 英文模板的原因段（2026-10-31）。
+
+    `validate_regex_path` / `validate_template_path` 已双语化，优先取 `.en`。
+    `I18nValueError` 没有 `.en`（它的英文在前端目录键里，而 AppError 的 key 槽
+    已被 badStub 占用）→ 给中性英文兜底，别把中文原文搬进英文模板。
+    其它 ValueError 的 `str(e)` 是 CPython 原文，本来就是英文。
+
+    ⚠️ 不要在这个函数里写中文字面量：params 棘轮的"函数返回中文"索引按函数
+    整体判断，一旦它命中，所有调用点的 params 都会被判成中文。
+    """
     en = getattr(e, "en", "")
     if en:
         return en

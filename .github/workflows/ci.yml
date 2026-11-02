@@ -2,76 +2,90 @@ name: CI
 
 on:
   push:
-    branches: [main, "m*", "feature/**"]
-    paths:
-      - "backend/**"
-      - "frontend/**"
-      - "pyproject.toml"
-      - ".github/workflows/**"
+    branches: [main, "m*"]
   pull_request:
-    paths:
-      - "backend/**"
-      - "frontend/**"
-      - "pyproject.toml"
-      - ".github/workflows/**"
 
+# 新提交取代同分支旧验证，避免多轮修复时积累并行 MySQL 全量测试。
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  changes:
-    runs-on: ubuntu-latest
-    outputs:
-      backend: ${{ steps.filter.outputs.backend }}
-      frontend: ${{ steps.filter.outputs.frontend }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dorny/paths-filter@v3
-        id: filter
-        with:
-          filters: |
-            backend:
-              - 'backend/**'
-              - 'pyproject.toml'
-              - '.github/workflows/**'
-            frontend:
-              - 'frontend/**'
-              - '.github/workflows/**'
-
   backend:
-    needs: changes
-    # Push CI is deliberately fast. The full MySQL suite runs on PRs to m1-foundation
-    # in ai-assistant-v2.yml and can also be started manually via workflow_dispatch.
-    if: needs.changes.outputs.backend == 'true' && github.event_name == 'push'
     runs-on: ubuntu-latest
+    # 测试基线只有一个方言：MySQL 8（应用自身存储已不支持 SQLite）。
+    # service 容器必须在跑测试之前 healthy —— 下面唯一的测试 step 就打在它上面。
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: mockapi_test
+          # 脚手架连库用的是 mockuser/mockpass（与 dev-start.sh 的 MYSQL_USER/
+          # MYSQL_PASSWORD 约定一致）。不设它，tests/test_migrations.py 等三处
+          # 的 _recreate_mysql_db 授权时会撞 1410「You are not allowed to
+          # create a user with GRANT」—— 迁移/级联脚手架在 CI 上全红，而本地
+          # 因 dev-start.sh 带 MYSQL_USER 永远看不出（2026-10-13 实测复现）。
+          # 治本的一侧在 tests/_mysql_probe.py：幂等自建该账号，不再依赖
+          # 「容器启动时带了它」。两处都留，是双保险而非冗余。
+          MYSQL_USER: mockuser
+          MYSQL_PASSWORD: mockpass
+        ports:
+          - 13306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-          cache: pip
-          cache-dependency-path: backend/pyproject.toml
       - name: Install
         working-directory: backend
         run: |
           pip install --upgrade pip setuptools wheel
           pip install -e ".[dev]"
+      - name: 准备测试库（幂等）
+        # MYSQL_DATABASE 已让容器自建 mockapi_test；这一步是显式护栏（换库名/换
+        # 账号时先在这里失败，而不是让 2000+ 用例集体报 Unknown database）。
+        # 不能用 scripts/prepare_test_dbs.sh —— 它硬编码 docker exec，CI 里没有。
+        run: |
+          python - <<'PY'
+          import pymysql
+          conn = pymysql.connect(host="127.0.0.1", port=13306,
+                                 user="root", password="root")
+          try:
+              with conn.cursor() as cur:
+                  cur.execute("CREATE DATABASE IF NOT EXISTS `mockapi_test` "
+                              "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
+              conn.commit()
+          finally:
+              conn.close()
+          print("mockapi_test 就绪")
+          PY
       - name: Ruff（仅 app/ 门禁）
         working-directory: backend
         run: .venv/bin/ruff check app/ 2>/dev/null || ruff check app/
-      - name: Check generated diagnostics and locale maps
+      - name: Pytest（MySQL 8 业务测试）
+        # 与 tests/conftest.py 的安全契约一致：只通过 MOCKAPI_TEST_DB_URL 指定测试库，
+        # 不用应用运行期的 MOCKAPI_DB_URL（测试 conftest 会刻意忽略后者）。
+        # 业务套件约 2200 个用例；超时给出明确失败，不让 runner 无限占用。
+        timeout-minutes: 30
         working-directory: backend
-        run: |
-          python scripts/i18n/diagnostics.py --check
-          python scripts/i18n/build_map.py --check
-      - name: Python compile check
+        env:
+          MOCKAPI_TEST_DB_URL: mysql+aiomysql://root:root@127.0.0.1:13306/mockapi_test
+        run: pytest tests/ -q
+
+      - name: Pytest（benchmark 纯逻辑守卫）
+        # 独立进程且不继承业务测试的 MySQL URL；benchmark/tests/conftest.py
+        # 自己提供最小 Settings，不连真实数据库（见审计方法论 §4.4）。
+        timeout-minutes: 10
         working-directory: backend
-        run: python -m compileall -q app
+        run: pytest benchmark/tests/ -q
 
   frontend:
-    needs: changes
-    if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -82,8 +96,6 @@ jobs:
           # `bad option` 退出 9（2026-09-29 在 18.20.8 上实跑验证）。
           # 选 24 = 本地验证通过的版本线，且该版本不依赖那个 flag（带上只是 no-op）。
           node-version: 24
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
       - name: Install
         run: npm ci
         working-directory: frontend

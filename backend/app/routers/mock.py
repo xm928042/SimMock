@@ -34,7 +34,13 @@ from app.db import get_session
 from app.errors import AppError, ErrorCode
 from app.models.asset import Asset
 from app.models.bank_operation import BankOperation
-from app.models.bank_variable import BankVariable
+from app.models.bank_variable import (
+    VALUE_MAX_BYTES,  # noqa: F401 — compatibility re-export
+    BankVariable,
+    value_fits_column,  # noqa: F401 — compatibility re-export
+    value_size_facts,  # noqa: F401 — compatibility re-export
+    value_size_message,  # noqa: F401 — compatibility re-export
+)
 from app.models.data_source import DataSource
 from app.models.api import Api
 from app.models.example import ApiExample
@@ -56,9 +62,10 @@ from app.services.upstream_snapshots import (
     load_snapshots,
     normalize_session,
     record_snapshot,
+    refs_from_any,  # noqa: F401 — compatibility re-export
     refs_for_save_template,
     refs_from_column,
-    refs_from_template,  # noqa: F401 - retained module-level compatibility hook for tests/extensions
+    refs_from_template,  # noqa: F401 — compatibility re-export
     refs_meta,
     refs_to_column,
 )
@@ -108,8 +115,9 @@ POST_RESPONSE_TRUNCATE = 4096
 # bank.py 的「写入变量」（无接口上下文时渲染成「写入全局」）要复用同一套判据/还原，各写一份必然漂。
 # 下面的别名让本模块与既有测试的原引用不变。
 from app.services.project_var_writeback import (  # noqa: E402
-    MAX_WRITE_VALUE_BYTES as MAX_WRITE_VALUE_BYTES,
+    MAX_WRITE_VALUE_BYTES,  # noqa: F401 — compatibility re-export
     coerce_var_value,
+    serialize_write_value as _serialize_write_value,  # noqa: F401 — compatibility re-export
     upsert_project_writes as _upsert_project_writes,
 )
 

@@ -14,8 +14,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-# Public compatibility re-export: existing modules import this from app.template.errors.
-from app.bilingual import en_of as en_of
+from app.bilingual import en_of  # noqa: F401 — compatibility re-export
+
 
 # ---------------------------------------------------------------------------
 # "变量未定义" 的中文文案

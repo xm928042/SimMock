@@ -220,19 +220,22 @@ body,
   text-transform: uppercase;
 }
 
-/* 通用图标操作列：视觉规格与按钮热区统一，页面只负责语义和权限。 */
+/* 表格列操作：图标按钮统一尺寸，按钮组在操作列中居中。
+   .mp-op-wrap 作为 tooltip 的 inline-flex 锚点，避免 tooltip 贴窄缝弹出。 */
 .mp-ops {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 4px;
-  min-width: 0;
+}
+.mp-op-wrap {
+  display: inline-flex;
+  align-items: center;
 }
 .mp-op {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  flex: 0 0 30px;
   width: 30px;
   height: 30px;
   padding: 0;
@@ -240,52 +243,27 @@ body,
   border-radius: var(--mp-radius-sm);
   background: transparent;
   color: var(--mp-color-text-secondary);
-  line-height: 1;
   cursor: pointer;
-  transition: color 120ms ease, background-color 120ms ease;
+  transition: background-color 150ms ease, color 150ms ease;
 }
 .mp-op:hover {
+  background: var(--mp-color-bg-soft);
   color: var(--mp-color-primary);
-  background: var(--mp-color-primary-soft);
 }
 .mp-op.is-danger:hover {
+  background: #fef2f2;
   color: var(--mp-color-danger);
-  background: rgba(220, 38, 38, 0.08);
 }
 .mp-op.is-disabled {
   cursor: not-allowed;
-  opacity: 0.5;
-}
-.mp-op.is-disabled:hover {
-  color: var(--mp-color-text-secondary);
-  background: transparent;
-}
-.mp-op:focus-visible {
-  outline: 2px solid var(--mp-color-primary);
-  outline-offset: 2px;
-}
-.mp-op-wrap {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  vertical-align: middle;
+  opacity: 0.45;
 }
 
-/* 只统一表头文字；表格 body 的数字右对齐与操作列对齐保持各页原样。 */
-.mp-tbl-scroll .el-table th.el-table__cell > .cell,
-.mp-page .el-table th.el-table__cell > .cell,
-.el-drawer .el-table th.el-table__cell > .cell {
+/* 主表和抽屉表格共用表头居中规则；不改变 body cell 的对齐方式。 */
+.mp-tbl-scroll th.el-table__cell > .cell,
+.mp-page th.el-table__cell > .cell,
+.el-drawer th.el-table__cell > .cell {
   text-align: center;
-}
-
-/* 用户管理 4 枚图标按钮在窄容器下允许自然换行，避免删除动作被裁切。 */
-@container mp-page (max-width: 1199px) {
-  .um-ops-cell .cell {
-    white-space: normal !important;
-  }
-  .um-ops-cell .mp-ops {
-    flex-wrap: wrap;
-  }
 }
 
 .el-tag {
@@ -1276,6 +1254,11 @@ body,
   flex-wrap: nowrap;
   overflow-x: auto;
 }
+.mp-bar.mp-bar--scrollable {
+  /* 提醒用户右侧仍有操作项；渐隐只作用于工具栏，不裁切表格或页面内容。 */
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 24px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 24px), transparent 100%);
+}
 .mp-bar-l {
   display: flex;
   align-items: center;
@@ -1972,15 +1955,3 @@ a:not([class]),
 .monaco-editor .suggest-widget { z-index: 70 !important; }
 .monaco-editor .suggest-details-container { z-index: 71 !important; }
 .monaco-editor .monaco-hover { z-index: 70 !important; }
-
-/* Horizontal overflow affordance for single-row list action bars. The hint fades
-   only the edge that still has hidden content; scrolling to an edge restores it. */
-.mp-bar.mp-bar--scrollable[data-scroll-right="true"] {
-  mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 26px), transparent 100%);
-}
-.mp-bar.mp-bar--scrollable[data-scroll-left="true"][data-scroll-right="true"] {
-  mask-image: linear-gradient(to right, transparent 0%, #000 26px, #000 calc(100% - 26px), transparent 100%);
-}
-.mp-bar.mp-bar--scrollable[data-scroll-left="true"][data-scroll-right="false"] {
-  mask-image: linear-gradient(to right, transparent 0%, #000 26px, #000 100%);
-}

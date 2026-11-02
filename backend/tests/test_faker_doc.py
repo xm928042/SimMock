@@ -127,7 +127,7 @@ def test_every_documented_example_renders(entry):
 
     两类豁免都是**显式登记**的，不是把断言改松：
 
-    - `_NEEDS_OPTIONAL_DEP`：本环境缺 Pillow / xmltodict，跑不了是环境问题。
+    - `_NEEDS_OPTIONAL_DEP`：本环境只缺 xmltodict；Pillow 已是运行时依赖，`faker.image` 必须真实渲染。
       登记了就能在装包后删掉，恢复检查。
     - `_ALLOW_EMPTY_EXAMPLE`：方法语义上就允许返回空串，示例渲染出空值不是 bug。
     """

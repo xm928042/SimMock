@@ -46,6 +46,9 @@ def test_create_project_natural_phrasings():
         "新建一个项目",
         "帮我加一个项目",
         "新增项目 test0101",
+        "帮我新建一个项目，名称叫 demo",
+        "创建项目名称叫订单中心",
+        "新增项目，项目名称为订单中心",
         "建一个项目",
         "新建一个测试项目",
         "创建一个新项目",
@@ -84,6 +87,8 @@ def test_create_project_not_triggered_by_compound_nouns():
         "创建项目需要什么权限",
         "新建项目名称规则",
         "创建项目规范",
+        "新增项目名称规范",
+        "创建项目，项目名称规则",
         "建项目流程",
         "新建项目按钮",
         "创建项目的接口有哪些",
@@ -98,6 +103,15 @@ def test_create_project_not_triggered_by_negation_or_description():
     """否定/讨论/已发生状态不能生成带写能力的创建卡。"""
     for msg in (
         "不要新增一个项目",
+        "不是创建项目",
+        "并非新增项目",
+        "不会创建项目",
+        "不用创建项目",
+        "无须新增项目",
+        "不新增项目",
+        "不创建项目",
+        "我不建项目",
+        "不可能创建项目",
         "别创建项目",
         "不需要新建项目",
         "禁止建立项目",
@@ -217,10 +231,34 @@ def test_delete_intent_detected():
     plan = plan_capability("删除这个接口", {"project_id": 3})
     assert plan.capability == "delete_targets"
 
+def test_delete_intent_rejects_negated_discussion_and_mixed_targets():
+    """否定/讨论语句不生成删除卡；同句混合对象类型时不猜目标。"""
+    for message in (
+        "不要删除接口 /users",
+"不是删除接口 /users",
+"并非删除项目 demo-99",
+        "不需要删除变量 g1",
+        "请勿删除项目 demo-99",
+        "讨论删除接口 /users 的风险",
+        "建议删除项目 demo-99",
+        "删除项目 demo-99 和接口 /users",
+    ):
+        assert plan_capability(message).capability != "delete_targets", message
+
+
+def test_delete_intent_after_negated_clause_is_still_detected():
+    """前一分句否定、后一分句明确删除时，只识别后一条指令。"""
+    plan = plan_capability("不要删除接口 /users；请删除变量 g1")
+    assert plan.capability == "delete_targets"
+    assert plan.args["object_type"] == "bank_variable"
+    assert plan.args["keyword"] == "g1"
+
 
 def test_delete_with_var_keyword():
-    """删除变量/项目也命中。"""
-    assert plan_capability("把 g1 这个变量删掉").capability == "delete_targets"
+    """对象词在定位词之后时也命中，并正确区分目标名中的 api 子串。"""
+    plan = plan_capability("把 g1 这个变量删掉")
+    assert plan.capability == "delete_targets"
+    assert plan.args == {"keyword": "g1", "object_type": "bank_variable"}
     assert plan_capability("删除项目 demo-99").capability == "delete_targets"
 
 
@@ -234,6 +272,33 @@ def test_template_intent_without_context_falls_back():
     """无 api_id 上下文：回落手册（缺目标给候选，不猜——Task 3 口径）。"""
     plan = plan_capability("帮我生成响应模板")
     assert plan.capability == "manual_answer"
+
+def test_template_pre_steps_and_sql_reject_negated_or_descriptive_intents():
+    """写能力的否定/讨论/已发生表达不能生成动作卡。"""
+    ctx = {"api_id": 7, "project_id": 1}
+    for message in (
+        "不要生成响应模板",
+"不是生成响应模板",
+"并非给模板加前置步骤",
+"并不是写 SQL 查订单",
+        "讨论生成响应模板",
+        "我已经修改响应模板",
+        "不要给模板加前置步骤",
+        "不需要生成前置步骤",
+        "讨论生成前置步骤",
+        "不要写 SQL 查订单",
+        "讨论更新 SQL",
+        "SQL 不用生成",
+    ):
+        assert plan_capability(message, ctx).capability == "manual_answer", message
+
+
+def test_template_pre_steps_and_sql_positive_intents_still_route():
+    """反向对照：明确的正向模板/步骤/SQL 指令仍保留原路由。"""
+    ctx = {"api_id": 7, "project_id": 1}
+    assert plan_capability("帮我生成响应模板", ctx).capability == "generate_template"
+    assert plan_capability("给模板加前置步骤", ctx).capability == "generate_pre_steps"
+    assert plan_capability("写个 SQL 查最近订单", ctx).capability == "generate_sql"
 
 
 # ---------------------------------------------------------------------------
@@ -302,6 +367,8 @@ def test_extract_delete_keyword_strips_verb_and_object():
     assert extract_delete_keyword("删除变量 t7delvar") == "t7delvar"
     assert extract_delete_keyword("把 g1 这个变量删掉") == "g1"
     assert extract_delete_keyword("删除项目 demo-99") == "demo-99"
+    assert extract_delete_keyword("删除接口 /users") == "/users"
+    assert extract_delete_keyword("删除接口 /users/{id}。") == "/users/{id}"
     assert extract_delete_keyword("删除这个接口") == ""
 
 
@@ -323,6 +390,10 @@ def test_delete_plan_carries_object_type():
     assert plan2.args["object_type"] == "project"
     plan3 = plan_capability("删除接口 /users")
     assert plan3.args["object_type"] == "api"
+    assert plan3.args["keyword"] == "/users"
+    assert plan_capability("删除 api /users").args["object_type"] == "api"
+    assert plan_capability("删除变量 api_key").args["object_type"] == "bank_variable"
+    assert plan_capability("删除项目 api-service").args["object_type"] == "project"
 
 
 # ---------------------------------------------------------------------------
@@ -369,6 +440,43 @@ async def test_delete_action_unique_match_builds_card(session):
         {"id": v.id, "type": "bank_variable", "name": "delme"},
     ]
 
+
+async def test_delete_api_action_preserves_leading_slash(session):
+    """API path `/users` 必须原样定位，不能被 token 提取器剥成 `users`。"""
+    from app.models.api import Api
+    from app.models.project import Project
+    from app.models.user import User
+    from app.models.ai_conversation import AIConversation
+    from app.services.ai_assistant.runner import run_assistant_turn
+
+    u = User(username="t7delapi", password_hash="x")
+    session.add(u)
+    await session.commit()
+    await session.refresh(u)
+    p = Project(code="t7delapi", name="t7delapi", owner_id=u.id)
+    session.add(p)
+    await session.commit()
+    await session.refresh(p)
+    api = Api(project_id=p.id, directory_id=0, method="GET", path="/users")
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    conv = AIConversation(project_id=p.id, user_id=u.id, scope="global",
+                          kind="assistant", title="t")
+    session.add(conv)
+    await session.commit()
+    await session.refresh(conv)
+
+    turn = await run_assistant_turn(
+        session, u, conversation_id=conv.id,
+        message="删除接口 /users", locale="zh-CN",
+        context={"project_id": p.id},
+    )
+    assert turn.action is not None, "唯一 API path 应生成 delete 卡"
+    assert turn.action["target_type"] == "api"
+    assert turn.action["targets"] == [
+        {"id": api.id, "type": "api", "name": "/users"},
+    ]
 
 async def test_delete_action_ambiguous_or_missing_falls_back(session):
     """零匹配/多匹配不猜（D15）：action 为 None 回手册，不执行任何删除。"""

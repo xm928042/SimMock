@@ -53,8 +53,8 @@ _CREATE_OPEN_RE = re.compile(
     r"(?<![打公离])开(?:一个|个|一|1)[^，。；,;:：]{0,4}?项目"
 )
 _CREATE_NEGATED_PREFIX_RE = re.compile(
-    r"(?:不要|不需要|不必|不想|不打算|不希望|无需|禁止|避免|别|勿|"
-    r"不应|不该|不能|不可|不可以|暂不|不准备|从不)"
+    r"(?:并不是|并非|并不|不是|不会|未必|不要|不需要|不必|不想|不打算|不希望|"
+    r"不可能|无须|无需|不用|禁止|避免|别|勿|不|不应|不该|不能|不可|不可以|暂不|不准备|从不)"
     r"(?:再|去|帮我|帮忙|给我|替我|为我|继续)*$"
 )
 _CREATE_NON_ACTION_PREFIX_RE = re.compile(
@@ -91,7 +91,7 @@ def _looks_like_create_project(text: str) -> bool:
     for pattern in patterns:
         for match in pattern.finditer(text):
             prefix = text[:match.start()]
-            clause_prefix = re.split(r"[，。；,;:：\\n!?！？]", prefix)[-1].strip()
+            clause_prefix = re.split(r"[，。；,;:：\n!?！？]", prefix)[-1].strip()
             if (
                 _CREATE_NEGATED_PREFIX_RE.search(clause_prefix)
                 or _CREATE_NON_ACTION_PREFIX_RE.search(clause_prefix)
@@ -101,7 +101,14 @@ def _looks_like_create_project(text: str) -> bool:
             # 标点后的描述仍属于同一候选的后缀（「新增项目，为什么…」），
             # 不能因逗号打断 startswith 检查而把问句误认成创建。
             suffix = suffix.lstrip("，。；,;:： 　")
-            if not suffix.startswith(_CREATE_OBJECT_SUFFIXES):
+            # 字段赋值是创建指令的一部分（「新增项目，名称叫 X」），不是
+            # 「项目名称规范」这类名词短语；只有字段名后跟赋值连接词才放行。
+            field_assignment = any(
+                suffix.startswith(field)
+                and suffix[len(field):].startswith(("叫", "为", "是", ":", "：", " "))
+                for field in ("项目名称", "项目名字", "项目名", "名称", "名字")
+            )
+            if field_assignment or not suffix.startswith(_CREATE_OBJECT_SUFFIXES):
                 return True
     return False
 
@@ -133,6 +140,41 @@ _SQL_VERBS = ("生成", "写", "修复", "改", "优化", "补", "调整", "更�
 # 原来那条没动——「确认 A 实际执行 B」。
 _SQL_UPDATE_HINTS = ("改成", "改为", "修改", "调整", "更新",
                      "换个写法", "优化一下")
+
+_WRITE_NEGATION_RE = re.compile(
+    r"(?:并不是|并非|并不|不是|不会|未必|不要|不需要|不必|不想|不打算|不希望|"
+    r"不可能|无须|无需|不用|禁止|避免|别|勿|不应|不该|不能|不可|不可以|暂不|"
+    r"不准备|从不|不(?!但))"
+)
+_WRITE_NON_ACTION_START_RE = re.compile(
+    r"^\s*(?:我)?(?:建议|推荐|研究|讨论|了解|说明|解释|介绍|讲解|查看|搜索|"
+    r"查询|询问|问问|回顾|复盘|整理|关于|正在|已经|已|刚刚|刚才|曾经|此前|"
+    r"之前|完成了|已完成|当前在|正准备)"
+)
+
+def _has_unnegated_verb(clause: str, verbs: tuple[str, ...], *, case_insensitive: bool = False) -> bool:
+    """该分句是否包含正向动作动词；否定、讨论和已发生描述不算写指令。"""
+    haystack = clause.lower() if case_insensitive else clause
+    candidates = [(haystack.find(v.lower() if case_insensitive else v), v)
+                  for v in verbs if (v.lower() if case_insensitive else v) in haystack]
+    for position, _verb in sorted(candidates):
+        prefix = clause[:position].strip()
+        if (_WRITE_NEGATION_RE.search(prefix)
+                or _CREATE_NON_ACTION_PREFIX_RE.search(prefix)
+                or _WRITE_NON_ACTION_START_RE.search(clause)):
+            continue
+        return True
+    return False
+
+def _has_write_intent(text: str, nouns: tuple[str, ...], verbs: tuple[str, ...],
+                      *, case_insensitive: bool = False) -> bool:
+    """名词与动作必须出现在同一分句，且动作不是否定/讨论/回顾。"""
+    for clause in re.split(r"[，。；,;:：\n!?！？]", text):
+        haystack = clause.lower() if case_insensitive else clause
+        if any((n.lower() if case_insensitive else n) in haystack for n in nouns):
+            if _has_unnegated_verb(clause, verbs, case_insensitive=case_insensitive):
+                return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -177,8 +219,7 @@ def plan_capability(message: str, context: dict[str, Any] | None = None) -> Plan
     if not is_question:
         if _looks_like_create_project(text):
             return Plan("create_project", extract_project_form(text))
-        if (any(n in text for n in _PRE_STEP_NOUNS)
-                and any(v in text for v in _PRE_STEP_VERBS)
+        if (_has_write_intent(text, _PRE_STEP_NOUNS, _PRE_STEP_VERBS)
                 # 含 SQL 名词时让给 C8：「生成银行操作的 SQL」「改一下银行
                 # 操作的 SQL」说的是改 SQL 内容，不是挑前置步骤。C5 只能
                 # 选 op_id，被劫持时用户会拿到一张毫无意义的前置步骤卡
@@ -187,8 +228,7 @@ def plan_capability(message: str, context: dict[str, Any] | None = None) -> Plan
             if ctx.get("api_id"):
                 return Plan("generate_pre_steps", {"api_id": ctx["api_id"]})
             return Plan("manual_answer", {"query": text})
-        if (any(n in lowered for n in _TEMPLATE_NOUNS)
-                and any(v in text for v in _TEMPLATE_VERBS)):
+        if _has_write_intent(text, _TEMPLATE_NOUNS, _TEMPLATE_VERBS, case_insensitive=True):
             if ctx.get("api_id"):
                 return Plan("generate_template", {"api_id": ctx["api_id"]})
             # 缺目标：回落手册（给候选/引导到接口页，不猜——Task 3 口径）
@@ -196,28 +236,44 @@ def plan_capability(message: str, context: dict[str, Any] | None = None) -> Plan
         # C8：SQL 名词 + 动词同时出现。问句已在上面的 is_question 排掉，
         # 所以「SQL 怎么写」不会到这里。放在删除之前：删除分支要求对象
         # 在枚举里（项目/接口/变量/示例），与 SQL 不重叠。
-        if (any(n in lowered for n in _SQL_NOUNS)
-                and any(v in lowered for v in _SQL_VERBS)):
+        if _has_write_intent(text, _SQL_NOUNS, _SQL_VERBS, case_insensitive=True):
             sql_mode = (
                 "update"
                 if any(h in text for h in _SQL_UPDATE_HINTS)
                 else "create"
             )
             return Plan("generate_sql", {"keyword": text, "sql_mode": sql_mode})
-        if any(v in text for v in _DELETE_VERBS) and any(o in text or o in lowered
-                                                        for o in _DELETE_OBJECTS):
-            # 从消息里推断对象类型与定位关键词（Task 8 C7 接线）：
-            # 「删除变量 x」→ bank_variable + x；「删除项目 x」→ project + x。
-            obj: str | None = None
-            if "变量" in text:
-                obj = "bank_variable"
-            elif "项目" in text:
-                obj = "project"
-            elif "接口" in text or "api" in lowered:
-                obj = "api"
+        # 删除意图按分句检查：否定/讨论句不弹危险操作卡；多种对象类型同句
+        # 出现时不猜目标类型（例如「删项目里的接口」不能选一个类型硬执行）。
+        for clause in re.split(r"[，。；,;:：\n!?！？]", text):
+            verb_positions = [
+                (clause.find(v), v) for v in _DELETE_VERBS if v in clause
+            ]
+            if not verb_positions:
+                continue
+            verb_pos, _verb = min(verb_positions)
+            prefix = clause[:verb_pos].strip()
+            if (_CREATE_NEGATED_PREFIX_RE.search(prefix)
+                    or _CREATE_NON_ACTION_PREFIX_RE.search(prefix)):
+                continue
+            keyword = extract_delete_keyword(clause)
+            # 从整句中剔除定位关键词后判断对象类型：对象词可能出现在目标前
+            # （「删除变量 t7」），也可能出现在目标后（「把 g1 这个变量删掉」）。
+            # 先剔除目标可避免「删除变量 api_key」把变量名中的 api 误判为 API。
+            object_hint = clause.replace(keyword, "", 1) if keyword else clause
+            object_types: list[str] = []
+            if "变量" in object_hint:
+                object_types.append("bank_variable")
+            if "项目" in object_hint:
+                object_types.append("project")
+            if ("接口" in object_hint or
+                    re.search(r"(?<![A-Za-z0-9_-])api(?![A-Za-z0-9_-])", object_hint, re.I)):
+                object_types.append("api")
+            if len(object_types) != 1:
+                continue
             return Plan("delete_targets", {
-                "keyword": extract_delete_keyword(text),
-                "object_type": obj,
+                "keyword": keyword,
+                "object_type": object_types[0],
             })
 
     # 1) 导航：动词 + 目标别名同时出现才算（避免「设置怎么配」被当成跳转）
@@ -256,6 +312,14 @@ def extract_delete_keyword(text: str) -> str:
     （D15 不猜：零个或多个匹配都不替用户决定删什么）。
     """
     import re as _re
+
+    # API 路径以 `/` 开头；不能先剥标点再取 token，否则 `/users` 会变成
+    # `users`，与库里的 Api.path 永远不相等（唯一匹配因此静默回落手册）。
+    path_match = _re.search(r"/[^\s，。；,;!?！？]+", text)
+    if path_match:
+        path = path_match.group(0).rstrip("，。；,;!?！？")
+        if path:
+            return path
 
     out = text
     for w in (*_DELETE_VERBS, "把", "个", "这个", "那个", "一下", "这个变量",
