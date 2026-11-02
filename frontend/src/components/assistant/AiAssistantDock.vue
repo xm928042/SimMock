@@ -44,8 +44,11 @@
         </div>
       </header>
       <div class="ai-session-bar">
-        <span>{{ t('aiAssistant.currentConversation', '当前会话') }}：{{ activeConversationTitle }}</span>
-        <el-icon><EditPen /></el-icon>
+        <span class="session-title">{{ t('aiAssistant.currentConversation', '当前会话') }}：{{ activeConversationTitle }}</span>
+        <div class="session-modes">
+          <button type="button" :class="{ selected: viewMode === 'chat' }" @click="viewMode = 'chat'">{{ t('aiAssistant.chatTab') }}</button>
+          <button type="button" :class="{ selected: viewMode === 'tasks' }" @click="viewMode = 'tasks'">{{ t('aiAssistant.tasksTab') }}</button>
+        </div>
       </div>
       <div class="ai-content">
         <aside v-if="historyOpen" class="ai-history">
@@ -56,7 +59,7 @@
             <p v-if="!filteredConversations.length" class="ai-history-empty">{{ t('aiAssistant.noHistory', '暂无历史会话') }}</p>
           </div>
         </aside>
-        <div ref="bodyEl" class="ai-body">
+        <div v-if="viewMode === 'chat'" ref="bodyEl" class="ai-body">
           <p v-if="!store.messages.length" class="ai-empty">{{ t('aiAssistant.empty') }}</p>
           <AssistantMessage v-for="(m, i) in store.messages" :key="m.id ?? ('local-' + i)" :message="m"
             @open-manual="openManual" @navigate="onNavigate"
@@ -66,6 +69,9 @@
             @action-undo="(card) => void onActionUndo(card, m)"
             @action-retry="(card) => void store.hydrateActionCard(card)" />
         </div>
+        <div v-else class="ai-task-body">
+          <AiAssistantTaskFeed :refresh-key="taskRefreshKey" />
+        </div>
       </div>
 
       <div v-if="store.config && !store.config.configured" class="ai-warn">
@@ -73,7 +79,24 @@
         <el-button size="small" @click="goSettings">{{ t('aiAssistant.settings') }}</el-button>
       </div>
 
-      <footer class="ai-foot">
+      <div class="ai-model-row">
+        <span>{{ t('aiAssistant.modelLabel') }}</span>
+        <el-dropdown trigger="click" @command="onModelSelect">
+          <button class="model-trigger" type="button">
+            <span>{{ store.config?.model || t('aiAssistant.modelDefault') }}</span>
+            <el-icon><ArrowDown /></el-icon>
+          </button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="0">{{ t('aiAssistant.settingsDefault') }}</el-dropdown-item>
+              <el-dropdown-item v-for="item in modelOptions" :key="item.id" :command="String(item.id)">
+                {{ item.name }} · {{ item.model }}
+              </el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+      </div>
+      <footer v-if="viewMode === 'chat'" class="ai-foot">
         <el-input
           ref="inputRef"
           v-model="draft"
@@ -98,9 +121,13 @@
 import { computed, inject, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { ChatDotRound, Clock, Close, EditPen, Plus } from '@element-plus/icons-vue'
+import { ArrowDown, ChatDotRound, Clock, Close, Plus } from '@element-plus/icons-vue'
 
 import AssistantMessage from '@/components/assistant/AssistantMessage.vue'
+import AiAssistantTaskFeed from '@/components/assistant/AiAssistantTaskFeed.vue'
+import { planV2Task } from '@/api/aiAssistantV2'
+import { listMyAIConfigs, setMyAIConfig, type PersonalAIConfig } from '@/api/aiProviders'
+import { ElMessage } from 'element-plus'
 import { useAssistantStore, type ChatItem } from '@/stores/assistant'
 import { isNavigationIntent } from '@/utils/assistantIntents'
 import { routeDiffCard } from '@/utils/assistantActionRoute'
@@ -120,6 +147,9 @@ const openPersonalAiSettings = inject<() => void>('openPersonalAiSettings', () =
 const draft = ref('')
 const historyOpen = ref(true)
 const historyQuery = ref('')
+const viewMode = ref<'chat' | 'tasks'>('chat')
+const taskRefreshKey = ref(0)
+const modelOptions = ref<PersonalAIConfig[]>([])
 const filteredConversations = computed(() => store.conversations.filter((item) => (item.title || '').toLowerCase().includes(historyQuery.value.trim().toLowerCase())))
 const activeConversationTitle = computed(() => store.conversations.find((item) => item.id === store.conversationId)?.title || t('aiAssistant.newChat'))
 const bodyEl = ref<HTMLElement | null>(null)
@@ -175,13 +205,42 @@ function onEnter(e: KeyboardEvent) {
 }
 
 async function submit() {
-  const text = draft.value
-  if (!canSend.value) return
+  const text = draft.value.trim()
+  if (!canSend.value || !text) return
   draft.value = ''
-  const ok = await store.send(text)
-  // 没发出去（网络断 / 后端拒）就把正文还回输入框：用户刚粘进来的一大段，
-  // 不该因为一次失败就没了。只在输入框仍为空时还，避免盖掉等待期间新打的字。
-  if (!ok && !draft.value) draft.value = text
+  if (isNavigationIntent(text)) {
+    const ok = await store.send(text)
+    if (!ok && !draft.value) draft.value = text
+    return
+  }
+  try {
+    const result = await planV2Task({
+      message: text,
+      project_id: store.context?.project_id ?? null,
+      conversation_id: store.conversationId,
+      context: store.context ?? {},
+    })
+    taskRefreshKey.value += 1
+    viewMode.value = 'tasks'
+    await store.refreshConversations()
+    await store.selectConversation(result.conversation_id)
+  } catch {
+    if (!draft.value) draft.value = text
+  }
+}
+
+async function loadModelOptions() {
+  try { modelOptions.value = (await listMyAIConfigs()).data } catch { modelOptions.value = [] }
+}
+
+async function onModelSelect(command: string | number) {
+  try {
+    const id = Number(command)
+    await setMyAIConfig(id > 0 ? id : null)
+    await store.refreshConfig()
+    ElMessage.success(t('aiAssistant.settingsSaved'))
+    await loadModelOptions()
+  } catch { /* shared API interceptor */ }
 }
 
 function onNavigate(name: string) {
@@ -272,7 +331,10 @@ watch(
 watch(
   () => store.open,
   (isOpen) => {
-    if (isOpen) void nextTick(() => inputRef.value?.focus?.())
+    if (isOpen) {
+      void nextTick(() => inputRef.value?.focus?.())
+      void loadModelOptions()
+    }
   },
 )
 </script>
@@ -293,7 +355,11 @@ watch(
 .ai-head-acts { display:flex; align-items:center; gap:5px; }
 .ai-icon-btn { display:inline-flex; align-items:center; justify-content:center; width:32px; height:32px; border:0; border-radius:9px; background:transparent; color:#77849b; cursor:pointer; }
 .ai-icon-btn:hover,.ai-icon-btn.active { background:#e5edfb; color:#2563eb; }
-.ai-session-bar { display:flex; flex:0 0 auto; align-items:center; justify-content:space-between; padding:10px 17px; border-bottom:1px solid #edf0f6; color:#34425c; font-size:12px; font-weight:600; }
+.ai-session-bar { display:flex; flex:0 0 auto; align-items:center; justify-content:space-between; gap:8px; padding:9px 14px; border-bottom:1px solid #edf0f6; color:#34425c; font-size:12px; font-weight:600; }
+.session-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.session-modes { display:flex; flex:0 0 auto; gap:3px; padding:3px; border-radius:9px; background:#f1f5fb; }
+.session-modes button { border:0; border-radius:7px; padding:5px 8px; background:transparent; color:#75839a; font-size:11px; cursor:pointer; }
+.session-modes button.selected { background:#fff; color:#2169d8; box-shadow:0 1px 3px #1b376315; }
 .ai-session-bar .el-icon { color:#7e8da6; }
 .ai-content { display:flex; flex:1 1 auto; min-height:0; }
 .ai-history { display:flex; flex:0 0 190px; flex-direction:column; gap:10px; padding:13px 11px; border-right:1px solid #edf0f6; background:#fbfcff; min-height:0; }
@@ -303,7 +369,10 @@ watch(
 .ai-history-row:hover { background:#eef4ff; }
 .ai-history-row.selected { background:#e8f1ff; color:#1767dc; font-weight:600; }
 .ai-history-empty { color:#9aa6b8; font-size:12px; text-align:center; }
-.ai-body { flex:1 1 auto; min-width:0; min-height:0; padding:16px; overflow-y:auto; background:#fff; }
+.ai-body,.ai-task-body { flex:1 1 auto; min-width:0; min-height:0; padding:14px; overflow-y:auto; background:#fff; }
+.ai-model-row { display:flex; flex:0 0 auto; align-items:center; justify-content:space-between; padding:8px 14px; border-top:1px solid #edf0f6; color:#7b879a; font-size:11px; }
+.model-trigger { display:flex; align-items:center; gap:8px; max-width:75%; border:1px solid #e7edf6; border-radius:9px; padding:7px 10px; background:#f8faff; color:#34425c; font-size:11px; cursor:pointer; }
+.model-trigger span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .ai-empty { margin:28px 12px; color:#8b98ad; font-size:12px; line-height:1.7; text-align:center; }
 .ai-warn { display:flex; flex:0 0 auto; align-items:center; gap:8px; padding:8px 14px; border-top:1px solid #f2e2bf; background:#fff9ec; }
 .ai-warn-text { flex:1; color:#7c5a22; font-size:12px; line-height:1.5; }
