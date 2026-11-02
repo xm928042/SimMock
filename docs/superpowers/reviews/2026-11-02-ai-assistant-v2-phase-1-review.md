@@ -283,3 +283,21 @@ test pass is made until the workflow result is inspected.
 
 **Disposition:** Fixed in source; Gate A remains in progress pending broader
 review of the entire input-validation and authorization boundary.
+
+
+## Evidence refresh — candidate `e981efcaba9d79e5af3dedd8c8fe95dcfe32e4ea`
+
+- V2 workflow run `41410483225`, job `125162163827`: **success**.
+  `ruff check app/services/ai_assistant/v2 tests/test_ai_assistant_v2_planner.py`
+  passed; `pytest -q tests/test_ai_assistant_v2_planner.py` reported
+  **113 passed in 4.58s** (Python 3.13.17, MySQL 8.0.46).
+  pytest-asyncio emitted a non-fatal fixture-loop-scope deprecation warning.
+  Backend-regression was skipped by the configured fast-push policy.
+- Ordinary CI run `41410483125`: backend and frontend jobs both **success**.
+  Backend Ruff, generated diagnostics/locale-map checks and compile check passed.
+  Frontend typecheck, script tests and production build passed.
+- A-01 regression test is included in the 113 passing tests.
+- Gate B is still PENDING because full backend regression and isolated migration
+  upgrade/downgrade have not been demonstrated on this candidate.
+- Gate A remains in progress; Gate C remains pending independent GPT-6+ review.
+  Phase 1 remains BLOCKED; no phase transition is approved.
