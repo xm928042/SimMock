@@ -13,6 +13,7 @@ export interface V2Step {
 }
 export interface V2Task {
   id: number
+  request_text: string
   goal: string
   summary: string
   status: string
