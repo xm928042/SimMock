@@ -207,3 +207,99 @@ local Agent validation.
 CI is not a development gate for this task. Feature work proceeds without waiting
 for CI; the user will run local Agent-based validation after the completed V2 branch
 is merged. The final consolidated audit is performed once before merge.
+
+
+## 12. Floating assistant UX: conversation history and model selection
+
+The V2 assistant must use the existing global floating-dock interaction surface.
+Do not add a standalone assistant menu, navigation item, or mandatory full-page
+workspace. The dock is the primary entry point on every page; complex task details
+may expand inline inside the same panel or open a contextual detail overlay without
+replacing the user's current page.
+
+### 12.1 Dock layout
+
+- Collapsed state: one floating assistant launcher.
+- Expanded state: Cloudflare-style right/bottom floating panel with header,
+  scrollable conversation body, and anchored composer.
+- Header contains assistant identity, current conversation title, history control,
+  new-conversation control, model selector, minimize and close controls.
+- Composer footer contains attachment/context affordances, prompt input and send/stop.
+- On narrow screens the panel becomes a near-full-screen sheet; it must not create
+  a persistent left navigation rail or consume the application navigation.
+- Keep task plan, clarification, approval, progress, retry and final verification
+  cards inline in the conversation. A task detail overlay is optional for large DAGs.
+
+### 12.2 Conversation history
+
+- History opens as a compact popover/drawer anchored to the dock header, not a
+  separate route or permanent menu.
+- Group entries by Today, Yesterday, Last 7 days and Earlier; sort by updated_at.
+- Each row shows a safe truncated title, updated time and optional project context.
+- Provide new conversation, select, rename, delete and search.
+- New conversation must not delete or overwrite the previous conversation.
+- Selecting a conversation loads its persisted messages and task references;
+  switching must cancel only the current stream subscription, never a durable task.
+- Search is owner-scoped and searches conversation title plus message text. Enforce
+  pagination and bounded query length.
+- Auto-title from the first meaningful user prompt, with a deterministic fallback.
+  Allow manual rename. Escape HTML and render message content as text/Markdown safely.
+- Empty state explains that conversations are saved automatically.
+- Keep conversations isolated by owner and scope; project context is attached to
+  individual requests, and the UI must clearly show the active project context.
+
+### 12.3 Model selector
+
+- Place a compact selector beside the composer/send controls (or in a compact
+  header control on small screens); do not create a separate settings menu.
+- Offer System default plus only AI configurations the current user is authorized
+  to use in the active project/personal scope. Never expose API keys or raw secrets.
+- Each option displays provider/config name and model identifier. Do not invent
+  capability/context-window labels; show them only when authoritative metadata exists.
+- Resolve the selected configuration server-side on every request, re-checking
+  current user access and project grants. Client-supplied model names or base URLs
+  are never trusted.
+- Persist the selected config identity per conversation (or explicit System default)
+  so switching conversations restores that conversation's choice. The request
+  records the resolved config/model used for audit and usage accounting.
+- Changing model affects subsequent turns only; it must not rewrite earlier messages,
+  running task plans, or in-flight requests. An in-flight request snapshots its model
+  configuration at dispatch time.
+- If a selected config is revoked/disabled/deleted, fall back to System default only
+  after clearly notifying the user; never silently switch providers.
+- Support a compact “Manage models” link to the existing AI configuration screen
+  only for users who are authorized to manage configurations.
+
+### 12.4 API and persistence work
+
+- Extend conversation read/create/update contracts with optional selected_config_id
+  (nullable means System default); add a scoped update endpoint for selection and
+  rename. The server validates access before persisting.
+- Add a model-options endpoint returning safe fields only: config id, display name,
+  provider/API format, model, scope and whether it is currently selected/available.
+- Extend V2 plan/stream request contracts with conversation_id and selected config
+  context; server reads the persisted selection rather than trusting a free-form
+  model string. Keep project-level config resolution and grants consistent with
+  existing resolve_ai_settings precedence.
+- Conversation list endpoint supports q, limit and cursor; message history is
+  paginated for large sessions. Existing owner/scope predicates remain mandatory.
+- Add migration and bootstrap schema parity for the selected config reference or
+  nullable selection field. Prefer a nullable config id without a hard FK if required
+  by the repository's zero-FK schema contract; always validate ownership/access in
+  service code.
+- Add tests for cross-user conversation access, inaccessible config selection,
+  revoked config, conversation switching, model snapshot consistency, history
+  pagination/search, and ensuring secrets never appear in responses.
+
+### 12.5 Frontend acceptance
+
+- Replace the standalone V2 workspace entry with the floating dock as the sole V2
+  assistant entry point. Reuse the existing dock's history affordance and conversation
+  store where possible; remove the V1 action-runner path rather than mounting both.
+- Add history search, rename/delete confirmation, date grouping, loading/empty/error
+  states and active-conversation indication.
+- Add model selector loading/empty/error states and preserve selection per conversation.
+- Ensure panel state, draft and active conversation behave correctly across route
+  changes, browser refresh and viewport changes.
+- Render plan/clarification/approval/task progress inline and keep the user's manual
+  edit/send path available when planning fails or asks for clarification.
