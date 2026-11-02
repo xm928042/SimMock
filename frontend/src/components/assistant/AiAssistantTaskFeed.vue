@@ -14,7 +14,22 @@
       <p v-if="task.summary" class="task-summary">{{ task.summary }}</p>
       <div v-if="task.clarifications?.length" class="clarifications">
         <strong>{{ t('aiAssistant.v2NeedsInput') }}</strong>
-        <p v-for="q in task.clarifications" :key="q.key">{{ q.prompt }}</p>
+        <div v-for="q in task.clarifications" :key="q.key" class="clarification-field">
+          <label>{{ q.prompt }} <em v-if="q.required">*</em></label>
+          <el-input
+            v-if="q.step_id && q.field_path"
+            v-model="clarificationDrafts[task.id][q.key]"
+            size="small"
+            :placeholder="q.reason || t('aiAssistant.v2AnswerPlaceholder')"
+          />
+          <small v-else>{{ t('aiAssistant.v2ClarificationHint') }}</small>
+        </div>
+        <el-button
+          size="small"
+          type="primary"
+          :disabled="!canSubmitClarifications(task)"
+          @click="submitClarifications(task)"
+        >{{ t('aiAssistant.v2SubmitAnswers') }}</el-button>
       </div>
       <details class="plan-details">
         <summary>{{ t('aiAssistant.v2EditPlan') }}</summary>
@@ -54,12 +69,13 @@
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
-import { approveV2Step, cancelV2Task, getV2Task, grantV2Step, listV2Tasks, pauseV2Task, resumeV2Task, retryV2Step, runV2TaskStep, updateV2TaskPlan, type V2Task, type V2Step } from '@/api/aiAssistantV2'
+import { answerV2Clarifications, approveV2Step, cancelV2Task, getV2Task, grantV2Step, listV2Tasks, pauseV2Task, resumeV2Task, retryV2Step, runV2TaskStep, updateV2TaskPlan, type V2Task, type V2Step } from '@/api/aiAssistantV2'
 
 const props = defineProps<{ refreshKey: number; conversationId: number | null }>()
 const { t } = useI18n()
 const tasks = ref<V2Task[]>([])
 const planDrafts = ref<Record<number,string>>({})
+const clarificationDrafts = ref<Record<number, Record<string,string>>>({})
 const loading = ref(false)
 let timer: ReturnType<typeof setInterval> | undefined
 
@@ -74,10 +90,34 @@ async function refresh() {
       return
     }
     tasks.value = await listV2Tasks(props.conversationId)
-    for (const task of tasks.value) planDrafts.value[task.id] ??= JSON.stringify(task.plan, null, 2)
+    for (const task of tasks.value) {
+      planDrafts.value[task.id] ??= JSON.stringify(task.plan, null, 2)
+      clarificationDrafts.value[task.id] ??= {}
+      for (const question of task.clarifications ?? []) {
+        clarificationDrafts.value[task.id][question.key] ??= ''
+      }
+    }
   } finally { loading.value = false }
 }
 watch(() => [props.refreshKey, props.conversationId] as const, () => { void refresh() })
+function canSubmitClarifications(task: V2Task): boolean {
+  const questions = task.clarifications ?? []
+  if (!questions.length || questions.some(q => !q.step_id || !q.field_path)) return false
+  return questions.every(q => !q.required || Boolean(clarificationDrafts.value[task.id]?.[q.key]?.trim()))
+}
+async function submitClarifications(task: V2Task) {
+  if (!canSubmitClarifications(task)) return
+  const answers = Object.fromEntries(
+    (task.clarifications ?? [])
+      .filter(q => clarificationDrafts.value[task.id]?.[q.key]?.trim())
+      .map(q => [q.key, clarificationDrafts.value[task.id][q.key].trim()]),
+  )
+  try {
+    await answerV2Clarifications(task.id, answers)
+    await refresh()
+    ElMessage.success(t('aiAssistant.v2AnswersSaved'))
+  } catch { /* API interceptor displays the error */ }
+}
 async function savePlan(task: V2Task) {
   try {
     const plan = JSON.parse(planDrafts.value[task.id] || '') as Record<string,unknown>
@@ -150,6 +190,10 @@ onUnmounted(() => { if (timer) clearInterval(timer) })
 .task-summary { color:#64748b; font-size:12px; }
 .clarifications { margin:8px 0; padding:9px; border-radius:9px; background:#fff8e9; color:#795a24; font-size:12px; }
 .clarifications p { margin:5px 0 0; }
+.clarification-field { display:flex; flex-direction:column; gap:5px; margin-top:9px; }
+.clarification-field label { color:#5b4a2a; font-size:11px; }
+.clarification-field em { color:#d97706; font-style:normal; }
+.clarification-field small { color:#8b7350; font-size:10px; }
 .plan-details,.step-data { margin-top:8px; color:#52627a; font-size:11px; }
 .plan-details summary,.step-data summary { cursor:pointer; margin-bottom:7px; }
 .steps { display:flex; flex-direction:column; gap:8px; padding-left:18px; }
