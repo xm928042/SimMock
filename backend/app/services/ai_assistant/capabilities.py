@@ -259,7 +259,7 @@ def extract_delete_keyword(text: str) -> str:
 
     # API 路径以 `/` 开头；不能先剥标点再取 token，否则 `/users` 会变成
     # `users`，与库里的 Api.path 永远不相等（唯一匹配因此静默回落手册）。
-    path_match = _re.search(r"/[^\\s，。；,;!?！？]+", text)
+    path_match = _re.search(r"/[^\s，。；,;!?！？]+", text)
     if path_match:
         path = path_match.group(0).rstrip("，。；,;!?！？")
         if path:
