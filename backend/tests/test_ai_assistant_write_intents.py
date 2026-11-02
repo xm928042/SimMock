@@ -94,6 +94,65 @@ def test_create_project_not_triggered_by_compound_nouns():
         assert plan_capability(msg).capability != "create_project", msg
 
 
+def test_create_project_not_triggered_by_negation_or_description():
+    """否定/讨论/已发生状态不能生成带写能力的创建卡。"""
+    for msg in (
+        "不要新增一个项目",
+        "别创建项目",
+        "不需要新建项目",
+        "禁止建立项目",
+        "请勿添加一个项目",
+        "我不想创建项目，而是查询项目",
+        "请不要帮我创建项目",
+        "不打算新增一个项目",
+        "建议新增项目",
+        "讨论新增项目的风险",
+        "我想了解一下新增一个项目",
+        "我正在新增一个项目",
+        "我已经新建项目",
+        "刚刚创建一个项目",
+        "新增一个项目是否需要审批",
+        "新增一个项目能否先看看",
+        "是否要创建一个项目",
+        "你能否新增一个项目",
+    ):
+        assert plan_capability(msg).capability != "create_project", msg
+
+
+def test_create_project_not_triggered_by_embedded_short_verbs():
+    """「整/开/建/加」不能从整理、公开、打开、离开或复合动词中截取。"""
+    for msg in (
+        "整理项目结构",
+        "整理一下项目",
+        "整合项目",
+        "整个项目的结构",
+        "公开项目",
+        "公开一个项目",
+        "打开项目",
+        "打开一个项目",
+        "离开项目",
+        "增加项目预算",
+        "增加一个项目预算",
+        "增加新的项目",
+        "添加项目描述",
+        "创建项目功能",
+        "创建项目代码",
+    ):
+        assert plan_capability(msg).capability != "create_project", msg
+
+
+def test_create_project_after_negated_clause_still_detected():
+    """否定分句之后的明确正向创建指令仍应命中。"""
+    plan = plan_capability("不要创建项目；请帮我新建一个测试项目")
+    assert plan.capability == "create_project"
+
+
+def test_create_project_opening_form_is_narrowly_supported():
+    """保留「开一个/开个项目」，但不把打开/公开/离开误读成开项目。"""
+    assert plan_capability("帮我开一个项目").capability == "create_project"
+    assert plan_capability("帮我开个测试项目").capability == "create_project"
+
+
 def test_create_project_after_a_blocked_candidate():
     """第一个候选被挡（新增项目组）不影响后半句的真创建请求。"""
     assert plan_capability(
