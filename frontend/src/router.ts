@@ -29,6 +29,12 @@ const router = createRouter({
       meta: { requiresAuth: true },
     },
     {
+      path: '/ai-assistant',
+      name: 'ai-assistant-v2',
+      component: () => import('@/views/AiAssistantV2View.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
       path: '/audit',
       name: 'audit',
       component: () => import('@/views/AuditLogsView.vue'),
