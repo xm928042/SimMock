@@ -167,7 +167,43 @@ def parse_and_review_plan(
     model_output: str,
     *,
     registry: ToolRegistry,
+    locale: str = "zh-CN",
 ) -> tuple[TaskPlan, PlanReview]:
-    """Parse the model response and validate every step against the live registry."""
+    """Parse the model response and materialize schema-missing fields as questions."""
     plan = parse_task_plan(model_output)
-    return plan, registry.review(plan)
+    review = registry.review(plan)
+    missing = [
+        issue for issue in review.issues
+        if issue.code == "missing_input" and issue.path
+        and all(isinstance(part, str) for part in issue.path)
+    ]
+    if missing:
+        payload = plan.model_dump(mode="python", by_alias=True)
+        questions = list(payload.get("clarifications") or [])
+        existing = {
+            (item.get("step_id"), item.get("field_path"))
+            for item in questions
+        }
+        for issue in missing:
+            field = ".".join(str(part) for part in issue.path)
+            field_path = "input." + field
+            target = (issue.step_id, field_path)
+            if target in existing:
+                continue
+            questions.append({
+                "key": f"{issue.step_id}.{field}",
+                "prompt": (
+                    f"请补充步骤“{issue.step_id}”所需的 {field}。"
+                    if not locale.lower().startswith("en")
+                    else f"Please provide {field} for step '{issue.step_id}'."
+                ),
+                "required": True,
+                "step_id": issue.step_id,
+                "field_path": field_path,
+                "reason": issue.message,
+            })
+            existing.add(target)
+        payload["clarifications"] = questions
+        plan = TaskPlan.model_validate(payload)
+        review = registry.review(plan)
+    return plan, review
