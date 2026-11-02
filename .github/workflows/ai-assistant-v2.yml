@@ -42,6 +42,11 @@ jobs:
       - name: Lint V2 implementation and tests
         working-directory: backend
         run: ruff check app/services/ai_assistant/v2 tests/test_ai_assistant_v2_planner.py
+      - name: Check generated diagnostics and locale maps
+        working-directory: backend
+        run: |
+          python scripts/i18n/diagnostics.py --check
+          python scripts/i18n/build_map.py --check
       - name: Run V2 planner and registry tests on MySQL 8
         working-directory: backend
         env:

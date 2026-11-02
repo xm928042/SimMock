@@ -67,6 +67,11 @@ jobs:
       - name: Ruff（仅 app/ 门禁）
         working-directory: backend
         run: .venv/bin/ruff check app/ 2>/dev/null || ruff check app/
+      - name: Check generated diagnostics and locale maps
+        working-directory: backend
+        run: |
+          python scripts/i18n/diagnostics.py --check
+          python scripts/i18n/build_map.py --check
       - name: Pytest（MySQL 8，全量）
         # 单进程：xdist 需要每 worker 一个独立库（conftest 按 PYTEST_XDIST_WORKER
         # 改名），service 容器里没有那些库，先跑通单进程。
