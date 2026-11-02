@@ -306,7 +306,7 @@ async def execute_next_step(
     definitions = {step.step_id: step for step in plan.steps}
     ready = None
     for step in steps:
-        if step.status not in {"pending", "failed"} or step.attempts >= MAX_ATTEMPTS:
+        if step.status != "pending" or step.attempts >= MAX_ATTEMPTS:
             continue
         planned = definitions.get(step.step_key)
         if planned is None or any(dep not in outputs for dep in (step.dependency_keys or [])):
