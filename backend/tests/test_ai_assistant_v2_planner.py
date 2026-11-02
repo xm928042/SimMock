@@ -1209,8 +1209,8 @@ def test_clarification_paths_only_traverse_known_generic_wrappers():
         GenericWrapperClarificationInput, "input.annotated.shared"
     )
     assert _input_field_path_exists(
-        GenericWrapperClarificationInput, "input.mapped.shared"
+        GenericWrapperClarificationInput, "input.mapped.dynamic_key.shared"
     )
     assert not _input_field_path_exists(
-        GenericWrapperClarificationInput, "input.mapped.only_a"
+        GenericWrapperClarificationInput, "input.mapped.dynamic_key.only_a"
     )
