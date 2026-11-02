@@ -56,7 +56,7 @@ BranchAlias = NewType("BranchAlias", UnionBranchA)
 
 class GenericWrapperClarificationInput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    model_class: type[UnionBranchA]
+    class_ref: type[UnionBranchA]
     callback: Callable[[UnionBranchA], str]
     annotated: Annotated[UnionBranchA, "schema metadata"]
     mapped: collections.abc.Mapping[str, UnionBranchA | UnionBranchB]
@@ -1208,7 +1208,7 @@ def test_clarification_path_in_collection_union_requires_every_element_variant()
 
 def test_clarification_paths_only_traverse_known_generic_wrappers():
     assert not _input_field_path_exists(
-        GenericWrapperClarificationInput, "input.model_class.shared"
+        GenericWrapperClarificationInput, "input.class_ref.shared"
     )
     assert not _input_field_path_exists(
         GenericWrapperClarificationInput, "input.callback.shared"
