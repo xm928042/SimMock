@@ -324,7 +324,7 @@ async function loadModelOptions() {
     modelOptions.value = []
     return
   }
-  try { modelOptions.value = (await listMyAIConfigs()).data } catch { modelOptions.value = [] }
+  try { modelOptions.value = (await listMyAIConfigs()).data } catch { /* keep the last known safe options on transient failures */ }
 }
 
 async function onModelSelect(command: string | number | object) {
