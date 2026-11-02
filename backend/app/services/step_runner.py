@@ -39,15 +39,6 @@ import httpx
 from jsonpath_ng import parse as jsonpath_parse
 
 
-@lru_cache(maxsize=512)
-def _cached_jsonpath_parse(expr: str):
-    """JSONPath 解析缓存（第 39 轮 P1-2）。
-
-    `jsonpath_ng.parse` 每次都要跑 PLY 建表，实测 ~2.2ms/条；capture 规则
-    每条都重新解析，预算耗尽后仍线性增长（20k 规则实测 50.9s）。解析结果
-    是只读表达式对象，可安全复用。
-    """
-    return jsonpath_parse(expr)
 from jsonpath_ng.exceptions import JsonPathLexerError, JsonPathParserError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -85,6 +76,16 @@ from app.services.outbound_guard import (
 from app.template.functions.http_fns import _normalize, _safe_url, private_pin_allowed
 from app.utils.datetimes import to_local_text
 from app.utils.redact import redact_url
+
+@lru_cache(maxsize=512)
+def _cached_jsonpath_parse(expr: str):
+    """JSONPath 解析缓存（第 39 轮 P1-2）。
+
+    `jsonpath_ng.parse` 每次都要跑 PLY 建表，实测 ~2.2ms/条；capture 规则
+    每条都重新解析，预算耗尽后仍线性增长（20k 规则实测 50.9s）。解析结果
+    是只读表达式对象，可安全复用。
+    """
+    return jsonpath_parse(expr)
 
 # 数据源类型白名单（任务 B：mysql 现状不动；postgres→asyncpg；sqlite→aiosqlite；
 # redis→redis-py，只读命令白名单，见 _REDIS_READONLY_CMDS）

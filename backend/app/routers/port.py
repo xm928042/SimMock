@@ -28,6 +28,23 @@ from app.errors import AppError, I18nValueError, ErrorCode, app_error_from_value
 from app.i18n import default_example_name
 
 
+from app.models.api import Api
+from app.models.directory import Directory
+from app.models.example import ApiExample
+from app.models.project import Project
+from app.models.user import User
+from app.schemas.api import validate_regex_path, validate_template_path
+from app.schemas.example import ExampleImportBase
+from app.services.audit_writer import write_audit
+from app.services.example_defaults import lock_apis_for_delete
+from app.services.cascade import (
+    purge_comments_for_apis,
+    purge_interface_variables_for_apis,
+)
+from app.services.mock_router import validate_match_regexes
+from app.services.openapi_export import build_openapi
+
+
 def import_error_reason_en(e: ValueError) -> str:
     """badApi / badStub 英文模板的原因段（2026-10-31）。
 
@@ -45,21 +62,6 @@ def import_error_reason_en(e: ValueError) -> str:
     if isinstance(e, I18nValueError):
         return "the stub's template has too many unclosed ${ placeholders"
     return str(e)
-from app.models.api import Api
-from app.models.directory import Directory
-from app.models.example import ApiExample
-from app.models.project import Project
-from app.models.user import User
-from app.schemas.api import validate_regex_path, validate_template_path
-from app.schemas.example import ExampleImportBase
-from app.services.audit_writer import write_audit
-from app.services.example_defaults import lock_apis_for_delete
-from app.services.cascade import (
-    purge_comments_for_apis,
-    purge_interface_variables_for_apis,
-)
-from app.services.mock_router import validate_match_regexes
-from app.services.openapi_export import build_openapi
 
 
 # 文件 schema 版本号；不兼容变更时递增，导入侧据此拒绝/转换
