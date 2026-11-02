@@ -97,4 +97,12 @@ export default {
   actionAiCapabilityGrants: '{n} 个 AI 能力授权',
   actionVersions: '{n} 个历史版本',
   actionExampleVersions: '{n} 个示例历史版本',
+  v2Title: 'AI 任务工作台',
+  v2Subtitle: '查看任务计划、执行步骤与审批状态',
+  refreshTasks: '刷新任务',
+  noV2Tasks: '还没有 AI 任务',
+  v2ApprovalRequired: '此步骤需要你的确认后才能执行。',
+  v2Approve: '批准步骤',
+  v2Cancel: '取消任务',
+  v2Status: { draft: '草稿', needs_clarification: '等待补充信息', awaiting_approval: '等待审批', queued: '排队中', running: '执行中', cancelling: '正在取消', completed: '已完成', cancelled: '已取消', failed: '失败', blocked: '已阻塞' },
 }
