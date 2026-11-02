@@ -538,6 +538,9 @@ export async function streamAssistant(
         message: payload.message,
         locale: payload.locale ?? currentLocaleTag(),
         context: payload.context ?? {},
+        ...(payload.selected_config_id !== undefined
+          ? { selected_config_id: payload.selected_config_id }
+          : {}),
       }),
     })
   } catch (err) {
