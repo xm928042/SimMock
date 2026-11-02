@@ -55,15 +55,21 @@
           <div class="ai-history-head"><strong>{{ t('aiAssistant.history') }}</strong><button class="ai-icon-btn" type="button" @click="historyOpen = false"><el-icon><Close /></el-icon></button></div>
           <el-input v-model="historyQuery" size="small" clearable :placeholder="t('aiAssistant.searchHistory', '搜索会话…')" />
           <div class="ai-history-list">
-            <div v-for="item in filteredConversations" :key="item.id" class="ai-history-entry" :class="{ selected: item.id === store.conversationId }">
-              <el-input v-if="editingConversationId === item.id" v-model="editingTitle" size="small" @keydown.enter.prevent="saveConversationTitle(item.id)" />
-              <button v-else type="button" class="ai-history-row" @click="onSelectConversation(item.id)">{{ item.title || ('#' + item.id) }}</button>
-              <span class="history-actions">
-                <button v-if="editingConversationId === item.id" type="button" :aria-label="t('aiAssistant.saveTitle')" @click="saveConversationTitle(item.id)"><el-icon><Check /></el-icon></button>
-                <button v-else type="button" :aria-label="t('aiAssistant.rename')" @click="beginRename(item.id, item.title)"><el-icon><EditPen /></el-icon></button>
-                <button type="button" :aria-label="t('aiAssistant.deleteConversation')" @click="removeConversation(item.id)"><el-icon><Delete /></el-icon></button>
-              </span>
-            </div>
+            <template v-for="group in conversationGroups" :key="group.key">
+              <div class="history-group-title">{{ group.label }}</div>
+              <div v-for="item in group.items" :key="item.id" class="ai-history-entry" :class="{ selected: item.id === store.conversationId }">
+                <el-input v-if="editingConversationId === item.id" v-model="editingTitle" size="small" @keydown.enter.prevent="saveConversationTitle(item.id)" />
+                <button v-else type="button" class="ai-history-row" @click="onSelectConversation(item.id)">
+                  <span>{{ item.title || ('#' + item.id) }}</span>
+                  <small>{{ formatHistoryTime(item.updated_at) }}</small>
+                </button>
+                <span class="history-actions">
+                  <button v-if="editingConversationId === item.id" type="button" :aria-label="t('aiAssistant.saveTitle')" @click="saveConversationTitle(item.id)"><el-icon><Check /></el-icon></button>
+                  <button v-else type="button" :aria-label="t('aiAssistant.rename')" @click="beginRename(item.id, item.title)"><el-icon><EditPen /></el-icon></button>
+                  <button type="button" :aria-label="t('aiAssistant.deleteConversation')" @click="removeConversation(item.id)"><el-icon><Delete /></el-icon></button>
+                </span>
+              </div>
+            </template>
             <p v-if="!filteredConversations.length" class="ai-history-empty">{{ t('aiAssistant.noHistory', '暂无历史会话') }}</p>
           </div>
         </aside>
@@ -173,6 +179,32 @@ const modelOptions = ref<PersonalAIConfig[]>([])
 const editingConversationId = ref<number | null>(null)
 const editingTitle = ref('')
 const filteredConversations = computed(() => store.conversations.filter((item) => (item.title || '').toLowerCase().includes(historyQuery.value.trim().toLowerCase())))
+const conversationGroups = computed(() => {
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  const yesterday = new Date(today)
+  yesterday.setDate(yesterday.getDate() - 1)
+  const week = new Date(today)
+  week.setDate(week.getDate() - 7)
+  const groups = new Map<string, { key: string; label: string; items: typeof filteredConversations.value }>()
+  for (const item of filteredConversations.value) {
+    const date = new Date(item.updated_at)
+    const day = new Date(date)
+    day.setHours(0, 0, 0, 0)
+    const key = day >= today ? 'today' : day >= yesterday ? 'yesterday' : day >= week ? 'week' : 'earlier'
+    if (!groups.has(key)) {
+      const labels: Record<string, string> = {
+        today: t('aiAssistant.historyToday'),
+        yesterday: t('aiAssistant.historyYesterday'),
+        week: t('aiAssistant.historyLast7Days'),
+        earlier: t('aiAssistant.historyEarlier'),
+      }
+      groups.set(key, { key, label: labels[key], items: [] })
+    }
+    groups.get(key)!.items.push(item)
+  }
+  return [...groups.values()]
+})
 const activeConversationTitle = computed(() => store.conversations.find((item) => item.id === store.conversationId)?.title || t('aiAssistant.newChat'))
 const bodyEl = ref<HTMLElement | null>(null)
 const inputRef = ref<{ focus?: () => void } | null>(null)
@@ -277,6 +309,15 @@ async function onModelSelect(command: string | number | object) {
 function onNavigate(name: string) {
   void router.push({ name })
   store.closeAssistant()
+}
+
+function formatHistoryTime(value: string): string {
+  const date = new Date(value)
+  const now = new Date()
+  if (date.toDateString() === now.toDateString()) {
+    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  }
+  return date.toLocaleDateString()
 }
 
 function onSelectConversation(id: number) {
@@ -426,6 +467,7 @@ watch(
 .ai-history { display:flex; flex:0 0 190px; flex-direction:column; gap:10px; padding:13px 11px; border-right:1px solid #edf0f6; background:#fbfcff; min-height:0; }
 .ai-history-head { display:flex; align-items:center; justify-content:space-between; color:#34425c; font-size:13px; }
 .ai-history-list { display:flex; flex-direction:column; gap:4px; overflow:auto; }
+.history-group-title { padding:8px 9px 3px; color:#9aa6b8; font-size:10px; font-weight:600; }
 .ai-history-entry { display:flex; align-items:center; gap:3px; min-width:0; border-radius:9px; }
 .ai-history-entry.selected { background:#e8f1ff; }
 .ai-history-entry .ai-history-row { flex:1; min-width:0; }
@@ -433,7 +475,9 @@ watch(
 .ai-history-entry:hover .history-actions,.ai-history-entry.selected .history-actions { opacity:1; }
 .history-actions button { display:inline-flex; align-items:center; justify-content:center; width:23px; height:27px; border:0; border-radius:6px; background:transparent; color:#8b98aa; cursor:pointer; }
 .history-actions button:hover { background:#dce8fb; color:#2563eb; }
-.ai-history-row { padding:9px 10px; border:0; border-radius:9px; background:transparent; color:#475569; text-align:left; font-size:12px; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ai-history-row { display:flex; flex-direction:column; align-items:flex-start; gap:2px; min-width:0; padding:8px 10px; border:0; border-radius:9px; background:transparent; color:#475569; text-align:left; font-size:12px; cursor:pointer; overflow:hidden; }
+.ai-history-row span { width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ai-history-row small { color:#9aa6b8; font-size:10px; }
 .ai-history-row:hover { background:#eef4ff; }
 .ai-history-row.selected { background:#e8f1ff; color:#1767dc; font-weight:600; }
 .ai-history-empty { color:#9aa6b8; font-size:12px; text-align:center; }
