@@ -212,7 +212,7 @@ async def assistant_stream(
         conversation_id=payload.conversation_id,
         message=text,
         locale=payload.locale,
-        context=payload.context,
+        context=safe_context,
     )
 
     async def gen():
@@ -1571,7 +1571,7 @@ async def plan_v2_task(
 ):
     """Turn natural language into a reviewed, durable V2 task plan."""
     from app.services.ai_assistant.v2.planner import (
-        build_planner_messages, parse_and_review_plan,
+        _safe_page_context, build_planner_messages, parse_and_review_plan,
     )
     from app.services.ai_assistant.v2.tools import build_registry
     from app.services.ai_assistant.v2.workflow import create_task as create_v2_task
@@ -1595,9 +1595,10 @@ async def plan_v2_task(
     if settings is None:
         raise AppError(ErrorCode.BAD_REQUEST, "请先配置可用的 AI 模型")
     registry = build_registry(session, current_user)
+    safe_context = _safe_page_context({**payload.context, "project_id": target})
     messages = build_planner_messages(
         request=payload.message,
-        context={**payload.context, "project_id": target},
+        context=safe_context,
         registry=registry,
         locale=payload.locale,
     )
