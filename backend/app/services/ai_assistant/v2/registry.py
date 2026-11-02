@@ -376,17 +376,21 @@ class ToolRegistry:
                         str(part) if isinstance(part, (str, int)) else str(part)
                         for part in error.get("loc", ())
                     )
-                    missing = error.get("type") == "missing"
-                    issues.append(ToolValidationIssue(
-                        step_id=step.step_id,
-                        code="missing_input" if missing else "invalid_input",
-                        path=loc,
-                        message=(
-                            "步骤缺少必填输入字段。"
-                            if missing else "工具输入不符合声明的参数结构。"
-                        ),
-                        severity="clarification" if missing else "error",
-                    ))
+                    if error.get("type") == "missing":
+                        issues.append(ToolValidationIssue(
+                            step_id=step.step_id,
+                            code="missing_input",
+                            path=loc,
+                            message="步骤缺少必填输入字段。",
+                            severity="clarification",
+                        ))
+                    else:
+                        issues.append(ToolValidationIssue(
+                            step_id=step.step_id,
+                            code="invalid_input",
+                            path=loc,
+                            message="工具输入不符合声明的参数结构。",
+                        ))
             except Exception:
                 # Input schemas are application-owned, but a broken custom
                 # validator must still fail closed without leaking exception text.
