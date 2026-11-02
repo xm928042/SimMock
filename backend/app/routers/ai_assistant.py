@@ -1542,3 +1542,176 @@ async def approve_v2_task_step(
     except V2WorkflowError as exc:
         raise AppError(ErrorCode.BAD_REQUEST, "任务步骤审批失败") from exc
     return await _v2_task_response(session, task)
+
+
+class V2PlanRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+    conversation_id: int | None = None
+    project_id: int | None = None
+    context: dict[str, Any] = Field(default_factory=dict)
+    locale: str = "zh-CN"
+
+
+class V2PlanResponse(BaseModel):
+    task: V2TaskRead
+    conversation_id: int
+    plan: dict[str, Any]
+    issues: list[dict[str, Any]] = Field(default_factory=list)
+
+
+@router.post("/v2/plan", response_model=V2PlanResponse)
+async def plan_v2_task(
+    payload: V2PlanRequest,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+):
+    """Turn natural language into a reviewed, durable V2 task plan."""
+    from app.services.ai_assistant.v2.planner import (
+        build_planner_messages, parse_and_review_plan,
+    )
+    from app.services.ai_assistant.v2.tools import build_registry
+    from app.services.ai_assistant.v2.workflow import create_task as create_v2_task
+    from app.services.ai_assist import _call_llm
+
+    conversation = None
+    if payload.conversation_id is not None:
+        conversation = await conv_service.get_owned_conversation(
+            session, conversation_id=payload.conversation_id, user_id=current_user.id
+        )
+    else:
+        conversation = await conv_service.create_global_conversation(
+            session, user_id=current_user.id, title=payload.message[:50]
+        )
+    target = await resolve_visible_project(session, current_user, payload.project_id)
+    settings = await resolve_ai_settings(
+        session, await session.get(Project, target) if target else None,
+        user=current_user,
+    )
+    if settings is None:
+        raise AppError(ErrorCode.BAD_REQUEST, "请先配置可用的 AI 模型")
+    registry = build_registry(session, current_user)
+    messages = build_planner_messages(
+        request=payload.message,
+        context={**payload.context, "project_id": target},
+        registry=registry,
+        locale=payload.locale,
+    )
+    try:
+        raw = await _call_llm(settings, messages)
+        plan, review = parse_and_review_plan(raw, registry=registry)
+    except Exception as exc:
+        raise AppError(ErrorCode.BAD_REQUEST, "AI 任务规划失败，请调整描述后重试") from exc
+    if review.blocking_errors:
+        raise AppError(ErrorCode.BAD_REQUEST, "AI 生成的任务计划未通过工具参数校验")
+    task = await create_v2_task(
+        session, user_id=current_user.id, conversation_id=conversation.id,
+        project_id=target, plan=plan,
+    )
+    return V2PlanResponse(
+        task=await _v2_task_response(session, task),
+        conversation_id=conversation.id,
+        plan=plan.model_dump(mode="json", by_alias=True),
+        issues=[{
+            "step_id": issue.step_id, "code": issue.code,
+            "path": list(issue.path), "message": issue.message,
+            "severity": issue.severity,
+        } for issue in review.issues],
+    )
+
+
+@router.post("/v2/tasks/{task_id}/run", response_model=V2TaskRead)
+async def run_v2_task_step(
+    task_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+):
+    """Run at most one ready step; callers poll task state between steps."""
+    from app.deps import can_write_project
+    from app.models.api import Api
+    from app.services.ai_assistant.authorize import check_grant
+    from app.services.ai_assistant.v2.tools import build_registry
+    from app.services.ai_assistant.v2.workflow import (
+        WorkflowError, execute_next_step,
+    )
+
+    task = await v2_owned_task(session, task_id=task_id, user_id=current_user.id)
+    registry = build_registry(session, current_user)
+
+    async def authorize_step(task_row, step_row, validated_input):
+        definition = registry.get(step_row.tool_name)
+        if definition is None:
+            raise WorkflowError("tool_unavailable")
+        project_id = getattr(validated_input, "project_id", None)
+        if project_id is None and getattr(validated_input, "api_id", None) is not None:
+            api = await session.get(Api, validated_input.api_id)
+            if api is None:
+                raise WorkflowError("api_not_found")
+            project_id = api.project_id
+        if definition.requires_project:
+            project = await session.get(Project, project_id) if project_id else None
+            if project is None or not await can_write_project(session, project, current_user):
+                raise WorkflowError("project_write_forbidden")
+        if task_row.conversation_id is None:
+            raise WorkflowError("conversation_missing")
+        if definition.capability and not await check_grant(
+            session, user_id=current_user.id,
+            conversation_id=task_row.conversation_id,
+            project_id=project_id,
+            capability=definition.capability, action="create",
+        ):
+            raise WorkflowError("capability_grant_required")
+
+    try:
+        task = await execute_next_step(
+            session, task_id=task_id, user_id=current_user.id,
+            worker_id=f"request-user-{current_user.id}",
+            registry=registry, authorize=authorize_step,
+        )
+    except WorkflowError as exc:
+        raise AppError(ErrorCode.BAD_REQUEST, "任务当前无法执行") from exc
+    return await _v2_task_response(session, task)
+
+
+@router.post("/v2/tasks/{task_id}/steps/{step_key}/grant", response_model=V2TaskRead)
+async def grant_v2_step_capability(
+    task_id: int,
+    step_key: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+):
+    """Grant the conversation-scoped create capability for an explicitly selected step."""
+    from app.models.api import Api
+    from app.services.ai_assistant.authorize import authorize_grant
+    from app.services.ai_assistant.v2.tools import build_registry
+
+    task = await v2_owned_task(session, task_id=task_id, user_id=current_user.id)
+    if task.conversation_id is None:
+        raise AppError(ErrorCode.BAD_REQUEST, "任务会话不存在")
+    steps = await v2_task_steps(session, task_id=task.id)
+    step = next((s for s in steps if s.step_key == step_key), None)
+    if step is None:
+        raise AppError(ErrorCode.NOT_FOUND, "任务步骤不存在")
+    registry = build_registry(session, current_user)
+    definition = registry.get(step.tool_name)
+    if definition is None or not definition.capability:
+        raise AppError(ErrorCode.BAD_REQUEST, "该步骤不需要能力授权")
+    project_id = None
+    raw = step.input_json or {}
+    raw_project = raw.get("project_id")
+    if isinstance(raw_project, int):
+        project_id = raw_project
+    elif isinstance(raw_project, dict) and raw_project.get("$ref") == "step_output":
+        prior = next((s for s in steps if s.step_key == raw_project.get("step_id")), None)
+        if prior and isinstance(prior.output_json, dict):
+            project_id = prior.output_json.get(raw_project.get("path", "").lstrip("/"))
+    raw_api = raw.get("api_id")
+    if project_id is None and isinstance(raw_api, int):
+        api = await session.get(Api, raw_api)
+        project_id = api.project_id if api else None
+    await authorize_grant(
+        session, user_id=current_user.id,
+        conversation_id=task.conversation_id, project_id=project_id,
+        capability=definition.capability, action="create",
+    )
+    await session.commit()
+    return await _v2_task_response(session, task)
