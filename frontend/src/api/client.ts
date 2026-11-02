@@ -12,7 +12,7 @@
  */
 import axios, { type AxiosRequestConfig } from 'axios'
 import { ElMessage } from 'element-plus'
-import { appErrorText, detailToUserText, transportErrorText } from '@/utils/errorText'
+import { userFacingErrorText } from '@/utils/errorText'
 import { i18n } from '../locales/index.ts'
 
 declare module 'axios' {
@@ -99,27 +99,9 @@ api.interceptors.response.use(
     }
     const status = error?.response?.status
     const data = error?.response?.data
-    // FastAPI 422 校验错误体 detail 是数组：逐条按 pydantic 的 `type` 映射成人话。
-    // 两道防漏（都收在 utils/errorText.ts 里，各自有断言钉住）：
-    // - 避免弹 “[object Object]”
-    // - 不把 pydantic 英文原文（"Input should be less than or equal to 100"）透给用户；
-    //   映射表里没有的 type 走通用兜底「参数不合法」，而不是原样透传 msg
-    const objectData = data && typeof data === 'object' ? data as Record<string, unknown> : null
-    const backendText =
-      appErrorText(objectData) ||
-      detailToUserText(objectData?.detail) ||
-      (typeof data === 'string' ? data : '')
-    // ⚠️ 这里**不兜 error.message**：它恒为 axios 的英文引擎原文 ——
-    //   无响应时是 "timeout of 60000ms exceeded" / "Network Error"，
-    //   有响应但响应体没文案时是 "Request failed with status code 500"。
-    //   两者都违反 AGENTS.md 的 vendor-neutral（本该由后端给中文文案，
-    //   而"响应体里什么都没有"本身就是异常，不该拿它当提示）。
-    //   能走到本函数的都是经由 api 实例发出的请求，error 必是 AxiosError，
-    //   所以不存在"这里会拿到我们自己写的中文 Error"的情况。
-    const message =
-      backendText ||
-      transportErrorText(error) ||
-      i18n.global.t('errors.request.failed')
+    // 所有错误形态（AppError、422 detail、诊断消息与网络错误）都走统一真源。
+    // 不在拦截器里直接读取 data.message，避免英文界面显示中文或泄露 Axios 原文。
+    const message = userFacingErrorText(error)
 
     const onLoginPage = window.location.pathname.startsWith('/login')
     const skipAuthRedirect = !!error?.config?.skipAuthRedirect

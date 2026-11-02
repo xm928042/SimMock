@@ -245,6 +245,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { specificErrorText } from '@/utils/errorText'
 import { useScrollHint } from '@/composables/useScrollHint'
 import { useTableColumnResize } from '@/utils/useContainerNarrow'
 import { useRouter } from 'vue-router'
@@ -259,7 +260,6 @@ import {
   type Project,
 } from '@/api/projects'
 import { useAuthStore } from '@/stores/auth'
-import { specificErrorText } from '@/utils/errorText'
 
 const router = useRouter()
 const { t } = useI18n()

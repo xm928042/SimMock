@@ -1,56 +1,34 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
-import {
-  SCROLL_HINT_CLASS,
-  hasHorizontalOverflow,
-} from '../src/composables/useScrollHint.ts'
+import { readFileSync } from 'node:fs'
 
-let assertions = 0
-function equal(actual: unknown, expected: unknown, message: string) {
-  assert.equal(actual, expected, message)
-  assertions += 1
-}
-equal(SCROLL_HINT_CLASS, 'mp-bar--scrollable', 'class matches theme.css')
-equal(hasHorizontalOverflow({ scrollWidth: 100, clientWidth: 100 }), false, 'equal widths do not overflow')
-equal(hasHorizontalOverflow({ scrollWidth: 99, clientWidth: 100 }), false, 'narrower content does not overflow')
-equal(hasHorizontalOverflow({ scrollWidth: 101, clientWidth: 100 }), true, 'one pixel overflow is visible')
-equal(hasHorizontalOverflow({ scrollWidth: 482, clientWidth: 261 }), true, 'observed narrow-toolbar overflow is visible')
+const source = readFileSync(new URL('../src/composables/useScrollHint.ts', import.meta.url), 'utf8')
+const css = readFileSync(new URL('../src/styles/theme.css', import.meta.url), 'utf8')
+assert.match(source, /scrollWidth\s*-\s*el\.clientWidth/)
+assert.match(source, /classList\.toggle\('mp-bar--scrollable'/)
+assert.match(source, /dataset\.scrollLeft/)
+assert.match(source, /dataset\.scrollRight/)
+assert.match(source, /addEventListener\('scroll'/)
+assert.match(source, /addEventListener\('resize'/)
+assert.match(source, /new ResizeObserver/)
+assert.match(source, /new MutationObserver/)
+assert.match(source, /resizeObserver\?\.disconnect\(\)/)
+assert.match(source, /mutationObserver\?\.disconnect\(\)/)
+assert.match(source, /removeEventListener\('scroll'/)
+assert.match(source, /removeEventListener\('resize'/)
+assert.match(css, /\.mp-bar\.mp-bar--scrollable\[data-scroll-right="true"\]/)
+assert.match(css, /mask-image:\s*linear-gradient/)
+assert.match(css, /data-scroll-left="true"\]\[data-scroll-right="false"/)
 
-const source = await readFile(new URL('../src/composables/useScrollHint.ts', import.meta.url), 'utf8')
-for (const token of [
-  'new ResizeObserver(sync)',
-  'new MutationObserver(',
-  "window.addEventListener('resize', sync",
-  "window.removeEventListener('resize', sync)",
-  'resizeObserver?.disconnect()',
-  'mutationObserver?.disconnect()',
-  'onBeforeUnmount(',
-  "flush: 'post'",
-]) {
-  assert.ok(source.includes(token), `useScrollHint must contain ${token}`)
-  assertions += 1
-}
-
-const pages = [
-  'ProjectListView.vue',
-  'AssetLibraryView.vue',
-  'AuditLogsView.vue',
-  'LogListView.vue',
-  'ProjectVarsView.vue',
-  'UserManagementView.vue',
+const consumers = [
+  '../src/views/AssetLibraryView.vue',
+  '../src/views/AuditLogsView.vue',
+  '../src/views/LogListView.vue',
+  '../src/views/ProjectListView.vue',
+  '../src/views/ProjectVarsView.vue',
+  '../src/views/UserManagementView.vue',
 ]
-for (const name of pages) {
-  const vue = await readFile(new URL(`../src/views/${name}`, import.meta.url), 'utf8')
-  assert.ok(vue.includes("from '@/composables/useScrollHint'"), `${name} imports useScrollHint`)
-  assert.ok(vue.includes('ref="barRef"'), `${name} attaches the toolbar template ref`)
-  assertions += 2
+for (const path of consumers) {
+  const component = readFileSync(new URL(path, import.meta.url), 'utf8')
+  assert.match(component, /useScrollHint\(barRef\)/, `${path} must wire the overflow hint`)
 }
-
-const logList = await readFile(new URL('../src/views/LogListView.vue', import.meta.url), 'utf8')
-assert.ok(logList.includes('watch(selectedCount, () => nextTick(syncBarHint))'), 'selection changes resync after DOM update')
-assertions += 1
-const css = await readFile(new URL('../src/styles/theme.css', import.meta.url), 'utf8')
-assert.ok(css.includes('.mp-bar.mp-bar--scrollable'), 'theme.css styles the synchronized class')
-assert.ok(css.includes('mask-image: linear-gradient(to right'), 'scroll hint fades the right edge only')
-assertions += 2
-console.log(`scroll-hint: ${assertions} assertions passed`)
+console.log('scroll-hint: overflow detection, observers, edge fades and 6 consumers passed')

@@ -77,6 +77,7 @@ from app.template.functions.http_fns import _normalize, _safe_url, private_pin_a
 from app.utils.datetimes import to_local_text
 from app.utils.redact import redact_url
 
+
 @lru_cache(maxsize=512)
 def _cached_jsonpath_parse(expr: str):
     """JSONPath 解析缓存（第 39 轮 P1-2）。
@@ -86,6 +87,7 @@ def _cached_jsonpath_parse(expr: str):
     是只读表达式对象，可安全复用。
     """
     return jsonpath_parse(expr)
+
 
 # 数据源类型白名单（任务 B：mysql 现状不动；postgres→asyncpg；sqlite→aiosqlite；
 # redis→redis-py，只读命令白名单，见 _REDIS_READONLY_CMDS）

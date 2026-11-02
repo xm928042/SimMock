@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
 
-const css = await readFile(new URL('../src/styles/theme.css', import.meta.url), 'utf8')
-assert.ok(css.includes('@media (prefers-reduced-motion: reduce)'), 'global styles must honor reduced-motion preference')
-assert.ok(css.includes('transition: none !important;'), 'reduced-motion block must disable dialog transitions')
-
-const login = await readFile(new URL('../src/views/LoginView.vue', import.meta.url), 'utf8')
-assert.ok(login.includes("window.matchMedia('(prefers-reduced-motion: reduce)')"), 'login animation must read reduced-motion preference')
-assert.ok(login.includes('if (!cv || window.matchMedia'), 'canvas animation must return early for reduced motion')
-console.log('reduced-motion: 4 assertions passed')
+const theme = readFileSync(new URL('../src/styles/theme.css', import.meta.url), 'utf8')
+const login = readFileSync(new URL('../src/views/LoginView.vue', import.meta.url), 'utf8')
+assert.match(theme, /@media\s*\(prefers-reduced-motion:\s*reduce\)/)
+const reducedBlock = theme.match(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]*?)\n\}/)
+assert.ok(reducedBlock)
+assert.match(reducedBlock[1], /transition:\s*none\s*!important/)
+assert.match(login, /matchMedia\('\(prefers-reduced-motion: reduce\)'\)/)
+assert.match(login, /netReducedMq\.addEventListener\('change', onNetReducedChange\)/)
+assert.match(login, /netReducedMq\?\.removeEventListener\('change', onNetReducedChange\)/)
+assert.match(login, /if \(netReducedMq\?\.matches\) stopNetBg\(\)/)
+assert.match(login, /else startNetBg\(\)/)
+console.log('reduced-motion: CSS and live login preference handling passed')

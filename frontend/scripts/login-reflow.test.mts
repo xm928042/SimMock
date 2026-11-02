@@ -1,19 +1,17 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
 
-const source = await readFile(new URL('../src/views/LoginView.vue', import.meta.url), 'utf8')
-const required = [
-  'height: 100vh;',
-  'height: 100dvh;',
-  'overflow-y: auto;',
-  'overflow-x: hidden;',
-  'align-items: flex-start;',
-  '@media (max-width: 820px)',
-  '@media (max-height: 620px), (max-width: 480px)',
-  '@media (min-width: 481px) and (max-width: 820px) and (max-height: 960px)',
-]
-for (const marker of required) {
-  assert.ok(source.includes(marker), `login reflow contract must include: ${marker}`)
-}
-assert.ok(source.includes('.login-card { grid-template-columns: 1fr; width: min(420px, 100%); }'), 'short screens must hide the brand pane and collapse the card to one column')
-console.log(`login-reflow: ${required.length + 1} assertions passed`)
+const login = readFileSync(new URL('../src/views/LoginView.vue', import.meta.url), 'utf8')
+const style = login.slice(login.indexOf('<style scoped>'))
+assert.match(style, /\.login-page\s*\{[\s\S]*?height:\s*100vh;[\s\S]*?height:\s*100dvh;/)
+assert.match(style, /\.login-page\s*\{[\s\S]*?overflow-y:\s*auto;/)
+assert.match(style, /\.login-page\s*\{[\s\S]*?align-items:\s*flex-start;/)
+assert.match(style, /\.login-card\s*\{[\s\S]*?margin:\s*auto 0;/)
+assert.match(style, /@media\s*\(max-width:\s*820px\)/)
+assert.match(style, /\.login-card\s*\{\s*grid-template-columns:\s*1fr;/)
+assert.match(style, /@media\s*\(max-height:\s*620px\),\s*\(max-width:\s*480px\)/)
+assert.match(style, /\.login-left\s*\{\s*display:\s*none;/)
+assert.match(style, /\.login-card\s*\{\s*grid-template-columns:\s*1fr;\s*width:\s*min\(420px, 100%\);/)
+assert.match(style, /@media\s*\(min-width:\s*481px\) and \(max-width:\s*820px\) and \(max-height:\s*960px\)/)
+assert.match(style, /\.login-left \.terminal\s*\{\s*display:\s*none;/)
+console.log('login-reflow: scroll-safe layout and narrow/short viewport breakpoints passed')

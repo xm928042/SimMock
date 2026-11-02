@@ -1,24 +1,14 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
 
-const css = await readFile(new URL('../src/styles/theme.css', import.meta.url), 'utf8')
-const bar = css.match(/\.mp-bar\s*\{([^}]*)\}/)?.[1] ?? ''
-assert.ok(bar.includes('flex-wrap: nowrap;'), '.mp-bar must remain a single row')
-assert.ok(bar.includes('overflow-x: auto;'), '.mp-bar must scroll horizontally instead of clipping controls')
-assert.ok(css.includes('.mp-bar-l > * { flex: none; }'), 'toolbar controls must not shrink into unreadable widths')
-assert.ok(css.includes('@container mp-page (max-width: 859px)'), 'container query must define the narrow query-bar layout')
-assert.ok(css.includes('.mp-query-body { flex-direction: column; align-items: stretch; }'), 'narrow query controls must stack')
-
-for (const name of [
-  'ProjectListView.vue',
-  'AssetLibraryView.vue',
-  'AuditLogsView.vue',
-  'LogListView.vue',
-  'ProjectVarsView.vue',
-  'UserManagementView.vue',
-]) {
-  const view = await readFile(new URL(`../src/views/${name}`, import.meta.url), 'utf8')
-  assert.ok(view.includes('class="mp-sec mp-query"'), `${name} uses the shared query section`)
-  assert.ok(view.includes('class="mp-sec mp-bar"'), `${name} uses the shared toolbar section`)
-}
-console.log('query-bar-responsive: 17 assertions passed')
+const css = readFileSync(new URL('../src/styles/theme.css', import.meta.url), 'utf8')
+assert.match(css, /\.mp-query-body\s*\{[\s\S]*?display:\s*flex;[\s\S]*?flex-wrap:\s*wrap;/)
+assert.match(css, /\.mp-grid\s*\{[\s\S]*?min-width:\s*0;[\s\S]*?display:\s*grid;/)
+assert.match(css, /\.mp-grid\.mp-grid-fixed\s*\{\s*grid-template-columns:\s*repeat\(5, minmax\(0, 1fr\)\);/)
+assert.match(css, /@container mp-page \(max-width:\s*1199px\)/)
+assert.match(css, /@container mp-page \(max-width:\s*859px\)/)
+assert.match(css, /@container mp-page \(max-width:\s*559px\)/)
+assert.match(css, /\.mp-query-body\s*\{\s*flex-direction:\s*column;\s*align-items:\s*stretch;/)
+assert.match(css, /\.mp-grid\.mp-grid-fixed\s*\{\s*grid-template-columns:\s*1fr;/)
+assert.match(css, /\.mp-acts\s*\{\s*justify-content:\s*flex-start;/)
+console.log('query-bar-responsive: wrapping, grid breakpoints and phone layout passed')
