@@ -7,6 +7,7 @@ per-step approval immediately before each write.
 
 from __future__ import annotations
 
+import collections.abc
 import inspect
 import re
 from dataclasses import dataclass, field
@@ -118,6 +119,10 @@ def _annotation_field_path_exists(annotation: Any, segments: list[str]) -> bool:
             _annotation_field_path_exists(arg, segments)
             for arg in args
         )
+    if origin in (list, set, frozenset, collections.abc.Sequence):
+        # A collection path traverses its element schema. If the element is a
+        # union, the union handler above requires the field in every variant.
+        return bool(args) and _annotation_field_path_exists(args[0], segments)
     if origin is not None:
         return any(
             _annotation_field_path_exists(arg, segments)
