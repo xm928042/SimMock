@@ -127,6 +127,13 @@ class TaskPlan(StrictContract):
         clarification_keys = [question.key for question in self.clarifications]
         if len(clarification_keys) != len(set(clarification_keys)):
             raise ValueError("clarification keys must be unique")
+        clarification_targets = [
+            (question.step_id, question.field_path)
+            for question in self.clarifications
+            if question.step_id is not None and question.field_path is not None
+        ]
+        if len(clarification_targets) != len(set(clarification_targets)):
+            raise ValueError("clarification input targets must be unique")
 
         for step in self.steps:
             missing = set(step.depends_on) - known
