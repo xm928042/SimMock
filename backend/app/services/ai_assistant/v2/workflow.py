@@ -90,7 +90,7 @@ async def replace_plan(
     session: AsyncSession, *, task_id: int, user_id: int, plan: TaskPlan,
 ) -> AIWorkflowTask:
     task = await owned_task(session, task_id=task_id, user_id=user_id, lock=True)
-    if task.status in {"running", "completed", "cancelled"}:
+    if task.status in {"running", "cancelling", "completed", "cancelled"}:
         raise WorkflowError("plan_not_editable")
     existing = await task_steps(session, task_id=task.id)
     if any(step.status == "completed" for step in existing):
@@ -176,6 +176,8 @@ async def approve_step(session: AsyncSession, *, task_id: int, step_key: str,
     task = await owned_task(session, task_id=task_id, user_id=user_id, lock=True)
     if task.cancel_requested:
         raise WorkflowError("task_cancelled")
+    if TaskPlan.model_validate(task.plan_json).needs_input:
+        raise WorkflowError("task_needs_clarification")
     step = (await session.execute(
         select(AIWorkflowStep).where(
             AIWorkflowStep.task_id == task.id,
@@ -232,6 +234,8 @@ async def resume_task(session: AsyncSession, *, task_id: int,
 async def retry_failed_step(session: AsyncSession, *, task_id: int,
                             step_key: str, user_id: int) -> AIWorkflowTask:
     task = await owned_task(session, task_id=task_id, user_id=user_id, lock=True)
+    if task.cancel_requested or task.status in {"completed", "cancelled", "cancelling"}:
+        raise WorkflowError("task_not_retryable")
     step = (await session.execute(
         select(AIWorkflowStep).where(
             AIWorkflowStep.task_id == task.id,
@@ -260,6 +264,10 @@ async def execute_next_step(
 ) -> AIWorkflowTask:
     """Execute one ready step. Authorization is rechecked immediately before call."""
     task = await owned_task(session, task_id=task_id, user_id=user_id, lock=True)
+    if task.status in {"completed", "cancelled", "failed"}:
+        raise WorkflowError("task_not_runnable")
+    if TaskPlan.model_validate(task.plan_json).needs_input:
+        raise WorkflowError("task_needs_clarification")
     if task.pause_requested:
         task.status = "paused"
         await session.commit()
