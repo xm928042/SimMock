@@ -446,6 +446,11 @@ watch(
     }
   },
 )
+
+watch(
+  () => store.context?.project_id,
+  () => { if (store.open) void loadModelOptions() },
+)
 </script>
 
 <style scoped>
