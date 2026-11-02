@@ -1689,6 +1689,26 @@ async def run_v2_task_step(
     return await _v2_task_response(session, task)
 
 
+def _v2_output_pointer(output: Any, pointer: str) -> Any:
+    """Resolve the restricted JSON Pointer used by a typed step-output reference."""
+    if not isinstance(pointer, str) or not pointer.startswith("/"):
+        return None
+    current = output
+    for segment in pointer[1:].split("/"):
+        if isinstance(current, dict):
+            if segment not in current:
+                return None
+            current = current[segment]
+        elif isinstance(current, list) and segment.isdigit():
+            index = int(segment)
+            if index >= len(current):
+                return None
+            current = current[index]
+        else:
+            return None
+    return current
+
+
 @router.post("/v2/tasks/{task_id}/steps/{step_key}/grant", response_model=V2TaskRead)
 async def grant_v2_step_capability(
     task_id: int,
@@ -1720,15 +1740,20 @@ async def grant_v2_step_capability(
         project_id = raw_project
     elif isinstance(raw_project, dict) and raw_project.get("$ref") == "step_output":
         prior = next((s for s in steps if s.step_key == raw_project.get("step_id")), None)
-        if prior and isinstance(prior.output_json, dict):
-            project_id = prior.output_json.get(raw_project.get("path", "").lstrip("/"))
+        if prior and isinstance(prior.output_json, (dict, list)):
+            resolved_project = _v2_output_pointer(
+                prior.output_json, raw_project.get("path", "")
+            )
+            project_id = resolved_project if type(resolved_project) is int else None
     raw_api = raw.get("api_id")
     api_id = raw_api if isinstance(raw_api, int) else None
     if isinstance(raw_api, dict) and raw_api.get("$ref") == "step_output":
         prior = next((s for s in steps if s.step_key == raw_api.get("step_id")), None)
-        if prior and isinstance(prior.output_json, dict):
-            key = raw_api.get("path", "").lstrip("/")
-            api_id = prior.output_json.get(key)
+        if prior and isinstance(prior.output_json, (dict, list)):
+            resolved_api = _v2_output_pointer(
+                prior.output_json, raw_api.get("path", "")
+            )
+            api_id = resolved_api if type(resolved_api) is int else None
     if project_id is None and isinstance(api_id, int):
         api = await session.get(Api, api_id)
         project_id = api.project_id if api else None
