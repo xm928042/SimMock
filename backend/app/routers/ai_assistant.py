@@ -280,6 +280,7 @@ async def assistant_stream(
         locale=payload.locale,
         context=safe_context,
         selected_config_id=payload.selected_config_id,
+        selected_config_provided="selected_config_id" in payload.model_fields_set,
     )
 
     async def gen():
