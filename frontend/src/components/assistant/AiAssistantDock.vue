@@ -250,7 +250,7 @@ async function loadModelOptions() {
   try { modelOptions.value = (await listMyAIConfigs()).data } catch { modelOptions.value = [] }
 }
 
-async function onModelSelect(command: string | number) {
+async function onModelSelect(command: string | number | object) {
   try {
     const id = Number(command)
     await setMyAIConfig(id > 0 ? id : null)
