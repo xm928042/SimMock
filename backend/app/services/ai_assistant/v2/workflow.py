@@ -134,10 +134,13 @@ async def owned_task(session: AsyncSession, *, task_id: int, user_id: int,
 
 
 async def list_tasks(session: AsyncSession, *, user_id: int,
+                     conversation_id: int | None = None,
                      limit: int = 50) -> list[AIWorkflowTask]:
+    query = select(AIWorkflowTask).where(AIWorkflowTask.user_id == user_id)
+    if conversation_id is not None:
+        query = query.where(AIWorkflowTask.conversation_id == conversation_id)
     result = await session.execute(
-        select(AIWorkflowTask).where(AIWorkflowTask.user_id == user_id)
-        .order_by(AIWorkflowTask.updated_at.desc()).limit(max(1, min(limit, 100)))
+        query.order_by(AIWorkflowTask.updated_at.desc()).limit(max(1, min(limit, 100)))
     )
     return list(result.scalars().all())
 
