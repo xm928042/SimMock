@@ -26,8 +26,10 @@ export interface V2Task {
 }
 const BASE = '/api/v1/ai/assistant/v2/tasks'
 
-export async function listV2Tasks(): Promise<V2Task[]> {
-  return (await api.get<V2Task[]>(BASE)).data
+export async function listV2Tasks(conversationId?: number | null): Promise<V2Task[]> {
+  return (await api.get<V2Task[]>(BASE, {
+    params: conversationId != null ? { conversation_id: conversationId } : {},
+  })).data
 }
 export async function getV2Task(id: number): Promise<V2Task> {
   return (await api.get<V2Task>(`${BASE}/${id}`)).data
