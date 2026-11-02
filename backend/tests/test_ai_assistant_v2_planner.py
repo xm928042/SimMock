@@ -1244,7 +1244,9 @@ def test_pep695_type_aliases_are_unwrapped_for_schema_checks():
         value: str
 
     LooseAlias = type_alias_type("LooseAlias", LooseModel)
-    BranchAliasType = type_alias_type("BranchAliasType", UnionBranchA)
+    BranchAliasType = type_alias_type(
+        "BranchAliasType", UnionBranchA | UnionBranchB
+    )
 
     assert not _annotation_models_are_strict(LooseAlias, set())
     assert _annotation_field_path_exists(BranchAliasType, ["shared"])
