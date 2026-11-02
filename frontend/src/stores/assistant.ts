@@ -425,6 +425,10 @@ export const useAssistantStore = defineStore('assistant', () => {
     const code = values.code.trim()
     const name = values.name.trim()
     if (!code || !name || card.kind !== 'project') return false
+    // 初次自动 preview 可能仍在途：先等旧快照结束，再清摘要并按用户刚编辑的
+    // 字段重新 preview，避免旧请求晚返回后把旧摘要写到新表单上。
+    const previous = hydrating.get(card)
+    if (previous) await previous
     card.code = code
     card.name = name
     card.payload_digest = undefined
