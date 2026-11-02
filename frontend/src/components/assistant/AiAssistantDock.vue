@@ -104,7 +104,7 @@
         </div>
       </div>
 
-      <div v-if="store.config && !store.config.configured" class="ai-warn">
+      <div v-if="store.config && !store.config.configured && !(store.context?.project_id == null && selectedModelId != null)" class="ai-warn">
         <span class="ai-warn-text">{{ t('aiAssistant.notConfigured') }}</span>
         <el-button size="small" @click="goSettings">{{ t('aiAssistant.settings') }}</el-button>
       </div>
