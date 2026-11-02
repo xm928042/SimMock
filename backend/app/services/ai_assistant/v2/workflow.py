@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -144,7 +145,7 @@ async def approve_step(session: AsyncSession, *, task_id: int, step_key: str,
         "task_id": task.id, "step": step.step_key, "tool": step.tool_name,
         "input": step.input_json, "schema_version": step.schema_version,
     })
-    if not hashlib.compare_digest(expected, digest):
+    if not hmac.compare_digest(expected, digest):
         raise WorkflowError("approval_digest_mismatch")
     step.approval_digest = expected
     step.approved_at = _utcnow()
