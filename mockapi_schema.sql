@@ -796,9 +796,67 @@ INSERT INTO mockplat_users (username, password_hash, display_name, is_admin)
 VALUES ('admin', '$2b$12$aDkyrLgDt9MzFTQDdu2OSecl/I9Fs/4Qt4QEmSmClBP/bMtvbwXYi', '管理员', 1);
 
 -- ============================================================
+-- AI Assistant V2 durable workflow tasks (0073)
+-- No FK constraints, matching this schema's application-managed cleanup policy.
+-- ============================================================
+CREATE TABLE mockplat_ai_workflow_tasks (
+  id INT NOT NULL AUTO_INCREMENT,
+  user_id INT NOT NULL,
+  conversation_id INT NULL,
+  project_id INT NULL,
+  goal VARCHAR(1000) NOT NULL,
+  summary VARCHAR(1200) NOT NULL DEFAULT '',
+  plan_json JSON NOT NULL,
+  plan_version INT NOT NULL DEFAULT 1,
+  status VARCHAR(32) NOT NULL DEFAULT 'draft',
+  cancel_requested INT NOT NULL DEFAULT 0,
+  lease_owner VARCHAR(100) NULL,
+  lease_expires_at DATETIME NULL,
+  last_error_code VARCHAR(80) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  completed_at DATETIME NULL,
+  PRIMARY KEY (id),
+  KEY ix_mockplat_ai_workflow_tasks_user_id (user_id),
+  KEY ix_mockplat_ai_workflow_tasks_conversation_id (conversation_id),
+  KEY ix_mockplat_ai_workflow_tasks_project_id (project_id),
+  KEY ix_mockplat_ai_workflow_tasks_status (status),
+  KEY ix_ai_workflow_user_status_updated (user_id, status, updated_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE mockplat_ai_workflow_steps (
+  id INT NOT NULL AUTO_INCREMENT,
+  task_id INT NOT NULL,
+  step_key VARCHAR(48) NOT NULL,
+  tool_name VARCHAR(120) NOT NULL,
+  schema_version VARCHAR(16) NOT NULL DEFAULT '1',
+  input_json JSON NOT NULL,
+  dependency_keys JSON NOT NULL,
+  status VARCHAR(32) NOT NULL DEFAULT 'pending',
+  approval_digest VARCHAR(64) NULL,
+  approved_at DATETIME NULL,
+  output_json JSON NULL,
+  error_code VARCHAR(80) NULL,
+  attempts INT NOT NULL DEFAULT 0,
+  idempotency_key VARCHAR(96) NOT NULL,
+  lease_owner VARCHAR(100) NULL,
+  lease_expires_at DATETIME NULL,
+  started_at DATETIME NULL,
+  finished_at DATETIME NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_ai_workflow_idempotency (idempotency_key),
+  KEY ix_mockplat_ai_workflow_steps_task_id (task_id),
+  KEY ix_mockplat_ai_workflow_steps_status (status),
+  UNIQUE KEY uk_ai_workflow_task_step (task_id, step_key),
+  KEY ix_ai_workflow_step_claim (task_id, status, lease_expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ============================================================
 -- alembic 版本戳（P0-3）
--- 本脚本建出的结构与 alembic head（0072）等价（文件头列出的已知差异除外），
--- 故直接标记为已升级到 0072。没有这段时，用本脚本建的库跑 `alembic upgrade head`
+-- 本脚本建出的结构与 alembic head（0073）等价（文件头列出的已知差异除外），
+-- 故直接标记为已升级到 0073。没有这段时，用本脚本建的库跑 `alembic upgrade head`
 -- 会从 0001 重放，立刻因 mockplat_users 已存在报 1050，运维只能手工 stamp。
 -- ⚠️ 新增迁移时同步改这里的版本号（与 alembic head 保持一致）。
 -- ⚠️ 下面的 DELETE 只清「本应用形态」的版本戳（4 位数字 / 0007a），刻意不写成
@@ -811,4 +869,4 @@ CREATE TABLE IF NOT EXISTS alembic_version (
   PRIMARY KEY (version_num)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 DELETE FROM alembic_version WHERE version_num REGEXP '^[0-9]{4}a?$';
-INSERT INTO alembic_version (version_num) VALUES ('0072');
+INSERT INTO alembic_version (version_num) VALUES ('0073');
