@@ -14,6 +14,7 @@ export interface V2Step {
 export interface V2Task {
   id: number
   request_text: string
+  plan: Record<string, unknown>
   goal: string
   summary: string
   status: string
@@ -65,4 +66,8 @@ export async function resumeV2Task(id: number): Promise<V2Task> {
 }
 export async function retryV2Step(taskId: number, stepKey: string): Promise<V2Task> {
   return (await api.post<V2Task>(`${BASE}/${taskId}/steps/${encodeURIComponent(stepKey)}/retry`)).data
+}
+
+export async function updateV2TaskPlan(taskId: number, plan: Record<string, unknown>): Promise<V2Task> {
+  return (await api.put<V2Task>(`${BASE}/${taskId}/plan`, { plan })).data
 }
