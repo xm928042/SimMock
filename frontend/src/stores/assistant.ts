@@ -345,7 +345,7 @@ export const useAssistantStore = defineStore('assistant', () => {
         return Boolean(prev.payload_digest)
       }
       if (card.kind === 'project') {
-        if (!card.code) return false
+        if (!card.code || !card.name) return true
         const prev = await previewProjectCreate({
           conversation_id: cid,
           code: card.code,
@@ -415,6 +415,21 @@ export const useAssistantStore = defineStore('assistant', () => {
       })
     hydrating.set(card, pending)
     return pending
+  }
+
+  /** 用户补全创建项目表单后重新核对；缺字段是待补全状态，不是预览错误。 */
+  async function completeProjectForm(
+    card: ActionCardState,
+    values: { code: string; name: string },
+  ): Promise<boolean> {
+    const code = values.code.trim()
+    const name = values.name.trim()
+    if (!code || !name || card.kind !== 'project') return false
+    card.code = code
+    card.name = name
+    card.payload_digest = undefined
+    card.preview_failed = false
+    return hydrateActionCard(card)
   }
 
   /**
@@ -622,6 +637,7 @@ export const useAssistantStore = defineStore('assistant', () => {
     applyTemplateCard,
     applySqlCard,
     applyProjectCard,
+    completeProjectForm,
     applyDeleteCard,
     undoAction,
   }
