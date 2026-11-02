@@ -106,28 +106,33 @@ tokens, execution outputs or trusted entity IDs.
 
 ## 5. Workflow state model
 
-Target task states:
+Implemented task states:
 
-- draft
-- waiting_input
-- waiting_permission
-- ready
+- needs_clarification
+- awaiting_approval
+- queued
 - running
-- waiting_approval
-- partially_failed
+- paused
+- cancelling
+- blocked
+- failed
 - completed
 - cancelled
 
-Target step states:
+Implemented step states:
 
+- awaiting_approval
 - pending
-- ready
-- waiting_approval
 - running
-- succeeded
+- completed
 - failed
-- skipped
+- blocked
 - cancelled
+
+A task with required clarifications cannot be approved or executed. A write step
+requires both a valid conversation-scoped capability grant and a per-step approval
+digest. Expired worker leases may be reclaimed; current V2 tool writes and step
+completion are committed in one database transaction.
 
 Allowed task transitions are enforced by the workflow service, not by the UI.
 A step is runnable only when all dependencies are succeeded and the required
@@ -197,4 +202,8 @@ The final audit must identify any remaining limitations clearly. High-risk findi
 must be fixed before merging; lower-risk follow-ups may be documented for the user's
 local Agent validation.
 
-## 11. CI policy\n\nCI is not a development gate for this task. Feature work proceeds without waiting for CI; the user will run local Agent-based validation after the completed V2 branch is merged. The final consolidated audit is performed once before merge.\n
+## 11. CI policy
+
+CI is not a development gate for this task. Feature work proceeds without waiting
+for CI; the user will run local Agent-based validation after the completed V2 branch
+is merged. The final consolidated audit is performed once before merge.
