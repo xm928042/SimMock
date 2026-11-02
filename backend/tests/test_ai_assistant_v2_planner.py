@@ -263,6 +263,77 @@ def test_registry_converts_validator_runtime_error_to_blocking_issue():
     assert "internal validator detail" not in review.blocking_errors[0].message
 
 
+def test_registry_checks_nested_dictionary_value_types_in_clarification_paths():
+    class MetadataInput(BaseModel):
+        model_config = ConfigDict(extra="forbid", strict=True)
+        metadata: dict[str, str]
+
+    class NestedMetadataInput(BaseModel):
+        model_config = ConfigDict(extra="forbid", strict=True)
+        metadata: dict[str, dict[str, str]]
+
+    registry = ToolRegistry()
+    for name, model in (
+        ("project.read", MetadataInput),
+        ("project.nested_read", NestedMetadataInput),
+    ):
+        registry.register(ToolDefinition(
+            name=name,
+            description="Read project metadata.",
+            input_model=model,
+            action="read",
+            required_rbac="account.project.read",
+            executor=_execute,
+        ))
+    registry.freeze()
+
+    scalar_dict_plan = TaskPlan.model_validate({
+        "goal": "Read metadata",
+        "summary": "A nested path below a scalar dictionary value is invalid.",
+        "steps": [{
+            "step_id": "read_scalar",
+            "tool": "project.read",
+            "title": "Read metadata",
+            "input": {"metadata": {"owner": "admin"}},
+        }],
+        "clarifications": [{
+            "key": "metadata.owner.name",
+            "prompt": "What is the owner name?",
+            "required": True,
+            "step_id": "read_scalar",
+            "field_path": "input.metadata.owner.name",
+        }],
+    })
+    scalar_review = registry.review(scalar_dict_plan)
+    assert any(
+        issue.code == "invalid_clarification_field"
+        for issue in scalar_review.issues
+    )
+
+    nested_dict_plan = TaskPlan.model_validate({
+        "goal": "Read nested metadata",
+        "summary": "A nested path in a nested dictionary is valid.",
+        "steps": [{
+            "step_id": "read_nested",
+            "tool": "project.nested_read",
+            "title": "Read nested metadata",
+            "input": {"metadata": {"owner": {"name": "admin"}}},
+        }],
+        "clarifications": [{
+            "key": "metadata.owner.name",
+            "prompt": "What is the owner name?",
+            "required": True,
+            "step_id": "read_nested",
+            "field_path": "input.metadata.owner.name",
+        }],
+    })
+    nested_review = registry.review(nested_dict_plan)
+    assert not any(
+        issue.code == "invalid_clarification_field"
+        for issue in nested_review.issues
+    )
+
+
 def test_registry_rejects_clarification_for_unknown_tool_input_field():
     plan = TaskPlan.model_validate({
         "goal": "Create a project",
@@ -399,6 +470,29 @@ def test_planner_rejects_non_text_request():
             request=123,  # type: ignore[arg-type]
             context=None,
             registry=_registry(),
+        )
+
+
+def test_planner_rejects_oversized_whitespace_before_stripping():
+    with pytest.raises(ValueError, match="4000-character limit"):
+        build_planner_messages(
+            request=" " * 4001,
+            context=None,
+            registry=_registry(),
+        )
+
+
+@pytest.mark.parametrize("context,locale,error", [
+    ([], "zh-CN", "context must be a mapping"),
+    (None, 123, "locale must be text"),
+])
+def test_planner_rejects_malformed_context_and_locale(context, locale, error):
+    with pytest.raises(ValueError, match=error):
+        build_planner_messages(
+            request="Create a project.",
+            context=context,  # type: ignore[arg-type]
+            registry=_registry(),
+            locale=locale,  # type: ignore[arg-type]
         )
 
 

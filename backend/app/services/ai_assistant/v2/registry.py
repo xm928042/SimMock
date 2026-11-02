@@ -74,36 +74,46 @@ def _input_key_to_model_field(model: type[BaseModel], key: str) -> str | None:
 
 
 
+def _annotation_field_path_exists(annotation: Any, segments: list[str]) -> bool:
+    """Resolve a path through unions, containers and nested Pydantic models."""
+    if not segments or annotation is Any:
+        return True
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return _model_field_path_exists(annotation, segments)
+    if annotation is dict:
+        return True
+
+    origin = get_origin(annotation)
+    args = get_args(annotation)
+    if origin is dict:
+        # The first remaining segment is a dynamic dictionary key. Continue
+        # through the declared value type rather than treating all descendants
+        # as valid (dict[str, str] must not accept input.meta.owner.name).
+        value_type = args[1] if len(args) > 1 else Any
+        return _annotation_field_path_exists(value_type, segments[1:])
+    if origin is not None:
+        return any(
+            _annotation_field_path_exists(arg, segments)
+            for arg in args
+            if arg is not type(None)
+        )
+    return False
+
+
 def _model_field_path_exists(
     model: type[BaseModel],
     segments: list[str],
 ) -> bool:
     """Resolve dot-separated field segments inside a Pydantic model."""
-    current_model = model
-    for index, segment in enumerate(segments):
-        field_name = _input_key_to_model_field(current_model, segment)
-        if field_name is None:
-            return False
-        if index == len(segments) - 1:
-            return True
-
-        annotation = current_model.model_fields[field_name].annotation
-        nested_models = [
-            candidate
-            for candidate in (annotation, *get_args(annotation))
-            if isinstance(candidate, type)
-            and issubclass(candidate, BaseModel)
-        ]
-        remaining = segments[index + 1 :]
-        if any(_model_field_path_exists(nested, remaining) for nested in nested_models):
-            return True
-        mapping_annotations = (annotation, *get_args(annotation))
-        if any(get_origin(candidate) is dict for candidate in mapping_annotations):
-            # Dict keys are schema-authorized arbitrary keys; path tokens have
-            # already passed the contract's strict safe-segment validation.
-            return True
+    if not segments:
+        return True
+    field_name = _input_key_to_model_field(model, segments[0])
+    if field_name is None:
         return False
-    return False
+    if len(segments) == 1:
+        return True
+    annotation = model.model_fields[field_name].annotation
+    return _annotation_field_path_exists(annotation, segments[1:])
 
 
 def _input_field_path_exists(model: type[BaseModel], path: str) -> bool:

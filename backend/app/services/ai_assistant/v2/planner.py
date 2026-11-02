@@ -113,15 +113,19 @@ def build_planner_messages(
     """Build a bounded prompt with a server-generated tool manifest."""
     if not isinstance(request, str):
         raise ValueError("request must be text")
+    if len(request) > 4000:
+        raise ValueError("request exceeds the 4000-character limit")
     user_text = request.strip()
     if not user_text:
         raise ValueError("request cannot be empty")
-    if len(user_text) > 4000:
-        raise ValueError("request exceeds the 4000-character limit")
+    if context is not None and not isinstance(context, dict):
+        raise ValueError("context must be a mapping")
+    if not isinstance(locale, str):
+        raise ValueError("locale must be text")
 
     safe_context = _safe_page_context(context)
     manifest = registry.model_manifest()
-    language = "English" if (locale or "").lower().startswith("en") else "简体中文"
+    language = "English" if locale.lower().startswith("en") else "简体中文"
     content = {
         "response_language": language,
         "page_context": safe_context,
