@@ -27,6 +27,7 @@ def upgrade() -> None:
         sa.Column("plan_version", sa.Integer(), nullable=False, server_default="1"),
         sa.Column("status", sa.String(32), nullable=False, server_default="draft"),
         sa.Column("cancel_requested", sa.Integer(), nullable=False, server_default="0"),
+        sa.Column("pause_requested", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("lease_owner", sa.String(100), nullable=True),
         sa.Column("lease_expires_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("last_error_code", sa.String(80), nullable=True),
