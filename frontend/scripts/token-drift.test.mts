@@ -5,6 +5,8 @@ const css = await readFile(new URL('../src/styles/theme.css', import.meta.url), 
 const root = css.match(/:root\s*\{([\s\S]*?)\n\}/)?.[1] ?? ''
 assert.ok(root.length > 0, 'theme.css must retain the root token block')
 
+let assertions = 0
+
 const requiredTokens = [
   '--mp-color-primary',
   '--mp-color-primary-hover',

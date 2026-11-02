@@ -19,6 +19,7 @@
  */
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import zhCN from '../src/locales/zh-CN.ts'
 
 let pass = 0
 let fails = 0
@@ -46,6 +47,25 @@ function eq(actual: unknown, expected: unknown, label: string) {
 
 const read = (rel: string): string =>
   readFileSync(fileURLToPath(new URL(`../${rel}`, import.meta.url)), 'utf8')
+
+/** Resolve the Vue i18n keys used inside alert buttons; source templates are no longer CJK literals. */
+const zhText = (key: string): string => {
+  const value = key.split('.').reduce<unknown>(
+    (node, part) => (
+      node && typeof node === 'object'
+        ? (node as Record<string, unknown>)[part]
+        : undefined
+    ),
+    zhCN as unknown,
+  )
+  return typeof value === 'string' ? value : ''
+}
+const translationUse = (key: string): RegExp => {
+  const escaped = key.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\const read = (rel: string): string =>
+  readFileSync(fileURLToPath(new URL(`../${rel}`, import.meta.url)), 'utf8')
+')
+  return new RegExp(`\\\\bt\\\\(['"]${escaped}['"]\\\\)`)
+}
 
 const theme = read('src/styles/theme.css')
 
@@ -202,29 +222,41 @@ console.log('\n== 6) danger 语义色（20 按钮 + 9 tag，用户批准一并�
      这才是能防住再次收窄的守卫 —— 它钉的是**覆盖关系**，不是某一处细节。
      ⚠️ 每条都必须真的切出 el-alert 块；切不出就红，不能默认放行（假绿）。 */
   const USERS: Array<[string, string]> = [
-    ['src/components/workbench/TryRunner.vue', '查看调用日志'],
-    ['src/views/ApiDetailView.vue', '新建兜底响应'],
-    ['src/views/ProjectSettingsView.vue', '复制项目链接发给负责人'],
-    ['src/views/ProjectSettingsView.vue', '复制'],
+    ['src/components/workbench/TryRunner.vue', 'try.viewLogs'],
+    ['src/views/ApiDetailView.vue', 'apiDetail.createFallback'],
+    ['src/views/ProjectSettingsView.vue', 'projects.settings.copyLink'],
+    ['src/views/ProjectSettingsView.vue', 'projects.tokens.copy'],
   ]
-  for (const [file, label] of USERS) {
+  const hasSmallButtonForKey = (block: string, key: string): boolean => {
+    const keyRe = translationUse(key)
+    const buttons = [...block.matchAll(/<el-button\\b[\\s\\S]*?<\\/el-button>/g)]
+      .map((match) => match[0])
+    return buttons.some((button) =>
+      /<el-button\\b[^>]*\\bsize="small"/.test(button) && keyRe.test(button),
+    )
+  }
+  for (const [file, key] of USERS) {
     const src = read(file)
-    /* 切出所有非自闭合 el-alert 块（自闭合的没有 default 插槽，不会有按钮） */
-    const blocks = [...src.matchAll(/<el-alert\b[\s\S]*?<\/el-alert>/g)].map((x) => x[0])
-    const hit = blocks.find((b) => b.includes(label))
-    yes(!!hit, `${file} 里含「${label}」的 el-alert 块切得出来（切不出=守卫失效，必须红）`)
+    /* 切出所有非自闭合 el-alert 块；按 i18n key 定位，不依赖已迁移掉的中文字面量。 */
+    const blocks = [...src.matchAll(/<el-alert\\b[\\s\\S]*?<\\/el-alert>/g)]
+      .map((match) => match[0])
+    const keyRe = translationUse(key)
+    const hit = blocks.find((block) => keyRe.test(block))
+    yes(zhText(key).length > 0, `${file} 的 i18n key ${key} 在 zh-CN 语言包中可解析`)
+    yes(!!hit, `${file} 中 ${key} 位于 el-alert 块内`)
     if (!hit) continue
-    /* 该 alert 块内必须有一个 small 按钮，且按钮文案就是 label */
-    const btnRe = new RegExp(`<el-button\\b[^>]*size="small"[^>]*>\\s*${label}`)
-    yes(btnRe.test(hit),
-       `${file} 「${label}」在 alert 块内且声明 size="small"（宽规则覆盖得到它）`)
+    yes(hasSmallButtonForKey(hit, key),
+      `${file} 的 ${key} 按钮位于 el-alert 内且声明 size="small"`)
   }
 
-  /* ④ 元断言：枚举出来的 4 处必须真的都在源码里（防止 USERS 表本身腐烂）。
-     若将来有人删掉其中一处 alert，这条会红，逼你同步更新 USERS 表。 */
-  const allSrc = USERS.map(([f]) => read(f)).join('\n')
-  const found = USERS.filter(([, l]) => allSrc.includes(l)).length
-  eq(found, 4, `4 处 alert 按钮文案都仍在源码中（实得 ${found}，有变动要同步本表）`)
+  /* 元断言：4 个独立的 i18n 文案键仍各自落在 alert 块内。 */
+  const found = USERS.filter(([file, key]) => {
+    const src = read(file)
+    const blocks = [...src.matchAll(/<el-alert\\b[\\s\\S]*?<\\/el-alert>/g)]
+      .map((match) => match[0])
+    return blocks.some((block) => translationUse(key).test(block))
+  }).length
+  eq(found, 4, `4 个 alert 内按钮 i18n key 都仍存在（实得 ${found}）`)
 }
 
 /* ========= 8) danger 变量的连带影响：表单校验红字 ========= */
