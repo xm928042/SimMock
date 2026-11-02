@@ -1518,10 +1518,13 @@ async def _v2_task_response(session: AsyncSession, task: AIWorkflowTask) -> V2Ta
 
 @router.get("/v2/tasks", response_model=list[V2TaskRead])
 async def list_v2_tasks(
-    session: Annotated[AsyncSession, Depends(get_session)],
-    current_user: Annotated[User, Depends(get_current_user)],
+    conversation_id: int | None = None,
+    session: Annotated[AsyncSession, Depends(get_session)] = None,
+    current_user: Annotated[User, Depends(get_current_user)] = None,
 ):
-    tasks = await v2_list_tasks(session, user_id=current_user.id)
+    tasks = await v2_list_tasks(
+        session, user_id=current_user.id, conversation_id=conversation_id,
+    )
     return [await _v2_task_response(session, task) for task in tasks]
 
 
