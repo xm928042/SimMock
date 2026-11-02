@@ -78,6 +78,10 @@ console.log('\n== 1) 通用图标操作按钮（.mp-ops/.mp-op）==')
      '★.mp-op.is-disabled 用类而不是 disabled 属性（disabled 不派发 mouseenter，tooltip 弹不出）')
   yes(/\.mp-op-wrap\s*\{[^}]*display:\s*inline-flex/.test(css),
      '.mp-op-wrap 是 inline-flex（裸 inline 会让 tooltip 贴着窄缝弹）')
+  yes(/@container mp-page \(max-width:\s*1199px\)[\s\S]*?\.um-ops-cell \.cell\s*\{[^}]*white-space:\s*normal\s*!important/.test(css),
+     '用户管理窄容器下解除操作单元格 nowrap 限制')
+  yes(/@container mp-page \(max-width:\s*1199px\)[\s\S]*?\.um-ops-cell \.mp-ops\s*\{[^}]*flex-wrap:\s*wrap/.test(css),
+     '用户管理窄容器下图标操作允许换行')
 
   /* 反向：`.vars-op` 的定义必须仍在 ProjectVarsView（project-vars.test.mts
      钉着它）。这条是提醒：**别为了"统一"把 .vars-op 删掉搬进全局**。 */

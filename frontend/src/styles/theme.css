@@ -220,6 +220,74 @@ body,
   text-transform: uppercase;
 }
 
+/* 通用图标操作列：视觉规格与按钮热区统一，页面只负责语义和权限。 */
+.mp-ops {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+}
+.mp-op {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 30px;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: var(--mp-radius-sm);
+  background: transparent;
+  color: var(--mp-color-text-secondary);
+  line-height: 1;
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+.mp-op:hover {
+  color: var(--mp-color-primary);
+  background: var(--mp-color-primary-soft);
+}
+.mp-op.is-danger:hover {
+  color: var(--mp-color-danger);
+  background: rgba(220, 38, 38, 0.08);
+}
+.mp-op.is-disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+.mp-op.is-disabled:hover {
+  color: var(--mp-color-text-secondary);
+  background: transparent;
+}
+.mp-op:focus-visible {
+  outline: 2px solid var(--mp-color-primary);
+  outline-offset: 2px;
+}
+.mp-op-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: middle;
+}
+
+/* 只统一表头文字；表格 body 的数字右对齐与操作列对齐保持各页原样。 */
+.mp-tbl-scroll .el-table th.el-table__cell > .cell,
+.mp-page .el-table th.el-table__cell > .cell,
+.el-drawer .el-table th.el-table__cell > .cell {
+  text-align: center;
+}
+
+/* 用户管理 4 枚图标按钮在窄容器下允许自然换行，避免删除动作被裁切。 */
+@container mp-page (max-width: 1199px) {
+  .um-ops-cell .cell {
+    white-space: normal !important;
+  }
+  .um-ops-cell .mp-ops {
+    flex-wrap: wrap;
+  }
+}
+
 .el-tag {
   border: none;
   font-weight: 500;
