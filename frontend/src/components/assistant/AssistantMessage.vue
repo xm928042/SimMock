@@ -47,7 +47,7 @@
         @cancel="emit('action-cancel', message.action)"
         @grant="emit('action-grant', message.action)"
         @undo="emit('action-undo', message.action)"
-        @complete-project="(values) => emit('project-complete', message.action, values)"
+        @complete-project="(values) => emit('project-complete', message.action!, values)"
       />
     </div>
   </div>
