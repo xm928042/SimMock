@@ -337,7 +337,9 @@ async def execute_next_step(
         elif all(s.status == "completed" for s in steps):
             task.status = "completed"
             task.completed_at = _utcnow()
-        elif any(s.status in {"pending", "blocked", "running"} for s in steps):
+        elif any(s.status == "running" for s in steps):
+            task.status = "running"
+        elif any(s.status in {"pending", "blocked"} for s in steps):
             task.status = "blocked"
         await session.commit()
         await session.refresh(task)
