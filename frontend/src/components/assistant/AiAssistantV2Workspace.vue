@@ -31,6 +31,7 @@
             <pre v-if="step.error_code" class="v2-error">{{ step.error_code }}</pre>
             <el-button v-if="step.status === 'failed'" size="small" @click="retry(task, step)">{{ t('aiAssistant.v2Retry') }}</el-button>
             <div class="v2-input-preview"><small>{{ t('aiAssistant.v2Inputs') }}</small><pre>{{ JSON.stringify(step.input, null, 2) }}</pre><small v-if="step.depends_on.length">{{ t('aiAssistant.v2DependsOn') }}: {{ step.depends_on.join(', ') }}</small></div>
+            <p v-if="step.input.upstream_api_id" class="v2-session-hint">{{ t('aiAssistant.v2SessionHint') }}</p>
             <div v-if="step.status === 'awaiting_approval' && step.approval_digest" class="v2-approval">
               <span>{{ t('aiAssistant.v2ApprovalRequired') }}</span>
               <el-button size="small" type="primary" @click="approve(task, step)">
@@ -150,7 +151,8 @@ onUnmounted(() => { if (refreshHandle) clearInterval(refreshHandle) })
 .v2-task-title { display:flex; flex-direction:column; min-width:0; gap:3px; }
 .v2-clarifications { padding:10px; border-radius:var(--mp-radius-md); background:var(--mp-color-warning-soft); font-size:13px; }
 .v2-clarifications p { margin:6px 0 0; }
-.v2-summary { color:var(--mp-color-text-secondary); font-size:13px; }
+.v2-summary,.v2-session-hint { color:var(--mp-color-text-secondary); font-size:13px; }
+.v2-session-hint { margin:8px 0; }
 .v2-steps { display:flex; flex-direction:column; gap:10px; padding-left:22px; }
 .v2-steps li { padding:8px 0; border-bottom:1px solid var(--mp-color-border-light); }
 .v2-step-name { font-size:13px; overflow-wrap:anywhere; }
