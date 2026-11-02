@@ -72,17 +72,18 @@ console.log('\n== 4) 样式与收起态 ==')
   yes(/\.proj-endpoint\s*\{/.test(style), '定义了 .proj-endpoint 样式')
   yes(/\.app-shell\.is-collapsed \.proj-endpoint\s*\{\s*display:\s*none/.test(style),
      '收起态隐藏按钮（is-collapsed 才生效，不影响展开态）')
-  /* width: calc(100% - …) 是允许的（贴住容器内边距）；写死 px 会在窄侧栏溢出。
-     ⚠️ 必须切出**这一条规则的函数体**再取 width：第一版用
-     `/\.proj-endpoint\s*\{[^}]*width:\s*([^;}]+)/`，`[^}]*` 一路贪吃，
-     抓到的是别处的 `width: 0`，于是「写死 300px」这种坏变异也测不出来 ——
-     判据看起来在跑，其实没对着目标。又一个假绿。 */
-  const body = (/\.proj-endpoint\s*\{([\s\S]*?)\}/.exec(style))?.[1] ?? ''
-  yes(body.length > 0, '切出了 .proj-endpoint 规则体（下面那条才有意义）')
-  const w = /width:\s*([^;}]+)/.exec(body)?.[1]?.trim() ?? ''
-  yes(w !== '' && !/^\d+px$/.test(w),
-     `.proj-endpoint 宽度不是写死 px（实得 "${w}"）`)
-  yes(/calc\(100%/.test(w), '宽度用 calc(100% - …) 贴住容器内边距')
+  /* calc(100% - 24px) 属于外层 .proj-box（含左右 margin），端点按钮在盒内
+     必须 width:100%。把父盒的约束错误检查到子按钮上，会让守卫与真实布局契约相反。 */
+  const boxBody = (/\.proj-box\s*\{([\s\S]*?)\}/.exec(style))?.[1] ?? ''
+  const endpointBody = (/\.proj-endpoint\s*\{([\s\S]*?)\}/.exec(style))?.[1] ?? ''
+  yes(boxBody.length > 0, '切出了 .proj-box 规则体')
+  const boxWidth = /width:\s*([^;}]+)/.exec(boxBody)?.[1]?.trim() ?? ''
+  yes(/calc\(100%\s*-\s*24px\)/.test(boxWidth),
+     `.proj-box 宽度扣除两侧 margin（实得 "${boxWidth}"）`)
+  yes(endpointBody.length > 0, '切出了 .proj-endpoint 规则体')
+  const endpointWidth = /width:\s*([^;}]+)/.exec(endpointBody)?.[1]?.trim() ?? ''
+  yes(endpointWidth === '100%', `.proj-endpoint 填满外框（实得 "${endpointWidth}"）`)
+  yes(!/^\d+px$/.test(endpointWidth), '按钮宽度不写死 px，窄栏不会溢出')
 }
 
 console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)
