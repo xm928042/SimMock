@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import collections.abc
 
-from typing import Annotated, Callable, Any, Generator, Iterator, NewType, Sequence
+from typing import Annotated, Callable, Any, Generator, Iterator, NewType, Sequence, TypeVar
 
 import pytest
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -21,6 +21,7 @@ from app.services.ai_assistant.v2.registry import (
     ToolDefinition,
     ToolRegistry,
     _annotation_field_path_exists,
+    _annotation_models_are_strict,
     _input_field_path_exists,
 )
 
@@ -1204,6 +1205,19 @@ def test_clarification_path_in_collection_union_requires_every_element_variant()
     assert not _input_field_path_exists(
         TupleClarificationInput, "input.uniform_items.only_a"
     )
+
+
+def test_typevar_bound_models_must_also_be_strict():
+    class LooseModel(BaseModel):
+        value: str
+
+    BoundedModel = TypeVar("BoundedModel", bound=LooseModel)
+    ConstrainedModel = TypeVar(
+        "ConstrainedModel", UnionBranchA, LooseModel
+    )
+
+    assert not _annotation_models_are_strict(BoundedModel, set())
+    assert not _annotation_models_are_strict(ConstrainedModel, set())
 
 
 def test_clarification_paths_only_traverse_known_generic_wrappers():
