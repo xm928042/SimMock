@@ -378,6 +378,21 @@ class ToolRegistry:
         """Validate tool allow-list and input schemas without executing anything."""
         if not self._frozen:
             raise RuntimeError("tool registry must be frozen before plan review")
+        # Pydantic assignment validation does not intercept in-place mutation of
+        # nested lists/dicts. Revalidate a detached snapshot so a plan changed
+        # after parsing cannot bypass graph/reference/clarification invariants.
+        try:
+            plan = TaskPlan.model_validate(
+                plan.model_dump(mode="python", by_alias=True)
+            )
+        except (ValidationError, ValueError, TypeError):
+            return PlanReview(issues=(
+                ToolValidationIssue(
+                    step_id="__task__",
+                    code="invalid_plan_state",
+                    message="任务计划在审查前发生了无效修改。",
+                ),
+            ))
         issues: list[ToolValidationIssue] = []
         approvals: list[str] = []
 
