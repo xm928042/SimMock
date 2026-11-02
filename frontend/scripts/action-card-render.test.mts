@@ -53,7 +53,7 @@ const storeCode = readFileSync(`${root}src/stores/assistant.ts`, 'utf8')
 // 预览失败必须提供恢复入口；恢复动作只能重新调用服务端 preview，不能签票或 apply。
 yes(render.includes('actionPreviewRetry'),
   '预览失败状态渲染重新核对按钮')
-yes(render.includes('emit(\"retry\")'),
+yes(/emit\\([\"']retry[\"']\\)/.test(render),
   '重新核对按钮派发 retry 事件')
 yes(setup.includes("(e: 'retry'): void"),
   'ActionCard 显式声明 retry 事件')
