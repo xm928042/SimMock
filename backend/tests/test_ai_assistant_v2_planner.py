@@ -22,6 +22,7 @@ class CreateInput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     name: str = Field(min_length=3, max_length=40)
     parent_id: int | StepOutputReference | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 async def _execute(*, context: Any, payload: BaseModel) -> dict[str, Any]:
@@ -545,6 +546,30 @@ def test_registry_accepts_typed_step_reference_when_schema_declares_it():
     review = _registry().review(plan)
     assert review.ready is True
     assert review.required_approval_steps == ("first_project", "second_project")
+
+
+
+def test_registry_rejects_step_output_reference_in_untyped_json_field():
+    plan = TaskPlan.model_validate({
+        "goal": "Create linked projects",
+        "summary": "A reference was placed inside an untyped JSON field.",
+        "steps": [
+            {"step_id": "first_project", "tool": "project.create", "title": "First",
+             "input": {"name": "project_a"}},
+            {"step_id": "second_project", "tool": "project.create", "title": "Second",
+             "input": {
+                 "name": "project_b",
+                 "metadata": {"parent_id": {
+                     "$ref": "step_output", "step_id": "first_project", "path": "/id"
+                 }},
+             },
+             "depends_on": ["first_project"]},
+        ],
+    })
+    review = _registry().review(plan)
+    assert review.ready is False
+    assert review.required_approval_steps == ()
+    assert review.blocking_errors[0].code == "untyped_step_output_reference"
 
 
 def test_parse_task_plan_rejects_duplicate_json_object_keys():

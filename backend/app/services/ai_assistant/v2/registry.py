@@ -14,7 +14,7 @@ from typing import Any, Awaitable, Callable, Literal, get_args
 
 from pydantic import BaseModel, ValidationError
 
-from app.services.ai_assistant.v2.contracts import TaskPlan
+from app.services.ai_assistant.v2.contracts import StepOutputReference, TaskPlan
 
 
 ToolAction = Literal["read", "create", "update", "delete"]
@@ -54,6 +54,53 @@ def _annotation_models_are_strict(
 def _input_model_tree_is_strict(model: type[BaseModel]) -> bool:
     """Validate strict/no-extra policy recursively, not just on the root model."""
     return _annotation_models_are_strict(model, set())
+
+
+def _input_key_to_model_field(model: type[BaseModel], key: str) -> str | None:
+    """Resolve accepted input key names to Pydantic model attributes."""
+    for name, field_info in model.model_fields.items():
+        aliases = {name}
+        if isinstance(field_info.alias, str):
+            aliases.add(field_info.alias)
+        validation_alias = field_info.validation_alias
+        if isinstance(validation_alias, str):
+            aliases.add(validation_alias)
+        for choice in getattr(validation_alias, "choices", ()):
+            if isinstance(choice, str):
+                aliases.add(choice)
+        if key in aliases:
+            return name
+    return None
+
+
+def _has_untyped_step_output_reference(raw: Any, validated: Any) -> bool:
+    """Reject ref-shaped dictionaries unless schema validation produced the typed ref."""
+    if isinstance(raw, dict):
+        if "$ref" in raw:
+            return not isinstance(validated, StepOutputReference)
+        if isinstance(validated, BaseModel):
+            for key, child in raw.items():
+                field_name = _input_key_to_model_field(type(validated), key)
+                if field_name is None:
+                    return True
+                parsed_child = getattr(validated, field_name)
+                if _has_untyped_step_output_reference(child, parsed_child):
+                    return True
+            return False
+        if isinstance(validated, dict):
+            return any(
+                _has_untyped_step_output_reference(child, validated.get(key))
+                for key, child in raw.items()
+            )
+        return any(_has_untyped_step_output_reference(child, None) for child in raw.values())
+    if isinstance(raw, list):
+        if not isinstance(validated, list) or len(raw) != len(validated):
+            return any(_has_untyped_step_output_reference(child, None) for child in raw)
+        return any(
+            _has_untyped_step_output_reference(child, parsed_child)
+            for child, parsed_child in zip(raw, validated, strict=True)
+        )
+    return False
 
 
 @dataclass(frozen=True)
@@ -259,7 +306,14 @@ class ToolRegistry:
                 continue
 
             try:
-                tool.input_model.model_validate(step.input)
+                validated_input = tool.input_model.model_validate(step.input)
+                if _has_untyped_step_output_reference(step.input, validated_input):
+                    issues.append(ToolValidationIssue(
+                        step_id=step.step_id,
+                        code="untyped_step_output_reference",
+                        message="Step-output references must use a field typed as StepOutputReference.",
+                    ))
+                    continue
             except ValidationError as exc:
                 for error in exc.errors(include_url=False, include_input=False):
                     loc = tuple(
