@@ -253,6 +253,19 @@ async def execute_next_step(
         step.lease_expires_at = None
         await session.commit()
 
+    refreshed_steps = await task_steps(session, task_id=task.id)
+    if task.cancel_requested:
+        task.status = "cancelling"
+    elif all(item.status == "completed" for item in refreshed_steps):
+        task.status = "completed"
+        task.completed_at = _utcnow()
+    elif any(item.status == "awaiting_approval" for item in refreshed_steps):
+        task.status = "awaiting_approval"
+    elif any(item.status in {"failed", "blocked"} for item in refreshed_steps):
+        task.status = "failed"
+    else:
+        task.status = "queued"
+    await session.commit()
     await session.refresh(task)
     return task
 
