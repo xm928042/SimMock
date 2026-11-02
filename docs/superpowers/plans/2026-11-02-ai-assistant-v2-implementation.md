@@ -46,6 +46,8 @@ Status: Phase 1 implementation committed; phase gate BLOCKED pending test execut
 
 ## Phase 5 — AI assistant frontend redesign and task workspace
 
+UX and interaction baseline: docs/superpowers/specs/2026-11-02-ai-assistant-v2-frontend-ux.md. This is a design artifact only; Phase 5 implementation remains blocked until Phases 1–4 pass all mandatory gates.
+
 This is a first-class V2 deliverable, not a cosmetic follow-up. The existing compact chat dock must not be stretched into a workflow console.
 
 ### 5.1 Frontend architecture and migration
