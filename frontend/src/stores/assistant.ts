@@ -171,7 +171,7 @@ export const useAssistantStore = defineStore('assistant', () => {
    * 返回值给面板用：没发出去时它要把正文还回输入框，否则用户刚粘进来的
    * 一大段就随着一次网络抖动没了。
    */
-  async function send(text: string): Promise<boolean> {
+  async function send(text: string, selectedConfigId?: number | null): Promise<boolean> {
     const content = text.trim()
     if (!content || sending.value) return false
 
@@ -214,6 +214,7 @@ export const useAssistantStore = defineStore('assistant', () => {
           message: content,
           locale: currentLocaleTag(),
           context: context.value ?? { route: '' },
+          ...(selectedConfigId !== undefined ? { selected_config_id: selectedConfigId } : {}),
           signal: requestController.signal,
         },
         {
