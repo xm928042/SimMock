@@ -54,7 +54,7 @@
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
-import { approveV2Step, cancelV2Task, grantV2Step, listV2Tasks, pauseV2Task, resumeV2Task, retryV2Step, runV2TaskStep, updateV2TaskPlan, type V2Task, type V2Step } from '@/api/aiAssistantV2'
+import { approveV2Step, cancelV2Task, getV2Task, grantV2Step, listV2Tasks, pauseV2Task, resumeV2Task, retryV2Step, runV2TaskStep, updateV2TaskPlan, type V2Task, type V2Step } from '@/api/aiAssistantV2'
 
 const props = defineProps<{ refreshKey: number; conversationId: number | null }>()
 const { t } = useI18n()
@@ -98,7 +98,7 @@ async function approve(task: V2Task, step: V2Step) {
 }
 async function refreshTask(id: number): Promise<V2Task | null> {
   try {
-    const task = await (await import('@/api/aiAssistantV2')).getV2Task(id)
+    const task = await getV2Task(id)
     const index = tasks.value.findIndex(item => item.id === id)
     if (index >= 0) tasks.value[index] = task
     return task
