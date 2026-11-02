@@ -1626,7 +1626,7 @@ async def plan_v2_task(
     task = await create_v2_task(
         session, user_id=current_user.id, conversation_id=conversation.id,
         project_id=target, plan=plan, request_text=payload.message,
-        context=payload.context,
+        context=safe_context,
     )
     return V2PlanResponse(
         task=await _v2_task_response(session, task),
