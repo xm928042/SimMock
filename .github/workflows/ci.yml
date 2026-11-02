@@ -31,7 +31,9 @@ jobs:
 
   backend:
     needs: changes
-    if: needs.changes.outputs.backend == 'true'
+    # PRs into m1-foundation get the full MySQL regression from the V2 gate workflow.
+    # Keep this job for backend pushes to avoid running the same full suite twice on PRs.
+    if: needs.changes.outputs.backend == 'true' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     # 测试基线只有一个方言：MySQL 8（应用自身存储已不支持 SQLite）。
     # service 容器必须在跑测试之前 healthy —— 下面唯一的测试 step 就打在它上面。
