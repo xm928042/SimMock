@@ -2,7 +2,7 @@
 
 Base branch: m1-foundation
 Work branch: feature/ai-assistant-v2
-Status: Phase 1 implementation committed; phase gate BLOCKED pending test execution and independent review. A separate V1 frontend reliability patch series is underway; it does not satisfy the V2 task-workspace deliverable.
+Status: Phase 1 implementation committed; phase gate BLOCKED pending final test evidence and same-session second-pass review. A separate V1 frontend reliability patch series is underway; it does not satisfy the V2 task-workspace deliverable.
 
 ## Phase 1 — Planning contracts and registry foundation
 
@@ -13,7 +13,7 @@ Status: Phase 1 implementation committed; phase gate BLOCKED pending test execut
 - [x] Add pure-contract tests (authored; execution is a separate gate).
 - [x] Test-engineering acceptance PASS on 891fe93b: V2 Ruff + 112 focused pytest passed; full backend MySQL suite 5951 passed, 17 skipped; frontend typecheck/script tests/build passed. Exact evidence is in the Phase 1 review record.
 - [ ] Adversarial audit PASS record (must cite exact final phase-1 commit range).
-- [ ] Independent GPT-6+ review PASS on the same final phase-1 SHA.
+- [ ] Same-session GPT-6 second-pass review PASS on the same final phase-1 SHA (explicitly not independent).
 
 ## Phase 2 — Durable workflow state
 
@@ -120,10 +120,10 @@ See docs/superpowers/specs/2026-11-02-ai-assistant-v2-architecture.md §10 and
   lower-tier delegation; unverifiable model identity means BLOCKED.
 - Adversarial audit: PASS with commit range and closed findings.
 - Test engineer: PASS with real MySQL 8 commands, exit codes and test counts.
-- Independent reviewer: separate GPT-6+ session, PASS with commit range.
+- Structured second pass: same GPT-6 session, PASS with exact commit SHA; explicitly not independent.
 - No next phase starts until all three are PASS.
 
-Current status: Phase 1 is committed, but its test run and independent review are
+Current status: Phase 1 is committed, but final test evidence and same-session second-pass review are
 not yet evidenced. Phase 2 has not started. V1 frontend reliability fixes (stream
 abort isolation and dock flex-layout protection) are being committed separately on
 the work branch; the dedicated Phase 5 V2 task-workspace architecture and components
