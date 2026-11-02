@@ -46,6 +46,8 @@ for (const name of callers) {
 }
 
 const editor = await readFile(new URL('../src/components/workbench/ExampleEditor.vue', import.meta.url), 'utf8')
-assert.ok(!editor.includes("from '@/composables/useDrawerSize'"), 'ExampleEditor has no unused composable import')
-assertions += 1
+assert.ok(editor.includes("from '@/composables/useDrawerSize'"), 'ExampleEditor imports useDrawerSize')
+assert.ok(editor.includes("const commentsDrawerSize = useDrawerSize('420px', '92%')"), 'comments drawer uses responsive desktop/mobile sizing')
+assert.ok(editor.includes(':size="commentsDrawerSize"'), 'comments drawer binds the responsive size')
+assertions += 3
 console.log(`drawer-size: ${assertions} assertions passed`)
