@@ -43,6 +43,7 @@ import logging
 import random
 import time
 import uuid as _uuid_mod
+from typing import Any, NoReturn
 
 from faker import Faker
 
@@ -594,7 +595,7 @@ class _BoundMethod:
     def __hash__(self) -> int:
         return hash((id(self._ns), self._name))
 
-    def _refuse(self) -> "NoReturn":  # type: ignore[name-defined]
+    def _refuse(self) -> "NoReturn":
         """取值/字符串化时报错 —— 与 `_MethodNeedsCall` 同一口径。
 
         ⚠️ 原来这里返回 `<faker zh_CN.aba>`（安全但没有信息量）。而"漏括号"与"名字拼错"
