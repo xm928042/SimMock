@@ -134,12 +134,6 @@ const inputRef = ref<{ focus?: () => void } | null>(null)
  */
 const MESSAGE_LIMIT = 4000
 
-const configLine = computed(() => {
-  const cfg = store.config
-  if (!cfg?.configured) return ''
-  return [t('aiAssistant.config'), cfg.name, cfg.model].filter(Boolean).join(' · ')
-})
-
 const canSend = computed(() => {
   const text = draft.value.trim()
   if (!text) return false
