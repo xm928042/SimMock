@@ -70,6 +70,7 @@
           @action-cancel="(card) => onActionCancel(card, m)"
           @action-grant="(card) => void onActionGrant(card, m)"
           @action-undo="(card) => void onActionUndo(card, m)"
+          @project-complete="(card, values) => void onProjectComplete(card, values)"
         />
       </div>
 
@@ -252,6 +253,13 @@ async function onActionGrant(card: ActionCardState, msg: ChatItem): Promise<void
       }
     }
   }
+}
+
+async function onProjectComplete(
+  card: ActionCardState,
+  values: { code: string; name: string },
+): Promise<void> {
+  await store.completeProjectForm(card, values)
 }
 
 async function onActionUndo(card: ActionCardState, msg: { action: ActionCardState | null }): Promise<void> {
