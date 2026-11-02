@@ -307,6 +307,9 @@ async function submit() {
     await store.selectConversation(result.conversation_id)
   } catch {
     if (!draft.value) draft.value = text
+    // Refresh safe model options so a revoked selection is visibly marked
+    // unavailable instead of silently presenting the old model label.
+    await loadModelOptions()
   } finally {
     planning.value = false
   }
