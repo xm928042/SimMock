@@ -255,8 +255,10 @@ def test_delete_intent_after_negated_clause_is_still_detected():
 
 
 def test_delete_with_var_keyword():
-    """删除变量/项目也命中。"""
-    assert plan_capability("把 g1 这个变量删掉").capability == "delete_targets"
+    """对象词在定位词之后时也命中，并正确区分目标名中的 api 子串。"""
+    plan = plan_capability("把 g1 这个变量删掉")
+    assert plan.capability == "delete_targets"
+    assert plan.args == {"keyword": "g1", "object_type": "bank_variable"}
     assert plan_capability("删除项目 demo-99").capability == "delete_targets"
 
 
