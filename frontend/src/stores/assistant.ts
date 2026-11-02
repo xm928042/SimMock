@@ -88,8 +88,8 @@ export const useAssistantStore = defineStore('assistant', () => {
   let bootstrapped = false
   let controller: AbortController | null = null
 
-  async function refreshConversations(): Promise<void> {
-    conversations.value = await listAssistantConversations()
+  async function refreshConversations(query = ''): Promise<void> {
+    conversations.value = await listAssistantConversations(query)
   }
 
   async function ensureConfig(): Promise<void> {
