@@ -842,6 +842,7 @@ async def run_assistant_turn(
     message: str,
     locale: str,
     context: dict[str, Any] | None = None,
+    selected_config_id: int | None = None,
 ) -> AssistantTurn:
     ctx = context or {}
     text = message or ""
@@ -849,11 +850,15 @@ async def run_assistant_turn(
     if conversation_id is None:
         conv = await create_global_conversation(
             session, user_id=user.id, title=text.strip()[:TITLE_LIMIT],
+            selected_config_id=selected_config_id,
         )
     else:
         conv = await get_owned_conversation(
             session, conversation_id=conversation_id, user_id=user.id,
         )
+        if selected_config_id is not None:
+            conv.selected_config_id = selected_config_id
+            await session.commit()
 
     current = AIMessage(
         conversation_id=conv.id, role="user",
