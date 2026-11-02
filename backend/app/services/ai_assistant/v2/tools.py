@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from pydantic import Field, field_validator, model_validator
+from sqlalchemy import select
 
 from app.models.api import ALLOWED_METHODS, Api
 from app.models.example import ApiExample
@@ -101,7 +102,7 @@ def build_registry(session, user) -> ToolRegistry:
             code=data.code, name=data.name, description=data.description,
         )
         exists = await session.scalar(
-            __import__("sqlalchemy").select(Project.id).where(Project.code == payload.code)
+            select(Project.id).where(Project.code == payload.code)
         )
         if exists is not None:
             raise ValueError("project_code_exists")
