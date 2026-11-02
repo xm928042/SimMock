@@ -1,0 +1,118 @@
+<template>
+  <div class="v2-workspace">
+    <header class="v2-header">
+      <div>
+        <h2>{{ t('aiAssistant.v2Title') }}</h2>
+        <p>{{ t('aiAssistant.v2Subtitle') }}</p>
+      </div>
+      <el-button :loading="loading" @click="refresh">{{ t('aiAssistant.refreshTasks') }}</el-button>
+    </header>
+
+    <section class="v2-task-list" aria-live="polite">
+      <el-empty v-if="!loading && !tasks.length" :description="t('aiAssistant.noV2Tasks')" />
+      <article v-for="task in tasks" :key="task.id" class="v2-task">
+        <div class="v2-task-head">
+          <div class="v2-task-title">
+            <strong>{{ task.goal }}</strong>
+            <small>#{{ task.id }} · {{ formatDate(task.updated_at) }}</small>
+          </div>
+          <el-tag :type="statusType(task.status)" effect="plain">{{ statusLabel(task.status) }}</el-tag>
+        </div>
+        <p v-if="task.summary" class="v2-summary">{{ task.summary }}</p>
+        <ol class="v2-steps">
+          <li v-for="step in task.steps" :key="step.step_key">
+            <div class="v2-step-main">
+              <span class="v2-step-name">{{ step.step_key }} · {{ step.tool_name }}</span>
+              <el-tag size="small" :type="statusType(step.status)">{{ statusLabel(step.status) }}</el-tag>
+            </div>
+            <pre v-if="step.error_code" class="v2-error">{{ step.error_code }}</pre>
+            <div v-if="step.status === 'awaiting_approval' && step.approval_digest" class="v2-approval">
+              <span>{{ t('aiAssistant.v2ApprovalRequired') }}</span>
+              <el-button size="small" type="primary" @click="approve(task, step)">
+                {{ t('aiAssistant.v2Approve') }}
+              </el-button>
+            </div>
+            <pre v-if="step.output" class="v2-output">{{ JSON.stringify(step.output, null, 2) }}</pre>
+          </li>
+        </ol>
+        <footer v-if="!['completed', 'cancelled', 'failed'].includes(task.status)" class="v2-task-actions">
+          <el-button size="small" type="danger" plain @click="cancel(task)">
+            {{ t('aiAssistant.v2Cancel') }}
+          </el-button>
+        </footer>
+      </article>
+    </section>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { onMounted, onUnmounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { ElMessage } from 'element-plus'
+import { approveV2Step, cancelV2Task, listV2Tasks, type V2Task, type V2Step } from '@/api/aiAssistantV2'
+
+const { t } = useI18n()
+const tasks = ref<V2Task[]>([])
+const loading = ref(false)
+let refreshHandle: ReturnType<typeof setInterval> | undefined
+
+async function refresh() {
+  loading.value = true
+  try {
+    tasks.value = await listV2Tasks()
+  } finally {
+    loading.value = false
+  }
+}
+async function approve(task: V2Task, step: V2Step) {
+  if (!step.approval_digest) return
+  try {
+    await approveV2Step(task.id, step.step_key, step.approval_digest)
+    await refresh()
+  } catch { /* shared API interceptor presents the error */ }
+}
+async function cancel(task: V2Task) {
+  try {
+    await cancelV2Task(task.id)
+    await refresh()
+  } catch { /* shared API interceptor presents the error */ }
+}
+function formatDate(value: string) {
+  return new Date(value).toLocaleString()
+}
+function statusLabel(value: string) {
+  const key = `aiAssistant.v2Status.${value}`
+  const translated = t(key)
+  return translated === key ? value : translated
+}
+function statusType(value: string): 'success' | 'warning' | 'danger' | 'info' {
+  if (['completed'].includes(value)) return 'success'
+  if (['awaiting_approval', 'needs_clarification', 'queued', 'running'].includes(value)) return 'warning'
+  if (['failed', 'blocked'].includes(value)) return 'danger'
+  return 'info'
+}
+onMounted(() => {
+  void refresh()
+  refreshHandle = setInterval(() => { if (!document.hidden) void refresh() }, 5000)
+})
+onUnmounted(() => { if (refreshHandle) clearInterval(refreshHandle) })
+</script>
+
+<style scoped>
+.v2-workspace { display:flex; flex-direction:column; gap:16px; min-height:100%; padding:20px; }
+.v2-header,.v2-task-head,.v2-step-main,.v2-task-actions,.v2-approval { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.v2-header h2 { margin:0; font-size:20px; }
+.v2-header p,.v2-task-title small { margin:4px 0 0; color:var(--mp-color-text-secondary); font-size:12px; }
+.v2-task-list { display:flex; flex-direction:column; gap:12px; }
+.v2-task { padding:16px; border:1px solid var(--mp-color-border); border-radius:var(--mp-radius-lg); background:var(--mp-color-bg-card); }
+.v2-task-title { display:flex; flex-direction:column; min-width:0; gap:3px; }
+.v2-summary { color:var(--mp-color-text-secondary); font-size:13px; }
+.v2-steps { display:flex; flex-direction:column; gap:10px; padding-left:22px; }
+.v2-steps li { padding:8px 0; border-bottom:1px solid var(--mp-color-border-light); }
+.v2-step-name { font-size:13px; overflow-wrap:anywhere; }
+.v2-error { color:var(--mp-color-danger); }
+.v2-output,.v2-error { max-height:180px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; }
+.v2-approval { justify-content:flex-start; flex-wrap:wrap; margin-top:8px; }
+.v2-task-actions { justify-content:flex-end; margin-top:10px; }
+@media(max-width:600px) { .v2-workspace { padding:12px; } .v2-task-head { align-items:flex-start; } }
+</style>
