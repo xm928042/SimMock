@@ -1729,3 +1729,48 @@ async def grant_v2_step_capability(
     )
     await session.commit()
     return await _v2_task_response(session, task)
+
+
+@router.post("/v2/tasks/{task_id}/pause", response_model=V2TaskRead)
+async def pause_v2_task(
+    task_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+):
+    from app.services.ai_assistant.v2.workflow import pause_task
+    try:
+        task = await pause_task(session, task_id=task_id, user_id=current_user.id)
+    except V2WorkflowError as exc:
+        raise AppError(ErrorCode.BAD_REQUEST, "当前任务无法暂停") from exc
+    return await _v2_task_response(session, task)
+
+
+@router.post("/v2/tasks/{task_id}/resume", response_model=V2TaskRead)
+async def resume_v2_task(
+    task_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+):
+    from app.services.ai_assistant.v2.workflow import resume_task
+    try:
+        task = await resume_task(session, task_id=task_id, user_id=current_user.id)
+    except V2WorkflowError as exc:
+        raise AppError(ErrorCode.BAD_REQUEST, "当前任务无法恢复") from exc
+    return await _v2_task_response(session, task)
+
+
+@router.post("/v2/tasks/{task_id}/steps/{step_key}/retry", response_model=V2TaskRead)
+async def retry_v2_task_step(
+    task_id: int,
+    step_key: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+):
+    from app.services.ai_assistant.v2.workflow import retry_failed_step
+    try:
+        task = await retry_failed_step(
+            session, task_id=task_id, step_key=step_key, user_id=current_user.id
+        )
+    except V2WorkflowError as exc:
+        raise AppError(ErrorCode.BAD_REQUEST, "当前步骤无法重试") from exc
+    return await _v2_task_response(session, task)
