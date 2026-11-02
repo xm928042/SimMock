@@ -48,6 +48,14 @@ yes((compiled.errors ?? []).length === 0,
 const render = compiled.code
 const setup = descriptor.scriptSetup.content
 
+// 预览失败必须提供恢复入口；恢复动作只能重新调用服务端 preview，不能签票或 apply。
+yes(render.includes('actionPreviewRetry'),
+  '预览失败状态渲染重新核对按钮')
+yes(render.includes('onRetry'),
+  '重新核对按钮派发 retry 事件')
+yes(setup.includes("(e: 'retry'): void"),
+  'ActionCard 显式声明 retry 事件')
+
 // ---------------------------------------------------------------------------
 // 确认面披露（审计 I-5）：四个目标字段必须真的渲染出来
 // ---------------------------------------------------------------------------
