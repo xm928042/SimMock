@@ -98,6 +98,10 @@ def test_create_project_not_triggered_by_negation_or_description():
     """否定/讨论/已发生状态不能生成带写能力的创建卡。"""
     for msg in (
         "不要新增一个项目",
+        "不新增项目",
+        "不创建项目",
+        "我不建项目",
+        "不可能创建项目",
         "别创建项目",
         "不需要新建项目",
         "禁止建立项目",
