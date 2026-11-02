@@ -93,15 +93,6 @@
             <el-icon><Grid /></el-icon><span>{{ t('shell.nav.projects') }}</span>
           </router-link>
         </el-tooltip>
-        <el-tooltip :content="t('aiAssistant.v2Title')" placement="right" :show-after="150" :disabled="!railNarrow">
-          <router-link
-            to="/ai-assistant"
-            class="nav-item"
-            :class="{ active: route.name === 'ai-assistant-v2' && !manualVisible }"
-          >
-            <el-icon><MagicStick /></el-icon><span>{{ t('aiAssistant.v2Title') }}</span>
-          </router-link>
-        </el-tooltip>
         <template v-if="currentProjectId">
           <div class="nav-group">{{ t('shell.nav.groupCurrent') }}</div>
           <el-tooltip :content="t('shell.nav.workbench')" placement="right" :show-after="150" :disabled="!railNarrow">
@@ -251,9 +242,6 @@
             <el-dropdown-menu>
               <el-dropdown-item command="password">
                 <el-icon><Lock /></el-icon><span>{{ t('shell.user.changePassword') }}</span>
-              </el-dropdown-item>
-              <el-dropdown-item command="ai">
-                <el-icon><MagicStick /></el-icon><span>{{ t('aiAssistant.settingsMenu') }}</span>
               </el-dropdown-item>
               <el-dropdown-item v-if="authStore.user?.is_admin" command="users">
                 <el-icon><User /></el-icon><span>{{ t('shell.nav.users') }}</span>
