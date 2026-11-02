@@ -20,6 +20,7 @@
           <el-tag :type="statusType(task.status)" effect="plain">{{ statusLabel(task.status) }}</el-tag>
         </div>
         <p v-if="task.summary" class="v2-summary">{{ task.summary }}</p>
+        <details v-if="!['running', 'completed', 'cancelled'].includes(task.status)" class="v2-plan-editor"><summary>{{ t('aiAssistant.v2EditPlan') }}</summary><el-input v-model="planDrafts[task.id]" type="textarea" :rows="8" /><el-button size="small" @click="savePlan(task)">{{ t('aiAssistant.v2SavePlan') }}</el-button></details>
         <div v-if="task.clarifications?.length" class="v2-clarifications"><strong>{{ t('aiAssistant.v2NeedsInput') }}</strong><p v-for="q in task.clarifications" :key="q.key">{{ q.prompt }}</p></div>
         <ol class="v2-steps">
           <li v-for="step in task.steps" :key="step.step_key">
@@ -54,7 +55,7 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { approveV2Step, cancelV2Task, grantV2Step, listV2Tasks, pauseV2Task, planV2Task, resumeV2Task, retryV2Step, runV2TaskStep, type V2Task, type V2Step } from '@/api/aiAssistantV2'
+import { approveV2Step, cancelV2Task, grantV2Step, listV2Tasks, pauseV2Task, planV2Task, resumeV2Task, retryV2Step, runV2TaskStep, updateV2TaskPlan, type V2Task, type V2Step } from '@/api/aiAssistantV2'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -62,6 +63,7 @@ const draft = ref('')
 const planning = ref(false)
 const planError = ref('')
 const tasks = ref<V2Task[]>([])
+const planDrafts = ref<Record<number, string>>({})
 const loading = ref(false)
 let refreshHandle: ReturnType<typeof setInterval> | undefined
 
@@ -69,9 +71,17 @@ async function refresh() {
   loading.value = true
   try {
     tasks.value = await listV2Tasks()
+    for (const task of tasks.value) planDrafts.value[task.id] ??= JSON.stringify(task.plan, null, 2)
   } finally {
     loading.value = false
   }
+}
+async function savePlan(task: V2Task) {
+  try {
+    const parsed = JSON.parse(planDrafts.value[task.id] || '') as Record<string, unknown>
+    await updateV2TaskPlan(task.id, parsed)
+    await refresh()
+  } catch { planError.value = t('aiAssistant.v2PlanEditFailed') }
 }
 async function createTask() {
   if (!draft.value.trim()) return
@@ -129,7 +139,7 @@ onUnmounted(() => { if (refreshHandle) clearInterval(refreshHandle) })
 .v2-header,.v2-task-head,.v2-step-main,.v2-task-actions,.v2-approval { display:flex; align-items:center; justify-content:space-between; gap:12px; }
 .v2-header h2 { margin:0; font-size:20px; }
 .v2-header p,.v2-task-title small { margin:4px 0 0; color:var(--mp-color-text-secondary); font-size:12px; }
-.v2-planner { display:flex; flex-direction:column; gap:8px; padding:14px; border:1px solid var(--mp-color-border); border-radius:var(--mp-radius-lg); background:var(--mp-color-bg-card); }
+.v2-plan-editor { margin:10px 0; padding:10px; border:1px solid var(--mp-color-border); border-radius:var(--mp-radius-sm); }\n.v2-plan-editor summary { cursor:pointer; margin-bottom:8px; font-size:13px; }\n.v2-planner { display:flex; flex-direction:column; gap:8px; padding:14px; border:1px solid var(--mp-color-border); border-radius:var(--mp-radius-lg); background:var(--mp-color-bg-card); }
 .v2-planner-actions { display:flex; justify-content:flex-end; }
 .v2-task-list { display:flex; flex-direction:column; gap:12px; }
 .v2-task { padding:16px; border:1px solid var(--mp-color-border); border-radius:var(--mp-radius-lg); background:var(--mp-color-bg-card); }
