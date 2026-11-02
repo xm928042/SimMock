@@ -1621,13 +1621,25 @@ async def plan_v2_task(
         plan, review = parse_and_review_plan(raw, registry=registry, locale=payload.locale)
     except Exception as exc:
         raise AppError(ErrorCode.BAD_REQUEST, "AI 任务规划失败，请调整描述后重试") from exc
-    if review.blocking_errors:
-        raise AppError(ErrorCode.BAD_REQUEST, "AI 生成的任务计划未通过工具参数校验")
     task = await create_v2_task(
         session, user_id=current_user.id, conversation_id=conversation.id,
         project_id=target, plan=plan, request_text=payload.message,
         context=safe_context,
     )
+    if review.blocking_errors:
+        # Persist invalid proposals as blocked tasks so the original prompt, plan
+        # and diagnostics remain editable instead of disappearing in an HTTP error.
+        task.status = "blocked"
+        for step in await v2_task_steps(session, task_id=task.id):
+            step.status = "blocked"
+            issue = next(
+                (item for item in review.blocking_errors
+                 if item.step_id in {step.step_key, "__task__"}),
+                None,
+            )
+            step.error_code = issue.code if issue else "plan_validation_failed"
+        await session.commit()
+        await session.refresh(task)
     return V2PlanResponse(
         task=await _v2_task_response(session, task),
         conversation_id=conversation.id,
