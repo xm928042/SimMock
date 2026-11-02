@@ -1,7 +1,8 @@
-import collections.abc
 """Pure-contract tests for the V2 task planner and tool registry."""
 
 from __future__ import annotations
+
+import collections.abc
 
 from typing import Annotated, Callable, Any
 
