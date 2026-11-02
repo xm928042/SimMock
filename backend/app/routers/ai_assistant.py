@@ -91,6 +91,10 @@ class ConversationCreate(BaseModel):
     title: str | None = None
 
 
+class ConversationRename(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+
+
 class ConversationRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -140,6 +144,21 @@ async def create_conversation(
         session, user_id=current_user.id, title=payload.title or "",
     )
 
+
+
+@router.patch(
+    "/conversations/{conversation_id}", response_model=ConversationRead,
+)
+async def rename_conversation(
+    conversation_id: int,
+    payload: ConversationRename,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+):
+    return await conv_service.rename_global_conversation(
+        session, conversation_id=conversation_id,
+        user_id=current_user.id, title=payload.title,
+    )
 
 @router.get("/conversations", response_model=list[ConversationRead])
 async def list_conversations(
