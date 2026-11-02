@@ -13,6 +13,7 @@
  * 时求值会把语言冻在那一刻，之后切语言这些补全项不会变。
  */
 import { i18n } from '@/locales/index.ts'
+import { SOURCE_AUTO } from '@/utils/varSource.ts'
 const tr = (key: string, named?: Record<string, unknown>): string =>
   i18n.global.t(key, named ?? {}) as string
 
@@ -201,8 +202,8 @@ export function buildInterfaceVarSeeds(caps: string[], typed: string): Completio
  * 排序**——sortText 只是给 monaco 的排序键，不排就等于没写，列表顺序会退化成
  * 后端返回顺序。
  */
-/** ⚠️ `v.source === '自动写入'` 比对的是**后端返回的 source 值**（数据哨兵），
- *  不是界面文案；翻译它会让判定恒为假 → 排序与「自动写入」标注一起失效。 */
+/** SOURCE_AUTO 是后端返回的 source 值（数据哨兵），不是界面文案；
+ *  复用 varSource.ts 的常量，避免重复硬编码并保持与后端精确匹配。 */
 export function buildGlobalVarSeeds(vars: BankVarMeta[], typed: string): CompletionSeed[] {
   const out: CompletionSeed[] = []
   for (const v of vars) {
@@ -212,12 +213,12 @@ export function buildGlobalVarSeeds(vars: BankVarMeta[], typed: string): Complet
       label: v.name,
       kind: 'Variable',
       insertText: v.name,
-      detail: desc || (v.source === '自动写入'
+      detail: desc || (v.source === SOURCE_AUTO
         ? tr('tplCompletion.globalFromWriteback')
         : tr('tplCompletion.globalPlain')),
       documentation: desc || undefined,
       filterText: v.name,
-      sortText: `${v.source === '自动写入' ? '1' : '0'}_${v.name}`,
+      sortText: `${v.source === SOURCE_AUTO ? '1' : '0'}_${v.name}`,
     })
   }
   out.sort((a, b) => {
