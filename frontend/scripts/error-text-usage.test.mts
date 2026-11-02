@@ -176,8 +176,8 @@ yes(hits.length === 0, `没有绕过真源的错误文案取值（${hits.length}
   hits.join('\n    '))
 
 const clientSource = readFileSync(join(SRC, 'api/client.ts'), 'utf8')
-yes(clientSource.includes('appErrorText(objectData)'),
-  'Axios 响应拦截器先解析 message_key，再回退后端 message')
+yes(clientSource.includes('userFacingErrorText(error)'),
+  'Axios 响应拦截器通过统一真源解析 message_key，并按 message/detail/传输层顺序回退')
 const projectListSource = readFileSync(join(SRC, 'views/ProjectListView.vue'), 'utf8')
 yes(projectListSource.includes('specificErrorText(e)'),
   '项目列表错误态走 specificErrorText，保留页面自己的最终兜底')
