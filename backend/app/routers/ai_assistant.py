@@ -1519,7 +1519,7 @@ async def cancel_v2_task(
             session, task_id=task_id, user_id=current_user.id
         )
     except V2WorkflowError as exc:
-        raise AppError(ErrorCode.CONFLICT, "当前任务无法取消") from exc
+        raise AppError(ErrorCode.BAD_REQUEST, "当前任务无法取消") from exc
     return await _v2_task_response(session, task)
 
 
@@ -1540,5 +1540,5 @@ async def approve_v2_task_step(
             session, task_id=task_id, user_id=current_user.id
         )
     except V2WorkflowError as exc:
-        raise AppError(ErrorCode.CONFLICT, "任务步骤审批失败") from exc
+        raise AppError(ErrorCode.BAD_REQUEST, "任务步骤审批失败") from exc
     return await _v2_task_response(session, task)
