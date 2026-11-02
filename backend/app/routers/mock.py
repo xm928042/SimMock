@@ -108,7 +108,7 @@ POST_RESPONSE_TRUNCATE = 4096
 # bank.py 的「写入变量」（无接口上下文时渲染成「写入全局」）要复用同一套判据/还原，各写一份必然漂。
 # 下面的别名让本模块与既有测试的原引用不变。
 from app.services.project_var_writeback import (  # noqa: E402
-    MAX_WRITE_VALUE_BYTES,
+    MAX_WRITE_VALUE_BYTES as MAX_WRITE_VALUE_BYTES,
     coerce_var_value,
     upsert_project_writes as _upsert_project_writes,
 )
