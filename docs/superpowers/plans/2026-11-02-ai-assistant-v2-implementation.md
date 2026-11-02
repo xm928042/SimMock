@@ -13,6 +13,7 @@ Status: Phase 1 implementation committed; phase gate BLOCKED pending test execut
 - [x] Add pure-contract tests (authored; execution is a separate gate).
 - [ ] Test-engineering acceptance PASS: focused pytest + Ruff in MySQL 8 CI; record exit codes and counts.
 - [ ] Adversarial audit PASS record (must cite exact final phase-1 commit range).
+- [ ] Independent GPT-6+ review PASS on the same final phase-1 SHA.
 
 ## Phase 2 — Durable workflow state
 
@@ -40,24 +41,73 @@ Status: Phase 1 implementation committed; phase gate BLOCKED pending test execut
 - [ ] Require scoped AI grants and per-step preview/approval for writes.
 - [ ] Execute ready steps in topological order, resume after approval/retry.
 - [ ] Keep the existing V1 stream as a compatibility fallback.
+- [ ] Preserve user prompt, plan and execution context on validation errors, tool failures, timeout and reconnect.
+- [ ] Return typed, actionable errors (missing input, unknown tool, invalid reference, permission/approval required, retryable runtime failure).
 
-## Phase 5 — Task workspace UI
+## Phase 5 — AI assistant frontend redesign and task workspace
 
-- [ ] Add a dedicated task workspace rather than expanding the 380px chat dock.
-- [ ] Render plan summary, graph, missing inputs, grants, per-step diff and state.
-- [ ] Add pause/cancel/resume/retry and refresh persistence.
-- [ ] Use container-width breakpoints for diff and step detail layouts.
-- [ ] Preserve keyboard, IME, i18n and existing V1 chat behaviors.
+This is a first-class V2 deliverable, not a cosmetic follow-up. The existing compact chat dock must not be stretched into a workflow console.
 
-## Phase 6 — Release gates
+### 5.1 Frontend architecture and migration
+
+- [ ] Audit the current AI assistant route, dock, stores/composables, API client, streaming protocol and existing V1 behaviors before changing components.
+- [ ] Define typed frontend contracts matching task, plan, step, clarification, approval, tool result and error responses.
+- [ ] Separate conversation transport/state from task-workspace presentation; isolate V1 compatibility behind an adapter.
+- [ ] Build the workspace as composable, independently testable components with explicit props/events and a single task state source.
+- [ ] Use an explicit state machine for drafting, planning, needs-input, awaiting-approval, running, paused, succeeded, failed and cancelled.
+- [ ] Keep responsive layouts based on container width; support narrow dock, desktop workspace and mobile viewport.
+- [ ] Preserve keyboard navigation, focus management, IME composition, screen-reader labels, i18n, reduced motion and existing V1 chat behavior.
+
+### 5.2 Task workspace experience
+
+- [ ] Provide a dedicated task workspace with conversation/request context, plan overview, ordered step list/dependency graph and step detail.
+- [ ] Show each step's tool, input preview, referenced upstream outputs, approval/grant requirement, progress, result and error.
+- [ ] Show missing/ambiguous inputs as explicit clarification cards with suggested values and editable fields.
+- [ ] Allow users to inspect and manually edit a proposed plan before confirmation; never silently execute changed write operations.
+- [ ] Provide pause, cancel, resume, retry and refresh/reopen behavior backed by persisted server state.
+- [ ] Display safe retry semantics and idempotency status to avoid accidental duplicate writes.
+- [ ] Add clear empty, loading, streaming, stale, offline, permission-denied and partial-failure states.
+
+### 5.3 Critical frontend reliability requirements
+
+- [ ] A failed action-list/plan verification must never unmount or hide the lower workspace or destroy the user's draft.
+- [ ] Keep the original prompt, editable plan and completed step results visible after a validation/runtime failure.
+- [ ] Replace generic "Could not verify the action list. Cancel and try again" dead ends with localized, actionable diagnostics and a recover/edit/resubmit path.
+- [ ] Handle malformed/partial streaming chunks, out-of-order events, duplicate events, reconnect and server-side task refresh without corrupting state.
+- [ ] Render unknown future step states safely rather than crashing the workspace.
+- [ ] Ensure error boundaries isolate a failed step panel from the overall workspace.
+
+### 5.4 Frontend test acceptance
+
+- [ ] Unit tests for state transitions, reducers/store, plan editing, reference display and error recovery.
+- [ ] Component tests for clarification, approval, step status, retry and preserved draft behavior.
+- [ ] Integration tests for V1 fallback and V2 task APIs/stream events.
+- [ ] E2E tests at desktop, narrow and mobile widths, including refresh/reconnect and failed plan verification.
+- [ ] Run vue-tsc, frontend unit/component tests, lint and production build; record exact commands and exit codes.
+- [ ] Accessibility checks for keyboard-only operation, focus restoration and accessible error announcements.
+
+## Phase 6 — End-to-end acceptance scenarios
+
+- [ ] Scenario A: create project `test0101`.
+- [ ] Create APIs `test01` and `test02` under that project.
+- [ ] Configure `test01` response template to generate a randomized username.
+- [ ] Configure `test02` to reference the previous `test01` invocation output and extract its username through a typed, validated step-output reference.
+- [ ] Configure the login page/response to display that username.
+- [ ] Execute the dependency chain and verify the actual returned username matches the upstream `test01` result.
+- [ ] Verify missing parameters produce clarification UI; invalid references/tool permissions produce recoverable diagnostics; manual edits can be resubmitted.
+- [ ] Verify refresh/reconnect/retry does not duplicate project/API creation or lose the user's task context.
+- [ ] Verify the full scenario using backend integration tests and browser E2E tests, not only planner JSON assertions.
+
+## Phase 7 — Release gates
 
 - [ ] Run focused backend tests on MySQL.
 - [ ] Run full backend test suite.
-- [ ] Run vue-tsc and frontend tests/build.
+- [ ] Run frontend typecheck, unit/component/E2E tests and production build.
 - [ ] Run challenger security review and boundary test engineer matrix.
 - [ ] Review migration paths and schema parity.
-- [ ] Phase transition sign-off: all three mandatory gates PASS before phase N+1; only then mark PR ready/mergeable.
-
+- [ ] Verify V1 compatibility and feature-flagged rollout/rollback.
+- [ ] Phase transition sign-off: all three mandatory gates PASS against the exact same final commit SHA before phase N+1; only then mark PR ready/mergeable.
+- [ ] Merge to `m1-foundation` only after all release gates PASS and branch divergence/conflicts have been explicitly resolved and revalidated.
 
 ## Mandatory phase gates (all required)
 
@@ -72,8 +122,7 @@ See docs/superpowers/specs/2026-11-02-ai-assistant-v2-architecture.md §10 and
 - No next phase starts until all three are PASS.
 
 Current status: Phase 1 is committed, but its test run and independent review are
-not yet evidenced. Phase 2 has not started.
-
+not yet evidenced. Phase 2 and frontend implementation have not started.
 
 ### CI evidence (2026-11-02)
 
