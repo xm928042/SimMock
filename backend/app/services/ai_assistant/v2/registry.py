@@ -107,6 +107,17 @@ def _annotation_field_path_exists(annotation: Any, segments: list[str]) -> bool:
             _annotation_field_path_exists(arg, segments)
             for arg in variants
         )
+    if origin is tuple:
+        # A variadic tuple has one element schema; a fixed tuple is safe only
+        # when every position supports the same nested path. Treating a fixed
+        # tuple like a union (any position) would accept paths that fail for
+        # some runtime positions, e.g. tuple[int, User].
+        if len(args) == 2 and args[1] is Ellipsis:
+            return _annotation_field_path_exists(args[0], segments)
+        return bool(args) and all(
+            _annotation_field_path_exists(arg, segments)
+            for arg in args
+        )
     if origin is not None:
         return any(
             _annotation_field_path_exists(arg, segments)
