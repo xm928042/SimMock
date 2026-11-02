@@ -1460,6 +1460,7 @@ class V2TaskRead(BaseModel):
     created_at: datetime
     updated_at: datetime
     steps: list[V2StepRead] = Field(default_factory=list)
+    clarifications: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class V2StepApproval(BaseModel):
@@ -1476,6 +1477,7 @@ async def _v2_task_response(session: AsyncSession, task: AIWorkflowTask) -> V2Ta
         id=task.id, goal=task.goal, summary=task.summary, status=task.status,
         project_id=task.project_id, created_at=task.created_at,
         updated_at=task.updated_at,
+        clarifications=(task.plan_json or {}).get('clarifications', []),
         steps=[V2StepRead(
             step_key=s.step_key, tool_name=s.tool_name, status=s.status,
             input=s.input_json, output=s.output_json, error_code=s.error_code,
