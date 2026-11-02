@@ -224,3 +224,27 @@ certified by these files alone and remain later-phase acceptance requirements.
 - Branch comparison at this candidate: feature branch is 98 commits ahead and
   39 behind `m1-foundation`; merge conflict/divergence resolution remains
   outstanding and must be revalidated before merge.
+
+
+### CI completion refresh — 2026-11-02, SHA `b14d3176d5d8beed53b4bb97661e2331feae0d15`
+
+The previously in-progress runs have now completed:
+
+- V2 run 41409478578, job 125158980680 (`phase-1-contracts`): success.
+  - Python 3.13.17; MySQL 8.0.46 service.
+  - `ruff check app/services/ai_assistant/v2 tests/test_ai_assistant_v2_planner.py`:
+    `All checks passed!`, exit code 0.
+  - `pytest -q tests/test_ai_assistant_v2_planner.py`: **112 passed in
+    4.72s**, no failures or skips, exit code 0.
+  - backend-regression job skipped under the fast-push policy.
+- CI run 41409478641:
+  - backend Ruff, generated diagnostics/locale-map checks and compile check: success.
+  - frontend type check, script tests and production build: success.
+- Pytest emitted a non-fatal pytest-asyncio deprecation warning because
+  `asyncio_default_fixture_loop_scope` is not explicitly configured. It did not
+  affect the exit code or test count; consider setting it explicitly in a
+  dedicated maintenance change.
+
+Gate B remains PENDING for full Phase 1 acceptance on this SHA because the
+full backend regression suite was skipped. The 5951-pass historical result
+belongs to `891fe93b`, not this SHA.
