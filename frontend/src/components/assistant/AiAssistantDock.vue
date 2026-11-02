@@ -286,7 +286,8 @@ async function submit() {
   if (!canSend.value || !text) return
   draft.value = ''
   if (isNavigationIntent(text)) {
-    const ok = await store.send(text)
+    const selectedForScope = store.context?.project_id == null ? selectedModelId.value : undefined
+    const ok = await store.send(text, selectedForScope)
     if (!ok && !draft.value) draft.value = text
     return
   }
