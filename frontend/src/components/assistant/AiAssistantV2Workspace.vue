@@ -8,6 +8,7 @@
       <el-button :loading="loading" @click="refresh">{{ t('aiAssistant.refreshTasks') }}</el-button>
     </header>
 
+    <section class="v2-planner"><el-input v-model="draft" type="textarea" :rows="3" maxlength="4000" show-word-limit :placeholder="t('aiAssistant.v2PromptPlaceholder')" /><div class="v2-planner-actions"><el-button type="primary" :loading="planning" :disabled="!draft.trim()" @click="createTask">{{ t('aiAssistant.v2PlanTask') }}</el-button></div><p v-if="planError" class="v2-error">{{ planError }}</p></section>
     <section class="v2-task-list" aria-live="polite">
       <el-empty v-if="!loading && !tasks.length" :description="t('aiAssistant.noV2Tasks')" />
       <article v-for="task in tasks" :key="task.id" class="v2-task">
@@ -47,11 +48,16 @@
 
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
-import { approveV2Step, cancelV2Task, listV2Tasks, type V2Task, type V2Step } from '@/api/aiAssistantV2'
+import { approveV2Step, cancelV2Task, grantV2Step, listV2Tasks, planV2Task, runV2TaskStep, type V2Task, type V2Step } from '@/api/aiAssistantV2'
 
 const { t } = useI18n()
+const route = useRoute()
+const draft = ref('')
+const planning = ref(false)
+const planError = ref('')
 const tasks = ref<V2Task[]>([])
 const loading = ref(false)
 let refreshHandle: ReturnType<typeof setInterval> | undefined
@@ -64,10 +70,24 @@ async function refresh() {
     loading.value = false
   }
 }
+async function createTask() {
+  if (!draft.value.trim()) return
+  planning.value = true
+  planError.value = ''
+  try {
+    const projectId = Number(route.params.id) || undefined
+    await planV2Task({ message: draft.value.trim(), project_id: projectId })
+    draft.value = ''
+    await refresh()
+  } catch { planError.value = t('aiAssistant.v2PlanFailed') }
+  finally { planning.value = false }
+}
 async function approve(task: V2Task, step: V2Step) {
   if (!step.approval_digest) return
   try {
+    await grantV2Step(task.id, step.step_key)
     await approveV2Step(task.id, step.step_key, step.approval_digest)
+    await runV2TaskStep(task.id)
     await refresh()
   } catch { /* shared API interceptor presents the error */ }
 }
@@ -103,6 +123,8 @@ onUnmounted(() => { if (refreshHandle) clearInterval(refreshHandle) })
 .v2-header,.v2-task-head,.v2-step-main,.v2-task-actions,.v2-approval { display:flex; align-items:center; justify-content:space-between; gap:12px; }
 .v2-header h2 { margin:0; font-size:20px; }
 .v2-header p,.v2-task-title small { margin:4px 0 0; color:var(--mp-color-text-secondary); font-size:12px; }
+.v2-planner { display:flex; flex-direction:column; gap:8px; padding:14px; border:1px solid var(--mp-color-border); border-radius:var(--mp-radius-lg); background:var(--mp-color-bg-card); }
+.v2-planner-actions { display:flex; justify-content:flex-end; }
 .v2-task-list { display:flex; flex-direction:column; gap:12px; }
 .v2-task { padding:16px; border:1px solid var(--mp-color-border); border-radius:var(--mp-radius-lg); background:var(--mp-color-bg-card); }
 .v2-task-title { display:flex; flex-direction:column; min-width:0; gap:3px; }
