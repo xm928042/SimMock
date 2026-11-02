@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: ["m1-foundation"]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
