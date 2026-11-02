@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 _STEP_ID = re.compile(r"^[a-z][a-z0-9_-]{0,47}$")
 _TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){1,3}$")
 _OUTPUT_PATH = re.compile(r"^/[A-Za-z0-9_.-]{1,128}(?:/[A-Za-z0-9_.-]{1,128}){0,7}$")
+_FIELD_PATH = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}(?:\.[A-Za-z][A-Za-z0-9_-]{0,63}){0,7}$")
 MAX_PLAN_JSON_CHARS = 65_536
 
 
@@ -33,16 +34,26 @@ class StrictContract(BaseModel):
 class ClarificationQuestion(StrictContract):
     """A user-visible question needed before the plan can be executed."""
 
-    key: str = Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_.-]{0,79}$")
+    key: str = Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{0,63}(?:\.[a-zA-Z][a-zA-Z0-9_-]{0,63}){0,5}$")
     prompt: str = Field(min_length=1, max_length=500)
     required: bool = True
     step_id: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_-]{0,47}$")
-    field_path: str | None = Field(
-        default=None,
-        max_length=160,
-        pattern=r"^[A-Za-z][A-Za-z0-9_.-]{0,159}$",
-    )
+    field_path: str | None = Field(default=None, max_length=160, pattern=_FIELD_PATH.pattern)
     reason: str | None = Field(default=None, max_length=500)
+
+    @model_validator(mode="after")
+    def validate_safe_paths(self) -> "ClarificationQuestion":
+        for path in (self.key, self.field_path):
+            if path is None:
+                continue
+            segments = path.split(".")
+            if any(
+                segment.startswith("__")
+                or segment.lower() in {"constructor", "prototype"}
+                for segment in segments
+            ):
+                raise ValueError("clarification path contains a forbidden segment")
+        return self
 
 
 class StepOutputReference(StrictContract):

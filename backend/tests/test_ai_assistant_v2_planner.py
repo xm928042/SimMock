@@ -357,6 +357,41 @@ def test_registry_rejects_malformed_rbac_keys(permission):
         )
 
 
+
+@pytest.mark.parametrize("field_path", [
+    "input..name", "input.__proto__.polluted", "input.constructor",
+    "input.prototype", "input.__private__", "input/" + "name",
+])
+def test_clarification_field_path_rejects_unsafe_segments(field_path):
+    with pytest.raises(ValidationError):
+        TaskPlan.model_validate({
+            "goal": "Create a project", "summary": "Clarify the target field.",
+            "steps": [{
+                "step_id": "create_project", "tool": "project.create",
+                "title": "Create project",
+            }],
+            "clarifications": [{
+                "key": "project.name", "prompt": "Which name?",
+                "step_id": "create_project", "field_path": field_path,
+            }],
+        })
+
+
+def test_clarification_field_path_accepts_nested_field():
+    plan = TaskPlan.model_validate({
+        "goal": "Create a project", "summary": "Clarify the target field.",
+        "steps": [{
+            "step_id": "create_project", "tool": "project.create",
+            "title": "Create project",
+        }],
+        "clarifications": [{
+            "key": "project.name", "prompt": "Which name?",
+            "step_id": "create_project", "field_path": "input.project_name",
+        }],
+    })
+    assert plan.clarifications[0].field_path == "input.project_name"
+
+
 def test_contracts_reject_coercion_and_duplicate_clarification_keys():
     with pytest.raises(ValidationError):
         TaskPlan.model_validate({
