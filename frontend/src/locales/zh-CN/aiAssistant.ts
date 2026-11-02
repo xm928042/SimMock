@@ -114,6 +114,7 @@ export default {
   modelLabel: '模型',
   projectModelHint: '当前项目使用项目授权的 AI 配置，不能在此切换个人模型。',
   modelDefault: '个人默认模型',
+  modelPersonalDefault: '跟随个人默认配置',
   modelUnavailable: '所选模型已不可用，请重新选择',
   v2Output: '执行结果',
   v2PlanSaved: '计划已保存',
