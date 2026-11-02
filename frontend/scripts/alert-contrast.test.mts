@@ -46,7 +46,7 @@ function eq(actual: unknown, expected: unknown, label: string) {
 }
 
 const read = (rel: string): string =>
-  readFileSync(fileURLToPath(new URL(`../${rel}`, import.meta.url)), 'utf8')
+  readFileSync(fileURLToPath(new URL('../' + rel, import.meta.url)), 'utf8')
 
 /** Resolve the Vue i18n keys used inside alert buttons; source templates are no longer CJK literals. */
 const zhText = (key: string): string => {
@@ -60,13 +60,8 @@ const zhText = (key: string): string => {
   )
   return typeof value === 'string' ? value : ''
 }
-const translationUse = (key: string): RegExp => {
-  const escaped = key.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\const read = (rel: string): string =>
-  readFileSync(fileURLToPath(new URL(`../${rel}`, import.meta.url)), 'utf8')
-')
-  return new RegExp(`\\\\bt\\\\(['"]${escaped}['"]\\\\)`)
-}
-
+const translationUse = (key: string): RegExp =>
+  new RegExp("\\bt\\(['\"]" + key.replaceAll(".", "\\.") + "['\"]\\)")
 const theme = read('src/styles/theme.css')
 
 /* ⚠️ 判 CSS「有没有出现某个声明」必须用 codeOnly（剥掉注释），不能用 theme：
@@ -227,36 +222,36 @@ console.log('\n== 6) danger 语义色（20 按钮 + 9 tag，用户批准一并�
     ['src/views/ProjectSettingsView.vue', 'projects.settings.copyLink'],
     ['src/views/ProjectSettingsView.vue', 'projects.tokens.copy'],
   ]
-  const hasSmallButtonForKey = (block: string, key: string): boolean => {
+  const hasSmallButtonForKey = (alertBlock: string, key: string): boolean => {
     const keyRe = translationUse(key)
-    const buttons = [...block.matchAll(/<el-button\\b[\\s\\S]*?<\\/el-button>/g)]
+    const buttons = [...alertBlock.matchAll(/<el-button\b[\s\S]*?<\/el-button>/g)]
       .map((match) => match[0])
     return buttons.some((button) =>
-      /<el-button\\b[^>]*\\bsize="small"/.test(button) && keyRe.test(button),
+      /<el-button\b[^>]*\bsize="small"/.test(button) && keyRe.test(button),
     )
   }
   for (const [file, key] of USERS) {
     const src = read(file)
     /* 切出所有非自闭合 el-alert 块；按 i18n key 定位，不依赖已迁移掉的中文字面量。 */
-    const blocks = [...src.matchAll(/<el-alert\\b[\\s\\S]*?<\\/el-alert>/g)]
+    const blocks = [...src.matchAll(/<el-alert\b[\s\S]*?<\/el-alert>/g)]
       .map((match) => match[0])
     const keyRe = translationUse(key)
-    const hit = blocks.find((block) => keyRe.test(block))
-    yes(zhText(key).length > 0, `${file} 的 i18n key ${key} 在 zh-CN 语言包中可解析`)
-    yes(!!hit, `${file} 中 ${key} 位于 el-alert 块内`)
+    const hit = blocks.find((candidate) => keyRe.test(candidate))
+    yes(zhText(key).length > 0, file + ' 的 i18n key ' + key + ' 在 zh-CN 语言包中可解析')
+    yes(!!hit, file + ' 中 ' + key + ' 位于 el-alert 块内')
     if (!hit) continue
     yes(hasSmallButtonForKey(hit, key),
-      `${file} 的 ${key} 按钮位于 el-alert 内且声明 size="small"`)
+      file + ' 的 ' + key + ' 按钮位于 el-alert 内且声明 size="small"')
   }
 
   /* 元断言：4 个独立的 i18n 文案键仍各自落在 alert 块内。 */
   const found = USERS.filter(([file, key]) => {
     const src = read(file)
-    const blocks = [...src.matchAll(/<el-alert\\b[\\s\\S]*?<\\/el-alert>/g)]
+    const blocks = [...src.matchAll(/<el-alert\b[\s\S]*?<\/el-alert>/g)]
       .map((match) => match[0])
-    return blocks.some((block) => translationUse(key).test(block))
+    return blocks.some((candidate) => translationUse(key).test(candidate))
   }).length
-  eq(found, 4, `4 个 alert 内按钮 i18n key 都仍存在（实得 ${found}）`)
+  eq(found, 4, '4 个 alert 内按钮 i18n key 都仍存在（实得 ' + found + '）')
 }
 
 /* ========= 8) danger 变量的连带影响：表单校验红字 ========= */
