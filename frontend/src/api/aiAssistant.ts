@@ -31,6 +31,7 @@ export interface AssistantConversation {
   id: number
   title: string
   updated_at: string
+  selected_config_id?: number | null
 }
 
 /** 手册锚点，与 `ManualDrawer.slugify()` 同一口径。 */
@@ -129,6 +130,16 @@ export async function deleteAssistantConversation(id: number): Promise<void> {
 
 export async function renameAssistantConversation(id: number, title: string): Promise<AssistantConversation> {
   const res = await api.patch<AssistantConversation>(`${BASE}/conversations/${id}`, { title })
+  return res.data
+}
+
+export async function setAssistantConversationModel(
+  id: number,
+  selectedConfigId: number | null,
+): Promise<AssistantConversation> {
+  const res = await api.put<AssistantConversation>(`${BASE}/conversations/${id}/model`, {
+    selected_config_id: selectedConfigId,
+  })
   return res.data
 }
 
