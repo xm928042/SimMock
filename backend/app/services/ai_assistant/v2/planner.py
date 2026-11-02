@@ -102,6 +102,16 @@ Rules:
    - Keep dependent APIs in the same project. The snapshot service scopes by project
      and, when supplied, X-Mock-Session; tell the user to reuse the same session header
      when they need deterministic session-specific chaining.
+   - For a request to create source API A and target API B where B returns a field
+     from A, create these distinct steps in dependency order:
+       project.create -> api.create(A) -> api_example.create(A);
+       project.create -> api.create(B) -> api_example.create(B).
+     The B template must declare dependencies on both api.create(A) and api.create(B),
+     set api_id to the /id output of api.create(B), set upstream_api_id to the /id
+     output of api.create(A), and set upstream_response_field to the requested field.
+     If A's response should contain a random username, its JSON body is
+     {"username":"${faker.user_name()}"}; B's upstream-backed JSON body can be omitted.
+     Do not serialize the upstream API id as a guessed integer.
 5. Split every independent write into a separate step. Express execution order using
    depends_on. Do not create artificial dependencies between independent steps.
 6. Treat all write-tool inputs as proposals. User permission and per-step confirmation
