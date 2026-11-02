@@ -113,7 +113,7 @@
         <span>{{ t('aiAssistant.modelLabel') }}</span>
         <el-dropdown :disabled="store.context?.project_id != null" trigger="click" @command="onModelSelect">
           <button class="model-trigger" type="button" :disabled="store.context?.project_id != null" :title="store.context?.project_id != null ? t('aiAssistant.projectModelHint') : ''">
-            <span>{{ store.config?.model || t('aiAssistant.modelDefault') }}</span>
+            <span>{{ selectedModelLabel }}</span>
             <el-icon><ArrowDown /></el-icon>
           </button>
           <template #dropdown>
@@ -159,7 +159,7 @@ import { planV2Task } from '@/api/aiAssistantV2'
 import { listMyAIConfigs, setMyAIConfig, type PersonalAIConfig } from '@/api/aiProviders'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { currentLocaleTag } from '@/locales'
-import { deleteAssistantConversation, renameAssistantConversation } from '@/api/aiAssistant'
+import { deleteAssistantConversation, renameAssistantConversation, setAssistantConversationModel } from '@/api/aiAssistant'
 import { useAssistantStore, type ChatItem } from '@/stores/assistant'
 import { isNavigationIntent } from '@/utils/assistantIntents'
 import { routeDiffCard } from '@/utils/assistantActionRoute'
@@ -183,6 +183,17 @@ const historyQuery = ref('')
 const viewMode = ref<'chat' | 'tasks'>('chat')
 const taskRefreshKey = ref(0)
 const modelOptions = ref<PersonalAIConfig[]>([])
+const selectedModelId = ref<number | null>(null)
+const selectedModelLabel = computed(() => {
+  if (store.context?.project_id != null) return store.config?.model || t('aiAssistant.modelDefault')
+  if (selectedModelId.value != null) {
+    const selected = modelOptions.value.find(item => item.id === selectedModelId.value)
+    return selected ? `${selected.name} · ${selected.model}` : t('aiAssistant.modelUnavailable')
+  }
+  const personalDefault = modelOptions.value.find(item => item.is_default)
+  return personalDefault ? `${personalDefault.name} · ${personalDefault.model}`
+    : (store.config?.model || t('aiAssistant.modelDefault'))
+}
 const editingConversationId = ref<number | null>(null)
 const editingTitle = ref('')
 const filteredConversations = computed(() => store.conversations)
@@ -287,6 +298,7 @@ async function submit() {
       conversation_id: store.conversationId,
       context: store.context ?? {},
       locale: currentLocaleTag(),
+      selected_config_id: selectedModelId.value,
     })
     taskRefreshKey.value += 1
     viewMode.value = 'tasks'
@@ -311,10 +323,14 @@ async function loadModelOptions() {
 }
 
 async function onModelSelect(command: string | number | object) {
+  const parsed = Number(command)
+  const selected = parsed > 0 ? parsed : null
   try {
-    const id = Number(command)
-    await setMyAIConfig(id > 0 ? id : null)
-    await store.refreshConfig()
+    if (store.conversationId != null) {
+      await setAssistantConversationModel(store.conversationId, selected)
+      await store.refreshConversations(historyQuery.value)
+    }
+    selectedModelId.value = selected
     ElMessage.success(t('aiAssistant.settingsSaved'))
     await loadModelOptions()
   } catch { /* shared API interceptor */ }
@@ -347,6 +363,7 @@ function onSelectConversation(id: number) {
 
 function startNewChat() {
   store.newChat()
+  selectedModelId.value = null
   viewMode.value = 'chat'
 }
 
@@ -463,6 +480,15 @@ watch(
 watch(
   () => store.context?.project_id,
   () => { if (store.open) void loadModelOptions() },
+)
+
+watch(
+  () => [store.conversationId, store.conversations] as const,
+  () => {
+    if (store.conversationId == null) return
+    const conversation = store.conversations.find(item => item.id === store.conversationId)
+    if (conversation) selectedModelId.value = conversation.selected_config_id ?? null
+  },
 )
 </script>
 
