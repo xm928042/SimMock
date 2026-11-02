@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from app.services.ai_assistant.v2.contracts import (
     MAX_PLAN_JSON_CHARS,
@@ -184,6 +184,83 @@ def test_registry_blocks_required_planner_clarifications():
     assert review.needs_clarification is True
     assert review.required_approval_steps == ()
     assert any(issue.code == "required_clarification" for issue in review.issues)
+
+
+def test_registry_resolves_clarification_path_through_nested_model():
+    class SettingsInput(BaseModel):
+        model_config = ConfigDict(extra="forbid", strict=True)
+        project_name: str
+
+    class NestedInput(BaseModel):
+        model_config = ConfigDict(extra="forbid", strict=True)
+        settings: SettingsInput
+
+    registry = ToolRegistry()
+    registry.register(ToolDefinition(
+        name="project.read",
+        description="Read project configuration.",
+        input_model=NestedInput,
+        action="read",
+        required_rbac="account.project.read",
+        executor=_execute,
+    ))
+    registry.freeze()
+    plan = TaskPlan.model_validate({
+        "goal": "Read project configuration",
+        "summary": "A nested field needs clarification.",
+        "steps": [{
+            "step_id": "read_project",
+            "tool": "project.read",
+            "title": "Read project",
+            "input": {"settings": {"project_name": "alpha"}},
+        }],
+        "clarifications": [{
+            "key": "project.settings.name",
+            "prompt": "What project name?",
+            "required": True,
+            "step_id": "read_project",
+            "field_path": "input.settings.project_name",
+        }],
+    })
+    review = registry.review(plan)
+    assert review.needs_clarification is True
+    assert not any(issue.code == "invalid_clarification_field" for issue in review.issues)
+
+
+def test_registry_converts_validator_typeerror_to_blocking_issue():
+    class BrokenInput(BaseModel):
+        model_config = ConfigDict(extra="forbid", strict=True)
+        name: str
+
+        @field_validator("name")
+        @classmethod
+        def reject_due_to_bug(cls, value: str) -> str:
+            raise TypeError("internal validator detail")
+
+    registry = ToolRegistry()
+    registry.register(ToolDefinition(
+        name="project.read",
+        description="Read project data.",
+        input_model=BrokenInput,
+        action="read",
+        required_rbac="account.project.read",
+        executor=_execute,
+    ))
+    registry.freeze()
+    plan = TaskPlan.model_validate({
+        "goal": "Read project",
+        "summary": "The input validator raises an unexpected TypeError.",
+        "steps": [{
+            "step_id": "read_project",
+            "tool": "project.read",
+            "title": "Read project",
+            "input": {"name": "alpha"},
+        }],
+    })
+    review = registry.review(plan)
+    assert review.ready is False
+    assert review.blocking_errors[0].code == "invalid_input"
+    assert "internal validator detail" not in review.blocking_errors[0].message
 
 
 def test_registry_rejects_clarification_for_unknown_tool_input_field():
@@ -747,6 +824,7 @@ def test_task_plan_rejects_more_than_fifty_steps():
 
 @pytest.mark.parametrize("name", [
     "exec.run", "../project.create", "Project.create", "x." + ("a" * 130),
+    "project." + ("a" * 65),
 ])
 def test_registry_rejects_invalid_tool_names(name):
     with pytest.raises(ValueError, match="namespaced"):

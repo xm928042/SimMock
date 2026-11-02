@@ -21,7 +21,7 @@ ToolAction = Literal["read", "create", "update", "delete"]
 GrantMode = Literal["none", "conversation_grant", "per_action"]
 ApprovalMode = Literal["none", "per_step"]
 ToolExecutor = Callable[..., Awaitable[dict[str, Any]]]
-_TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){1,3}$")
+_TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}(?:\.[a-z][a-z0-9_]{0,63}){1,3}$")
 _POLICY_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,119}$")
 
 
@@ -97,7 +97,8 @@ def _input_field_path_exists(model: type[BaseModel], path: str) -> bool:
         remaining = ".".join(segments[index + 1 :])
         if any(_input_field_path_exists(nested, remaining) for nested in nested_models):
             return True
-        if get_origin(annotation) is dict:
+        mapping_annotations = (annotation, *get_args(annotation))
+        if any(get_origin(candidate) is dict for candidate in mapping_annotations):
             # Dict keys are schema-authorized arbitrary keys; path tokens have
             # already passed the contract's strict safe-segment validation.
             return True
@@ -379,6 +380,12 @@ class ToolRegistry:
                         ),
                         severity="clarification" if missing else "error",
                     ))
+            except (TypeError, ValueError):
+                issues.append(ToolValidationIssue(
+                    step_id=step.step_id,
+                    code="invalid_input",
+                    message="Input could not be validated against the tool schema.",
+                ))
             else:
                 if tool.approval == "per_step":
                     approvals.append(step.step_id)
