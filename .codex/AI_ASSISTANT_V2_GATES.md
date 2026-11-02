@@ -99,6 +99,25 @@ sign-off, and explicit phase transition decision.
 - Phase 1 remains BLOCKED. No Phase 2 work is authorized.
 
 
+## Latest CI refresh — 2026-11-02
+
+- Candidate commit: `0ba0a2129ee03d07ba87de1dac6996b9ad45a90d`.
+- Ordinary CI run `41411455216` completed successfully. Backend Ruff,
+  generated diagnostics/locale-map checks and Python compile check passed;
+  frontend typecheck, script tests and production build passed.
+- V2 phase-gates run `41411455169`: `phase-1-contracts` job
+  `125167156561` completed successfully, including Ruff, generated checks,
+  and the planner/registry test command. The `backend-regression` job was
+  skipped by the fast-push policy; this is not full regression evidence.
+- The V2 focused job's success does not close Gate B: full backend regression
+  is still outstanding on this candidate. Phase 1 introduces no schema
+  migration, so migration upgrade/downgrade testing is not applicable to this
+  phase; it remains required for a later schema-changing phase.
+- Gate A remains PENDING; the scoped legacy caller-path review found no
+  confirmed bypass but does not establish the V2 runtime threat model.
+- Gate C remains PENDING pending separate GPT-6+ review of the exact final SHA.
+- Phase 1 remains BLOCKED; Phase 2 remains NOT STARTED.
+
 ## Adversarial caller-path review refresh — 2026-11-02
 
 - Reviewed legacy assistant route entry points, conversation ownership,
