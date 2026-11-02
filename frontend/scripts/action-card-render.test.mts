@@ -61,6 +61,8 @@ yes(dockCode.includes("@action-retry="),
   '消息层把 retry 事件接入 dock')
 yes(/hydrateActionCard,/.test(storeCode),
   'dock 可调用 store 的 preview-only hydrateActionCard')
+yes(/catch\s*\{\s*\/\/ fetch\/SSE 传输异常/.test(storeCode),
+  'SSE 传输异常被转换为失败结果，避免输入草稿因异常丢失')
 
 // ---------------------------------------------------------------------------
 // 确认面披露（审计 I-5）：四个目标字段必须真的渲染出来
