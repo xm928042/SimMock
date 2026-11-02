@@ -112,6 +112,7 @@ export default {
   chatTab: '对话',
   tasksTab: '任务',
   modelLabel: '模型',
+  projectModelHint: '当前项目使用项目授权的 AI 配置，不能在此切换个人模型。',
   modelDefault: '系统默认模型',
   v2Output: '执行结果',
   v2PlanSaved: '计划已保存',
