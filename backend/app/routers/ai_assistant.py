@@ -1421,3 +1421,124 @@ async def undo_action(
         )
     await session.commit()
     return {"undone": True}
+
+
+# ---------------------------------------------------------------------------
+# AI Assistant V2 workflow API. V1 assistant routes are retained only as
+# implementation history during the current development branch; the frontend
+# is switched to these task-oriented endpoints.
+# ---------------------------------------------------------------------------
+from app.models.ai_workflow import AIWorkflowTask
+from app.services.ai_assistant.v2.workflow import (
+    WorkflowError as V2WorkflowError,
+    approve_step as v2_approve_step,
+    list_tasks as v2_list_tasks,
+    owned_task as v2_owned_task,
+    request_cancel as v2_request_cancel,
+    step_approval_digest as v2_step_approval_digest,
+    task_steps as v2_task_steps,
+)
+
+
+class V2StepRead(BaseModel):
+    step_key: str
+    tool_name: str
+    status: str
+    input: dict[str, Any]
+    output: dict[str, Any] | None = None
+    error_code: str | None = None
+    approval_digest: str | None = None
+    attempts: int
+
+
+class V2TaskRead(BaseModel):
+    id: int
+    goal: str
+    summary: str
+    status: str
+    project_id: int | None
+    created_at: datetime
+    updated_at: datetime
+    steps: list[V2StepRead] = Field(default_factory=list)
+
+
+class V2StepApproval(BaseModel):
+    digest: str = Field(min_length=64, max_length=64)
+
+
+def _v2_task_status(task: AIWorkflowTask) -> str:
+    return task.status
+
+
+async def _v2_task_response(session: AsyncSession, task: AIWorkflowTask) -> V2TaskRead:
+    steps = await v2_task_steps(session, task_id=task.id)
+    return V2TaskRead(
+        id=task.id, goal=task.goal, summary=task.summary, status=task.status,
+        project_id=task.project_id, created_at=task.created_at,
+        updated_at=task.updated_at,
+        steps=[V2StepRead(
+            step_key=s.step_key, tool_name=s.tool_name, status=s.status,
+            input=s.input_json, output=s.output_json, error_code=s.error_code,
+            approval_digest=(v2_step_approval_digest(task, s)
+                             if s.status in {"pending", "awaiting_approval"} else None),
+            attempts=s.attempts,
+        ) for s in steps],
+    )
+
+
+@router.get("/v2/tasks", response_model=list[V2TaskRead])
+async def list_v2_tasks(
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+):
+    tasks = await v2_list_tasks(session, user_id=current_user.id)
+    return [await _v2_task_response(session, task) for task in tasks]
+
+
+@router.get("/v2/tasks/{task_id}", response_model=V2TaskRead)
+async def get_v2_task(
+    task_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+):
+    try:
+        task = await v2_owned_task(session, task_id=task_id, user_id=current_user.id)
+    except V2WorkflowError as exc:
+        raise AppError(ErrorCode.NOT_FOUND, "任务不存在") from exc
+    return await _v2_task_response(session, task)
+
+
+@router.post("/v2/tasks/{task_id}/cancel", response_model=V2TaskRead)
+async def cancel_v2_task(
+    task_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+):
+    try:
+        task = await v2_request_cancel(
+            session, task_id=task_id, user_id=current_user.id
+        )
+    except V2WorkflowError as exc:
+        raise AppError(ErrorCode.CONFLICT, "当前任务无法取消") from exc
+    return await _v2_task_response(session, task)
+
+
+@router.post("/v2/tasks/{task_id}/steps/{step_key}/approve", response_model=V2TaskRead)
+async def approve_v2_task_step(
+    task_id: int,
+    step_key: str,
+    payload: V2StepApproval,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+):
+    try:
+        await v2_approve_step(
+            session, task_id=task_id, step_key=step_key,
+            user_id=current_user.id, digest=payload.digest,
+        )
+        task = await v2_owned_task(
+            session, task_id=task_id, user_id=current_user.id
+        )
+    except V2WorkflowError as exc:
+        raise AppError(ErrorCode.CONFLICT, "任务步骤审批失败") from exc
+    return await _v2_task_response(session, task)
