@@ -28,6 +28,7 @@
               <el-tag size="small" :type="statusType(step.status)">{{ statusLabel(step.status) }}</el-tag>
             </div>
             <pre v-if="step.error_code" class="v2-error">{{ step.error_code }}</pre>
+            <el-button v-if="step.status === 'failed'" size="small" @click="retry(task, step)">{{ t('aiAssistant.v2Retry') }}</el-button>
             <div class="v2-input-preview"><small>{{ t('aiAssistant.v2Inputs') }}</small><pre>{{ JSON.stringify(step.input, null, 2) }}</pre><small v-if="step.depends_on.length">{{ t('aiAssistant.v2DependsOn') }}: {{ step.depends_on.join(', ') }}</small></div>
             <div v-if="step.status === 'awaiting_approval' && step.approval_digest" class="v2-approval">
               <span>{{ t('aiAssistant.v2ApprovalRequired') }}</span>
@@ -39,6 +40,7 @@
           </li>
         </ol>
         <footer v-if="!['completed', 'cancelled', 'failed'].includes(task.status)" class="v2-task-actions">
+          <el-button v-if="task.status === 'paused'" size="small" @click="resume(task)">{{ t('aiAssistant.v2Resume') }}</el-button><el-button v-else size="small" @click="pause(task)">{{ t('aiAssistant.v2Pause') }}</el-button>
           <el-button size="small" type="danger" plain @click="cancel(task)">
             {{ t('aiAssistant.v2Cancel') }}
           </el-button>
@@ -52,7 +54,7 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { approveV2Step, cancelV2Task, grantV2Step, listV2Tasks, planV2Task, runV2TaskStep, type V2Task, type V2Step } from '@/api/aiAssistantV2'
+import { approveV2Step, cancelV2Task, grantV2Step, listV2Tasks, pauseV2Task, planV2Task, resumeV2Task, retryV2Step, runV2TaskStep, type V2Task, type V2Step } from '@/api/aiAssistantV2'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -92,6 +94,9 @@ async function approve(task: V2Task, step: V2Step) {
     await refresh()
   } catch { /* shared API interceptor presents the error */ }
 }
+async function pause(task: V2Task) { try { await pauseV2Task(task.id); await refresh() } catch { /* API interceptor */ } }
+async function resume(task: V2Task) { try { await resumeV2Task(task.id); await refresh() } catch { /* API interceptor */ } }
+async function retry(task: V2Task, step: V2Step) { try { await retryV2Step(task.id, step.step_key); await refresh() } catch { /* API interceptor */ } }
 async function cancel(task: V2Task) {
   try {
     await cancelV2Task(task.id)
