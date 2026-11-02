@@ -333,6 +333,7 @@ watch(
 
 .ai-head {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -379,7 +380,7 @@ watch(
 }
 
 .ai-body {
-  flex: 1;
+  flex: 1 1 auto;
   min-height: 0;
   padding: 12px;
   overflow-y: auto;
@@ -395,6 +396,7 @@ watch(
 
 .ai-warn {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
@@ -410,6 +412,7 @@ watch(
 
 .ai-foot {
   display: flex;
+  flex: 0 0 auto;
   align-items: flex-end;
   gap: 8px;
   padding: 10px 12px;
