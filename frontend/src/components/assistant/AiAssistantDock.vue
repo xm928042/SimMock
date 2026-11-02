@@ -241,6 +241,7 @@ const canSend = computed(() => {
   if (!text || planning.value) return false
   // 导航不调用模型：无 AI 配置时「打开审计」也必须能发（C2 是读类能力）
   if (isNavigationIntent(text)) return true
+  if (store.context?.project_id == null && selectedModelId.value != null) return true
   return store.config?.configured !== false
 })
 
