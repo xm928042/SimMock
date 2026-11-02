@@ -2,7 +2,25 @@
 
 Base branch: m1-foundation
 Work branch: feature/ai-assistant-v2
-Status: Phase 1 implementation committed; phase gate BLOCKED pending final test evidence and same-session second-pass review. A separate V1 frontend reliability patch series is underway; it does not satisfy the V2 task-workspace deliverable.
+Status: V2 implementation in progress on feature/ai-assistant-v2.
+
+## Superseding delivery decision (2026-11-02)
+
+The user explicitly superseded the original phase-gate / CI-driven process:
+- Do not wait for CI or run CI as a development gate.
+- Complete the remaining V2 backend and frontend functionality before one
+  consolidated final audit.
+- The final audit covers security, tenant isolation, workflow transitions,
+  migrations/schema parity, frontend interaction and API contracts.
+- Fix high-risk findings, then merge feature/ai-assistant-v2 into m1-foundation.
+- The user will run the local Agent service and runtime tests after delivery.
+- V2 is the only frontend assistant entry point. Do not restore or preserve a
+  V1 dock/fallback/compatibility adapter.
+
+The legacy phase checklist below is retained as implementation history only.
+Any older instruction in it that requires phase-by-phase CI gates, V1 fallback,
+or stopping before Phase 2 is superseded by this section.
+
 
 ## Phase 1 — Planning contracts and registry foundation
 
