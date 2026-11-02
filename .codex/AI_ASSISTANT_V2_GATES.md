@@ -97,3 +97,19 @@ sign-off, and explicit phase transition decision.
   caller-path review is not complete.
 - Gate C remains PENDING: separate GPT-6+ reviewer sign-off is still required.
 - Phase 1 remains BLOCKED. No Phase 2 work is authorized.
+
+
+## Adversarial caller-path review refresh — 2026-11-02
+
+- Reviewed legacy assistant route entry points, conversation ownership,
+  project write-membership dependency, grant checks, confirmation-token
+  consumption, and template/SQL/delete/undo service paths.
+- No confirmed authorization bypass was established in this scoped review.
+  This is not a Gate A pass: full V2 threat-model coverage and runtime
+  reachability remain outstanding; V2 currently has no execution runtime.
+- Gate B evidence remains focused V2 **113 passed** and ordinary CI success
+  on candidate `e981efc`; full backend regression remains outstanding for
+  the current candidate. No migration is introduced in Phase 1; migration
+  upgrade/downgrade evidence is required when a schema-changing phase occurs.
+- Gate C remains pending independent GPT-6+ review.
+- Phase 1 remains BLOCKED; Phase 2 remains NOT STARTED.
