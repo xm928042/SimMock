@@ -15,7 +15,24 @@ from app.services.ai_assistant.v2.contracts import (
     parse_task_plan,
 )
 from app.services.ai_assistant.v2.planner import build_planner_messages, parse_and_review_plan
-from app.services.ai_assistant.v2.registry import ToolDefinition, ToolRegistry
+from app.services.ai_assistant.v2.registry import ToolDefinition, ToolRegistry, _input_field_path_exists
+
+
+class UnionBranchA(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    shared: str
+    only_a: str
+
+
+class UnionBranchB(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    shared: str
+    only_b: str
+
+
+class UnionClarificationInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    payload: UnionBranchA | UnionBranchB
 
 
 class CreateInput(BaseModel):
@@ -1136,3 +1153,9 @@ def test_parse_task_plan_rejects_unterminated_json_fence():
     with pytest.raises(TaskPlanValidationError, match="invalid JSON fence"):
         parse_task_plan(raw)
 
+
+
+def test_clarification_path_in_union_requires_field_in_every_variant():
+    assert _input_field_path_exists(UnionClarificationInput, "input.payload.shared")
+    assert not _input_field_path_exists(UnionClarificationInput, "input.payload.only_a")
+    assert not _input_field_path_exists(UnionClarificationInput, "input.payload.only_b")
