@@ -70,7 +70,7 @@ Return exactly one JSON object matching this shape:
       "prompt": "one specific question for the user",
       "required": true,
       "step_id": "stable_step_id",
-      "field_path": "field",
+      "field_path": "input.field",
       "reason": "why this value is required"
     }
   ]
@@ -82,8 +82,8 @@ Rules:
    reference using a restricted JSON Pointer such as {"$ref":"step_output","step_id":"create_api","path":"/id"} when
    a later step needs an earlier step's output, and declare that dependency.
 3. If a required value is not explicit and cannot be resolved from trusted context,
-   leave it out and ask a clarification question. A step-bound field_path must name
-   a field in that tool's input schema, relative to the input object. Do not guess
+   leave it out and ask a clarification question. A step-bound field_path must start with "input." and name
+   a field in that tool's input schema. Do not guess
    names, paths, HTTP methods, codes, IDs, permission grants, or user data.
 4. Split every independent write into a separate step. Express execution order using
    depends_on. Do not create artificial dependencies between independent steps.

@@ -176,7 +176,7 @@ def test_registry_blocks_required_planner_clarifications():
             "prompt": "Who should own this project?",
             "required": True,
             "step_id": "create_project",
-            "field_path": "name",
+            "field_path": "input.name",
         }],
     })
     review = _registry().review(plan)
@@ -201,7 +201,7 @@ def test_registry_rejects_clarification_for_unknown_tool_input_field():
             "prompt": "Who should own this project?",
             "required": True,
             "step_id": "create_project",
-            "field_path": "owner_id",
+            "field_path": "input.owner_id",
         }],
     })
     review = _registry().review(plan)

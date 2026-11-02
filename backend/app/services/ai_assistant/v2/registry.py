@@ -76,7 +76,9 @@ def _input_key_to_model_field(model: type[BaseModel], key: str) -> str | None:
 
 def _input_field_path_exists(model: type[BaseModel], path: str) -> bool:
     """Resolve clarification paths against the declared tool input schema."""
-    segments = path.split(".")
+    if not path.startswith("input."):
+        return False
+    segments = path[len("input.") :].split(".")
     current_model = model
     for index, segment in enumerate(segments):
         field_name = _input_key_to_model_field(current_model, segment)
