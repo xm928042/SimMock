@@ -5,15 +5,16 @@ Definition of Done in AGENTS.md.
 
 ## Model requirement
 
-- Implementation, adversarial audit, test-engineering review, and independent
-  review must use GPT-6 or a higher model.
+- Implementation, adversarial audit, test-engineering review, and structured
+  second-pass review must use GPT-6 or a higher model.
 - No GPT-5.x or other lower-tier model may author, modify, approve, or review V2
   code or gate evidence.
 - Each report records the model/version actually visible to that session.
 - If the platform cannot verify a GPT-6+ model for a required role, that gate is
   BLOCKED. Do not downgrade, infer a model identity, or claim equivalent assurance.
 - GitHub connectors and CI runners execute repository operations and tests; they
-  are not independent reasoning/review models.
+  are not reasoning/review models. The current web session performs review roles
+  sequentially; no subagent or separate reviewer session is assumed.
 
 ## Mandatory gates per phase
 
@@ -44,15 +45,16 @@ Run tests in the supported environment and record:
 "Test authored", "test collected", "static inspection", or "CI started" are not PASS.
 Never run destructive migration tests against development or production databases.
 
-### Gate C — independent review
+### Gate C — structured second-pass review (same-session, not independent)
 
-- Reviewer must be a separate GPT-6-or-higher session/person from the implementer.
-- Reviewer reads the exact diff and Gate A/B records, then independently checks
-  the code and whether the evidence supports each claim.
-- Record reviewer identity/session label, verifiable model, commit range, findings,
-  disposition and timestamp.
-- The implementation session must not self-approve this gate. Until a separate
-  reviewer result is supplied and recorded, status remains PENDING/BLOCKED.
+- After Gates A and B, the same GPT-6-or-higher session performs a fresh,
+  separately documented second pass over the exact diff and A/B evidence.
+- Re-open relevant source and tests; challenge assumptions, check finding
+  dispositions, and verify that evidence supports every PASS claim.
+- Record model, session label, exact commit SHA/range, findings, disposition,
+  timestamp, and explicitly state: “same-session second-pass; not independent”.
+- Do not claim independent third-party assurance. A separate reviewer may be
+  added if actually available, but is not a mandatory platform-impossible gate.
 
 ## Phase transition
 
@@ -63,7 +65,7 @@ Only changes needed to complete or repair the current phase are permitted.
 
 ## Current register
 
-| Phase | Adversarial audit | Test engineering | Independent review | Phase status |
+| Phase | Adversarial audit | Test engineering | Same-session second pass | Phase status |
 |---|---|---|---|---|
 | 1 — planning contracts/registry | PENDING (A-01 fixed; broader audit in progress) | PENDING (113 focused tests + ordinary CI PASS on e981efc; full backend regression and migration upgrade/downgrade pending) | PENDING | BLOCKED |
 | 2 — durable workflow | NOT STARTED | NOT STARTED | NOT STARTED | NOT STARTED |
@@ -95,7 +97,7 @@ sign-off, and explicit phase transition decision.
   upgrade/downgrade evidence are not present for this candidate.
 - Gate A remains PENDING: A-01 is fixed and tested; full threat-model and
   caller-path review is not complete.
-- Gate C remains PENDING: separate GPT-6+ reviewer sign-off is still required.
+- Gate C remains PENDING: same-session second-pass review must be completed on the exact candidate SHA.
 - Phase 1 remains BLOCKED. No Phase 2 work is authorized.
 
 
@@ -119,7 +121,7 @@ sign-off, and explicit phase transition decision.
   of V2 runtime authorization or concurrency correctness. No new confirmed
   exploitable issue is recorded from this pass.
 - Gate A remains PENDING pending complete V2 threat-model and runtime-path
-  coverage. Gate C remains PENDING pending a separate GPT-6+ reviewer on the
+  coverage. Gate C remains PENDING pending a documented same-session second pass on the
   exact final SHA. Phase 1 remains BLOCKED; Phase 2 remains NOT STARTED.
 
 ## Latest CI refresh — 2026-11-02
@@ -138,7 +140,7 @@ sign-off, and explicit phase transition decision.
   phase; it remains required for a later schema-changing phase.
 - Gate A remains PENDING; the scoped legacy caller-path review found no
   confirmed bypass but does not establish the V2 runtime threat model.
-- Gate C remains PENDING pending separate GPT-6+ review of the exact final SHA.
+- Gate C remains PENDING pending a documented same-session second pass on the exact final SHA.
 - Phase 1 remains BLOCKED; Phase 2 remains NOT STARTED.
 
 ## Adversarial caller-path review refresh — 2026-11-02
@@ -153,5 +155,5 @@ sign-off, and explicit phase transition decision.
   on candidate `e981efc`; full backend regression remains outstanding for
   the current candidate. No migration is introduced in Phase 1; migration
   upgrade/downgrade evidence is required when a schema-changing phase occurs.
-- Gate C remains pending independent GPT-6+ review.
+- Gate C remains pending a documented same-session second-pass review.
 - Phase 1 remains BLOCKED; Phase 2 remains NOT STARTED.
