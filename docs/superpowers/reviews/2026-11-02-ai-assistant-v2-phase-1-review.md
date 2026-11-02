@@ -248,3 +248,38 @@ The previously in-progress runs have now completed:
 Gate B remains PENDING for full Phase 1 acceptance on this SHA because the
 full backend regression suite was skipped. The 5951-pass historical result
 belongs to `891fe93b`, not this SHA.
+
+
+---
+
+## Adversarial finding A-01 — clarification paths below `Any` (fixed; CI pending)
+
+**Severity:** Medium (schema-integrity / clarification-target validation).
+
+**Affected code:** `backend/app/services/ai_assistant/v2/registry.py`,
+`_annotation_field_path_exists`.
+
+**Finding:** The previous implementation treated `typing.Any` as an
+unbounded nested schema. For an input field such as
+`metadata: dict[str, Any]`, a planner could claim a clarification target such
+as `input.metadata.owner.name`. The declared schema only guarantees the
+dynamic key `owner`; it does not declare an object with a `name` field.
+This weakened the contract that clarification paths must resolve against the
+tool's declared input schema.
+
+**Fix committed:** `841f1146` makes `Any` a terminal annotation and permits
+only the dynamic dictionary key itself. Unparameterized `dict` is likewise
+limited to one dynamic key rather than arbitrary descendants. Existing
+typed nested dictionaries and nested Pydantic models continue to resolve
+through their declared value/field types.
+
+**Regression test:** `ea6f614f` adds
+`test_registry_does_not_treat_any_dictionary_values_as_nested_schemas`,
+which verifies that `input.metadata.owner` remains valid while
+`input.metadata.owner.name` is rejected.
+
+**Verification:** Awaiting CI for the updated code/test commits. No claim of
+test pass is made until the workflow result is inspected.
+
+**Disposition:** Fixed in source; Gate A remains in progress pending broader
+review of the entire input-validation and authorization boundary.
