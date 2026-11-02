@@ -41,6 +41,7 @@
           </li>
         </ol>
         <footer v-if="!['completed', 'cancelled', 'failed'].includes(task.status)" class="v2-task-actions">
+          <el-button v-if="['queued', 'running'].includes(task.status)" size="small" type="primary" @click="continueTask(task)">{{ t('aiAssistant.v2Continue') }}</el-button>
           <el-button v-if="task.status === 'paused'" size="small" @click="resume(task)">{{ t('aiAssistant.v2Resume') }}</el-button><el-button v-else size="small" @click="pause(task)">{{ t('aiAssistant.v2Pause') }}</el-button>
           <el-button size="small" type="danger" plain @click="cancel(task)">
             {{ t('aiAssistant.v2Cancel') }}
@@ -107,6 +108,7 @@ async function approve(task: V2Task, step: V2Step) {
 async function pause(task: V2Task) { try { await pauseV2Task(task.id); await refresh() } catch { /* API interceptor */ } }
 async function resume(task: V2Task) { try { await resumeV2Task(task.id); await refresh() } catch { /* API interceptor */ } }
 async function retry(task: V2Task, step: V2Step) { try { await retryV2Step(task.id, step.step_key); await refresh() } catch { /* API interceptor */ } }
+async function continueTask(task: V2Task) { try { await runV2TaskStep(task.id); await refresh() } catch { /* API interceptor */ } }
 async function cancel(task: V2Task) {
   try {
     await cancelV2Task(task.id)
