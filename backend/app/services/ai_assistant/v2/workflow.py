@@ -144,7 +144,7 @@ async def approve_step(session: AsyncSession, *, task_id: int, step_key: str,
     step = (await session.execute(
         select(AIWorkflowStep).where(
             AIWorkflowStep.task_id == task.id,
-            AIWorkflowStep.step_key == step_key,
+            AIWorkflowStep.step_key == current_step_key,
         ).with_for_update()
     )).scalar_one_or_none()
     if step is None:
@@ -238,6 +238,7 @@ async def execute_next_step(
     task.status = "running"
     await session.commit()
 
+    current_step_key = step.step_key
     try:
         validated = definition.input_model.model_validate(
             _resolve_refs(step.input_json, outputs)
