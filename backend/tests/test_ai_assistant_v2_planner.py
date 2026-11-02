@@ -358,6 +358,33 @@ def test_registry_rejects_clarification_for_unknown_tool_input_field():
     assert any(issue.code == "invalid_clarification_field" for issue in review.issues)
 
 
+def test_task_plan_rejects_duplicate_clarification_input_targets():
+    with pytest.raises(ValidationError, match="input targets must be unique"):
+        TaskPlan.model_validate({
+            "goal": "Clarify project name",
+            "summary": "Two keys point to the same input field.",
+            "steps": [{
+                "step_id": "create_project",
+                "tool": "project.create",
+                "title": "Create project",
+            }],
+            "clarifications": [
+                {
+                    "key": "project.name.primary",
+                    "prompt": "First name?",
+                    "step_id": "create_project",
+                    "field_path": "input.name",
+                },
+                {
+                    "key": "project.name.secondary",
+                    "prompt": "Second name?",
+                    "step_id": "create_project",
+                    "field_path": "input.name",
+                },
+            ],
+        })
+
+
 def test_clarification_field_path_requires_target_step():
     with pytest.raises(ValidationError, match="requires a target step_id"):
         TaskPlan.model_validate({
