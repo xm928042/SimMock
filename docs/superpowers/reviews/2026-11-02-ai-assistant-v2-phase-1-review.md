@@ -2,7 +2,7 @@
 
 Date: 2026-11-02
 Branch: feature/ai-assistant-v2
-Base: m1-foundation at e3d702735c8345719ba0e9589caf4e0de1f5f069
+Base: m1-foundation current head at 42b92f9cc989e54b4280270f47ddb9cae229bfe1 (rechecked 2026-11-02)
 Implementation baseline reviewed: 4903fd91e3be99b297993128cfa96f7f53bfc77d
 Gate policy/test hardening commit: 6aa480ac99fe9366b731dc400cd06ea0cf90b6cb
 
@@ -41,10 +41,15 @@ GitHub Actions CI run:
 - Frontend job: FAILED at vue-tsc with unresolved imports of
   @/composables/useDrawerSize and @/composables/useScrollHint in existing views/
   components; frontend test and build steps were SKIPPED.
-- Baseline comparison: both missing composable files are also absent from the
-  m1-foundation tree. The V2 diff did not modify those legacy lint files or any
-  frontend source files. These failures therefore block the repo-wide gate but are
-  not evidence of a V2 regression.
+- Historical baseline note (must not be reused as current evidence): the Run #153
+  log reported unresolved imports for `@/composables/useDrawerSize` and
+  `@/composables/useScrollHint`. A fresh repository read on 2026-11-02 confirms
+  both files now exist on the current `m1-foundation` head
+  (`42b92f9cc989e54b4280270f47ddb9cae229bfe1`) and on the current feature branch.
+  Their implementations differ between branches, so the historical failure needs
+  a fresh typecheck against the current feature head before it can be classified.
+  The old Run #153 failure still means that run did not execute frontend tests/build;
+  it is not a current typecheck result and is not a V2 pass.
 - V2-specific test result: NOT RUN in this workflow; no pass is claimed.
 
 A dedicated workflow `.github/workflows/ai-assistant-v2.yml` has been added to
@@ -52,7 +57,9 @@ run V2 Ruff and focused planner/registry pytest on an isolated MySQL 8 service.
 Its run must complete before the focused test gate can be assessed.
 
 Still required for full Gate B:
-- focused V2 Ruff and pytest with exact counts/exit codes;
+- focused V2 Ruff and pytest with exact counts/exit codes from the dedicated
+  workflow on the current final phase-1 SHA (the workflow-run lookup available here
+  only returns PR-triggered runs, so an empty result is not evidence of a push run);
 - at least five additional boundary tests (authored but not yet executed);
 - full backend MySQL suite or a separately approved, evidence-based disposition;
 - migration upgrade/downgrade when a schema-changing phase is reached;
