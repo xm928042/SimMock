@@ -98,4 +98,12 @@ export default {
   actionAiCapabilityGrants: '{n} AI capability grant(s)',
   actionVersions: '{n} version(s)',
   actionExampleVersions: '{n} example version(s)',
+  v2Title: 'AI Task Workspace',
+  v2Subtitle: 'Review task plans, execution steps, and approvals',
+  refreshTasks: 'Refresh tasks',
+  noV2Tasks: 'No AI tasks yet',
+  v2ApprovalRequired: 'This step requires your approval before execution.',
+  v2Approve: 'Approve step',
+  v2Cancel: 'Cancel task',
+  v2Status: { draft: 'Draft', needs_clarification: 'Needs input', awaiting_approval: 'Awaiting approval', queued: 'Queued', running: 'Running', cancelling: 'Cancelling', completed: 'Completed', cancelled: 'Cancelled', failed: 'Failed', blocked: 'Blocked' },
 }
