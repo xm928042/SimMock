@@ -385,6 +385,25 @@ def test_task_plan_rejects_duplicate_clarification_input_targets():
         })
 
 
+def test_task_plan_rejects_non_input_clarification_field_path():
+    with pytest.raises(ValidationError, match="must start with input"):
+        TaskPlan.model_validate({
+            "goal": "Clarify project name",
+            "summary": "The target path must be relative to input.",
+            "steps": [{
+                "step_id": "create_project",
+                "tool": "project.create",
+                "title": "Create project",
+            }],
+            "clarifications": [{
+                "key": "project.name",
+                "prompt": "What name?",
+                "step_id": "create_project",
+                "field_path": "project.name",
+            }],
+        })
+
+
 def test_clarification_field_path_requires_target_step():
     with pytest.raises(ValidationError, match="requires a target step_id"):
         TaskPlan.model_validate({
