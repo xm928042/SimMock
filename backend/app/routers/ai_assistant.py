@@ -1903,3 +1903,93 @@ async def edit_v2_task_plan(
     except Exception as exc:
         raise AppError(ErrorCode.BAD_REQUEST, "任务计划格式无效") from exc
     return await _v2_task_response(session, task)
+
+class V2ClarificationAnswers(BaseModel):
+    answers: dict[str, Any] = Field(default_factory=dict)
+
+
+@router.post(
+    "/v2/tasks/{task_id}/clarifications",
+    response_model=V2TaskRead,
+)
+async def answer_v2_task_clarifications(
+    task_id: int,
+    payload: V2ClarificationAnswers,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+):
+    """Apply user answers only to declared, validated plan input paths."""
+    from app.services.ai_assistant.v2.contracts import TaskPlan
+    from app.services.ai_assistant.v2.tools import build_registry
+    from app.services.ai_assistant.v2.workflow import replace_plan
+
+    try:
+        task = await v2_owned_task(
+            session, task_id=task_id, user_id=current_user.id,
+        )
+        plan = TaskPlan.model_validate(task.plan_json)
+        questions = {item.key: item for item in plan.clarifications}
+        unknown = set(payload.answers) - set(questions)
+        if unknown:
+            raise ValueError("unknown clarification key")
+        missing = {
+            key for key, question in questions.items()
+            if question.required and key not in payload.answers
+        }
+        if missing:
+            raise ValueError("required clarification is missing")
+
+        step_inputs = {
+            step.step_id: step.input
+            for step in plan.steps
+        }
+        for key, answer in payload.answers.items():
+            question = questions[key]
+            if not question.step_id or not question.field_path:
+                raise ValueError("clarification has no declared input target")
+            segments = question.field_path.split(".")[1:]
+            if not segments:
+                raise ValueError("invalid clarification input target")
+            target = step_inputs[question.step_id]
+            for segment in segments[:-1]:
+                child = target.get(segment)
+                if child is None:
+                    child = {}
+                    target[segment] = child
+                if not isinstance(child, dict):
+                    raise ValueError("clarification path conflicts with existing input")
+                target = child
+            target[segments[-1]] = answer
+
+        updated_steps = [
+            step.model_copy(update={"input": step_inputs[step.step_id]})
+            for step in plan.steps
+        ]
+        remaining = [
+            question for question in plan.clarifications
+            if question.key not in payload.answers
+        ]
+        updated = TaskPlan.model_validate({
+            **plan.model_dump(mode="python", by_alias=True),
+            "steps": [step.model_dump(mode="python", by_alias=True) for step in updated_steps],
+            "clarifications": [
+                question.model_dump(mode="python", by_alias=True)
+                for question in remaining
+            ],
+        })
+        registry = build_registry(session, current_user)
+        review = registry.review(updated)
+        if review.blocking_errors:
+            raise ValueError("clarification answers do not produce a valid plan")
+        task = await replace_plan(
+            session, task_id=task_id, user_id=current_user.id, plan=updated,
+        )
+    except V2WorkflowError as exc:
+        raise AppError(ErrorCode.BAD_REQUEST, "任务当前无法补充信息") from exc
+    except Exception as exc:
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "补充信息无效，请检查必填项和输入格式",
+        ) from exc
+    return await _v2_task_response(session, task)
+
