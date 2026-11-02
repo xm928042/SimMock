@@ -20,6 +20,7 @@ _CONV_NOT_FOUND = "AI 会话不存在"
 
 async def create_global_conversation(
     session: AsyncSession, *, user_id: int, title: str = "",
+    selected_config_id: int | None = None,
 ) -> AIConversation:
     conv = AIConversation(
         project_id=None,
@@ -27,6 +28,7 @@ async def create_global_conversation(
         scope="global",
         kind="assistant",
         title=(title or "").strip()[:MAX_TITLE_LEN],
+        selected_config_id=selected_config_id,
     )
     session.add(conv)
     await session.commit()
@@ -102,6 +104,19 @@ async def rename_global_conversation(
     await session.commit()
     await session.refresh(conv)
     return conv
+
+async def set_global_conversation_model(
+    session: AsyncSession, *, conversation_id: int, user_id: int,
+    selected_config_id: int | None,
+) -> AIConversation:
+    conv = await get_owned_conversation(
+        session, conversation_id=conversation_id, user_id=user_id,
+    )
+    conv.selected_config_id = selected_config_id
+    await session.commit()
+    await session.refresh(conv)
+    return conv
+
 
 async def delete_global_conversation(
     session: AsyncSession, *, conversation_id: int, user_id: int,
