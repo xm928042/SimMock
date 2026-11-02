@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 from typing import Any
 
 from pydantic import Field, field_validator, model_validator
@@ -48,7 +47,7 @@ class ApiCreateInput(StrictContract):
     @field_validator("path")
     @classmethod
     def path_safe(cls, value: str) -> str:
-        if not value.startswith("/") or len(value) > 255 or "\\x00" in value:
+        if not value.startswith("/") or len(value) > 255 or "\x00" in value:
             raise ValueError("invalid API path")
         return value
 
