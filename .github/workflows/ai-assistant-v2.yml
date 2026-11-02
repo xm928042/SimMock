@@ -42,15 +42,11 @@ jobs:
       - name: Lint V2 implementation and tests
         working-directory: backend
         run: ruff check app/services/ai_assistant/v2 tests/test_ai_assistant_v2_planner.py
-      - name: Diagnose generated diagnostics and locale map drift
+      - name: Check generated diagnostics and locale maps
         working-directory: backend
         run: |
-          cp scripts/i18n/diagnostics_codes.json /tmp/diagnostics_codes.json
-          python scripts/i18n/diagnostics.py
-          diff -u /tmp/diagnostics_codes.json scripts/i18n/diagnostics_codes.json || true
-          cp scripts/i18n/errors_map.json /tmp/errors_map.json
-          python scripts/i18n/build_map.py
-          diff -u /tmp/errors_map.json scripts/i18n/errors_map.json || true
+          python scripts/i18n/diagnostics.py --check
+          python scripts/i18n/build_map.py --check
       - name: Run V2 planner and registry tests on MySQL 8
         working-directory: backend
         env:

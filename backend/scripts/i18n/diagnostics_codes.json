@@ -120,7 +120,7 @@
   },
   "invalid_input": {
    "stable": true,
-   "sites": 2,
+   "sites": 1,
    "zh": "工具输入不符合声明的参数结构。"
   },
   "json_too_deep": {
