@@ -166,6 +166,58 @@ async def approve_step(session: AsyncSession, *, task_id: int, step_key: str,
     return step
 
 
+
+async def pause_task(session: AsyncSession, *, task_id: int,
+                     user_id: int) -> AIWorkflowTask:
+    task = await owned_task(session, task_id=task_id, user_id=user_id, lock=True)
+    if task.status in {"completed", "cancelled", "failed"}:
+        raise WorkflowError("task_not_pausable")
+    task.pause_requested = 1
+    task.status = "paused"
+    await session.commit()
+    await session.refresh(task)
+    return task
+
+
+async def resume_task(session: AsyncSession, *, task_id: int,
+                      user_id: int) -> AIWorkflowTask:
+    task = await owned_task(session, task_id=task_id, user_id=user_id, lock=True)
+    if task.status != "paused":
+        raise WorkflowError("task_not_paused")
+    task.pause_requested = 0
+    steps = await task_steps(session, task_id=task.id)
+    task.status = "awaiting_approval" if any(
+        step.status == "awaiting_approval" for step in steps
+    ) else "queued"
+    await session.commit()
+    await session.refresh(task)
+    return task
+
+
+async def retry_failed_step(session: AsyncSession, *, task_id: int,
+                            step_key: str, user_id: int) -> AIWorkflowTask:
+    task = await owned_task(session, task_id=task_id, user_id=user_id, lock=True)
+    step = (await session.execute(
+        select(AIWorkflowStep).where(
+            AIWorkflowStep.task_id == task.id,
+            AIWorkflowStep.step_key == step_key,
+        ).with_for_update()
+    )).scalar_one_or_none()
+    if step is None:
+        raise WorkflowError("step_not_found")
+    if step.status != "failed" or step.attempts >= MAX_ATTEMPTS:
+        raise WorkflowError("step_not_retryable")
+    step.status = "awaiting_approval"
+    step.error_code = None
+    step.approval_digest = None
+    step.approved_at = None
+    step.started_at = None
+    step.finished_at = None
+    task.status = "awaiting_approval"
+    await session.commit()
+    await session.refresh(task)
+    return task
+
 async def execute_next_step(
     session: AsyncSession, *, task_id: int, user_id: int, worker_id: str,
     registry: ToolRegistry,
@@ -173,6 +225,10 @@ async def execute_next_step(
 ) -> AIWorkflowTask:
     """Execute one ready step. Authorization is rechecked immediately before call."""
     task = await owned_task(session, task_id=task_id, user_id=user_id, lock=True)
+    if task.pause_requested:
+        task.status = "paused"
+        await session.commit()
+        return task
     if task.cancel_requested:
         for pending in (await task_steps(session, task_id=task.id)):
             if pending.status in {"pending", "awaiting_approval"}:
