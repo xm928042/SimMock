@@ -4,8 +4,15 @@ on:
   workflow_dispatch:
   push:
     branches: ["feature/**"]
+    paths:
+      - "backend/app/services/ai_assistant/v2/**"
+      - "backend/tests/test_ai_assistant_v2_planner.py"
+      - ".github/workflows/ai-assistant-v2.yml"
   pull_request:
     branches: ["m1-foundation"]
+    paths:
+      - "backend/**"
+      - ".github/workflows/ai-assistant-v2.yml"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
