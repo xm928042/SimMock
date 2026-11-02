@@ -217,17 +217,23 @@ def plan_capability(message: str, context: dict[str, Any] | None = None) -> Plan
             if (_CREATE_NEGATED_PREFIX_RE.search(prefix)
                     or _CREATE_NON_ACTION_PREFIX_RE.search(prefix)):
                 continue
+            keyword = extract_delete_keyword(clause)
+            # 对象类型只从关键词之前的短语判断，不能把目标自身的名字当对象词：
+            # 「删除变量 api_key」里的 api 是变量名，不是 API 对象类型。
+            keyword_at = clause.find(keyword) if keyword else -1
+            object_hint = clause[:keyword_at] if keyword_at >= 0 else clause
             object_types: list[str] = []
-            if "变量" in clause:
+            if "变量" in object_hint:
                 object_types.append("bank_variable")
-            if "项目" in clause:
+            if "项目" in object_hint:
                 object_types.append("project")
-            if "接口" in clause or "api" in clause.lower():
+            if ("接口" in object_hint or
+                    re.search(r"(?<![A-Za-z0-9_-])api(?![A-Za-z0-9_-])", object_hint, re.I)):
                 object_types.append("api")
             if len(object_types) != 1:
                 continue
             return Plan("delete_targets", {
-                "keyword": extract_delete_keyword(clause),
+                "keyword": keyword,
                 "object_type": object_types[0],
             })
 

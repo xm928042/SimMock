@@ -350,6 +350,9 @@ def test_delete_plan_carries_object_type():
     plan3 = plan_capability("删除接口 /users")
     assert plan3.args["object_type"] == "api"
     assert plan3.args["keyword"] == "/users"
+    assert plan_capability("删除 api /users").args["object_type"] == "api"
+    assert plan_capability("删除变量 api_key").args["object_type"] == "bank_variable"
+    assert plan_capability("删除项目 api-service").args["object_type"] == "project"
 
 
 # ---------------------------------------------------------------------------
