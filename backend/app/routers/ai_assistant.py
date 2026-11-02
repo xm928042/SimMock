@@ -1454,6 +1454,7 @@ class V2StepRead(BaseModel):
 
 class V2TaskRead(BaseModel):
     id: int
+    request_text: str
     goal: str
     summary: str
     status: str
@@ -1475,7 +1476,7 @@ def _v2_task_status(task: AIWorkflowTask) -> str:
 async def _v2_task_response(session: AsyncSession, task: AIWorkflowTask) -> V2TaskRead:
     steps = await v2_task_steps(session, task_id=task.id)
     return V2TaskRead(
-        id=task.id, goal=task.goal, summary=task.summary, status=task.status,
+        id=task.id, request_text=task.request_text, goal=task.goal, summary=task.summary, status=task.status,
         project_id=task.project_id, created_at=task.created_at,
         updated_at=task.updated_at,
         clarifications=(task.plan_json or {}).get('clarifications', []),
