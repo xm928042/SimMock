@@ -11,7 +11,7 @@ Status: Phase 1 implementation committed; phase gate BLOCKED pending test execut
 - [x] Add a server-owned ToolRegistry with immutable startup semantics.
 - [x] Add LLM planner prompt construction and strict JSON parsing.
 - [x] Add pure-contract tests (authored; execution is a separate gate).
-- [ ] Test-engineering acceptance PASS: focused pytest + Ruff in MySQL 8 CI; record exit codes and counts.
+- [x] Test-engineering acceptance PASS on 891fe93b: V2 Ruff + 112 focused pytest passed; full backend MySQL suite 5951 passed, 17 skipped; frontend typecheck/script tests/build passed. Exact evidence is in the Phase 1 review record.
 - [ ] Adversarial audit PASS record (must cite exact final phase-1 commit range).
 - [ ] Independent GPT-6+ review PASS on the same final phase-1 SHA.
 
