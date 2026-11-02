@@ -36,3 +36,20 @@ export async function approveV2Step(taskId: number, stepKey: string, digest: str
     `${BASE}/${taskId}/steps/${encodeURIComponent(stepKey)}/approve`, { digest },
   )).data
 }
+
+export async function planV2Task(args: {
+  message: string
+  project_id?: number | null
+  conversation_id?: number | null
+  context?: Record<string, unknown>
+}): Promise<{ task: V2Task; conversation_id: number; plan: Record<string, unknown>; issues: Array<Record<string, unknown>> }> {
+  return (await api.post(`/api/v1/ai/assistant/v2/plan`, args)).data
+}
+export async function grantV2Step(taskId: number, stepKey: string): Promise<V2Task> {
+  return (await api.post<V2Task>(
+    `${BASE}/${taskId}/steps/${encodeURIComponent(stepKey)}/grant`,
+  )).data
+}
+export async function runV2TaskStep(taskId: number): Promise<V2Task> {
+  return (await api.post<V2Task>(`${BASE}/${taskId}/run`)).data
+}
