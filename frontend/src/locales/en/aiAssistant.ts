@@ -98,6 +98,8 @@ export default {
   actionAiCapabilityGrants: '{n} AI capability grant(s)',
   actionVersions: '{n} version(s)',
   actionExampleVersions: '{n} example version(s)',
+  v2Inputs: 'Step input',
+  v2DependsOn: 'Depends on',
   v2NeedsInput: 'Information needed',
   v2PromptPlaceholder: 'Describe what you want the agent to do, e.g. create a project, APIs, and response templates…',
   v2PlanTask: 'Plan task',
