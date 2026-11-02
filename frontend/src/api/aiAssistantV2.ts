@@ -57,6 +57,7 @@ export async function planV2Task(args: {
   conversation_id?: number | null
   context?: Record<string, unknown>
   locale?: string
+  selected_config_id?: number | null
 }): Promise<{ task: V2Task; conversation_id: number; plan: Record<string, unknown>; issues: Array<Record<string, unknown>> }> {
   return (await api.post(`/api/v1/ai/assistant/v2/plan`, args)).data
 }
