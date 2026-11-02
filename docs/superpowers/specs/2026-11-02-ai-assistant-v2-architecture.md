@@ -11,8 +11,7 @@ V2 turns one natural-language request into a reviewable, persistent task graph.
 The assistant conversation remains the user-facing interaction surface, while a
 workflow owns durable execution state.
 
-The implementation is additive. V1 stays available until the V2 planner, workflow
-store, tool adapters, and UI have passed the migration and acceptance gates.
+The system has not shipped. V2 is the only supported assistant entry point; do not preserve a V1 frontend entry or build compatibility adapters for V1 task behavior. Replace the old assistant path where practical.
 
 ## 2. Non-negotiable safety invariants
 
@@ -164,13 +163,7 @@ Adapters should delegate to the same service primitives as human requests.
 
 ## 8. Rollout and compatibility
 
-V2 is initially opt-in. V1 endpoints and message formats remain functional while
-new endpoints are added under /ai/assistant/v2. A feature flag or explicit frontend
-entry point enables it. Do not silently route existing V1 chat messages through an
-incomplete workflow implementation.
-
-A migration downgrade may remove workflow records but must not mutate V1
-conversation, AIAction, grant, API, example or upstream snapshot data.
+The product is pre-launch. V2 is the sole assistant entry point and the V1 dock is not mounted. Do not add V1 compatibility adapters or preserve obsolete V1 interaction flows solely for backward compatibility. Existing project/API/example data remains intact; workflow migration downgrade must remove only V2 workflow records.
 
 ## 9. Acceptance gates
 
@@ -189,54 +182,19 @@ conversation, AIAction, grant, API, example or upstream snapshot data.
   refresh/resume, small viewport and wide task workspace.
 
 
-## 10. Mandatory implementation and review governance
+## 10. Development and final audit policy
 
-### Model floor
+The user has explicitly changed the delivery process:
+- Do not wait for or optimize around CI during feature development.
+- Complete the remaining V2 backend and frontend functionality in one development pass.
+- After implementation is complete, perform one consolidated audit covering security,
+  tenant isolation, workflow state transitions, database migration/schema parity,
+  frontend interaction and API contracts.
+- The user will run the local Agent service and perform runtime tests after delivery.
+- Do not claim tests, CI, or runtime acceptance passed unless actually executed.
 
-All AI-assisted code changes, challenger audits, test-engineering reviews and
-structured second-pass reviews for this V2 work must use GPT-6 or a higher model. Do not
-delegate any part of this work to a lower-tier model. The responsible session must
-record the model/version it can actually verify. If GPT-6-or-higher execution or
-identity cannot be verified, pause the affected gate and mark it BLOCKED; never
-silently downgrade or label a lower-tier review as equivalent. GitHub/file tools
-are transport and repository operations, not reasoning/review models. In this web
-workflow, one GPT-6+ session performs review roles sequentially; no subagent or
-separate reviewer session is assumed.
+The final audit must identify any remaining limitations clearly. High-risk findings
+must be fixed before merging; lower-risk follow-ups may be documented for the user's
+local Agent validation.
 
-### Three mandatory gates for every phase
-
-A phase is not complete until all three gates have a PASS record tied to the exact
-commit range:
-
-1. **Adversarial code audit** — read-only challenge of correctness, authorization,
-   tenant/project isolation, TOCTOU, injection, data exposure, retry/idempotency,
-   migration compatibility, error handling and frontend/backend contracts.
-   Findings must be fixed and re-audited or explicitly accepted by the user.
-2. **Test-engineering acceptance** — run the phase test matrix in the documented
-   supported environment, include boundary/equivalence tests, and record exact
-   commands, environment, exit codes and pass/fail counts. A test that was merely
-   authored or collected is not a passing test.
-3. **Structured second-pass review record** — after Gates A and B, the same
-   GPT-6-or-higher session reopens the exact diff and both gate reports, challenges
-   assumptions, checks finding dispositions, and verifies evidence. Record model,
-   session, exact SHA/range, findings and disposition. Explicitly label it
-   “same-session second-pass; not independent”; never claim third-party assurance.
-
-### Phase transition rule
-
-No code for phase N+1 may be started until phases N's three gates all read PASS,
-all high/critical findings are closed, and the review record references the final
-phase commit. Any post-review code change reopens the affected gates. The current
-phase remains BLOCKED while a gate is pending, unavailable or unverifiable.
-
-
-## 11. Continuous integration for phase gates
-
-The repository-wide CI remains authoritative for whole-repository health. A V2
-feature-branch run may additionally be blocked by legacy repository lint/typecheck
-failures. Those failures must be recorded, not hidden or silently waived.
-
-`.github/workflows/ai-assistant-v2.yml` separately runs the phase-specific Ruff
-and pytest matrix on MySQL 8. A focused green run proves only the V2 contract slice;
-it does not convert a red repository-wide CI run to green. Both results remain in
-the phase evidence record.
+## 11. CI policy\n\nCI is not a development gate for this task. Feature work proceeds without waiting for CI; the user will run local Agent-based validation after the completed V2 branch is merged. The final consolidated audit is performed once before merge.\n
