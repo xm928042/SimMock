@@ -97,6 +97,8 @@ export default {
   actionAiCapabilityGrants: '{n} 个 AI 能力授权',
   actionVersions: '{n} 个历史版本',
   actionExampleVersions: '{n} 个示例历史版本',
+  v2Inputs: '步骤输入',
+  v2DependsOn: '依赖步骤',
   v2NeedsInput: '需要补充的信息',
   v2PromptPlaceholder: '描述你希望 Agent 完成的任务，例如：创建项目、接口和响应模板……',
   v2PlanTask: '规划任务',
