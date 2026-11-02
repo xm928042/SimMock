@@ -144,7 +144,7 @@ async def approve_step(session: AsyncSession, *, task_id: int, step_key: str,
     step = (await session.execute(
         select(AIWorkflowStep).where(
             AIWorkflowStep.task_id == task.id,
-            AIWorkflowStep.step_key == current_step_key,
+            AIWorkflowStep.step_key == step_key,
         ).with_for_update()
     )).scalar_one_or_none()
     if step is None:
@@ -205,7 +205,7 @@ async def execute_next_step(
                 "task_id": task.id, "step": step.step_key, "tool": step.tool_name,
                 "input": step.input_json, "schema_version": step.schema_version,
             })
-            if not step.approved_at or not step.approval_digest or not hashlib.compare_digest(
+            if not step.approved_at or not step.approval_digest or not hmac.compare_digest(
                 expected, step.approval_digest
             ):
                 step.status = "awaiting_approval"
