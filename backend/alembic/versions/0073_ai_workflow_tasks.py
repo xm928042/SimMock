@@ -21,6 +21,8 @@ def upgrade() -> None:
         sa.Column("user_id", sa.Integer(), nullable=False),
         sa.Column("conversation_id", sa.Integer(), nullable=True),
         sa.Column("project_id", sa.Integer(), nullable=True),
+        sa.Column("request_text", sa.Text(), nullable=False),
+        sa.Column("context_json", sa.JSON(), nullable=True),
         sa.Column("goal", sa.String(1000), nullable=False),
         sa.Column("summary", sa.String(1200), nullable=False, server_default=""),
         sa.Column("plan_json", sa.JSON(), nullable=False),
