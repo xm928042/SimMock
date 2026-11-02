@@ -39,7 +39,7 @@
         </div>
         <div class="ai-head-acts">
           <button class="ai-icon-btn" type="button" :aria-label="t('aiAssistant.history')" :class="{ active: historyOpen }" @click="historyOpen = !historyOpen"><el-icon><Clock /></el-icon></button>
-          <button class="ai-icon-btn" type="button" :aria-label="t('aiAssistant.newChat')" @click="store.newChat()"><el-icon><Plus /></el-icon></button>
+          <button class="ai-icon-btn" type="button" :aria-label="t('aiAssistant.newChat')" @click="startNewChat()"><el-icon><Plus /></el-icon></button>
           <button class="ai-icon-btn" type="button" :aria-label="t('aiAssistant.close')" @click="store.closeAssistant()"><el-icon><Close /></el-icon></button>
         </div>
       </header>
@@ -55,7 +55,15 @@
           <div class="ai-history-head"><strong>{{ t('aiAssistant.history') }}</strong><button class="ai-icon-btn" type="button" @click="historyOpen = false"><el-icon><Close /></el-icon></button></div>
           <el-input v-model="historyQuery" size="small" clearable :placeholder="t('aiAssistant.searchHistory', '搜索会话…')" />
           <div class="ai-history-list">
-            <button v-for="item in filteredConversations" :key="item.id" type="button" class="ai-history-row" :class="{ selected: item.id === store.conversationId }" @click="onSelectConversation(item.id)">{{ item.title || ('#' + item.id) }}</button>
+            <div v-for="item in filteredConversations" :key="item.id" class="ai-history-entry" :class="{ selected: item.id === store.conversationId }">
+              <el-input v-if="editingConversationId === item.id" v-model="editingTitle" size="small" @keydown.enter.prevent="saveConversationTitle(item.id)" />
+              <button v-else type="button" class="ai-history-row" @click="onSelectConversation(item.id)">{{ item.title || ('#' + item.id) }}</button>
+              <span class="history-actions">
+                <button v-if="editingConversationId === item.id" type="button" :aria-label="t('aiAssistant.saveTitle')" @click="saveConversationTitle(item.id)"><el-icon><Check /></el-icon></button>
+                <button v-else type="button" :aria-label="t('aiAssistant.rename')" @click="beginRename(item.id, item.title)"><el-icon><EditPen /></el-icon></button>
+                <button type="button" :aria-label="t('aiAssistant.deleteConversation')" @click="removeConversation(item.id)"><el-icon><Delete /></el-icon></button>
+              </span>
+            </div>
             <p v-if="!filteredConversations.length" class="ai-history-empty">{{ t('aiAssistant.noHistory', '暂无历史会话') }}</p>
           </div>
         </aside>
@@ -121,13 +129,14 @@
 import { computed, inject, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { ArrowDown, ChatDotRound, Clock, Close, Plus } from '@element-plus/icons-vue'
+import { ArrowDown, ChatDotRound, Check, Clock, Close, Delete, EditPen, Plus } from '@element-plus/icons-vue'
 
 import AssistantMessage from '@/components/assistant/AssistantMessage.vue'
 import AiAssistantTaskFeed from '@/components/assistant/AiAssistantTaskFeed.vue'
 import { planV2Task } from '@/api/aiAssistantV2'
 import { listMyAIConfigs, setMyAIConfig, type PersonalAIConfig } from '@/api/aiProviders'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { deleteAssistantConversation, renameAssistantConversation } from '@/api/aiAssistant'
 import { useAssistantStore, type ChatItem } from '@/stores/assistant'
 import { isNavigationIntent } from '@/utils/assistantIntents'
 import { routeDiffCard } from '@/utils/assistantActionRoute'
@@ -150,6 +159,8 @@ const historyQuery = ref('')
 const viewMode = ref<'chat' | 'tasks'>('chat')
 const taskRefreshKey = ref(0)
 const modelOptions = ref<PersonalAIConfig[]>([])
+const editingConversationId = ref<number | null>(null)
+const editingTitle = ref('')
 const filteredConversations = computed(() => store.conversations.filter((item) => (item.title || '').toLowerCase().includes(historyQuery.value.trim().toLowerCase())))
 const activeConversationTitle = computed(() => store.conversations.find((item) => item.id === store.conversationId)?.title || t('aiAssistant.newChat'))
 const bodyEl = ref<HTMLElement | null>(null)
@@ -250,6 +261,35 @@ function onNavigate(name: string) {
 
 function onSelectConversation(id: number) {
   void store.selectConversation(id)
+}
+
+function startNewChat() {
+  store.newChat()
+  viewMode.value = 'chat'
+}
+
+function beginRename(id: number, title: string) {
+  editingConversationId.value = id
+  editingTitle.value = title
+}
+
+async function saveConversationTitle(id: number) {
+  const title = editingTitle.value.trim()
+  if (!title) return
+  try {
+    await renameAssistantConversation(id, title)
+    await store.refreshConversations()
+    editingConversationId.value = null
+  } catch { /* shared API interceptor */ }
+}
+
+async function removeConversation(id: number) {
+  try {
+    await ElMessageBox.confirm(t('aiAssistant.deleteConversationConfirm'), t('aiAssistant.deleteConversation'), { type: 'warning' })
+    await deleteAssistantConversation(id)
+    if (store.conversationId === id) startNewChat()
+    await store.refreshConversations()
+  } catch { /* cancelled or shared API interceptor */ }
 }
 
 // ---------------------------------------------------------------------------
@@ -365,6 +405,13 @@ watch(
 .ai-history { display:flex; flex:0 0 190px; flex-direction:column; gap:10px; padding:13px 11px; border-right:1px solid #edf0f6; background:#fbfcff; min-height:0; }
 .ai-history-head { display:flex; align-items:center; justify-content:space-between; color:#34425c; font-size:13px; }
 .ai-history-list { display:flex; flex-direction:column; gap:4px; overflow:auto; }
+.ai-history-entry { display:flex; align-items:center; gap:3px; min-width:0; border-radius:9px; }
+.ai-history-entry.selected { background:#e8f1ff; }
+.ai-history-entry .ai-history-row { flex:1; min-width:0; }
+.history-actions { display:flex; flex:0 0 auto; opacity:0; }
+.ai-history-entry:hover .history-actions,.ai-history-entry.selected .history-actions { opacity:1; }
+.history-actions button { display:inline-flex; align-items:center; justify-content:center; width:23px; height:27px; border:0; border-radius:6px; background:transparent; color:#8b98aa; cursor:pointer; }
+.history-actions button:hover { background:#dce8fb; color:#2563eb; }
 .ai-history-row { padding:9px 10px; border:0; border-radius:9px; background:transparent; color:#475569; text-align:left; font-size:12px; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .ai-history-row:hover { background:#eef4ff; }
 .ai-history-row.selected { background:#e8f1ff; color:#1767dc; font-weight:600; }
