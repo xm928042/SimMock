@@ -19,6 +19,7 @@ export interface V2Task {
   created_at: string
   updated_at: string
   steps: V2Step[]
+  clarifications: Array<{ key: string; prompt: string; required: boolean; reason?: string | null }>
 }
 const BASE = '/api/v1/ai/assistant/v2/tasks'
 
