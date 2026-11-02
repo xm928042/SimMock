@@ -1705,8 +1705,14 @@ async def grant_v2_step_capability(
         if prior and isinstance(prior.output_json, dict):
             project_id = prior.output_json.get(raw_project.get("path", "").lstrip("/"))
     raw_api = raw.get("api_id")
-    if project_id is None and isinstance(raw_api, int):
-        api = await session.get(Api, raw_api)
+    api_id = raw_api if isinstance(raw_api, int) else None
+    if isinstance(raw_api, dict) and raw_api.get("$ref") == "step_output":
+        prior = next((s for s in steps if s.step_key == raw_api.get("step_id")), None)
+        if prior and isinstance(prior.output_json, dict):
+            key = raw_api.get("path", "").lstrip("/")
+            api_id = prior.output_json.get(key)
+    if project_id is None and isinstance(api_id, int):
+        api = await session.get(Api, api_id)
         project_id = api.project_id if api else None
     await authorize_grant(
         session, user_id=current_user.id,
