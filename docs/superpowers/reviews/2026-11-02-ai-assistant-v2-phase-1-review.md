@@ -147,3 +147,80 @@ and the complete diff before Phase 1 can be marked DONE.
 
 Phase 1 remains **BLOCKED** because Gates A and C are not PASS. Phase 2 remains
 NOT STARTED. No Phase 2 implementation is authorized by this evidence refresh.
+
+
+---
+
+## Evidence refresh — 2026-11-02, current candidate `2d7916a1961e6dc1af2b35c518253b257f9d8259`
+
+This refresh supersedes the older `891fe93b` evidence for claims about the
+current feature-branch head. Historical full-suite results remain attributable
+only to `891fe93b`.
+
+### Current CI evidence
+
+- V2 workflow run 41407686422:
+  https://github.com/xm928042/Ww-MockPlatfrom/actions/runs/41407686422
+  - SHA: `2d7916a1961e6dc1af2b35c518253b257f9d8259`
+  - `phase-1-contracts` job 125153346693: success.
+  - Environment: GitHub Actions Linux runner, Python 3.13.17, MySQL 8.0.46.
+  - Ruff V2 lint, generated diagnostics/locale-map checks, and
+    `pytest -q tests/test_ai_assistant_v2_planner.py` all succeeded.
+  - Focused pytest: **112 passed in 4.47s**, zero failures/skips; exit code 0.
+  - `backend-regression` was **skipped** on this push by the intentional
+    fast-push policy; no full-suite pass is claimed for this SHA.
+- Ordinary CI run 41407686316:
+  https://github.com/xm928042/Ww-MockPlatfrom/actions/runs/41407686316
+  - Backend fast checks succeeded: Ruff, diagnostics/locale maps, compileall.
+  - Frontend typecheck, script tests, and production build succeeded.
+  - This workflow does not execute the full backend pytest suite.
+- The previous full backend result (5951 passed, 17 skipped) remains valid only
+  for SHA `891fe93b`; it must not be represented as current-SHA regression
+  evidence.
+
+### Gate A — implementation-session adversarial audit progress
+
+Reviewer/model: GPT-6, current implementation session. This is an in-progress
+read-only audit, not an independent Gate C review.
+
+Files inspected at current candidate SHA:
+- `backend/app/services/ai_assistant/v2/contracts.py`
+- `backend/app/services/ai_assistant/v2/planner.py`
+- `backend/app/services/ai_assistant/v2/registry.py`
+- `backend/tests/test_ai_assistant_v2_planner.py`
+- `.codex/AI_ASSISTANT_V2_GATES.md`
+- Phase 1 review and implementation plan.
+
+Additional verified observations:
+- Contract parsing bounds payload length, rejects duplicate JSON keys and
+  non-finite floats, validates strict Pydantic models, and wraps validation,
+  value and recursion failures as a stable plan-validation error.
+- Registry input-model strictness is checked recursively through model
+  annotations; nested dictionary value types are considered during clarification
+  path validation.
+- Registry schema review does not call tool executors. Unexpected custom
+  validator exceptions fail closed with a generic error message.
+- All write descriptors require per-step approval; create/update additionally
+  require matching conversation-grant metadata; delete requires per-action
+  authorization metadata and cannot use a conversation grant.
+- Tests cover nested models/dictionaries, runtime validator exceptions,
+  unknown clarification fields, untyped output refs, approval withholding,
+  duplicate keys, malformed refs and graph constraints.
+
+No confirmed exploitable finding has been established in this review slice.
+This is not yet a Gate A PASS: the full threat-model review, including caller-side
+authorization and execution-path reachability, still needs inspection. The
+current phase-1 code is a contracts/registry foundation; runtime authorization,
+tenant isolation, TOCTOU, idempotency, retries and cancellation cannot be
+certified by these files alone and remain later-phase acceptance requirements.
+
+### Current gate disposition
+
+- Gate A: **PENDING** — implementation-session audit in progress.
+- Gate B: **PENDING** — current-SHA focused and frontend/fast CI passed, but
+  full backend regression has not run on this SHA.
+- Gate C: **PENDING/BLOCKED** — separate GPT-6+ session still required.
+- Phase 1: **BLOCKED**; Phase 2 remains NOT STARTED.
+- Branch comparison at this candidate: feature branch is 98 commits ahead and
+  39 behind `m1-foundation`; merge conflict/divergence resolution remains
+  outstanding and must be revalidated before merge.
