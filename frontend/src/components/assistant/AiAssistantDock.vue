@@ -78,7 +78,7 @@
             @action-retry="(card) => void store.hydrateActionCard(card)" />
         </div>
         <div v-else class="ai-task-body">
-          <AiAssistantTaskFeed :refresh-key="taskRefreshKey" />
+          <AiAssistantTaskFeed :refresh-key="taskRefreshKey" :conversation-id="store.conversationId" />
         </div>
       </div>
 
@@ -117,7 +117,7 @@
           @keydown.enter.exact.prevent="onEnter"
         />
         <el-button v-if="store.sending" @click="store.stop()">{{ t('aiAssistant.stop') }}</el-button>
-        <el-button v-else type="primary" :disabled="!canSend" @click="submit">
+        <el-button v-else type="primary" :disabled="!canSend" :loading="planning" @click="submit">
           {{ t('aiAssistant.send') }}
         </el-button>
       </footer>
@@ -266,6 +266,7 @@ function onNavigate(name: string) {
 }
 
 function onSelectConversation(id: number) {
+  viewMode.value = 'chat'
   void store.selectConversation(id)
 }
 
