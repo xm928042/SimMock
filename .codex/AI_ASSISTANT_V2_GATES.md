@@ -65,7 +65,7 @@ Only changes needed to complete or repair the current phase are permitted.
 
 | Phase | Adversarial audit | Test engineering | Independent review | Phase status |
 |---|---|---|---|---|
-| 1 — planning contracts/registry | PENDING (audit in progress) | PENDING (focused/fast checks PASS on b14d317; full regression pending) | PENDING | BLOCKED |
+| 1 — planning contracts/registry | PENDING (A-01 fixed; broader audit in progress) | PENDING (113 focused tests + ordinary CI PASS on e981efc; full backend regression and migration upgrade/downgrade pending) | PENDING | BLOCKED |
 | 2 — durable workflow | NOT STARTED | NOT STARTED | NOT STARTED | NOT STARTED |
 | 3 — tool adapters | NOT STARTED | NOT STARTED | NOT STARTED | NOT STARTED |
 | 4 — runtime integration | NOT STARTED | NOT STARTED | NOT STARTED | NOT STARTED |
@@ -79,3 +79,21 @@ docs/superpowers/reviews/YYYY-MM-DD-ai-assistant-v2-phase-N-review.md
 with: base SHA, final SHA, changed files, model identity per role, A/B/C statuses,
 commands and output, findings by severity, fixes/re-review references, reviewer
 sign-off, and explicit phase transition decision.
+
+
+## Latest evidence refresh — 2026-11-02
+
+- Candidate commit: `e981efcaba9d79e5af3dedd8c8fe95dcfe32e4ea`.
+- V2 phase-gates workflow: run `41410483225`, job `125162163827` succeeded.
+  Ruff passed; V2 planner/registry suite: **113 passed in 4.58s** on Python
+  3.13.17 / MySQL 8.0.46. The backend-regression job was skipped by the
+  fast-push policy; this is not full regression evidence.
+- Ordinary CI: run `41410483125`; backend and frontend jobs succeeded.
+  Frontend typecheck, script tests and production build passed; backend Ruff,
+  generated diagnostics/locale-map checks and compile check passed.
+- Gate B remains PENDING: full backend regression and isolated migration
+  upgrade/downgrade evidence are not present for this candidate.
+- Gate A remains PENDING: A-01 is fixed and tested; full threat-model and
+  caller-path review is not complete.
+- Gate C remains PENDING: separate GPT-6+ reviewer sign-off is still required.
+- Phase 1 remains BLOCKED. No Phase 2 work is authorized.
