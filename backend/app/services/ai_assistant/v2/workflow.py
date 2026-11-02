@@ -59,11 +59,13 @@ def _resolve_refs(value: Any, outputs: dict[str, Any]) -> Any:
 
 async def create_task(
     session: AsyncSession, *, user_id: int, conversation_id: int | None,
-    project_id: int | None, plan: TaskPlan,
+    project_id: int | None, plan: TaskPlan, request_text: str,
+    context: dict[str, Any] | None = None,
 ) -> AIWorkflowTask:
     payload = plan.model_dump(mode="json", by_alias=True)
     task = AIWorkflowTask(
         user_id=user_id, conversation_id=conversation_id, project_id=project_id,
+        request_text=request_text, context_json=context or {},
         goal=plan.goal, summary=plan.summary, plan_json=payload,
         status="needs_clarification" if plan.needs_input else "awaiting_approval",
     )
