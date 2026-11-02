@@ -345,7 +345,7 @@ async def execute_next_step(
         step = (await session.execute(
             select(AIWorkflowStep).where(
                 AIWorkflowStep.task_id == task.id,
-                AIWorkflowStep.step_key == step_key,
+                AIWorkflowStep.step_key == current_step_key,
             ).with_for_update()
         )).scalar_one()
         step.status = "failed"
@@ -360,7 +360,7 @@ async def execute_next_step(
         step = (await session.execute(
             select(AIWorkflowStep).where(
                 AIWorkflowStep.task_id == task.id,
-                AIWorkflowStep.step_key == step_key,
+                AIWorkflowStep.step_key == current_step_key,
             ).with_for_update()
         )).scalar_one()
         step.status = "failed"
