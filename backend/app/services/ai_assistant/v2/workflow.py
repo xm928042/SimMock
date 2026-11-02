@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.ai_workflow import AIWorkflowTask, AIWorkflowStep
@@ -79,6 +79,39 @@ async def create_task(
             status="awaiting_approval",
             idempotency_key=hashlib.sha256(
                 f"ai-v2:{user_id}:{task.id}:{step.step_id}".encode()
+            ).hexdigest(),
+        ))
+    await session.commit()
+    await session.refresh(task)
+    return task
+
+
+async def replace_plan(
+    session: AsyncSession, *, task_id: int, user_id: int, plan: TaskPlan,
+) -> AIWorkflowTask:
+    task = await owned_task(session, task_id=task_id, user_id=user_id, lock=True)
+    if task.status in {"running", "completed", "cancelled"}:
+        raise WorkflowError("plan_not_editable")
+    existing = await task_steps(session, task_id=task.id)
+    if any(step.status == "completed" for step in existing):
+        raise WorkflowError("plan_has_completed_steps")
+    payload = plan.model_dump(mode="json", by_alias=True)
+    await session.execute(delete(AIWorkflowStep).where(AIWorkflowStep.task_id == task.id))
+    task.plan_json = payload
+    task.goal = plan.goal
+    task.summary = plan.summary
+    task.plan_version += 1
+    task.status = "needs_clarification" if plan.needs_input else "awaiting_approval"
+    task.pause_requested = 0
+    task.cancel_requested = 0
+    await session.flush()
+    for step in plan.steps:
+        session.add(AIWorkflowStep(
+            task_id=task.id, step_key=step.step_id, tool_name=step.tool,
+            input_json=step.input, dependency_keys=step.depends_on,
+            status="awaiting_approval",
+            idempotency_key=hashlib.sha256(
+                f"ai-v2:{user_id}:{task.id}:{task.plan_version}:{step.step_id}".encode()
             ).hexdigest(),
         ))
     await session.commit()
