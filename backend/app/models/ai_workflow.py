@@ -26,6 +26,8 @@ class AIWorkflowTask(Base):
                          ondelete="SET NULL"), nullable=True, index=True)
     project_id = Column(Integer, ForeignKey("mockplat_projects.id", ondelete="SET NULL"),
                         nullable=True, index=True)
+    request_text = Column(Text, nullable=False)
+    context_json = Column(JSON, nullable=True)
     goal = Column(String(1000), nullable=False)
     summary = Column(String(1200), nullable=False, default="", server_default="")
     plan_json = Column(JSON, nullable=False)
