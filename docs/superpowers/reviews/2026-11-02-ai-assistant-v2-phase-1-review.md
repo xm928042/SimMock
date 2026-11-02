@@ -60,7 +60,11 @@ Still required for full Gate B:
 - focused V2 Ruff and pytest with exact counts/exit codes from the dedicated
   workflow on the current final phase-1 SHA (the workflow-run lookup available here
   only returns PR-triggered runs, so an empty result is not evidence of a push run);
-- at least five additional boundary tests (authored but not yet executed);
+- Five additional boundary cases were added in commit
+  d9957480c709b6504e54366991164b4e51ba41ac:
+  exact 4000-character request limit; scheme-relative route and boolean ID
+  rejection; duplicate nested JSON keys; non-object JSON root; unterminated
+  JSON fence. These tests are authored only and have NOT been executed.
 - full backend MySQL suite or a separately approved, evidence-based disposition;
 - migration upgrade/downgrade when a schema-changing phase is reached;
 - frontend typecheck/tests/build when frontend changes are introduced.
