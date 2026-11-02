@@ -165,9 +165,11 @@ async def rename_conversation(
 async def list_conversations(
     session: Annotated[AsyncSession, Depends(get_session)],
     current_user: Annotated[User, Depends(get_current_user)],
+    q: str = "",
+    limit: int = 50,
 ):
     return await conv_service.list_global_conversations(
-        session, user_id=current_user.id,
+        session, user_id=current_user.id, query=q, limit=limit,
     )
 
 
