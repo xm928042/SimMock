@@ -136,6 +136,7 @@ import AiAssistantTaskFeed from '@/components/assistant/AiAssistantTaskFeed.vue'
 import { planV2Task } from '@/api/aiAssistantV2'
 import { listMyAIConfigs, setMyAIConfig, type PersonalAIConfig } from '@/api/aiProviders'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { currentLocaleTag } from '@/locales'
 import { deleteAssistantConversation, renameAssistantConversation } from '@/api/aiAssistant'
 import { useAssistantStore, type ChatItem } from '@/stores/assistant'
 import { isNavigationIntent } from '@/utils/assistantIntents'
@@ -154,6 +155,7 @@ const openManual = inject<(anchor?: string) => void>('openManual', () => {})
 const openPersonalAiSettings = inject<() => void>('openPersonalAiSettings', () => {})
 
 const draft = ref('')
+const planning = ref(false)
 const historyOpen = ref(true)
 const historyQuery = ref('')
 const viewMode = ref<'chat' | 'tasks'>('chat')
@@ -177,7 +179,7 @@ const MESSAGE_LIMIT = 4000
 
 const canSend = computed(() => {
   const text = draft.value.trim()
-  if (!text) return false
+  if (!text || planning.value) return false
   // 导航不调用模型：无 AI 配置时「打开审计」也必须能发（C2 是读类能力）
   if (isNavigationIntent(text)) return true
   return store.config?.configured !== false
@@ -224,12 +226,14 @@ async function submit() {
     if (!ok && !draft.value) draft.value = text
     return
   }
+  planning.value = true
   try {
     const result = await planV2Task({
       message: text,
       project_id: store.context?.project_id ?? null,
       conversation_id: store.conversationId,
       context: store.context ?? {},
+      locale: currentLocaleTag(),
     })
     taskRefreshKey.value += 1
     viewMode.value = 'tasks'
@@ -237,6 +241,8 @@ async function submit() {
     await store.selectConversation(result.conversation_id)
   } catch {
     if (!draft.value) draft.value = text
+  } finally {
+    planning.value = false
   }
 }
 
