@@ -139,7 +139,7 @@ _WRITE_NEGATION_RE = re.compile(
     r"禁止|避免|别|勿|不应|不该|不能|不可|不可以|暂不|不准备|从不|不(?!但))"
 )
 _WRITE_NON_ACTION_START_RE = re.compile(
-    r"^\\s*(?:我)?(?:建议|推荐|研究|讨论|了解|说明|解释|介绍|讲解|查看|搜索|"
+    r"^\s*(?:我)?(?:建议|推荐|研究|讨论|了解|说明|解释|介绍|讲解|查看|搜索|"
     r"查询|询问|问问|回顾|复盘|整理|关于|正在|已经|已|刚刚|刚才|曾经|此前|"
     r"之前|完成了|已完成|当前在|正准备)"
 )
@@ -161,7 +161,7 @@ def _has_unnegated_verb(clause: str, verbs: tuple[str, ...], *, case_insensitive
 def _has_write_intent(text: str, nouns: tuple[str, ...], verbs: tuple[str, ...],
                       *, case_insensitive: bool = False) -> bool:
     """名词与动作必须出现在同一分句，且动作不是否定/讨论/回顾。"""
-    for clause in re.split(r"[，。；,;:：\\n!?！？]", text):
+    for clause in re.split(r"[，。；,;:：\n!?！？]", text):
         haystack = clause.lower() if case_insensitive else clause
         if any((n.lower() if case_insensitive else n) in haystack for n in nouns):
             if _has_unnegated_verb(clause, verbs, case_insensitive=case_insensitive):
