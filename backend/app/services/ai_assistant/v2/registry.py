@@ -42,6 +42,15 @@ def _annotation_models_are_strict(
     supertype = getattr(annotation, "__supertype__", None)
     if supertype is not None:
         return _annotation_models_are_strict(supertype, seen)
+    bound = getattr(annotation, "__bound__", None)
+    if bound is not None:
+        return _annotation_models_are_strict(bound, seen)
+    constraints = getattr(annotation, "__constraints__", ())
+    if constraints:
+        return all(
+            _annotation_models_are_strict(choice, seen)
+            for choice in constraints
+        )
     if isinstance(annotation, type) and issubclass(annotation, BaseModel):
         if annotation in seen:
             return True
