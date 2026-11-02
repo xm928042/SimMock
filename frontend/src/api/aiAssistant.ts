@@ -107,8 +107,10 @@ export interface AssistantStreamHandlers {
   onError: (message: string) => void
 }
 
-export async function listAssistantConversations(): Promise<AssistantConversation[]> {
-  const res = await api.get<AssistantConversation[]>(`${BASE}/conversations`)
+export async function listAssistantConversations(query = ''): Promise<AssistantConversation[]> {
+  const res = await api.get<AssistantConversation[]>(`${BASE}/conversations`, {
+    params: { q: query.trim().slice(0, 120), limit: 100 },
+  })
   return res.data
 }
 
