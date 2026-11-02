@@ -5,6 +5,11 @@ on:
     branches: [main, "m*"]
   pull_request:
 
+# 新提交取代同分支旧验证，避免多轮修复时积累并行 MySQL 全量测试。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   backend:
     runs-on: ubuntu-latest
@@ -63,17 +68,22 @@ jobs:
       - name: Ruff（仅 app/ 门禁）
         working-directory: backend
         run: .venv/bin/ruff check app/ 2>/dev/null || ruff check app/
-      - name: Pytest（MySQL 8：业务测试与 benchmark 守卫分开收集）
-        # tests/ 与 benchmark/tests/ 各自有不同职责的 conftest，不能从 backend 根目录
-        # 一次 pytest -q 收集；根目录收集会让 benchmark 的最小 Settings 环境与业务测试
-        # 的真实 MySQL fixtures 互相污染（见 adversarial-audit-loop-methodology.md §4.4）。
-        # 单进程：xdist 需要每 worker 一个独立库；CI service 只建 mockapi_test。
+      - name: Pytest（MySQL 8 业务测试）
+        # 与 tests/conftest.py 的安全契约一致：只通过 MOCKAPI_TEST_DB_URL 指定测试库，
+        # 不用应用运行期的 MOCKAPI_DB_URL（测试 conftest 会刻意忽略后者）。
+        # 业务套件约 2200 个用例；超时给出明确失败，不让 runner 无限占用。
+        timeout-minutes: 30
         working-directory: backend
         env:
-          MOCKAPI_DB_URL: mysql+aiomysql://root:root@127.0.0.1:13306/mockapi_test
-        run: |
-          pytest tests/ -q
-          pytest benchmark/tests/ -q
+          MOCKAPI_TEST_DB_URL: mysql+aiomysql://root:root@127.0.0.1:13306/mockapi_test
+        run: pytest tests/ -q
+
+      - name: Pytest（benchmark 纯逻辑守卫）
+        # 独立进程且不继承业务测试的 MySQL URL；benchmark/tests/conftest.py
+        # 自己提供最小 Settings，不连真实数据库（见审计方法论 §4.4）。
+        timeout-minutes: 10
+        working-directory: backend
+        run: pytest benchmark/tests/ -q
 
   frontend:
     runs-on: ubuntu-latest
