@@ -93,6 +93,8 @@ async def replace_plan(
     if task.status in {"running", "cancelling", "completed", "cancelled"}:
         raise WorkflowError("plan_not_editable")
     existing = await task_steps(session, task_id=task.id)
+    if any(step.status == "running" for step in existing):
+        raise WorkflowError("plan_has_running_step")
     if any(step.status == "completed" for step in existing):
         raise WorkflowError("plan_has_completed_steps")
     payload = plan.model_dump(mode="json", by_alias=True)
