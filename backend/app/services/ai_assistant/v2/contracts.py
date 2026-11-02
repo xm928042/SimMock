@@ -49,6 +49,8 @@ class ClarificationQuestion(StrictContract):
     def validate_safe_paths(self) -> "ClarificationQuestion":
         if self.field_path is not None and self.step_id is None:
             raise ValueError("field_path requires a target step_id")
+        if self.field_path is not None and not self.field_path.startswith("input."):
+            raise ValueError("field_path must start with input.")
         for path in (self.key, self.field_path):
             if path is None:
                 continue
