@@ -90,10 +90,15 @@ _ApiModel = _api_model()
 
 class ConversationCreate(BaseModel):
     title: str | None = None
+    selected_config_id: int | None = None
 
 
 class ConversationRename(BaseModel):
     title: str = Field(min_length=1, max_length=200)
+
+
+class ConversationModelSelection(BaseModel):
+    selected_config_id: int | None = None
 
 
 class ConversationRead(BaseModel):
@@ -103,6 +108,7 @@ class ConversationRead(BaseModel):
     title: str
     created_at: datetime
     updated_at: datetime
+    selected_config_id: int | None = None
 
 
 class AssistantStreamRequest(BaseModel):
@@ -141,8 +147,14 @@ async def create_conversation(
     session: Annotated[AsyncSession, Depends(get_session)],
     current_user: Annotated[User, Depends(get_current_user)],
 ):
+    if payload.selected_config_id is not None:
+        row = await session.get(AIConfig, payload.selected_config_id)
+        if (row is None or row.scope != "system"
+                or not row.allow_personal_use or not row.is_enabled):
+            raise AppError(ErrorCode.BAD_REQUEST, "该 AI 配置未开放个人使用")
     return await conv_service.create_global_conversation(
         session, user_id=current_user.id, title=payload.title or "",
+        selected_config_id=payload.selected_config_id,
     )
 
 
@@ -160,6 +172,27 @@ async def rename_conversation(
         session, conversation_id=conversation_id,
         user_id=current_user.id, title=payload.title,
     )
+
+@router.put(
+    "/conversations/{conversation_id}/model",
+    response_model=ConversationRead,
+)
+async def select_conversation_model(
+    conversation_id: int,
+    payload: ConversationModelSelection,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+):
+    if payload.selected_config_id is not None:
+        row = await session.get(AIConfig, payload.selected_config_id)
+        if (row is None or row.scope != "system"
+                or not row.allow_personal_use or not row.is_enabled):
+            raise AppError(ErrorCode.BAD_REQUEST, "该 AI 配置未开放个人使用")
+    return await conv_service.set_global_conversation_model(
+        session, conversation_id=conversation_id, user_id=current_user.id,
+        selected_config_id=payload.selected_config_id,
+)
+
 
 @router.get("/conversations", response_model=list[ConversationRead])
 async def list_conversations(
@@ -1589,6 +1622,7 @@ class V2PlanRequest(BaseModel):
     project_id: int | None = None
     context: dict[str, Any] = Field(default_factory=dict)
     locale: str = "zh-CN"
+    selected_config_id: int | None = None
 
 
 class V2PlanResponse(BaseModel):
@@ -1614,13 +1648,22 @@ async def plan_v2_task(
     from app.services.ai_usage import record_usage
 
     conversation = None
+    if payload.selected_config_id is not None:
+        selected_row = await session.get(AIConfig, payload.selected_config_id)
+        if (selected_row is None or selected_row.scope != "system"
+                or not selected_row.allow_personal_use or not selected_row.is_enabled):
+            raise AppError(ErrorCode.BAD_REQUEST, "所选 AI 配置已不可用，请重新选择")
     if payload.conversation_id is not None:
         conversation = await conv_service.get_owned_conversation(
             session, conversation_id=payload.conversation_id, user_id=current_user.id
         )
+        if "selected_config_id" in payload.model_fields_set:
+            conversation.selected_config_id = payload.selected_config_id
+            await session.commit()
     else:
         conversation = await conv_service.create_global_conversation(
-            session, user_id=current_user.id, title=payload.message[:50]
+            session, user_id=current_user.id, title=payload.message[:50],
+            selected_config_id=payload.selected_config_id,
         )
     target = await resolve_visible_project(session, current_user, payload.project_id)
     if payload.project_id is not None and target is None:
@@ -1628,6 +1671,7 @@ async def plan_v2_task(
     settings = await resolve_ai_settings(
         session, await session.get(Project, target) if target else None,
         user=current_user,
+        preferred_config_id=conversation.selected_config_id if target is None else None,
     )
     if settings is None:
         raise AppError(ErrorCode.BAD_REQUEST, "请先配置可用的 AI 模型")
