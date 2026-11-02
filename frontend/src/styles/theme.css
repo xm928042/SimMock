@@ -220,6 +220,52 @@ body,
   text-transform: uppercase;
 }
 
+/* 表格列操作：图标按钮统一尺寸，按钮组在操作列中居中。
+   .mp-op-wrap 作为 tooltip 的 inline-flex 锚点，避免 tooltip 贴窄缝弹出。 */
+.mp-ops {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.mp-op-wrap {
+  display: inline-flex;
+  align-items: center;
+}
+.mp-op {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: var(--mp-radius-sm);
+  background: transparent;
+  color: var(--mp-color-text-secondary);
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+.mp-op:hover {
+  background: var(--mp-color-bg-soft);
+  color: var(--mp-color-primary);
+}
+.mp-op.is-danger:hover {
+  background: #fef2f2;
+  color: var(--mp-color-danger);
+}
+.mp-op.is-disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+/* 主表和抽屉表格共用表头居中规则；不改变 body cell 的对齐方式。 */
+.mp-tbl-scroll th.el-table__cell > .cell,
+.mp-page th.el-table__cell > .cell,
+.el-drawer th.el-table__cell > .cell {
+  text-align: center;
+}
+
 .el-tag {
   border: none;
   font-weight: 500;
