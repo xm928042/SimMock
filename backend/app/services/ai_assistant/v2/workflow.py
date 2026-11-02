@@ -284,6 +284,23 @@ async def execute_next_step(
         return task
 
     steps = await task_steps(session, task_id=task.id)
+    # A worker may disappear after claiming a step. Since all current V2 executors
+    # perform their writes in this same DB transaction, an expired lease can be
+    # safely reclaimed: an uncommitted tool write is rolled back with the worker.
+    now = _utcnow()
+    for stale in steps:
+        if stale.status != "running":
+            continue
+        if stale.lease_expires_at is not None and stale.lease_expires_at > now:
+            continue
+        stale.lease_owner = None
+        stale.lease_expires_at = None
+        stale.error_code = "worker_lease_expired"
+        if stale.attempts >= MAX_ATTEMPTS:
+            stale.status = "failed"
+            stale.finished_at = now
+        else:
+            stale.status = "pending"
     by_key = {step.step_key: step for step in steps}
     outputs = {step.step_key: step.output_json for step in steps
                if step.status == "completed"}
