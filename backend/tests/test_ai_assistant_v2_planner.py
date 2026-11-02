@@ -1236,11 +1236,15 @@ def test_clarification_path_in_collection_union_requires_every_element_variant()
 
 
 def test_pep695_type_aliases_are_unwrapped_for_schema_checks():
+    type_alias_type = getattr(typing, "TypeAliasType", None)
+    if type_alias_type is None:
+        pytest.skip("PEP 695 type aliases require Python 3.12+")
+
     class LooseModel(BaseModel):
         value: str
 
-    LooseAlias = typing.TypeAliasType("LooseAlias", LooseModel)
-    BranchAliasType = typing.TypeAliasType("BranchAliasType", UnionBranchA)
+    LooseAlias = type_alias_type("LooseAlias", LooseModel)
+    BranchAliasType = type_alias_type("BranchAliasType", UnionBranchA)
 
     assert not _annotation_models_are_strict(LooseAlias, set())
     assert _annotation_field_path_exists(BranchAliasType, ["shared"])
