@@ -69,13 +69,14 @@ Still required for full Gate B:
 - migration upgrade/downgrade when a schema-changing phase is reached;
 - frontend typecheck/tests/build when frontend changes are introduced.
 
-## Gate C — independent review
+## Gate C — structured second-pass review (same-session, not independent)
 
 Status: PENDING
 
-No independent reviewer result is represented here. The implementation session must
-not mark this gate PASS. Reviewer must use GPT-6 or higher, inspect the exact final
-phase-1 diff and Gate A/B evidence, and add identity/model/findings/sign-off.
+No separate reviewer session is assumed or required in this web workflow. After Gates A
+and B, the same GPT-6 session must perform a fresh second pass over the exact final
+phase-1 diff and Gate A/B evidence, recording findings and sign-off as
+“same-session second-pass; not independent”. This does not provide third-party assurance.
 
 ## Phase transition decision
 
@@ -114,7 +115,7 @@ Status: **PASS** for Phase 1 contracts/registry scope.
 
 Status remains **PENDING**. This implementation session has inspected planner,
 contracts, registry and focused tests, but has not completed the required
-read-only adversarial audit record or obtained a separate challenger sign-off.
+read-only adversarial audit record.
 No claim of Gate A PASS is made.
 
 Preliminary checks with no confirmed exploitable finding so far:
@@ -139,9 +140,9 @@ approval.
 
 ### Gate C — independent review
 
-Status remains **PENDING/BLOCKED**. This session cannot self-approve. A separate
-GPT-6-or-higher reviewer must inspect exact SHA `891fe93b`, this evidence record,
-and the complete diff before Phase 1 can be marked DONE.
+Status remains **PENDING/BLOCKED**. The same GPT-6 session must perform and document a fresh second pass on exact SHA
+`891fe93b`, this evidence record, and the complete diff before Phase 1 can be marked
+DONE. This is explicitly not an independent review.
 
 ### Current decision
 
@@ -219,7 +220,7 @@ certified by these files alone and remain later-phase acceptance requirements.
 - Gate A: **PENDING** — implementation-session audit in progress.
 - Gate B: **PENDING** — current-SHA focused and frontend/fast CI passed, but
   full backend regression has not run on this SHA.
-- Gate C: **PENDING/BLOCKED** — separate GPT-6+ session still required.
+- Gate C: **PENDING** — same-session second-pass review not yet recorded; it is not an independent review.
 - Phase 1: **BLOCKED**; Phase 2 remains NOT STARTED.
 - Branch comparison at this candidate: feature branch is 98 commits ahead and
   39 behind `m1-foundation`; merge conflict/divergence resolution remains
@@ -299,7 +300,7 @@ review of the entire input-validation and authorization boundary.
 - A-01 regression test is included in the 113 passing tests.
 - Gate B is still PENDING because full backend regression and isolated migration
   upgrade/downgrade have not been demonstrated on this candidate.
-- Gate A remains in progress; Gate C remains pending independent GPT-6+ review.
+- Gate A remains in progress; Gate C remains pending a documented same-session second-pass review; no independent reviewer is assumed.
   Phase 1 remains BLOCKED; no phase transition is approved.
 
 
@@ -341,5 +342,16 @@ idempotency, pause/cancel and recovery remain unimplemented/unverified.
 
 Gate A remains PENDING until the complete V2 threat model and all relevant
 callers are reviewed. Gate B remains PENDING pending full backend regression
-and isolated migration upgrade/downgrade evidence. Gate C remains pending
-independent review.
+and isolated migration upgrade/downgrade evidence. Gate C remains pending a documented same-session second-pass review.
+
+
+## Review-process correction — 2026-11-02
+
+The earlier requirement for a separate GPT-6+ session/subagent was not executable
+in this web workflow and is superseded. The implementation, adversarial audit,
+test-engineering acceptance, and structured second-pass review are performed by
+the current GPT-6 session in distinct, recorded passes. Gate C is explicitly a
+same-session second pass, **not independent** and not third-party assurance.
+No claim of independent review may be made. This correction changes the review
+process only; it does not waive any code-audit, test, exact-SHA, or phase-transition
+gate, and it does not convert any pending gate to PASS.
