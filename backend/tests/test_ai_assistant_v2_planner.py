@@ -1,8 +1,9 @@
+import collections.abc
 """Pure-contract tests for the V2 task planner and tool registry."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Callable, Any
 
 import pytest
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -42,6 +43,14 @@ class TupleClarificationInput(BaseModel):
     variadic: tuple[UnionBranchA, ...]
     mixed_items: list[int | UnionBranchA]
     uniform_items: list[UnionBranchA | UnionBranchB]
+
+
+class GenericWrapperClarificationInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    model_type: type[UnionBranchA]
+    callback: Callable[[UnionBranchA], str]
+    annotated: Annotated[UnionBranchA, "schema metadata"]
+    mapped: collections.abc.Mapping[str, UnionBranchA | UnionBranchB]
 
 
 class CreateInput(BaseModel):
@@ -1185,4 +1194,22 @@ def test_clarification_path_in_collection_union_requires_every_element_variant()
     )
     assert not _input_field_path_exists(
         TupleClarificationInput, "input.uniform_items.only_a"
+    )
+
+
+def test_clarification_paths_only_traverse_known_generic_wrappers():
+    assert not _input_field_path_exists(
+        GenericWrapperClarificationInput, "input.model_type.shared"
+    )
+    assert not _input_field_path_exists(
+        GenericWrapperClarificationInput, "input.callback.shared"
+    )
+    assert _input_field_path_exists(
+        GenericWrapperClarificationInput, "input.annotated.shared"
+    )
+    assert _input_field_path_exists(
+        GenericWrapperClarificationInput, "input.mapped.shared"
+    )
+    assert not _input_field_path_exists(
+        GenericWrapperClarificationInput, "input.mapped.only_a"
     )

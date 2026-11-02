@@ -12,7 +12,7 @@ import inspect
 import re
 from dataclasses import dataclass, field
 import types
-from typing import Any, Awaitable, Callable, Literal, Union, get_args, get_origin
+from typing import Annotated, Any, Awaitable, Callable, Literal, Union, get_args, get_origin
 
 from pydantic import BaseModel, ValidationError
 
@@ -94,8 +94,11 @@ def _annotation_field_path_exists(annotation: Any, segments: list[str]) -> bool:
 
     origin = get_origin(annotation)
     args = get_args(annotation)
-    if origin is dict:
-        # The first remaining segment is a dynamic dictionary key. Continue
+    if origin is Annotated:
+        # Annotated wraps the actual value schema; metadata is not a field type.
+        return bool(args) and _annotation_field_path_exists(args[0], segments)
+    if origin in (dict, collections.abc.Mapping, collections.abc.MutableMapping):
+        # The first remaining segment is a dynamic mapping key. Continue
         # through the declared value type rather than treating all descendants
         # as valid (dict[str, str] must not accept input.meta.owner.name).
         value_type = args[1] if len(args) > 1 else Any
@@ -119,16 +122,22 @@ def _annotation_field_path_exists(annotation: Any, segments: list[str]) -> bool:
             _annotation_field_path_exists(arg, segments)
             for arg in args
         )
-    if origin in (list, set, frozenset, collections.abc.Sequence):
+    if origin in (
+        list,
+        set,
+        frozenset,
+        collections.abc.Sequence,
+        collections.abc.MutableSequence,
+        collections.abc.Iterable,
+        collections.abc.Collection,
+        collections.abc.Set,
+        collections.abc.MutableSet,
+    ):
         # A collection path traverses its element schema. If the element is a
         # union, the union handler above requires the field in every variant.
         return bool(args) and _annotation_field_path_exists(args[0], segments)
-    if origin is not None:
-        return any(
-            _annotation_field_path_exists(arg, segments)
-            for arg in args
-            if arg is not type(None)
-        )
+    # Unknown generic wrappers (e.g. type[Model] or Callable[..., Model]) do
+    # not imply that their type arguments are traversable object fields.
     return False
 
 
