@@ -47,6 +47,8 @@ yes((compiled.errors ?? []).length === 0,
 
 const render = compiled.code
 const setup = descriptor.scriptSetup.content
+const dockCode = readFileSync(`${root}src/components/assistant/AiAssistantDock.vue`, 'utf8')
+const storeCode = readFileSync(`${root}src/stores/assistant.ts`, 'utf8')
 
 // 预览失败必须提供恢复入口；恢复动作只能重新调用服务端 preview，不能签票或 apply。
 yes(render.includes('actionPreviewRetry'),
@@ -55,6 +57,10 @@ yes(render.includes('onRetry'),
   '重新核对按钮派发 retry 事件')
 yes(setup.includes("(e: 'retry'): void"),
   'ActionCard 显式声明 retry 事件')
+yes(dockCode.includes("@action-retry="),
+  '消息层把 retry 事件接入 dock')
+yes(/hydrateActionCard,/.test(storeCode),
+  'dock 可调用 store 的 preview-only hydrateActionCard')
 
 // ---------------------------------------------------------------------------
 // 确认面披露（审计 I-5）：四个目标字段必须真的渲染出来
