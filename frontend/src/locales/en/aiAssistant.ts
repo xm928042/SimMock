@@ -115,6 +115,7 @@ export default {
   v2Approve: 'Approve step',
   v2Pause: 'Pause task',
   v2Resume: 'Resume task',
+  v2Continue: 'Continue execution',
   v2Retry: 'Retry step',
   v2Cancel: 'Cancel task',
   v2Status: { draft: 'Draft', needs_clarification: 'Needs input', awaiting_approval: 'Awaiting approval', queued: 'Queued', running: 'Running', cancelling: 'Cancelling', completed: 'Completed', cancelled: 'Cancelled', failed: 'Failed', blocked: 'Blocked' },
