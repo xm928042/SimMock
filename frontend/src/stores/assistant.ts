@@ -618,6 +618,7 @@ export const useAssistantStore = defineStore('assistant', () => {
     stop,
     send,
     attachAction,
+    hydrateActionCard,
     grantAction,
     applyTemplateCard,
     applySqlCard,
