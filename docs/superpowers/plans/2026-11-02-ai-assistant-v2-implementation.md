@@ -2,7 +2,7 @@
 
 Base branch: m1-foundation
 Work branch: feature/ai-assistant-v2
-Status: Phase 1 implementation committed; phase gate BLOCKED pending test execution and independent review
+Status: Phase 1 implementation committed; phase gate BLOCKED pending test execution and independent review. A separate V1 frontend reliability patch series is underway; it does not satisfy the V2 task-workspace deliverable.
 
 ## Phase 1 — Planning contracts and registry foundation
 
@@ -122,7 +122,10 @@ See docs/superpowers/specs/2026-11-02-ai-assistant-v2-architecture.md §10 and
 - No next phase starts until all three are PASS.
 
 Current status: Phase 1 is committed, but its test run and independent review are
-not yet evidenced. Phase 2 and frontend implementation have not started.
+not yet evidenced. Phase 2 has not started. V1 frontend reliability fixes (stream
+abort isolation and dock flex-layout protection) are being committed separately on
+the work branch; the dedicated Phase 5 V2 task-workspace architecture and components
+have not started and remain gated by the mandatory phase policy.
 
 ### CI evidence (2026-11-02)
 
