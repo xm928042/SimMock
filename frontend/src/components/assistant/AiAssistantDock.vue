@@ -53,7 +53,14 @@
       <div class="ai-content">
         <aside v-if="historyOpen" class="ai-history">
           <div class="ai-history-head"><strong>{{ t('aiAssistant.history') }}</strong><button class="ai-icon-btn" type="button" @click="historyOpen = false"><el-icon><Close /></el-icon></button></div>
-          <el-input v-model="historyQuery" size="small" clearable :placeholder="t('aiAssistant.searchHistory', '搜索会话…')" />
+          <el-input
+            v-model="historyQuery"
+            size="small"
+            clearable
+            :placeholder="t('aiAssistant.searchHistory', '搜索会话…')"
+            @keydown.enter.prevent="searchHistory"
+            @clear="searchHistory"
+          />
           <div class="ai-history-list">
             <template v-for="group in conversationGroups" :key="group.key">
               <div class="history-group-title">{{ group.label }}</div>
@@ -178,7 +185,7 @@ const taskRefreshKey = ref(0)
 const modelOptions = ref<PersonalAIConfig[]>([])
 const editingConversationId = ref<number | null>(null)
 const editingTitle = ref('')
-const filteredConversations = computed(() => store.conversations.filter((item) => (item.title || '').toLowerCase().includes(historyQuery.value.trim().toLowerCase())))
+const filteredConversations = computed(() => store.conversations)
 const conversationGroups = computed(() => {
   const today = new Date()
   today.setHours(0, 0, 0, 0)
@@ -316,6 +323,12 @@ async function onModelSelect(command: string | number | object) {
 function onNavigate(name: string) {
   void router.push({ name })
   store.closeAssistant()
+}
+
+async function searchHistory() {
+  try {
+    await store.refreshConversations(historyQuery.value)
+  } catch { /* shared API interceptor */ }
 }
 
 function formatHistoryTime(value: string): string {
