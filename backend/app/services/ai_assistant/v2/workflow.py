@@ -248,16 +248,39 @@ async def execute_next_step(
             raise WorkflowError("invalid_tool_result")
         json.dumps(result, ensure_ascii=False, allow_nan=False)
     except WorkflowError as exc:
+        await session.rollback()
+        task = await owned_task(session, task_id=task_id, user_id=user_id, lock=True)
+        step = (await session.execute(
+            select(AIWorkflowStep).where(
+                AIWorkflowStep.task_id == task.id,
+                AIWorkflowStep.step_key == step_key,
+            ).with_for_update()
+        )).scalar_one()
         step.status = "failed"
         step.error_code = exc.code
+        step.finished_at = _utcnow()
+        step.lease_owner = None
+        step.lease_expires_at = None
+        await session.commit()
     except Exception:
+        await session.rollback()
+        task = await owned_task(session, task_id=task_id, user_id=user_id, lock=True)
+        step = (await session.execute(
+            select(AIWorkflowStep).where(
+                AIWorkflowStep.task_id == task.id,
+                AIWorkflowStep.step_key == step_key,
+            ).with_for_update()
+        )).scalar_one()
         step.status = "failed"
         step.error_code = "tool_execution_failed"
+        step.finished_at = _utcnow()
+        step.lease_owner = None
+        step.lease_expires_at = None
+        await session.commit()
     else:
         step.output_json = result
         step.status = "completed"
         step.error_code = None
-    finally:
         step.finished_at = _utcnow()
         step.lease_owner = None
         step.lease_expires_at = None
