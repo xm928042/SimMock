@@ -25,6 +25,7 @@
           <small v-else>{{ t('aiAssistant.v2ClarificationHint') }}</small>
         </div>
         <el-button
+          v-if="task.status === 'needs_clarification'"
           size="small"
           type="primary"
           :disabled="!canSubmitClarifications(task)"
