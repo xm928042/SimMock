@@ -119,6 +119,7 @@ class AssistantStreamRequest(BaseModel):
     message: str = Field(min_length=1)
     locale: str = "zh-CN"
     context: dict[str, Any] = Field(default_factory=dict)
+    selected_config_id: int | None = None
 
 
 class AssistantConfigRead(BaseModel):
@@ -266,12 +267,18 @@ async def assistant_stream(
     # as the V2 planner. Never forward arbitrary client context into the runner.
     from app.services.ai_assistant.v2.planner import _safe_page_context
     safe_context = _safe_page_context(payload.context)
+    if payload.selected_config_id is not None:
+        selected_row = await session.get(AIConfig, payload.selected_config_id)
+        if (selected_row is None or selected_row.scope != "system"
+                or not selected_row.allow_personal_use or not selected_row.is_enabled):
+            raise AppError(ErrorCode.BAD_REQUEST, "所选 AI 配置已不可用，请重新选择")
     turn = await run_assistant_turn(
         session, current_user,
         conversation_id=payload.conversation_id,
         message=text,
         locale=payload.locale,
         context=safe_context,
+        selected_config_id=payload.selected_config_id,
     )
 
     async def gen():
