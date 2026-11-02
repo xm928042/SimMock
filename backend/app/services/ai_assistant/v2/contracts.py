@@ -17,15 +17,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 _STEP_ID = re.compile(r"^[a-z][a-z0-9_-]{0,47}$")
 _TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}(?:\.[a-z][a-z0-9_]{0,63}){1,3}$")
-# Bound untrusted model output before JSON parsing or Pydantic validation.
-MAX_PLAN_JSON_CHARS = 64_000
-# Only simple object keys / array indexes are addressable. Magic object-prototype
-# names, JSON Pointer escapes and paths deeper than eight segments are rejected.
+# Restrict output pointers to simple object keys / array indexes, and reject
+# magic prototype names, JSON Pointer escapes and paths deeper than eight segments.
 _OUTPUT_PATH = re.compile(
     r"^/(?!__)(?!constructor(?:/|$))(?!prototype(?:/|$))[A-Za-z0-9_-]{1,80}"
     r"(?:/(?!__)(?!constructor(?:/|$))(?!prototype(?:/|$))[A-Za-z0-9_-]{1,80}){0,7}$"
 )
-_OUTPUT_PATH = re.compile(r"^/[A-Za-z0-9_.-]{1,128}(?:/[A-Za-z0-9_.-]{1,128}){0,7}$")
 _FIELD_PATH = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}(?:\.[A-Za-z][A-Za-z0-9_-]{0,63}){0,7}$")
 MAX_PLAN_JSON_CHARS = 65_536
 
