@@ -17,7 +17,12 @@ from app.services.ai_assistant.v2.contracts import (
     parse_task_plan,
 )
 from app.services.ai_assistant.v2.planner import build_planner_messages, parse_and_review_plan
-from app.services.ai_assistant.v2.registry import ToolDefinition, ToolRegistry, _input_field_path_exists
+from app.services.ai_assistant.v2.registry import (
+    ToolDefinition,
+    ToolRegistry,
+    _annotation_field_path_exists,
+    _input_field_path_exists,
+)
 
 
 class UnionBranchA(BaseModel):
@@ -51,14 +56,10 @@ BranchAlias = NewType("BranchAlias", UnionBranchA)
 
 class GenericWrapperClarificationInput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    model_type: type[UnionBranchA]
+    model_class: type[UnionBranchA]
     callback: Callable[[UnionBranchA], str]
     annotated: Annotated[UnionBranchA, "schema metadata"]
     mapped: collections.abc.Mapping[str, UnionBranchA | UnionBranchB]
-    alias: BranchAlias
-    iterator: Iterator[UnionBranchA]
-    generator: Generator[UnionBranchA, None, None]
-    sequence: Sequence[UnionBranchA]
 
 
 class CreateInput(BaseModel):
@@ -1221,15 +1222,9 @@ def test_clarification_paths_only_traverse_known_generic_wrappers():
     assert not _input_field_path_exists(
         GenericWrapperClarificationInput, "input.mapped.dynamic_key.only_a"
     )
-    assert _input_field_path_exists(
-        GenericWrapperClarificationInput, "input.alias.shared"
+    assert _annotation_field_path_exists(BranchAlias, ["shared"])
+    assert _annotation_field_path_exists(Iterator[UnionBranchA], ["shared"])
+    assert _annotation_field_path_exists(
+        Generator[UnionBranchA, None, None], ["shared"]
     )
-    assert _input_field_path_exists(
-        GenericWrapperClarificationInput, "input.iterator.shared"
-    )
-    assert _input_field_path_exists(
-        GenericWrapperClarificationInput, "input.generator.shared"
-    )
-    assert _input_field_path_exists(
-        GenericWrapperClarificationInput, "input.sequence.shared"
-    )
+    assert _annotation_field_path_exists(Sequence[UnionBranchA], ["shared"])
