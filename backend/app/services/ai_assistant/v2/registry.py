@@ -76,12 +76,19 @@ def _input_key_to_model_field(model: type[BaseModel], key: str) -> str | None:
 
 def _annotation_field_path_exists(annotation: Any, segments: list[str]) -> bool:
     """Resolve a path through unions, containers and nested Pydantic models."""
-    if not segments or annotation is Any:
+    if not segments:
         return True
+    if annotation is Any:
+        # Any is a terminal value, not a recursively declared object schema.
+        # A dynamic dict key may target that value, but must not invent
+        # additional nested fields beneath it.
+        return False
     if isinstance(annotation, type) and issubclass(annotation, BaseModel):
         return _model_field_path_exists(annotation, segments)
     if annotation is dict:
-        return True
+        # An unparameterized dict declares one dynamic key, not arbitrary
+        # nested object paths.
+        return len(segments) == 1
 
     origin = get_origin(annotation)
     args = get_args(annotation)
