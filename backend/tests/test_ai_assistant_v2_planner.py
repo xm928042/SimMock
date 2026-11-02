@@ -1039,3 +1039,50 @@ def test_registry_delete_must_not_use_conversation_grant():
 def test_registry_manifest_pins_schema_version():
     manifest = _registry().model_manifest()
     assert manifest[0]["schema_version"] == "1"
+
+
+def test_planner_accepts_request_at_exact_character_limit():
+    request = "x" * 4000
+    messages = build_planner_messages(
+        request=request,
+        context=None,
+        registry=_registry(),
+    )
+    assert request in messages[1]["content"]
+
+
+def test_planner_context_rejects_scheme_relative_route_and_boolean_project_id():
+    messages = build_planner_messages(
+        request="Read project details.",
+        context={
+            "route": "//attacker.example/projects/17",
+            "project_id": True,
+        },
+        registry=_registry(),
+    )
+    body = messages[1]["content"]
+    assert '"route"' not in body
+    assert '"project_id"' not in body
+    assert "attacker.example" not in body
+
+
+def test_parse_task_plan_rejects_duplicate_keys_inside_nested_objects():
+    raw = (
+        '{"plan_version":"2","goal":"safe","summary":"x","steps":['
+        '{"step_id":"step_a","tool":"project.create","title":"Create",'
+        '"input":{"metadata":{"owner":"first","owner":"second"}}}]}'
+    )
+    with pytest.raises(TaskPlanValidationError, match="contract"):
+        parse_task_plan(raw)
+
+
+def test_parse_task_plan_rejects_non_object_json_root():
+    with pytest.raises(TaskPlanValidationError, match="contract"):
+        parse_task_plan('[{"goal":"not a task plan"}]')
+
+
+def test_parse_task_plan_rejects_unterminated_json_fence():
+    raw = ' ```json\n{"plan_version":"2","goal":"x","summary":"y","steps":[]}'
+    with pytest.raises(TaskPlanValidationError, match="invalid JSON fence"):
+        parse_task_plan(raw)
+
