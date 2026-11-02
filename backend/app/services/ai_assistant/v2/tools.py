@@ -114,7 +114,7 @@ def build_registry(session, user) -> ToolRegistry:
     registry.register(ToolDefinition(
         name="api.create", description="Create an API endpoint inside an authorized project.",
         input_model=ApiCreateInput, action="create", required_rbac="project.write",
-        capability="api", grant_mode="conversation_grant", grant_action="create",
+        capability="project", grant_mode="conversation_grant", grant_action="create",
         approval="per_step", requires_project=True, executor=create_api,
     ))
     registry.register(ToolDefinition(
