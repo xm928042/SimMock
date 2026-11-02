@@ -810,6 +810,7 @@ CREATE TABLE mockplat_ai_workflow_tasks (
   plan_version INT NOT NULL DEFAULT 1,
   status VARCHAR(32) NOT NULL DEFAULT 'draft',
   cancel_requested INT NOT NULL DEFAULT 0,
+  pause_requested INT NOT NULL DEFAULT 0,
   lease_owner VARCHAR(100) NULL,
   lease_expires_at DATETIME NULL,
   last_error_code VARCHAR(80) NULL,
