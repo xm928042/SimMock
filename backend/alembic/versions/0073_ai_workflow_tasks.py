@@ -14,31 +14,13 @@ branch_labels = None
 depends_on = None
 
 
-def _db_has_fks() -> bool:
-    return bool(op.get_bind().execute(sa.text(
-        "SELECT 1 FROM information_schema.KEY_COLUMN_USAGE "
-        "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME LIKE 'mockplat_%' "
-        "AND REFERENCED_TABLE_NAME IS NOT NULL LIMIT 1"
-    )).first())
-
-
-def _col(name, type_, *, fk=None, ondelete=None, **kw):
-    args = [type_]
-    if _db_has_fks() and fk:
-        args.append(sa.ForeignKey(fk, ondelete=ondelete))
-    return sa.Column(name, *args, **kw)
-
-
 def upgrade() -> None:
     op.create_table(
         "mockplat_ai_workflow_tasks",
         sa.Column("id", sa.Integer(), primary_key=True, autoincrement=True),
-        _col("user_id", sa.Integer(), fk="mockplat_users.id",
-             ondelete="CASCADE", nullable=False),
-        _col("conversation_id", sa.Integer(), fk="mockplat_ai_conversations.id",
-             ondelete="SET NULL", nullable=True),
-        _col("project_id", sa.Integer(), fk="mockplat_projects.id",
-             ondelete="SET NULL", nullable=True),
+        sa.Column("user_id", sa.Integer(), nullable=False),
+        sa.Column("conversation_id", sa.Integer(), nullable=True),
+        sa.Column("project_id", sa.Integer(), nullable=True),
         sa.Column("goal", sa.String(1000), nullable=False),
         sa.Column("summary", sa.String(1200), nullable=False, server_default=""),
         sa.Column("plan_json", sa.JSON(), nullable=False),
@@ -68,8 +50,7 @@ def upgrade() -> None:
     op.create_table(
         "mockplat_ai_workflow_steps",
         sa.Column("id", sa.Integer(), primary_key=True, autoincrement=True),
-        _col("task_id", sa.Integer(), fk="mockplat_ai_workflow_tasks.id",
-             ondelete="CASCADE", nullable=False),
+        sa.Column("task_id", sa.Integer(), nullable=False),
         sa.Column("step_key", sa.String(48), nullable=False),
         sa.Column("tool_name", sa.String(120), nullable=False),
         sa.Column("schema_version", sa.String(16), nullable=False, server_default="1"),
