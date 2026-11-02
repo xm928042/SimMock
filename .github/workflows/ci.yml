@@ -3,7 +3,17 @@ name: CI
 on:
   push:
     branches: [main, "m*", "feature/**"]
+    paths:
+      - "backend/**"
+      - "frontend/**"
+      - "pyproject.toml"
+      - ".github/workflows/**"
   pull_request:
+    paths:
+      - "backend/**"
+      - "frontend/**"
+      - "pyproject.toml"
+      - ".github/workflows/**"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
