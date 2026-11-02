@@ -1,20 +1,15 @@
 <!--
   根组件 - router-view + 全局浮层。
   全局布局 (导航条 / 侧栏) 放到 components/AppShell.vue 里，由具体页面按需引用；
-  这里只放**所有页面共用**的东西：用户手册抽屉（助手要能引用它的锚点，
-  所以它必须挂在 AppShell 之外、登录后任何页面都在的层）。
+  这里只放**所有页面共用**的浮层：个人 AI 配置对话框和用户手册抽屉。
+  V2 助手工作区是独立路由，不在每个页面重复挂载。
 -->
 <template>
   <router-view />
-  <!--
-    全局 AI 助手：登录后每个页面都在（含不经过 AppShell 的页面），
-    登录页不挂 —— 那里既没有 token，也没有可携带的上下文。
-  -->
 
   <!--
-    个人 AI 配置：从助手面板的「去设置」或右上角用户菜单打开。
-    必须挂在 AppShell 之外 —— 助手面板在非 AppShell 页面也在，而 /settings
-    是 requiresAdmin 路由，非管理员跳过去会被弹回项目列表（死路）。
+    个人 AI 配置：从右上角用户菜单打开。挂在 AppShell 之外，确保所有登录页
+    都能显示该对话框。
   -->
   <PersonalAiSettings v-if="showDock" v-model:visible="personalAiVisible" />
   <!--
@@ -43,11 +38,11 @@ const authStore = useAuthStore()
 
 const showDock = computed(() => route.name !== 'login' && !!authStore.token)
 
-// 深层组件（HelpIcon / ExampleEditor / 助手面板）统一走这个注入键；
+// 深层组件（HelpIcon / ExampleEditor）统一走这个注入键；
 // 键名与三处 inject 逐字一致，守卫见 scripts/manual-provider.test.mts
 provide('openManual', manual.open)
 
-// 个人 AI 配置由 AppShell 的用户菜单与助手面板的「去设置」共用；
+// 个人 AI 配置由 AppShell 的用户菜单打开；
 // 守卫见 scripts/ai-assistant-dock.test.mts
 const personalAiVisible = ref(false)
 provide('openPersonalAiSettings', () => { personalAiVisible.value = true })
