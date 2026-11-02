@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import collections.abc
 
-from typing import Annotated, Callable, Any
+from typing import Annotated, Callable, Any, Generator, Iterator, NewType, Sequence
 
 import pytest
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -46,12 +46,19 @@ class TupleClarificationInput(BaseModel):
     uniform_items: list[UnionBranchA | UnionBranchB]
 
 
+BranchAlias = NewType("BranchAlias", UnionBranchA)
+
+
 class GenericWrapperClarificationInput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     model_type: type[UnionBranchA]
     callback: Callable[[UnionBranchA], str]
     annotated: Annotated[UnionBranchA, "schema metadata"]
     mapped: collections.abc.Mapping[str, UnionBranchA | UnionBranchB]
+    alias: BranchAlias
+    iterator: Iterator[UnionBranchA]
+    generator: Generator[UnionBranchA, None, None]
+    sequence: Sequence[UnionBranchA]
 
 
 class CreateInput(BaseModel):
@@ -1213,4 +1220,16 @@ def test_clarification_paths_only_traverse_known_generic_wrappers():
     )
     assert not _input_field_path_exists(
         GenericWrapperClarificationInput, "input.mapped.dynamic_key.only_a"
+    )
+    assert _input_field_path_exists(
+        GenericWrapperClarificationInput, "input.alias.shared"
+    )
+    assert _input_field_path_exists(
+        GenericWrapperClarificationInput, "input.iterator.shared"
+    )
+    assert _input_field_path_exists(
+        GenericWrapperClarificationInput, "input.generator.shared"
+    )
+    assert _input_field_path_exists(
+        GenericWrapperClarificationInput, "input.sequence.shared"
     )
