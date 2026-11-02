@@ -56,7 +56,7 @@ import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { approveV2Step, cancelV2Task, grantV2Step, listV2Tasks, pauseV2Task, resumeV2Task, retryV2Step, runV2TaskStep, updateV2TaskPlan, type V2Task, type V2Step } from '@/api/aiAssistantV2'
 
-const props = defineProps<{ refreshKey: number }>()
+const props = defineProps<{ refreshKey: number; conversationId: number | null }>()
 const emit = defineEmits<{ (e: 'updated'): void }>()
 const { t } = useI18n()
 const tasks = ref<V2Task[]>([])
@@ -67,11 +67,11 @@ let timer: ReturnType<typeof setInterval> | undefined
 async function refresh() {
   loading.value = true
   try {
-    tasks.value = await listV2Tasks()
+    tasks.value = await listV2Tasks(props.conversationId)
     for (const task of tasks.value) planDrafts.value[task.id] ??= JSON.stringify(task.plan, null, 2)
   } finally { loading.value = false }
 }
-watch(() => props.refreshKey, () => { void refresh() })
+watch(() => [props.refreshKey, props.conversationId] as const, () => { void refresh() })
 async function savePlan(task: V2Task) {
   try {
     const plan = JSON.parse(planDrafts.value[task.id] || '') as Record<string,unknown>
