@@ -257,10 +257,10 @@ def plan_capability(message: str, context: dict[str, Any] | None = None) -> Plan
                     or _CREATE_NON_ACTION_PREFIX_RE.search(prefix)):
                 continue
             keyword = extract_delete_keyword(clause)
-            # 对象类型只从关键词之前的短语判断，不能把目标自身的名字当对象词：
-            # 「删除变量 api_key」里的 api 是变量名，不是 API 对象类型。
-            keyword_at = clause.find(keyword) if keyword else -1
-            object_hint = clause[:keyword_at] if keyword_at >= 0 else clause
+            # 从整句中剔除定位关键词后判断对象类型：对象词可能出现在目标前
+            # （「删除变量 t7」），也可能出现在目标后（「把 g1 这个变量删掉」）。
+            # 先剔除目标可避免「删除变量 api_key」把变量名中的 api 误判为 API。
+            object_hint = clause.replace(keyword, "", 1) if keyword else clause
             object_types: list[str] = []
             if "变量" in object_hint:
                 object_types.append("bank_variable")
