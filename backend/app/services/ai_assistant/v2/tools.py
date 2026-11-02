@@ -92,6 +92,8 @@ class TemplateCreateInput(StrictContract):
             raise ValueError("upstream_api_id and upstream_response_field must be provided together")
         if self.upstream_api_id is None and not self.response_body:
             raise ValueError("response_body is required unless an upstream response field is configured")
+        if self.upstream_api_id is not None and self.response_format != "json":
+            raise ValueError("upstream field templates currently require JSON response format")
         return self
 
 
