@@ -1208,7 +1208,7 @@ def test_clarification_path_in_collection_union_requires_every_element_variant()
 
 def test_clarification_paths_only_traverse_known_generic_wrappers():
     assert not _input_field_path_exists(
-        GenericWrapperClarificationInput, "input.model_type.shared"
+        GenericWrapperClarificationInput, "input.model_class.shared"
     )
     assert not _input_field_path_exists(
         GenericWrapperClarificationInput, "input.callback.shared"
