@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_session
 from app.deps import get_current_user
 from app.models.ai_config import AIConfig
+from app.models.ai_conversation import AIMessage
 from app.models.project import Project
 from app.models.user import User
 from app.services.ai_assist import resolve_ai_settings
@@ -1645,6 +1646,26 @@ async def plan_v2_task(
         project_id=target, plan=plan, request_text=payload.message,
         context=safe_context,
     )
+    # V2 planning is part of the global assistant conversation, not an isolated
+    # task page. Persist both turns so history switching can restore the prompt
+    # and the generated plan summary alongside the durable task record.
+    session.add(AIMessage(
+        conversation_id=conversation.id,
+        role="user",
+        content=payload.message,
+        context=safe_context,
+    ))
+    session.add(AIMessage(
+        conversation_id=conversation.id,
+        role="assistant",
+        content=plan.summary,
+        context=safe_context,
+        ai_config_id=settings.ai_config_id,
+        meta={"workflow_task_id": task.id, "workflow_status": task.status,
+              "goal": task.goal},
+    ))
+    conversation.updated_at = datetime.now().astimezone()
+    await session.commit()
     if review.blocking_errors:
         # Persist invalid proposals as blocked tasks so the original prompt, plan
         # and diagnostics remain editable instead of disappearing in an HTTP error.
