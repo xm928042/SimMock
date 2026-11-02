@@ -843,6 +843,7 @@ async def run_assistant_turn(
     locale: str,
     context: dict[str, Any] | None = None,
     selected_config_id: int | None = None,
+    selected_config_provided: bool = False,
 ) -> AssistantTurn:
     ctx = context or {}
     text = message or ""
@@ -856,7 +857,7 @@ async def run_assistant_turn(
         conv = await get_owned_conversation(
             session, conversation_id=conversation_id, user_id=user.id,
         )
-        if selected_config_id is not None:
+        if selected_config_provided:
             conv.selected_config_id = selected_config_id
             await session.commit()
 
