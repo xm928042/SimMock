@@ -67,6 +67,9 @@ class AIConversation(Base):
     )
     # 默认取首条意图前 50 字，便于历史列表辨认
     title = Column(String(200), nullable=False)
+    # Per-conversation personal model selection; null means system default.
+    # Deliberately no FK to preserve the repository's zero-FK bootstrap schema.
+    selected_config_id = Column(Integer, nullable=True)
     # 2026-09-29：关联到操作资产，让「该操作的上一次执行记录」可查。
     # 可空：新建操作在保存前没有 id；非本项目的操作由路由层显式查 project_id
     # 校验（两者之间没有 ORM relationship，纯 FK 挡不住跨项目绑定）。
