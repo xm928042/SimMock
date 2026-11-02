@@ -50,7 +50,6 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { ElMessage } from 'element-plus'
 import { approveV2Step, cancelV2Task, grantV2Step, listV2Tasks, planV2Task, runV2TaskStep, type V2Task, type V2Step } from '@/api/aiAssistantV2'
 
 const { t } = useI18n()
