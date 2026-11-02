@@ -227,6 +227,10 @@ async def assistant_stream(
     text = payload.message
     if len(text) > MESSAGE_LIMIT:
         text = text[-MESSAGE_LIMIT:]
+    # The V1 navigation/query path uses the same strict page-context allowlist
+    # as the V2 planner. Never forward arbitrary client context into the runner.
+    from app.services.ai_assistant.v2.planner import _safe_page_context
+    safe_context = _safe_page_context(payload.context)
     turn = await run_assistant_turn(
         session, current_user,
         conversation_id=payload.conversation_id,
