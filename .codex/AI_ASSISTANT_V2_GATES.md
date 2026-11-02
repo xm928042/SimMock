@@ -65,7 +65,7 @@ Only changes needed to complete or repair the current phase are permitted.
 
 | Phase | Adversarial audit | Test engineering | Independent review | Phase status |
 |---|---|---|---|---|
-| 1 — planning contracts/registry | PENDING | PENDING | PENDING | BLOCKED |
+| 1 — planning contracts/registry | PENDING | PASS (891fe93b) | PENDING | BLOCKED |
 | 2 — durable workflow | NOT STARTED | NOT STARTED | NOT STARTED | NOT STARTED |
 | 3 — tool adapters | NOT STARTED | NOT STARTED | NOT STARTED | NOT STARTED |
 | 4 — runtime integration | NOT STARTED | NOT STARTED | NOT STARTED | NOT STARTED |
