@@ -81,6 +81,18 @@ async def list_messages(
     return list(rows)
 
 
+
+async def rename_global_conversation(
+    session: AsyncSession, *, conversation_id: int, user_id: int, title: str,
+) -> AIConversation:
+    conv = await get_owned_conversation(
+        session, conversation_id=conversation_id, user_id=user_id,
+    )
+    conv.title = (title or "").strip()[:MAX_TITLE_LEN]
+    await session.commit()
+    await session.refresh(conv)
+    return conv
+
 async def delete_global_conversation(
     session: AsyncSession, *, conversation_id: int, user_id: int,
 ) -> None:
