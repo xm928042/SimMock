@@ -145,7 +145,7 @@ def build_registry(session, user) -> ToolRegistry:
         approval="per_step", requires_project=True, executor=create_api,
     ))
     registry.register(ToolDefinition(
-        name="template.create", description="Create a response template for an API. Use ${faker.user_name()} for a random username. To copy a previous API response field, set upstream_api_id to a typed step-output reference, upstream_response_field to the field name, and output_field to the returned field name. The server creates a snapshot-backed upstream.api reference; calls must share X-Mock-Session. response_body must be valid JSON text when response_format is json.",
+        name="api_example.create", description="Create a response template for an API. Use ${faker.user_name()} for a random username. To copy a previous API response field, set upstream_api_id to a typed step-output reference, upstream_response_field to the field name, and output_field to the returned field name. The server creates a snapshot-backed upstream.api reference; calls must share X-Mock-Session. response_body must be valid JSON text when response_format is json.",
         input_model=TemplateCreateInput, action="create", required_rbac="project.write",
         capability="response_template", grant_mode="conversation_grant",
         grant_action="create", approval="per_step", requires_project=True,
