@@ -252,6 +252,13 @@ export const useAssistantStore = defineStore('assistant', () => {
           },
         },
       )
+    } catch {
+      // fetch/SSE 传输异常也必须收敛成失败结果：否则 submit() 的 await 会抛出，
+      // 已清空的输入草稿无法按 boolean=false 路径恢复。
+      if (!controller?.signal.aborted) {
+        settled = true
+        reply.error = ''
+      }
     } finally {
       const aborted = controller?.signal.aborted ?? false
       // 既没 done 也没 error 又没被用户停止：流提前断了，别让气泡永远 pending
