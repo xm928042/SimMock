@@ -35,6 +35,13 @@ class UnionClarificationInput(BaseModel):
     payload: UnionBranchA | UnionBranchB
 
 
+class TupleClarificationInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    mixed: tuple[int, UnionBranchA]
+    uniform: tuple[UnionBranchA, UnionBranchB]
+    variadic: tuple[UnionBranchA, ...]
+
+
 class CreateInput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     name: str = Field(min_length=3, max_length=40)
@@ -1159,3 +1166,9 @@ def test_clarification_path_in_union_requires_field_in_every_variant():
     assert _input_field_path_exists(UnionClarificationInput, "input.payload.shared")
     assert not _input_field_path_exists(UnionClarificationInput, "input.payload.only_a")
     assert not _input_field_path_exists(UnionClarificationInput, "input.payload.only_b")
+
+
+def test_clarification_path_in_fixed_tuple_requires_every_position_to_support_it():
+    assert not _input_field_path_exists(TupleClarificationInput, "input.mixed.shared")
+    assert _input_field_path_exists(TupleClarificationInput, "input.uniform.shared")
+    assert _input_field_path_exists(TupleClarificationInput, "input.variadic.shared")
