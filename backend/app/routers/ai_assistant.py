@@ -1784,3 +1784,34 @@ async def retry_v2_task_step(
     except V2WorkflowError as exc:
         raise AppError(ErrorCode.BAD_REQUEST, "当前步骤无法重试") from exc
     return await _v2_task_response(session, task)
+
+
+class V2PlanEditRequest(BaseModel):
+    plan: dict[str, Any]
+
+
+@router.put("/v2/tasks/{task_id}/plan", response_model=V2TaskRead)
+async def edit_v2_task_plan(
+    task_id: int,
+    payload: V2PlanEditRequest,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+):
+    from app.services.ai_assistant.v2.contracts import TaskPlan
+    from app.services.ai_assistant.v2.tools import build_registry
+    from app.services.ai_assistant.v2.workflow import replace_plan
+
+    try:
+        plan = TaskPlan.model_validate(payload.plan)
+        registry = build_registry(session, current_user)
+        review = registry.review(plan)
+        if review.blocking_errors:
+            raise V2WorkflowError("invalid_plan")
+        task = await replace_plan(
+            session, task_id=task_id, user_id=current_user.id, plan=plan
+        )
+    except V2WorkflowError as exc:
+        raise AppError(ErrorCode.BAD_REQUEST, "任务计划无法保存，请检查步骤和输入") from exc
+    except Exception as exc:
+        raise AppError(ErrorCode.BAD_REQUEST, "任务计划格式无效") from exc
+    return await _v2_task_response(session, task)
