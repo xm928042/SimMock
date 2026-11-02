@@ -74,7 +74,7 @@ async def create_task(
             task_id=task.id, step_key=step.step_id, tool_name=step.tool,
             input_json=step.input,
             dependency_keys=step.depends_on,
-            status="pending",
+            status="awaiting_approval",
             idempotency_key=hashlib.sha256(
                 f"ai-v2:{user_id}:{task.id}:{step.step_id}".encode()
             ).hexdigest(),
