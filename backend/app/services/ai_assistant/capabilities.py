@@ -134,6 +134,40 @@ _SQL_VERBS = ("生成", "写", "修复", "改", "优化", "补", "调整", "更�
 _SQL_UPDATE_HINTS = ("改成", "改为", "修改", "调整", "更新",
                      "换个写法", "优化一下")
 
+_WRITE_NEGATION_RE = re.compile(
+    r"(?:不要|不需要|不必|不想|不打算|不希望|不可能|无须|无需|不用|"
+    r"禁止|避免|别|勿|不应|不该|不能|不可|不可以|暂不|不准备|从不|不(?!但))"
+)
+_WRITE_NON_ACTION_START_RE = re.compile(
+    r"^\\s*(?:我)?(?:建议|推荐|研究|讨论|了解|说明|解释|介绍|讲解|查看|搜索|"
+    r"查询|询问|问问|回顾|复盘|整理|关于|正在|已经|已|刚刚|刚才|曾经|此前|"
+    r"之前|完成了|已完成|当前在|正准备)"
+)
+
+def _has_unnegated_verb(clause: str, verbs: tuple[str, ...], *, case_insensitive: bool = False) -> bool:
+    """该分句是否包含正向动作动词；否定、讨论和已发生描述不算写指令。"""
+    haystack = clause.lower() if case_insensitive else clause
+    candidates = [(haystack.find(v.lower() if case_insensitive else v), v)
+                  for v in verbs if (v.lower() if case_insensitive else v) in haystack]
+    for position, _verb in sorted(candidates):
+        prefix = clause[:position].strip()
+        if (_WRITE_NEGATION_RE.search(prefix)
+                or _CREATE_NON_ACTION_PREFIX_RE.search(prefix)
+                or _WRITE_NON_ACTION_START_RE.search(clause)):
+            continue
+        return True
+    return False
+
+def _has_write_intent(text: str, nouns: tuple[str, ...], verbs: tuple[str, ...],
+                      *, case_insensitive: bool = False) -> bool:
+    """名词与动作必须出现在同一分句，且动作不是否定/讨论/回顾。"""
+    for clause in re.split(r"[，。；,;:：\\n!?！？]", text):
+        haystack = clause.lower() if case_insensitive else clause
+        if any((n.lower() if case_insensitive else n) in haystack for n in nouns):
+            if _has_unnegated_verb(clause, verbs, case_insensitive=case_insensitive):
+                return True
+    return False
+
 
 @dataclass(frozen=True)
 class Capability:
@@ -177,8 +211,7 @@ def plan_capability(message: str, context: dict[str, Any] | None = None) -> Plan
     if not is_question:
         if _looks_like_create_project(text):
             return Plan("create_project", extract_project_form(text))
-        if (any(n in text for n in _PRE_STEP_NOUNS)
-                and any(v in text for v in _PRE_STEP_VERBS)
+        if (_has_write_intent(text, _PRE_STEP_NOUNS, _PRE_STEP_VERBS)
                 # 含 SQL 名词时让给 C8：「生成银行操作的 SQL」「改一下银行
                 # 操作的 SQL」说的是改 SQL 内容，不是挑前置步骤。C5 只能
                 # 选 op_id，被劫持时用户会拿到一张毫无意义的前置步骤卡
@@ -187,8 +220,7 @@ def plan_capability(message: str, context: dict[str, Any] | None = None) -> Plan
             if ctx.get("api_id"):
                 return Plan("generate_pre_steps", {"api_id": ctx["api_id"]})
             return Plan("manual_answer", {"query": text})
-        if (any(n in lowered for n in _TEMPLATE_NOUNS)
-                and any(v in text for v in _TEMPLATE_VERBS)):
+        if _has_write_intent(text, _TEMPLATE_NOUNS, _TEMPLATE_VERBS, case_insensitive=True):
             if ctx.get("api_id"):
                 return Plan("generate_template", {"api_id": ctx["api_id"]})
             # 缺目标：回落手册（给候选/引导到接口页，不猜——Task 3 口径）
@@ -196,8 +228,7 @@ def plan_capability(message: str, context: dict[str, Any] | None = None) -> Plan
         # C8：SQL 名词 + 动词同时出现。问句已在上面的 is_question 排掉，
         # 所以「SQL 怎么写」不会到这里。放在删除之前：删除分支要求对象
         # 在枚举里（项目/接口/变量/示例），与 SQL 不重叠。
-        if (any(n in lowered for n in _SQL_NOUNS)
-                and any(v in lowered for v in _SQL_VERBS)):
+        if _has_write_intent(text, _SQL_NOUNS, _SQL_VERBS, case_insensitive=True):
             sql_mode = (
                 "update"
                 if any(h in text for h in _SQL_UPDATE_HINTS)

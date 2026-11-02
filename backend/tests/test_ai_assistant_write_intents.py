@@ -259,6 +259,30 @@ def test_template_intent_without_context_falls_back():
     plan = plan_capability("帮我生成响应模板")
     assert plan.capability == "manual_answer"
 
+def test_template_pre_steps_and_sql_reject_negated_or_descriptive_intents():
+    """写能力的否定/讨论/已发生表达不能生成动作卡。"""
+    ctx = {"api_id": 7, "project_id": 1}
+    for message in (
+        "不要生成响应模板",
+        "讨论生成响应模板",
+        "我已经修改响应模板",
+        "不要给模板加前置步骤",
+        "不需要生成前置步骤",
+        "讨论生成前置步骤",
+        "不要写 SQL 查订单",
+        "讨论更新 SQL",
+        "SQL 不用生成",
+    ):
+        assert plan_capability(message, ctx).capability == "manual_answer", message
+
+
+def test_template_pre_steps_and_sql_positive_intents_still_route():
+    """反向对照：明确的正向模板/步骤/SQL 指令仍保留原路由。"""
+    ctx = {"api_id": 7, "project_id": 1}
+    assert plan_capability("帮我生成响应模板", ctx).capability == "generate_template"
+    assert plan_capability("给模板加前置步骤", ctx).capability == "generate_pre_steps"
+    assert plan_capability("写个 SQL 查最近订单", ctx).capability == "generate_sql"
+
 
 # ---------------------------------------------------------------------------
 # 表单提取器
