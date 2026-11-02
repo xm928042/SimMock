@@ -522,6 +522,6 @@ watch(
 .ai-warn-text { flex:1; color:#7c5a22; font-size:12px; line-height:1.5; }
 .ai-foot { display:flex; flex:0 0 auto; align-items:flex-end; gap:8px; padding:12px 14px 14px; border-top:1px solid #edf0f6; background:#fff; }
 .ai-foot :deep(.el-textarea) { flex:1; }
-@media(max-width:640px) { .ai-dock { right:12px; bottom:12px; } .ai-panel { width:calc(100vw - 24px); height:calc(100dvh - 24px); border-radius:18px; } .ai-history { flex-basis:138px; padding:10px 7px; } .ai-body { padding:11px; } }
+@media(max-width:640px) { .ai-dock { right:12px; bottom:12px; } .ai-panel { width:calc(100vw - 24px); height:calc(100dvh - 24px); border-radius:18px; } .ai-history { flex-basis:138px; padding:10px 7px; } .ai-body { padding:11px; } .history-actions { opacity:1; } }
 @media(max-width:420px) { .ai-history { flex-basis:112px; } }
 </style>
