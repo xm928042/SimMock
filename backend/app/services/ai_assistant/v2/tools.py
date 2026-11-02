@@ -1,6 +1,7 @@
 """First-party V2 tools for creating projects, APIs and response templates."""
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -62,6 +63,16 @@ class TemplateCreateInput(StrictContract):
     def format_allowed(cls, value: str) -> str:
         if value not in {"json", "xml", "html", "text"}:
             raise ValueError("unsupported response format")
+        return value
+
+    @field_validator("response_body")
+    @classmethod
+    def json_body_valid(cls, value: str, info) -> str:
+        if info.data.get("response_format", "json") == "json":
+            try:
+                json.loads(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("JSON response templates must contain valid JSON text") from exc
         return value
 
 
