@@ -133,5 +133,5 @@ export default {
   v2SessionHint: 'Send the same X-Mock-Session header when calling the upstream and current APIs so they read the same session snapshot.',
   v2Retry: 'Retry step',
   v2Cancel: 'Cancel task',
-  v2Status: { draft: 'Draft', needs_clarification: 'Needs input', awaiting_approval: 'Awaiting approval', queued: 'Queued', running: 'Running', cancelling: 'Cancelling', completed: 'Completed', cancelled: 'Cancelled', failed: 'Failed', blocked: 'Blocked' },
+  v2Status: { paused: 'Paused', draft: 'Draft', needs_clarification: 'Needs input', awaiting_approval: 'Awaiting approval', queued: 'Queued', running: 'Running', cancelling: 'Cancelling', completed: 'Completed', cancelled: 'Cancelled', failed: 'Failed', blocked: 'Blocked' },
 }
