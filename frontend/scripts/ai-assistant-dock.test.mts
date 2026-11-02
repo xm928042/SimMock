@@ -114,6 +114,15 @@ console.log('\n== 上下文随页面更新（spec D3）==')
 yes(/watch\(\s*\(\)\s*=>\s*route\.fullPath/.test(dockCode), 'watch 路由变化')
 yes(/updateContext\(currentContext\(\)\)/.test(dockCode), '路由变化时更新 store 上下文')
 
+// 面板是固定高度的纵向 flex 容器。内容很长或配置警告出现时，消息区必须
+// 自己滚动，头部/警告/输入区不能被 flex-shrink 挤到容器外（下半区消失）。
+yes(/\.ai-body\s*\{[^}]*flex:\s*1\s+1\s+auto;[^}]*min-height:\s*0;/s.test(dock),
+  '消息区占用剩余高度并允许内部滚动')
+for (const section of ['ai-head', 'ai-warn', 'ai-foot']) {
+  const css = dock.match(new RegExp(\\`.\\${section}\\\\s*\\\\{([^}]*)\\\\}\\`, 's'))?.[1] ?? ''
+  yes(/flex:\\s*0\\s+0\\s+auto;/.test(css), `${section} 不允许被 flex 压缩`)
+}
+
 console.log('\n== 无配置时确定性导航仍可用 ==')
 // 页面导航不调用模型。无个人配置的普通用户说「打开审计」也必须能执行，
 // 否则全局入口在最基础的 C2 能力上就是失效的。
