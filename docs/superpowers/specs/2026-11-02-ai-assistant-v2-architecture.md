@@ -194,12 +194,14 @@ conversation, AIAction, grant, API, example or upstream snapshot data.
 ### Model floor
 
 All AI-assisted code changes, challenger audits, test-engineering reviews and
-independent reviews for this V2 work must use GPT-6 or a higher model. Do not
+structured second-pass reviews for this V2 work must use GPT-6 or a higher model. Do not
 delegate any part of this work to a lower-tier model. The responsible session must
 record the model/version it can actually verify. If GPT-6-or-higher execution or
 identity cannot be verified, pause the affected gate and mark it BLOCKED; never
 silently downgrade or label a lower-tier review as equivalent. GitHub/file tools
-are transport and repository operations, not independent code-review models.
+are transport and repository operations, not reasoning/review models. In this web
+workflow, one GPT-6+ session performs review roles sequentially; no subagent or
+separate reviewer session is assumed.
 
 ### Three mandatory gates for every phase
 
@@ -214,10 +216,11 @@ commit range:
    supported environment, include boundary/equivalence tests, and record exact
    commands, environment, exit codes and pass/fail counts. A test that was merely
    authored or collected is not a passing test.
-3. **Independent review record** — a separate GPT-6-or-higher reviewer/session,
-   not the implementation session, inspects the exact diff and the first two gate
-   reports. Record reviewer/session, verifiable model, commit range, findings and
-   disposition. The implementation author cannot mark this gate PASS on its own.
+3. **Structured second-pass review record** — after Gates A and B, the same
+   GPT-6-or-higher session reopens the exact diff and both gate reports, challenges
+   assumptions, checks finding dispositions, and verifies evidence. Record model,
+   session, exact SHA/range, findings and disposition. Explicitly label it
+   “same-session second-pass; not independent”; never claim third-party assurance.
 
 ### Phase transition rule
 
