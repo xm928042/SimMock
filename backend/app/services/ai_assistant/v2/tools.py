@@ -64,7 +64,7 @@ class TemplateCreateInput(StrictContract):
     name: str = Field(default="默认响应", min_length=1, max_length=100)
     status_code: int = Field(default=200, ge=100, le=599)
     response_format: str = "json"
-    response_body: str = Field(min_length=1, max_length=20000, description="Mock response template source. Faker expressions use parentheses, e.g. ${faker.user_name()} for a random username.")
+    response_body: str | None = Field(default=None, max_length=20000, description="Mock response template source. Faker expressions use parentheses, e.g. ${faker.user_name()} for a random username.")
     upstream_api_id: int | StepOutputReference | None = None
     upstream_response_field: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
     output_field: str = Field(default="username", pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
@@ -79,7 +79,7 @@ class TemplateCreateInput(StrictContract):
     @field_validator("response_body")
     @classmethod
     def json_body_valid(cls, value: str, info) -> str:
-        if info.data.get("response_format", "json") == "json":
+        if value is not None and info.data.get("response_format", "json") == "json":
             try:
                 json.loads(value)
             except (TypeError, ValueError) as exc:
@@ -90,6 +90,8 @@ class TemplateCreateInput(StrictContract):
     def upstream_fields_paired(self):
         if (self.upstream_api_id is None) != (self.upstream_response_field is None):
             raise ValueError("upstream_api_id and upstream_response_field must be provided together")
+        if self.upstream_api_id is None and not self.response_body:
+            raise ValueError("response_body is required unless an upstream response field is configured")
         return self
 
 
@@ -159,7 +161,7 @@ def build_registry(session, user) -> ToolRegistry:
         api_id = data.api_id
         if not isinstance(api_id, int) or isinstance(api_id, bool):
             raise ValueError("API reference was not resolved")
-        response_body = data.response_body
+        response_body = data.response_body or "{}"
         if data.upstream_api_id is not None:
             upstream_api_id = data.upstream_api_id
             if not isinstance(upstream_api_id, int) or isinstance(upstream_api_id, bool):
