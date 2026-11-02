@@ -11,6 +11,14 @@ export interface V2Step {
   approval_digest: string | null
   attempts: number
 }
+export interface V2Clarification {
+  key: string
+  prompt: string
+  required: boolean
+  reason?: string | null
+  step_id?: string | null
+  field_path?: string | null
+}
 export interface V2Task {
   id: number
   request_text: string
@@ -22,7 +30,7 @@ export interface V2Task {
   created_at: string
   updated_at: string
   steps: V2Step[]
-  clarifications: Array<{ key: string; prompt: string; required: boolean; reason?: string | null; step_id?: string | null; field_path?: string | null }>
+  clarifications: V2Clarification[]
 }
 const BASE = '/api/v1/ai/assistant/v2/tasks'
 
@@ -73,4 +81,11 @@ export async function retryV2Step(taskId: number, stepKey: string): Promise<V2Ta
 
 export async function updateV2TaskPlan(taskId: number, plan: Record<string, unknown>): Promise<V2Task> {
   return (await api.put<V2Task>(`${BASE}/${taskId}/plan`, { plan })).data
+}
+
+export async function answerV2Clarifications(
+  taskId: number,
+  answers: Record<string, unknown>,
+): Promise<V2Task> {
+  return (await api.post<V2Task>(`${BASE}/${taskId}/clarifications`, { answers })).data
 }
