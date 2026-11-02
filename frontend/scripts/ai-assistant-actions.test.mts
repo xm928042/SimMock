@@ -64,6 +64,8 @@ console.log('\n== store 动作状态机 ==')
 yes(/grantAction/.test(storeCode), 'store 有授权签发方法（grantAction）')
 yes(/applyTemplateCard|applyProjectCard|applyDeleteCard/.test(storeCode), 'store 有三类确认执行方法')
 yes(/undoAction/.test(storeCode), 'store 有撤销方法（undoAction）')
+yes(/async function completeProjectForm/.test(storeCode), '缺失项目字段可补全后重新预览')
+yes(/completeProjectForm/.test(storeCode.slice(storeCode.indexOf('return {'))), '项目补全方法从 store 暴露')
 yes(/attachAction/.test(storeCode), 'store 有卡片挂载方法（attachAction）')
 // C8 载荷通道（M-3 接线）：三处调用缺一不可 —— preview 拿摘要 / 票据按
 // kind='sql' 签 / apply 带 token。少任何一处，SQL 卡要么永远失败，要么
@@ -193,6 +195,8 @@ yes(cardCode.includes("defineEmits"), 'ActionCard 派发事件（confirm/cancel/
 yes(cardCode.includes("'grant'") || cardCode.includes('"grant"'), '授权卡形态')
 yes(cardCode.includes("'diff'") || cardCode.includes('"diff"'), 'diff 卡形态')
 yes(cardCode.includes("'delete'") || cardCode.includes('"delete"'), '删除影响卡形态')
+yes(/v-model="projectCode"/.test(cardCode) && /v-model="projectName"/.test(cardCode), '项目确认卡允许手动编辑编码和名称')
+yes(/complete-project/.test(cardCode), '项目表单补全事件由卡片派发')
 // 确认/取消按钮与不可恢复提示
 yes(cardCode.includes("t('aiAssistant.actionConfirm')"), '确认按钮走 i18n（actionConfirm）')
 yes(cardCode.includes("t('aiAssistant.actionCancel')"), '取消按钮走 i18n（actionCancel）')
@@ -219,6 +223,7 @@ yes(cardCode.includes("t('aiAssistant.actionPreviewFailed')"),
 console.log('\n== 消息渲染接卡 ==')
 yes(/ActionCard/.test(bubbleCode) || /ActionCard/.test(dockCode),
   'ActionCard 被消息气泡或 dock 挂载')
+yes(/project-complete/.test(bubbleCode) && /completeProjectForm/.test(dockCode), '项目补全事件贯通消息层、dock 与 store')
 yes(/action/.test(bubbleCode) && /action/.test(storeCode) === true,
   '消息层感知 action 字段')
 
