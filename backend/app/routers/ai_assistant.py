@@ -1485,8 +1485,12 @@ async def _v2_task_response(session: AsyncSession, task: AIWorkflowTask) -> V2Ta
         steps=[V2StepRead(
             step_key=s.step_key, tool_name=s.tool_name, status=s.status,
             input=s.input_json, depends_on=s.dependency_keys or [], output=s.output_json, error_code=s.error_code,
-            approval_digest=(v2_step_approval_digest(task, s)
-                             if s.status in {"pending", "awaiting_approval"} else None),
+            approval_digest=(
+                v2_step_approval_digest(task, s)
+                if task.status != "needs_clarification"
+                and s.status in {"pending", "awaiting_approval"}
+                else None
+            ),
             attempts=s.attempts,
         ) for s in steps],
     )
