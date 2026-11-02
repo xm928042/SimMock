@@ -1924,8 +1924,10 @@ async def answer_v2_task_clarifications(
     from app.services.ai_assistant.v2.workflow import replace_plan
 
     try:
+        # Lock the task while reading its current plan so a concurrent edit or
+        # answer cannot be overwritten by this clarification submission.
         task = await v2_owned_task(
-            session, task_id=task_id, user_id=current_user.id,
+            session, task_id=task_id, user_id=current_user.id, lock=True,
         )
         plan = TaskPlan.model_validate(task.plan_json)
         if task.status != "needs_clarification" or not plan.needs_input:
