@@ -12,6 +12,7 @@ import inspect
 import re
 from dataclasses import dataclass, field
 import types
+import typing
 from typing import Annotated, Any, Awaitable, Callable, Literal, Union, get_args, get_origin
 
 from pydantic import BaseModel, ValidationError
@@ -39,6 +40,15 @@ def _annotation_models_are_strict(
     seen: set[type[BaseModel]],
 ) -> bool:
     """Require every nested Pydantic model in unions/containers to be strict."""
+    # PEP 695 TypeAliasType carries its underlying annotation in __value__.
+    # Unwrap aliases so a lax nested BaseModel cannot hide behind a type alias.
+    alias_value = (
+        annotation.__value__
+        if isinstance(annotation, getattr(typing, "TypeAliasType", ()))
+        else None
+    )
+    if alias_value is not None:
+        return _annotation_models_are_strict(alias_value, seen)
     supertype = getattr(annotation, "__supertype__", None)
     if supertype is not None:
         return _annotation_models_are_strict(supertype, seen)
@@ -97,6 +107,13 @@ def _annotation_field_path_exists(annotation: Any, segments: list[str]) -> bool:
         # A dynamic dict key may target that value, but must not invent
         # additional nested fields beneath it.
         return False
+    alias_value = (
+        annotation.__value__
+        if isinstance(annotation, getattr(typing, "TypeAliasType", ()))
+        else None
+    )
+    if alias_value is not None:
+        return _annotation_field_path_exists(alias_value, segments)
     supertype = getattr(annotation, "__supertype__", None)
     if supertype is not None:
         return _annotation_field_path_exists(supertype, segments)
