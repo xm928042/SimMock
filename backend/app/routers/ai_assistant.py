@@ -1588,6 +1588,8 @@ async def plan_v2_task(
             session, user_id=current_user.id, title=payload.message[:50]
         )
     target = await resolve_visible_project(session, current_user, payload.project_id)
+    if payload.project_id is not None and target is None:
+        raise AppError(ErrorCode.FORBIDDEN, "无权访问指定项目")
     settings = await resolve_ai_settings(
         session, await session.get(Project, target) if target else None,
         user=current_user,
