@@ -141,6 +141,18 @@ def test_create_project_not_triggered_by_embedded_short_verbs():
         assert plan_capability(msg).capability != "create_project", msg
 
 
+def test_create_project_candidate_followed_by_punctuation_and_question_is_not_create():
+    """候选后的标点不能绕过描述/问句后缀过滤。"""
+    for msg in (
+        "新增项目，为什么接口报错",
+        "创建项目，项目字段有哪些",
+        "新建项目：需要什么权限",
+        "新增项目；先介绍一下流程",
+        "新增一个项目，是否需要审批",
+    ):
+        assert plan_capability(msg).capability != "create_project", msg
+
+
 def test_create_project_after_negated_clause_still_detected():
     """否定分句之后的明确正向创建指令仍应命中。"""
     plan = plan_capability("不要创建项目；请帮我新建一个测试项目")

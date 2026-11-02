@@ -98,6 +98,9 @@ def _looks_like_create_project(text: str) -> bool:
             ):
                 continue
             suffix = text[match.end():].lstrip()
+            # 标点后的描述仍属于同一候选的后缀（「新增项目，为什么…」），
+            # 不能因逗号打断 startswith 检查而把问句误认成创建。
+            suffix = re.sub(r"^[，。；,;:：\\s]+", "", suffix)
             if not suffix.startswith(_CREATE_OBJECT_SUFFIXES):
                 return True
     return False
