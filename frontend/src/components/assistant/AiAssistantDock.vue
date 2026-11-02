@@ -70,6 +70,7 @@
           @action-cancel="(card) => onActionCancel(card, m)"
           @action-grant="(card) => void onActionGrant(card, m)"
           @action-undo="(card) => void onActionUndo(card, m)"
+          @action-retry="(card) => void store.hydrateActionCard(card)"
         />
       </div>
 
