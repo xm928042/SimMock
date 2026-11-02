@@ -1614,7 +1614,7 @@ async def plan_v2_task(
             model=get_last_model() or settings.model,
             usage=get_last_usage(), cfg=cfg,
         )
-        plan, review = parse_and_review_plan(raw, registry=registry)
+        plan, review = parse_and_review_plan(raw, registry=registry, locale=payload.locale)
     except Exception as exc:
         raise AppError(ErrorCode.BAD_REQUEST, "AI 任务规划失败，请调整描述后重试") from exc
     if review.blocking_errors:
