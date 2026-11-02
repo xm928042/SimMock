@@ -108,4 +108,23 @@ ENTRIES = [
      "Cannot be parsed as a JSON object"),
     ("最后一项后面多了一个逗号", "errors.template.json_trailing_comma",
      "There is an extra comma after the last item"),
+    # ---- AI Assistant V2 plan validation ----
+    ("计划没有可执行步骤或待回答的必填问题。", "errors.validate.empty_plan",
+     "The plan has no executable steps or unanswered required clarifications."),
+    ("澄清字段未在目标工具的输入结构中定义。", "errors.validate.invalid_clarification_field",
+     "The clarification field is not declared in the target tool input schema."),
+    ("计划中有尚未回答的必填问题。", "errors.validate.required_clarification",
+     "The plan contains an unanswered required clarification."),
+    ("计划引用了未注册的工具。", "errors.validate.unknown_tool",
+     "The plan references an unregistered tool."),
+    ("工具已注册，但尚未启用可用的执行器。", "errors.validate.tool_not_ready",
+     "The tool is registered, but its executor is not enabled."),
+    ("步骤输出引用必须位于声明为 StepOutputReference 类型的字段中。",
+     "errors.validate.untyped_step_output_reference",
+     "Step-output references must use a field typed as StepOutputReference."),
+    ("步骤缺少必填输入字段。", "errors.validate.missing_input",
+     "A required tool input is missing."),
+    ("工具输入不符合声明的参数结构。", "errors.validate.invalid_input",
+     "The tool input does not match its declared schema."),
+
 ]

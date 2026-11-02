@@ -442,6 +442,14 @@ export default {
     matchRegexTooLong: "The regex for match condition {field} is too long (over {limit} characters)",
     matchTooMany: "One response stub has too many matches conditions ({n}, limit {limit}); split them across several stubs (importing again will not lift the same limit)",
     template_scan_truncated: "The template has too many unclosed `${'{'}` (the rescan budget was exhausted), so static validation stopped; fix those unclosed `${'{'}` and validate again.",
+    empty_plan: "The plan has no executable steps or unanswered required clarifications.",
+    invalid_clarification_field: "The clarification field is not declared in the target tool input schema.",
+    invalid_input: "The tool input does not match its declared schema.",
+    missing_input: "A required tool input is missing.",
+    required_clarification: "The plan contains an unanswered required clarification.",
+    tool_not_ready: "The tool is registered, but its executor is not enabled.",
+    unknown_tool: "The plan references an unregistered tool.",
+    untyped_step_output_reference: "Step-output references must use a field typed as StepOutputReference.",
   },
   // ---- END GENERATED ----
   network: {

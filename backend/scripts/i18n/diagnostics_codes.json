@@ -94,7 +94,7 @@
   "empty_plan": {
    "stable": true,
    "sites": 1,
-   "zh": "The plan contains no actionable steps or clarifications."
+   "zh": "计划没有可执行步骤或待回答的必填问题。"
   },
   "expression_syntax": {
    "stable": false,
@@ -113,10 +113,25 @@
    "stable": false,
    "sites": 1
   },
+  "invalid_clarification_field": {
+   "stable": true,
+   "sites": 1,
+   "zh": "澄清字段未在目标工具的输入结构中定义。"
+  },
+  "invalid_input": {
+   "stable": true,
+   "sites": 2,
+   "zh": "工具输入不符合声明的参数结构。"
+  },
   "json_too_deep": {
    "stable": true,
    "sites": 1,
    "zh": "模板 JSON 嵌套过深，解析超出递归上限；请减少嵌套层数。"
+  },
+  "missing_input": {
+   "stable": true,
+   "sites": 1,
+   "zh": "步骤缺少必填输入字段。"
   },
   "orphan_branch_key": {
    "stable": false,
@@ -139,7 +154,7 @@
   "required_clarification": {
    "stable": true,
    "sites": 1,
-   "zh": "The plan contains an unanswered required clarification."
+   "zh": "计划中有尚未回答的必填问题。"
   },
   "set_in_switch_branch": {
    "stable": true,
@@ -181,7 +196,7 @@
   "tool_not_ready": {
    "stable": true,
    "sites": 1,
-   "zh": "This tool is registered but has no enabled executor."
+   "zh": "工具已注册，但尚未启用可用的执行器。"
   },
   "unknown_directive": {
    "stable": false,
@@ -190,12 +205,12 @@
   "unknown_tool": {
    "stable": true,
    "sites": 1,
-   "zh": "This tool is not registered."
+   "zh": "计划引用了未注册的工具。"
   },
   "untyped_step_output_reference": {
    "stable": true,
    "sites": 1,
-   "zh": "Step-output references must use a field typed as StepOutputReference."
+   "zh": "步骤输出引用必须位于声明为 StepOutputReference 类型的字段中。"
   }
  }
 }

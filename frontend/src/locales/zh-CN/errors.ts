@@ -449,6 +449,14 @@ export default {
     matchRegexTooLong: "匹配条件 {field} 正则超长（>{limit} 字符）",
     matchTooMany: "单个响应模板的 matches 条件过多（{n} 条，上限 {limit}）；请拆成多个响应模板（再导入一次也过不了同一上限）",
     template_scan_truncated: "模板里有过多未闭合的 `${'{'}`（重扫预算耗尽），静态校验已中止；请先修掉这些未闭合的 `${'{'}` 再校验。",
+    empty_plan: "计划没有可执行步骤或待回答的必填问题。",
+    invalid_clarification_field: "澄清字段未在目标工具的输入结构中定义。",
+    invalid_input: "工具输入不符合声明的参数结构。",
+    missing_input: "步骤缺少必填输入字段。",
+    required_clarification: "计划中有尚未回答的必填问题。",
+    tool_not_ready: "工具已注册，但尚未启用可用的执行器。",
+    unknown_tool: "计划引用了未注册的工具。",
+    untyped_step_output_reference: "步骤输出引用必须位于声明为 StepOutputReference 类型的字段中。",
   },
   // ---- END GENERATED ----
   network: {

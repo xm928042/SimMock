@@ -317,7 +317,7 @@ class ToolRegistry:
             issues.append(ToolValidationIssue(
                 step_id="__task__",
                 code="empty_plan",
-                message="The plan contains no actionable steps or clarifications.",
+                message="计划没有可执行步骤或待回答的必填问题。",
             ))
         steps_by_id = {step.step_id: step for step in plan.steps}
         for question in plan.clarifications:
@@ -334,13 +334,13 @@ class ToolRegistry:
                     issues.append(ToolValidationIssue(
                         step_id=question.step_id,
                         code="invalid_clarification_field",
-                        message="The clarification field is not declared by the target tool.",
+                        message="澄清字段未在目标工具的输入结构中定义。",
                     ))
             if question.required:
                 issues.append(ToolValidationIssue(
                     step_id=question.step_id or "__task__",
                     code="required_clarification",
-                    message="The plan contains an unanswered required clarification.",
+                    message="计划中有尚未回答的必填问题。",
                     severity="clarification",
                 ))
 
@@ -350,14 +350,14 @@ class ToolRegistry:
                 issues.append(ToolValidationIssue(
                     step_id=step.step_id,
                     code="unknown_tool",
-                    message="This tool is not registered.",
+                    message="计划引用了未注册的工具。",
                 ))
                 continue
             if not tool.available:
                 issues.append(ToolValidationIssue(
                     step_id=step.step_id,
                     code="tool_not_ready",
-                    message="This tool is registered but has no enabled executor.",
+                    message="工具已注册，但尚未启用可用的执行器。",
                 ))
                 continue
 
@@ -367,7 +367,7 @@ class ToolRegistry:
                     issues.append(ToolValidationIssue(
                         step_id=step.step_id,
                         code="untyped_step_output_reference",
-                        message="Step-output references must use a field typed as StepOutputReference.",
+                        message="步骤输出引用必须位于声明为 StepOutputReference 类型的字段中。",
                     ))
                     continue
             except ValidationError as exc:
@@ -382,8 +382,8 @@ class ToolRegistry:
                         code="missing_input" if missing else "invalid_input",
                         path=loc,
                         message=(
-                            "A required value is missing."
-                            if missing else "A supplied value does not match the tool schema."
+                            "步骤缺少必填输入字段。"
+                            if missing else "工具输入不符合声明的参数结构。"
                         ),
                         severity="clarification" if missing else "error",
                     ))
@@ -393,7 +393,7 @@ class ToolRegistry:
                 issues.append(ToolValidationIssue(
                     step_id=step.step_id,
                     code="invalid_input",
-                    message="Input could not be validated against the tool schema.",
+                    message="工具输入不符合声明的参数结构。",
                 ))
             else:
                 if tool.approval == "per_step":

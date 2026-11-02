@@ -1651,9 +1651,24 @@
    "en": "The current password is incorrect"
   },
   {
+   "template": "计划没有可执行步骤或待回答的必填问题。",
+   "key": "errors.validate.empty_plan",
+   "en": "The plan has no executable steps or unanswered required clarifications."
+  },
+  {
    "template": "`$if` 的值是**字面量**（不是表达式字符串）：引擎按真值处理（`1`/`true` 为真，`0`/`null`/`[]` 为假）。要写条件请用字符串，如 `\"request.json.vip == true\"`",
    "key": "errors.validate.if_literal_value",
    "en": "The value of `$if` is a **literal** (not an expression string), so the engine treats it as a truth value (`1`/`true` are true; `0`/`null`/`[]` are false). Write the condition as a string instead, e.g. `\"request.json.vip == true\"`"
+  },
+  {
+   "template": "澄清字段未在目标工具的输入结构中定义。",
+   "key": "errors.validate.invalid_clarification_field",
+   "en": "The clarification field is not declared in the target tool input schema."
+  },
+  {
+   "template": "工具输入不符合声明的参数结构。",
+   "key": "errors.validate.invalid_input",
+   "en": "The tool input does not match its declared schema."
   },
   {
    "template": "缺少有效的 JSON 值（可能多了逗号、漏写内容或写了非法字符）",
@@ -1711,6 +1726,11 @@
    "en": "Unterminated string"
   },
   {
+   "template": "步骤缺少必填输入字段。",
+   "key": "errors.validate.missing_input",
+   "en": "A required tool input is missing."
+  },
+  {
    "template": "$repeat 不能作为对象 key 使用；请改写为数组首元素 \"${repeat(...)}\"",
    "key": "errors.validate.repeat_misplaced",
    "en": "$repeat cannot be used as an object key; rewrite it as the first array element \"${repeat(...)}\""
@@ -1719,6 +1739,11 @@
    "template": "${repeat(...)} 后面必须跟至少一个模板元素",
    "key": "errors.validate.repeat_missing_template",
    "en": "A ${repeat(...)} must be followed by at least one template element"
+  },
+  {
+   "template": "计划中有尚未回答的必填问题。",
+   "key": "errors.validate.required_clarification",
+   "en": "The plan contains an unanswered required clarification."
   },
   {
    "template": "`$switch` 的分支里写 `$set` 不会生效（分支对象不参与局部变量声明，与排在第几个键无关）：要声明变量请写进分支的 `$then` 里",
@@ -1744,6 +1769,21 @@
    "template": "模板里有过多未闭合的 `${`（重扫预算耗尽），静态校验已中止；请先修掉这些未闭合的 `${` 再校验。",
    "key": "errors.validate.template_scan_truncated",
    "en": "The template has too many unclosed `${` (the rescan budget was exhausted), so static validation stopped; fix those unclosed `${` and validate again."
+  },
+  {
+   "template": "工具已注册，但尚未启用可用的执行器。",
+   "key": "errors.validate.tool_not_ready",
+   "en": "The tool is registered, but its executor is not enabled."
+  },
+  {
+   "template": "计划引用了未注册的工具。",
+   "key": "errors.validate.unknown_tool",
+   "en": "The plan references an unregistered tool."
+  },
+  {
+   "template": "步骤输出引用必须位于声明为 StepOutputReference 类型的字段中。",
+   "key": "errors.validate.untyped_step_output_reference",
+   "en": "Step-output references must use a field typed as StepOutputReference."
   }
  ]
 }
