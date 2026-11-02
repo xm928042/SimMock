@@ -334,13 +334,13 @@ async def execute_next_step(
     if ready is None:
         if any(s.status == "awaiting_approval" for s in steps):
             task.status = "awaiting_approval"
-        elif any(s.status in {"pending", "failed"} for s in steps):
-            task.status = "blocked"
+        elif any(s.status == "failed" for s in steps):
+            task.status = "failed"
         elif all(s.status == "completed" for s in steps):
             task.status = "completed"
             task.completed_at = _utcnow()
-        elif any(s.status == "blocked" for s in steps):
-            task.status = "failed"
+        elif any(s.status in {"pending", "blocked", "running"} for s in steps):
+            task.status = "blocked"
         await session.commit()
         await session.refresh(task)
         return task
