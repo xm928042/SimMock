@@ -81,3 +81,69 @@ phase-1 diff and Gate A/B evidence, and add identity/model/findings/sign-off.
 
 BLOCKED — do not start Phase 2. Phase 1 becomes DONE only when Gates A, B and C
 all read PASS against the same final commit SHA.
+
+
+---
+
+## Evidence refresh — 2026-11-02, final Phase 1 candidate 891fe93b
+
+This section supersedes the historical Gate B BLOCKED narrative above. All
+evidence below is from the same feature-branch head, `891fe93b` (full SHA prefix
+as exposed by GitHub Actions), not from the earlier baseline runs.
+
+### Gate B — test-engineering acceptance
+
+Status: **PASS** for Phase 1 contracts/registry scope.
+
+- V2 workflow: run 41401977040
+  (https://github.com/xm928042/Ww-MockPlatfrom/actions/runs/41401977040)
+- Job: `phase-1-contracts`, job ID 125135644414; conclusion success.
+- Environment: GitHub Actions Linux runner, Python 3.13.17, MySQL 8.0.46 service.
+- Ruff command: `ruff check app/services/ai_assistant/v2 tests/test_ai_assistant_v2_planner.py`; output `All checks passed!`; exit code 0.
+- Focused command: `pytest -q tests/test_ai_assistant_v2_planner.py`; **112 passed in 4.42s**, no failures/skips; exit code 0.
+- Full CI run: 41401977021
+  (https://github.com/xm928042/Ww-MockPlatfrom/actions/runs/41401977021)
+- Backend job ID 125135632196; full command `pytest -q`; **5951 passed, 17 skipped** in 1149.58s; exit code 0. Environment Python 3.13.17 and MySQL 8.0.46. The test service initializes `mockapi_test`; migration tests create disposable per-test databases.
+- Full backend Ruff command `ruff check app/`; output `All checks passed!`; exit code 0.
+- Frontend job ID 125135632290; Type check, pure-function script tests, and production build all succeeded; exit code 0 for each.
+- V2 workflow also ran the generated diagnostics/locale-map consistency check successfully.
+- The five previously noted boundary tests (4000-character request boundary, scheme-relative route/boolean ID rejection, duplicate nested JSON keys, non-object JSON root, unterminated JSON fence) are included in the executed 112-test focused suite. The suite also covers dependency cycles/unknown dependencies, malformed and untyped references, duplicate IDs/keys, non-finite and overflowing JSON numbers, oversized output, prototype-path rejection, strict type coercion, and registry authorization policy.
+- Phase 1 introduces no database schema or migration. Migration upgrade/downgrade testing is therefore not applicable to this phase; it remains mandatory for the schema-changing durable-workflow phase.
+
+### Gate A — adversarial audit update
+
+Status remains **PENDING**. This implementation session has inspected planner,
+contracts, registry and focused tests, but has not completed the required
+read-only adversarial audit record or obtained a separate challenger sign-off.
+No claim of Gate A PASS is made.
+
+Preliminary checks with no confirmed exploitable finding so far:
+- Planner prompt explicitly marks request/context untrusted and only supplies the
+  frozen server-generated tool manifest.
+- Page context is reduced to allowlisted integer IDs and a root route; query,
+  fragment, host and arbitrary keys are not forwarded.
+- JSON parser rejects duplicate object keys, non-finite values, oversized input,
+  invalid fences, and malformed contract payloads.
+- Plan graph rejects duplicate/unknown step IDs, self-dependencies, cycles, and
+  output references without a declared dependency.
+- Step output references use a restricted pointer grammar and reject prototype
+  traversal tokens.
+- Registry review is schema-based and does not execute proposed tools; write
+  descriptors require explicit grant/approval policy.
+
+These are observations, not a complete threat-model pass. Remaining audit work
+includes end-to-end authorization/tenant isolation at runtime, resource exhaustion
+and nested JSON adversarial inputs, concurrency/idempotency/cancellation (owned by
+later runtime phases), and confirming no executor can be reached before workflow
+approval.
+
+### Gate C — independent review
+
+Status remains **PENDING/BLOCKED**. This session cannot self-approve. A separate
+GPT-6-or-higher reviewer must inspect exact SHA `891fe93b`, this evidence record,
+and the complete diff before Phase 1 can be marked DONE.
+
+### Current decision
+
+Phase 1 remains **BLOCKED** because Gates A and C are not PASS. Phase 2 remains
+NOT STARTED. No Phase 2 implementation is authorized by this evidence refresh.
