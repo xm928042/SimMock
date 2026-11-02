@@ -298,7 +298,7 @@ async function submit() {
       conversation_id: store.conversationId,
       context: store.context ?? {},
       locale: currentLocaleTag(),
-      selected_config_id: selectedModelId.value,
+      ...(store.context?.project_id == null ? { selected_config_id: selectedModelId.value } : {}),
     })
     taskRefreshKey.value += 1
     viewMode.value = 'tasks'
