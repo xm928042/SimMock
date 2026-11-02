@@ -1682,6 +1682,7 @@ async def grant_v2_step_capability(
     current_user: Annotated[User, Depends(get_current_user)],
 ):
     """Grant the conversation-scoped create capability for an explicitly selected step."""
+    from app.deps import can_write_project
     from app.models.api import Api
     from app.services.ai_assistant.authorize import authorize_grant
     from app.services.ai_assistant.v2.tools import build_registry
@@ -1716,6 +1717,10 @@ async def grant_v2_step_capability(
     if project_id is None and isinstance(api_id, int):
         api = await session.get(Api, api_id)
         project_id = api.project_id if api else None
+    if project_id is not None:
+        project = await session.get(Project, project_id)
+        if project is None or not await can_write_project(session, project, current_user):
+            raise AppError(ErrorCode.FORBIDDEN, "无权授权该项目的 AI 操作")
     await authorize_grant(
         session, user_id=current_user.id,
         conversation_id=task.conversation_id, project_id=project_id,
