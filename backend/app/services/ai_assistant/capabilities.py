@@ -91,7 +91,7 @@ def _looks_like_create_project(text: str) -> bool:
     for pattern in patterns:
         for match in pattern.finditer(text):
             prefix = text[:match.start()]
-            clause_prefix = re.split(r"[，。；,;:：\\n!?！？]", prefix)[-1].strip()
+            clause_prefix = re.split(r"[，。；,;:：\n!?！？]", prefix)[-1].strip()
             if (
                 _CREATE_NEGATED_PREFIX_RE.search(clause_prefix)
                 or _CREATE_NON_ACTION_PREFIX_RE.search(clause_prefix)
