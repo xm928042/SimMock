@@ -643,6 +643,57 @@ def test_parse_task_plan_rejects_oversized_whitespace_before_trimming():
 @pytest.mark.parametrize("name", [
     "exec.run", "../project.create", "Project.create", "x." + ("a" * 130),
 ])
+def test_parse_task_plan_rejects_non_text_payload():
+    with pytest.raises(TaskPlanValidationError, match="must be text"):
+        parse_task_plan({"goal": "not raw model output"})  # type: ignore[arg-type]
+
+
+def test_step_output_reference_accepts_array_index_pointer():
+    ref = StepOutputReference.model_validate({
+        "$ref": "step_output", "step_id": "read_items", "path": "/items/0/id",
+    })
+    assert ref.path == "/items/0/id"
+
+
+@pytest.mark.parametrize("path", [
+    "/constructor", "/prototype", "/data/__proto__", "/a/to~1b",
+    "/trailing/", "/a//b",
+])
+def test_step_output_reference_rejects_prototype_and_noncanonical_tokens(path):
+    with pytest.raises(ValidationError):
+        StepOutputReference.model_validate({
+            "$ref": "step_output", "step_id": "step_a", "path": path,
+        })
+
+
+def test_registry_accepts_namespaced_tool_name_and_positional_required_fields():
+    tool = ToolDefinition(
+        "api.example.create",
+        "Create an API example.",
+        CreateInput,
+        "create",
+        "api.example.create",
+    )
+    assert tool.name == "api.example.create"
+    assert tool.schema_version == "1"
+
+
+def test_task_plan_rejects_more_than_fifty_steps():
+    with pytest.raises(ValidationError):
+        TaskPlan.model_validate({
+            "goal": "large",
+            "summary": "too many steps",
+            "steps": [
+                {
+                    "step_id": f"step_{index}",
+                    "tool": "project.create",
+                    "title": "Step",
+                }
+                for index in range(51)
+            ],
+        })
+
+
 def test_registry_rejects_invalid_tool_names(name):
     with pytest.raises(ValueError, match="namespaced"):
         ToolDefinition(
