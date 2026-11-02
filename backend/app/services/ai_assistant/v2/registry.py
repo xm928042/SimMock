@@ -39,6 +39,9 @@ def _annotation_models_are_strict(
     seen: set[type[BaseModel]],
 ) -> bool:
     """Require every nested Pydantic model in unions/containers to be strict."""
+    supertype = getattr(annotation, "__supertype__", None)
+    if supertype is not None:
+        return _annotation_models_are_strict(supertype, seen)
     if isinstance(annotation, type) and issubclass(annotation, BaseModel):
         if annotation in seen:
             return True
@@ -85,6 +88,9 @@ def _annotation_field_path_exists(annotation: Any, segments: list[str]) -> bool:
         # A dynamic dict key may target that value, but must not invent
         # additional nested fields beneath it.
         return False
+    supertype = getattr(annotation, "__supertype__", None)
+    if supertype is not None:
+        return _annotation_field_path_exists(supertype, segments)
     if isinstance(annotation, type) and issubclass(annotation, BaseModel):
         return _model_field_path_exists(annotation, segments)
     if annotation is dict:
@@ -129,6 +135,8 @@ def _annotation_field_path_exists(annotation: Any, segments: list[str]) -> bool:
         collections.abc.Sequence,
         collections.abc.MutableSequence,
         collections.abc.Iterable,
+        collections.abc.Iterator,
+        collections.abc.Generator,
         collections.abc.Collection,
         collections.abc.Set,
         collections.abc.MutableSet,
