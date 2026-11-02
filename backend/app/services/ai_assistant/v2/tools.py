@@ -55,7 +55,7 @@ class TemplateCreateInput(StrictContract):
     name: str = Field(default="默认响应", min_length=1, max_length=100)
     status_code: int = Field(default=200, ge=100, le=599)
     response_format: str = "json"
-    response_body: str = Field(min_length=1, max_length=20000)
+    response_body: str = Field(min_length=1, max_length=20000, description="Mock response template source. Faker expressions use parentheses, e.g. ${faker.user_name()} for a random username.")
 
     @field_validator("response_format")
     @classmethod
@@ -118,7 +118,7 @@ def build_registry(session, user) -> ToolRegistry:
         approval="per_step", requires_project=True, executor=create_api,
     ))
     registry.register(ToolDefinition(
-        name="template.create", description="Create a response template for an API.",
+        name="template.create", description="Create a response template for an API. Use the platform template syntax; for a random username use ${faker.user_name()} (with parentheses). Set response_body to valid JSON text when response_format is json.",
         input_model=TemplateCreateInput, action="create", required_rbac="project.write",
         capability="response_template", grant_mode="conversation_grant",
         grant_action="create", approval="per_step", requires_project=True,
