@@ -30,48 +30,42 @@
       @keydown.esc="store.closeAssistant()"
     >
       <header class="ai-head">
-        <div class="ai-head-main">
-          <span class="ai-title">{{ t('aiAssistant.title') }}</span>
-          <span v-if="configLine" class="ai-model">{{ configLine }}</span>
+        <div class="ai-brand">
+          <span class="ai-brand-mark"><el-icon><ChatDotRound /></el-icon></span>
+          <span class="ai-head-main">
+            <span class="ai-title">{{ t('aiAssistant.title') }}</span>
+            <span class="ai-online"><i />{{ t('aiAssistant.online', '在线') }}</span>
+          </span>
         </div>
         <div class="ai-head-acts">
-          <el-tooltip :content="t('aiAssistant.newChat')" placement="bottom" :show-after="150">
-            <button class="ai-icon-btn" type="button" :aria-label="t('aiAssistant.newChat')" @click="store.newChat()">
-              <el-icon><Plus /></el-icon>
-            </button>
-          </el-tooltip>
-          <el-dropdown v-if="store.conversations.length" trigger="click" @command="onSelectConversation">
-            <button class="ai-icon-btn" type="button" :aria-label="t('aiAssistant.history')">
-              <el-icon><Clock /></el-icon>
-            </button>
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item v-for="c in store.conversations" :key="c.id" :command="c.id">
-                  <span class="ai-history-item">{{ c.title || `#${c.id}` }}</span>
-                </el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
-          <button class="ai-icon-btn" type="button" :aria-label="t('aiAssistant.close')" @click="store.closeAssistant()">
-            <el-icon><Close /></el-icon>
-          </button>
+          <button class="ai-icon-btn" type="button" :aria-label="t('aiAssistant.history')" :class="{ active: historyOpen }" @click="historyOpen = !historyOpen"><el-icon><Clock /></el-icon></button>
+          <button class="ai-icon-btn" type="button" :aria-label="t('aiAssistant.newChat')" @click="store.newChat()"><el-icon><Plus /></el-icon></button>
+          <button class="ai-icon-btn" type="button" :aria-label="t('aiAssistant.close')" @click="store.closeAssistant()"><el-icon><Close /></el-icon></button>
         </div>
       </header>
-
-      <div ref="bodyEl" class="ai-body">
-        <p v-if="!store.messages.length" class="ai-empty">{{ t('aiAssistant.empty') }}</p>
-        <AssistantMessage
-          v-for="(m, i) in store.messages"
-          :key="m.id ?? `local-${i}`"
-          :message="m"
-          @open-manual="openManual"
-          @navigate="onNavigate"
-          @action-confirm="(card) => void onActionConfirm(card, m)"
-          @action-cancel="(card) => onActionCancel(card, m)"
-          @action-grant="(card) => void onActionGrant(card, m)"
-          @action-undo="(card) => void onActionUndo(card, m)"
-          @action-retry="(card) => void store.hydrateActionCard(card)"
-        />
+      <div class="ai-session-bar">
+        <span>{{ t('aiAssistant.currentConversation', '当前会话') }}：{{ activeConversationTitle }}</span>
+        <el-icon><EditPen /></el-icon>
+      </div>
+      <div class="ai-content">
+        <aside v-if="historyOpen" class="ai-history">
+          <div class="ai-history-head"><strong>{{ t('aiAssistant.history') }}</strong><button class="ai-icon-btn" type="button" @click="historyOpen = false"><el-icon><Close /></el-icon></button></div>
+          <el-input v-model="historyQuery" size="small" clearable :placeholder="t('aiAssistant.searchHistory', '搜索会话…')" />
+          <div class="ai-history-list">
+            <button v-for="item in filteredConversations" :key="item.id" type="button" class="ai-history-row" :class="{ selected: item.id === store.conversationId }" @click="onSelectConversation(item.id)">{{ item.title || ('#' + item.id) }}</button>
+            <p v-if="!filteredConversations.length" class="ai-history-empty">{{ t('aiAssistant.noHistory', '暂无历史会话') }}</p>
+          </div>
+        </aside>
+        <div ref="bodyEl" class="ai-body">
+          <p v-if="!store.messages.length" class="ai-empty">{{ t('aiAssistant.empty') }}</p>
+          <AssistantMessage v-for="(m, i) in store.messages" :key="m.id ?? ('local-' + i)" :message="m"
+            @open-manual="openManual" @navigate="onNavigate"
+            @action-confirm="(card) => void onActionConfirm(card, m)"
+            @action-cancel="(card) => onActionCancel(card, m)"
+            @action-grant="(card) => void onActionGrant(card, m)"
+            @action-undo="(card) => void onActionUndo(card, m)"
+            @action-retry="(card) => void store.hydrateActionCard(card)" />
+        </div>
       </div>
 
       <div v-if="store.config && !store.config.configured" class="ai-warn">
@@ -104,7 +98,7 @@
 import { computed, inject, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { ChatDotRound, Clock, Close, Plus } from '@element-plus/icons-vue'
+import { ChatDotRound, Clock, Close, EditPen, Plus } from '@element-plus/icons-vue'
 
 import AssistantMessage from '@/components/assistant/AssistantMessage.vue'
 import { useAssistantStore, type ChatItem } from '@/stores/assistant'
@@ -124,6 +118,10 @@ const openManual = inject<(anchor?: string) => void>('openManual', () => {})
 const openPersonalAiSettings = inject<() => void>('openPersonalAiSettings', () => {})
 
 const draft = ref('')
+const historyOpen = ref(true)
+const historyQuery = ref('')
+const filteredConversations = computed(() => store.conversations.filter((item) => (item.title || '').toLowerCase().includes(historyQuery.value.trim().toLowerCase())))
+const activeConversationTitle = computed(() => store.conversations.find((item) => item.id === store.conversationId)?.title || t('aiAssistant.newChat'))
 const bodyEl = ref<HTMLElement | null>(null)
 const inputRef = ref<{ focus?: () => void } | null>(null)
 
@@ -286,158 +284,37 @@ watch(
 </script>
 
 <style scoped>
-.ai-dock {
-  position: fixed;
-  right: 24px;
-  bottom: 24px;
-  z-index: 1800;
-}
-
-/* 悬浮球 */
-.ai-ball {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 48px;
-  height: 48px;
-  border: none;
-  border-radius: 50%;
-  background: var(--mp-color-primary);
-  color: #fff;
-  cursor: pointer;
-  box-shadow: var(--mp-shadow-lg);
-  transition: transform 0.15s ease, background 0.15s ease;
-}
-.ai-ball:hover {
-  background: var(--mp-color-primary-hover);
-  transform: translateY(-2px);
-}
-.ai-ball:focus-visible {
-  outline: 2px solid var(--mp-color-primary-active);
-  outline-offset: 2px;
-}
-
-/* 面板 */
-.ai-panel {
-  display: flex;
-  flex-direction: column;
-  width: 380px;
-  max-width: calc(100vw - 32px);
-  height: min(560px, calc(100vh - 48px));
-  border: 1px solid var(--mp-color-border);
-  border-radius: var(--mp-radius-lg);
-  background: var(--mp-color-bg-card);
-  box-shadow: var(--mp-shadow-lg);
-  overflow: hidden;
-}
-
-.ai-head {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--mp-color-border-light);
-}
-.ai-head-main {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-.ai-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--mp-color-text-primary);
-}
-.ai-model {
-  overflow: hidden;
-  color: var(--mp-color-text-secondary);
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.ai-head-acts {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-.ai-icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border: none;
-  border-radius: var(--mp-radius-sm);
-  background: transparent;
-  color: var(--mp-color-text-secondary);
-  cursor: pointer;
-}
-.ai-icon-btn:hover {
-  background: var(--mp-color-bg-soft);
-  color: var(--mp-color-text-primary);
-}
-
-.ai-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  padding: 12px;
-  overflow-y: auto;
-  background: var(--mp-color-bg-page);
-}
-.ai-empty {
-  margin: 24px 12px;
-  color: var(--mp-color-text-secondary);
-  font-size: 12px;
-  line-height: 1.6;
-  text-align: center;
-}
-
-.ai-warn {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  border-top: 1px solid var(--mp-color-border-light);
-  background: var(--mp-color-warning-soft);
-}
-.ai-warn-text {
-  flex: 1;
-  color: var(--mp-color-text-regular);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.ai-foot {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: flex-end;
-  gap: 8px;
-  padding: 10px 12px;
-  border-top: 1px solid var(--mp-color-border-light);
-}
-.ai-foot :deep(.el-textarea) {
-  flex: 1;
-}
-.ai-history-item {
-  display: block;
-  max-width: 240px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-@media (max-width: 560px) {
-  .ai-dock {
-    right: 12px;
-    bottom: 12px;
-  }
-  .ai-panel {
-    width: calc(100vw - 24px);
-    max-width: none;
-    height: min(560px, calc(100vh - 24px));
-  }
-}
+.ai-dock { position:fixed; right:24px; bottom:24px; z-index:1800; }
+.ai-ball { display:inline-flex; align-items:center; justify-content:center; width:58px; height:58px; border:5px solid #e7efff; border-radius:50%; background:linear-gradient(145deg,#3685ff,#0759dc); color:#fff; cursor:pointer; box-shadow:0 8px 26px #1459bf35; transition:transform .18s ease; }
+.ai-ball:hover { transform:translateY(-3px) scale(1.03); }
+.ai-ball:focus-visible { outline:2px solid #2563eb; outline-offset:3px; }
+.ai-panel { display:flex; flex-direction:column; width:min(620px,calc(100vw - 40px)); height:min(820px,calc(100vh - 100px)); border:1px solid #dce5f5; border-radius:22px; background:#fff; box-shadow:0 18px 55px #17396b30; overflow:hidden; }
+.ai-head { display:flex; flex:0 0 auto; align-items:center; justify-content:space-between; gap:10px; padding:14px 18px; background:linear-gradient(110deg,#edf4ff,#f8faff); border-bottom:1px solid #e5ecf7; }
+.ai-brand { display:flex; align-items:center; gap:11px; min-width:0; }
+.ai-brand-mark { display:grid; place-items:center; width:38px; height:38px; flex:0 0 auto; border-radius:50%; background:#fff; color:#2474ef; box-shadow:0 2px 8px #245eaa16; font-size:19px; }
+.ai-head-main { display:flex; flex-direction:column; min-width:0; gap:2px; }
+.ai-title { font-size:15px; font-weight:700; color:#17233d; }
+.ai-online { display:flex; align-items:center; gap:5px; color:#7c8aa3; font-size:11px; }
+.ai-online i { width:7px; height:7px; border-radius:50%; background:#27bd80; }
+.ai-head-acts { display:flex; align-items:center; gap:5px; }
+.ai-icon-btn { display:inline-flex; align-items:center; justify-content:center; width:32px; height:32px; border:0; border-radius:9px; background:transparent; color:#77849b; cursor:pointer; }
+.ai-icon-btn:hover,.ai-icon-btn.active { background:#e5edfb; color:#2563eb; }
+.ai-session-bar { display:flex; flex:0 0 auto; align-items:center; justify-content:space-between; padding:10px 17px; border-bottom:1px solid #edf0f6; color:#34425c; font-size:12px; font-weight:600; }
+.ai-session-bar .el-icon { color:#7e8da6; }
+.ai-content { display:flex; flex:1 1 auto; min-height:0; }
+.ai-history { display:flex; flex:0 0 190px; flex-direction:column; gap:10px; padding:13px 11px; border-right:1px solid #edf0f6; background:#fbfcff; min-height:0; }
+.ai-history-head { display:flex; align-items:center; justify-content:space-between; color:#34425c; font-size:13px; }
+.ai-history-list { display:flex; flex-direction:column; gap:4px; overflow:auto; }
+.ai-history-row { padding:9px 10px; border:0; border-radius:9px; background:transparent; color:#475569; text-align:left; font-size:12px; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ai-history-row:hover { background:#eef4ff; }
+.ai-history-row.selected { background:#e8f1ff; color:#1767dc; font-weight:600; }
+.ai-history-empty { color:#9aa6b8; font-size:12px; text-align:center; }
+.ai-body { flex:1 1 auto; min-width:0; min-height:0; padding:16px; overflow-y:auto; background:#fff; }
+.ai-empty { margin:28px 12px; color:#8b98ad; font-size:12px; line-height:1.7; text-align:center; }
+.ai-warn { display:flex; flex:0 0 auto; align-items:center; gap:8px; padding:8px 14px; border-top:1px solid #f2e2bf; background:#fff9ec; }
+.ai-warn-text { flex:1; color:#7c5a22; font-size:12px; line-height:1.5; }
+.ai-foot { display:flex; flex:0 0 auto; align-items:flex-end; gap:8px; padding:12px 14px 14px; border-top:1px solid #edf0f6; background:#fff; }
+.ai-foot :deep(.el-textarea) { flex:1; }
+@media(max-width:640px) { .ai-dock { right:12px; bottom:12px; } .ai-panel { width:calc(100vw - 24px); height:calc(100dvh - 24px); border-radius:18px; } .ai-history { flex-basis:138px; padding:10px 7px; } .ai-body { padding:11px; } }
+@media(max-width:420px) { .ai-history { flex-basis:112px; } }
 </style>
