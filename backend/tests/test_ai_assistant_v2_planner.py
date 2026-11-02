@@ -176,7 +176,7 @@ def test_registry_blocks_required_planner_clarifications():
             "prompt": "Who should own this project?",
             "required": True,
             "step_id": "create_project",
-            "field_path": "owner_id",
+            "field_path": "name",
         }],
     })
     review = _registry().review(plan)
@@ -184,6 +184,60 @@ def test_registry_blocks_required_planner_clarifications():
     assert review.needs_clarification is True
     assert review.required_approval_steps == ()
     assert any(issue.code == "required_clarification" for issue in review.issues)
+
+
+def test_registry_rejects_clarification_for_unknown_tool_input_field():
+    plan = TaskPlan.model_validate({
+        "goal": "Create a project",
+        "summary": "The planner requests an undeclared field.",
+        "steps": [{
+            "step_id": "create_project",
+            "tool": "project.create",
+            "title": "Create project",
+            "input": {"name": "project_a"},
+        }],
+        "clarifications": [{
+            "key": "project.owner",
+            "prompt": "Who should own this project?",
+            "required": True,
+            "step_id": "create_project",
+            "field_path": "owner_id",
+        }],
+    })
+    review = _registry().review(plan)
+    assert review.ready is False
+    assert review.required_approval_steps == ()
+    assert any(issue.code == "invalid_clarification_field" for issue in review.issues)
+
+
+def test_clarification_field_path_requires_target_step():
+    with pytest.raises(ValidationError, match="requires a target step_id"):
+        TaskPlan.model_validate({
+            "goal": "Clarify",
+            "summary": "A clarification without a target step.",
+            "steps": [],
+            "clarifications": [{
+                "key": "project.name",
+                "prompt": "What name?",
+                "field_path": "name",
+            }],
+        })
+
+
+def test_registry_rejects_optional_only_plan_as_non_actionable():
+    plan = TaskPlan.model_validate({
+        "goal": "Do something",
+        "summary": "No tool step is present.",
+        "steps": [],
+        "clarifications": [{
+            "key": "preference.optional",
+            "prompt": "Any preference?",
+            "required": False,
+        }],
+    })
+    review = _registry().review(plan)
+    assert review.ready is False
+    assert review.blocking_errors[0].code == "empty_plan"
 
 
 def test_registry_rejects_empty_plan_without_clarification():

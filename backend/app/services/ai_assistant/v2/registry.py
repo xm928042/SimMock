@@ -10,7 +10,7 @@ from __future__ import annotations
 import inspect
 import re
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Literal, get_args
+from typing import Any, Awaitable, Callable, Literal, get_args, get_origin
 
 from pydantic import BaseModel, ValidationError
 
@@ -71,6 +71,36 @@ def _input_key_to_model_field(model: type[BaseModel], key: str) -> str | None:
         if key in aliases:
             return name
     return None
+
+
+
+def _input_field_path_exists(model: type[BaseModel], path: str) -> bool:
+    """Resolve clarification paths against the declared tool input schema."""
+    segments = path.split(".")
+    current_model = model
+    for index, segment in enumerate(segments):
+        field_name = _input_key_to_model_field(current_model, segment)
+        if field_name is None:
+            return False
+        if index == len(segments) - 1:
+            return True
+
+        annotation = current_model.model_fields[field_name].annotation
+        nested_models = [
+            candidate
+            for candidate in (annotation, *get_args(annotation))
+            if isinstance(candidate, type)
+            and issubclass(candidate, BaseModel)
+        ]
+        remaining = ".".join(segments[index + 1 :])
+        if any(_input_field_path_exists(nested, remaining) for nested in nested_models):
+            return True
+        if get_origin(annotation) is dict:
+            # Dict keys are schema-authorized arbitrary keys; path tokens have
+            # already passed the contract's strict safe-segment validation.
+            return True
+        return False
+    return False
 
 
 def _has_untyped_step_output_reference(raw: Any, validated: Any) -> bool:
@@ -279,7 +309,23 @@ class ToolRegistry:
                 code="empty_plan",
                 message="The plan contains no actionable steps or clarifications.",
             ))
+        steps_by_id = {step.step_id: step for step in plan.steps}
         for question in plan.clarifications:
+            if question.field_path is not None and question.step_id is not None:
+                target_step = steps_by_id[question.step_id]
+                target_tool = self.get(target_step.tool)
+                if (
+                    target_tool is not None
+                    and not _input_field_path_exists(
+                        target_tool.input_model,
+                        question.field_path,
+                    )
+                ):
+                    issues.append(ToolValidationIssue(
+                        step_id=question.step_id,
+                        code="invalid_clarification_field",
+                        message="The clarification field is not declared by the target tool.",
+                    ))
             if question.required:
                 issues.append(ToolValidationIssue(
                     step_id=question.step_id or "__task__",

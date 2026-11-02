@@ -47,6 +47,8 @@ class ClarificationQuestion(StrictContract):
 
     @model_validator(mode="after")
     def validate_safe_paths(self) -> "ClarificationQuestion":
+        if self.field_path is not None and self.step_id is None:
+            raise ValueError("field_path requires a target step_id")
         for path in (self.key, self.field_path):
             if path is None:
                 continue
@@ -159,7 +161,7 @@ class TaskPlan(StrictContract):
 
     @property
     def is_empty(self) -> bool:
-        return not self.steps and not self.clarifications
+        return not self.steps and not self.needs_input
 
     def topological_order(self) -> tuple[str, ...]:
         """Return a stable topological ordering or reject a cyclic graph."""
