@@ -13,6 +13,7 @@
 //   buildInterfaceVarSeeds  12 条（过滤 / detail 点明接口级 / 空名单）
 //   合计 72 条（2026-10-14 按实跑重点过；以末行实测为准）
 // =================================================================
+import { SOURCE_AUTO } from '../src/utils/varSource.ts'
 import {
   matchVarsPrefix,
   buildVarsNamespaceSeeds,
@@ -102,7 +103,7 @@ function eq(actual: unknown, expected: unknown, label: string) {
   const VARS: (BankVarMeta & { value?: string })[] = [
     { name: 'auth_token', description: '登录态 token', source: '手动', value: 'sk-live-abc' },
     { name: 'auth_expired', description: null, source: '手动' },
-    { name: 'user_id', description: null, source: '自动写入' },
+    { name: 'user_id', description: null, source: SOURCE_AUTO },
   ]
   const labels = (typed: string) => buildGlobalVarSeeds(VARS, typed).map((s) => s.label)
 
