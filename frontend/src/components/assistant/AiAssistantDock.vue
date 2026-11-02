@@ -105,7 +105,7 @@
       <div class="ai-model-row">
         <span>{{ t('aiAssistant.modelLabel') }}</span>
         <el-dropdown :disabled="store.context?.project_id != null" trigger="click" @command="onModelSelect">
-          <button class="model-trigger" type="button" :disabled="store.context?.project_id != null">
+          <button class="model-trigger" type="button" :disabled="store.context?.project_id != null" :title="store.context?.project_id != null ? t('aiAssistant.projectModelHint') : ''">
             <span>{{ store.config?.model || t('aiAssistant.modelDefault') }}</span>
             <el-icon><ArrowDown /></el-icon>
           </button>
