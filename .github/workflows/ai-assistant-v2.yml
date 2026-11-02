@@ -14,19 +14,6 @@ permissions:
   contents: read
 
 jobs:
-  diagnostics-inventory-preview:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      - name: Regenerate and print diagnostics inventory
-        working-directory: backend
-        run: |
-          python scripts/i18n/diagnostics.py
-          cat scripts/i18n/diagnostics_codes.json
-
   phase-1-contracts:
     runs-on: ubuntu-latest
     services:

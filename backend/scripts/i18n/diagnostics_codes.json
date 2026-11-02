@@ -91,6 +91,11 @@
   }
  },
  "validate": {
+  "empty_plan": {
+   "stable": true,
+   "sites": 1,
+   "zh": "The plan contains no actionable steps or clarifications."
+  },
   "expression_syntax": {
    "stable": false,
    "sites": 2
@@ -131,6 +136,11 @@
    "sites": 1,
    "zh": "${repeat(...)} 后面必须跟至少一个模板元素"
   },
+  "required_clarification": {
+   "stable": true,
+   "sites": 1,
+   "zh": "The plan contains an unanswered required clarification."
+  },
   "set_in_switch_branch": {
    "stable": true,
    "sites": 1,
@@ -168,9 +178,24 @@
    "stable": false,
    "sites": 1
   },
+  "tool_not_ready": {
+   "stable": true,
+   "sites": 1,
+   "zh": "This tool is registered but has no enabled executor."
+  },
   "unknown_directive": {
    "stable": false,
    "sites": 1
+  },
+  "unknown_tool": {
+   "stable": true,
+   "sites": 1,
+   "zh": "This tool is not registered."
+  },
+  "untyped_step_output_reference": {
+   "stable": true,
+   "sites": 1,
+   "zh": "Step-output references must use a field typed as StepOutputReference."
   }
  }
 }
