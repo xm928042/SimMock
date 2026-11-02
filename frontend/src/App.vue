@@ -32,7 +32,7 @@
 import { computed, provide, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
-import AiAssistantDock from '@/components/assistant/AiAssistantDock.vue'
+import AiAssistantV2Workspace from '@/components/assistant/AiAssistantV2Workspace.vue'
 import PersonalAiSettings from '@/components/assistant/PersonalAiSettings.vue'
 import ManualDrawer from '@/components/workbench/ManualDrawer.vue'
 import { useAuthStore } from '@/stores/auth'
