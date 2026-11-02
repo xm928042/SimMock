@@ -202,7 +202,11 @@ export const useAssistantStore = defineStore('assistant', () => {
     messages.value.push(reply)
 
     let settled = false
-    controller = new AbortController()
+    // 每轮发送持有自己的 controller。stop() 允许用户立刻开始下一轮，
+    // 因此旧请求的回调/finally 绝不能读取或清理全局 controller（它可能已
+    // 指向新请求），也不能在 abort 后继续污染会话状态。
+    const requestController = new AbortController()
+    controller = requestController
     try {
       await streamAssistant(
         {
@@ -210,13 +214,15 @@ export const useAssistantStore = defineStore('assistant', () => {
           message: content,
           locale: currentLocaleTag(),
           context: context.value ?? { route: '' },
-          signal: controller.signal,
+          signal: requestController.signal,
         },
         {
           onDelta: (chunk) => {
+            if (requestController.signal.aborted) return
             reply.content += chunk
           },
           onDone: (done) => {
+            if (requestController.signal.aborted) return
             settled = true
             // 用 done.answer 覆盖累积值：分帧只负责「看起来在打字」，最终以整段为准
             reply.content = done.answer
@@ -247,6 +253,7 @@ export const useAssistantStore = defineStore('assistant', () => {
             if (created) void refreshConversations()
           },
           onError: (message) => {
+            if (requestController.signal.aborted) return
             settled = true
             reply.error = message
           },
@@ -255,19 +262,21 @@ export const useAssistantStore = defineStore('assistant', () => {
     } catch {
       // fetch/SSE 传输异常也必须收敛成失败结果：否则 submit() 的 await 会抛出，
       // 已清空的输入草稿无法按 boolean=false 路径恢复。
-      if (!controller?.signal.aborted) {
+      if (!requestController.signal.aborted) {
         settled = true
         reply.error = ''
       }
     } finally {
-      const aborted = controller?.signal.aborted ?? false
-      // 既没 done 也没 error 又没被用户停止：流提前断了，别让气泡永远 pending
+      const aborted = requestController.signal.aborted
+      // 旧请求只收尾自己的气泡；只有仍是当前请求时才能释放全局发送状态。
       if (!settled && !aborted) reply.error = ''
       reply.pending = false
-      controller = null
-      sending.value = false
+      if (controller === requestController) {
+        controller = null
+        sending.value = false
+      }
     }
-    return reply.error === null
+    return !requestController.signal.aborted && reply.error === null
   }
 
   /**
