@@ -104,8 +104,8 @@
 
       <div class="ai-model-row">
         <span>{{ t('aiAssistant.modelLabel') }}</span>
-        <el-dropdown trigger="click" @command="onModelSelect">
-          <button class="model-trigger" type="button">
+        <el-dropdown :disabled="store.context?.project_id != null" trigger="click" @command="onModelSelect">
+          <button class="model-trigger" type="button" :disabled="store.context?.project_id != null">
             <span>{{ store.config?.model || t('aiAssistant.modelDefault') }}</span>
             <el-icon><ArrowDown /></el-icon>
           </button>
@@ -293,6 +293,13 @@ async function submit() {
 }
 
 async function loadModelOptions() {
+  // Project-scoped AI resolution follows the project's authorized binding queue.
+  // The personal selector only controls global actions; do not offer a choice
+  // that the project resolver would silently ignore.
+  if (store.context?.project_id != null) {
+    modelOptions.value = []
+    return
+  }
   try { modelOptions.value = (await listMyAIConfigs()).data } catch { modelOptions.value = [] }
 }
 
@@ -485,6 +492,7 @@ watch(
 .ai-model-row { display:flex; flex:0 0 auto; align-items:center; justify-content:space-between; padding:8px 14px; border-top:1px solid #edf0f6; color:#7b879a; font-size:11px; }
 .model-trigger { display:flex; align-items:center; gap:8px; max-width:75%; border:1px solid #e7edf6; border-radius:9px; padding:7px 10px; background:#f8faff; color:#34425c; font-size:11px; cursor:pointer; }
 .model-trigger span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.model-trigger:disabled { cursor:not-allowed; opacity:.72; }
 .ai-empty { display:flex; flex-direction:column; align-items:center; gap:9px; margin:34px 12px; color:#8b98ad; font-size:12px; line-height:1.7; text-align:center; }
 .ai-empty strong { color:#263650; font-size:15px; }
 .ai-empty p { max-width:280px; margin:0; }
