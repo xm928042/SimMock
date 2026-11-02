@@ -804,6 +804,8 @@ CREATE TABLE mockplat_ai_workflow_tasks (
   user_id INT NOT NULL,
   conversation_id INT NULL,
   project_id INT NULL,
+  request_text TEXT NOT NULL,
+  context_json JSON NULL,
   goal VARCHAR(1000) NOT NULL,
   summary VARCHAR(1200) NOT NULL DEFAULT '',
   plan_json JSON NOT NULL,
