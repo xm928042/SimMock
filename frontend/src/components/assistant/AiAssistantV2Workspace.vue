@@ -20,6 +20,7 @@
           <el-tag :type="statusType(task.status)" effect="plain">{{ statusLabel(task.status) }}</el-tag>
         </div>
         <p v-if="task.summary" class="v2-summary">{{ task.summary }}</p>
+        <div v-if="task.clarifications?.length" class="v2-clarifications"><strong>{{ t('aiAssistant.v2NeedsInput') }}</strong><p v-for="q in task.clarifications" :key="q.key">{{ q.prompt }}</p></div>
         <ol class="v2-steps">
           <li v-for="step in task.steps" :key="step.step_key">
             <div class="v2-step-main">
@@ -127,6 +128,8 @@ onUnmounted(() => { if (refreshHandle) clearInterval(refreshHandle) })
 .v2-task-list { display:flex; flex-direction:column; gap:12px; }
 .v2-task { padding:16px; border:1px solid var(--mp-color-border); border-radius:var(--mp-radius-lg); background:var(--mp-color-bg-card); }
 .v2-task-title { display:flex; flex-direction:column; min-width:0; gap:3px; }
+.v2-clarifications { padding:10px; border-radius:var(--mp-radius-md); background:var(--mp-color-warning-soft); font-size:13px; }
+.v2-clarifications p { margin:6px 0 0; }
 .v2-summary { color:var(--mp-color-text-secondary); font-size:13px; }
 .v2-steps { display:flex; flex-direction:column; gap:10px; padding-left:22px; }
 .v2-steps li { padding:8px 0; border-bottom:1px solid var(--mp-color-border-light); }
