@@ -128,5 +128,5 @@ export default {
   v2SessionHint: '调用上游接口和当前接口时，请使用相同的 X-Mock-Session 请求头，确保读取同一会话中的响应快照。',
   v2Retry: '重试步骤',
   v2Cancel: '取消任务',
-  v2Status: { draft: '草稿', needs_clarification: '等待补充信息', awaiting_approval: '等待审批', queued: '排队中', running: '执行中', cancelling: '正在取消', completed: '已完成', cancelled: '已取消', failed: '失败', blocked: '已阻塞' },
+  v2Status: { paused: '已暂停', draft: '草稿', needs_clarification: '等待补充信息', awaiting_approval: '等待审批', queued: '排队中', running: '执行中', cancelling: '正在取消', completed: '已完成', cancelled: '已取消', failed: '失败', blocked: '已阻塞' },
 }
