@@ -125,6 +125,11 @@ export async function deleteAssistantConversation(id: number): Promise<void> {
   await api.delete(`${BASE}/conversations/${id}`)
 }
 
+export async function renameAssistantConversation(id: number, title: string): Promise<AssistantConversation> {
+  const res = await api.patch<AssistantConversation>(`${BASE}/conversations/${id}`, { title })
+  return res.data
+}
+
 export async function fetchAssistantMessages(id: number): Promise<AssistantMessage[]> {
   const res = await api.get<AssistantMessage[]>(`${BASE}/conversations/${id}/messages`)
   return res.data
