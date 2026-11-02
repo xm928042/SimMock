@@ -10,7 +10,7 @@
     全局 AI 助手：登录后每个页面都在（含不经过 AppShell 的页面），
     登录页不挂 —— 那里既没有 token，也没有可携带的上下文。
   -->
-  <AiAssistantV2Workspace v-if="showDock" />
+
   <!--
     个人 AI 配置：从助手面板的「去设置」或右上角用户菜单打开。
     必须挂在 AppShell 之外 —— 助手面板在非 AppShell 页面也在，而 /settings
@@ -32,7 +32,6 @@
 import { computed, provide, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
-import AiAssistantV2Workspace from '@/components/assistant/AiAssistantV2Workspace.vue'
 import PersonalAiSettings from '@/components/assistant/PersonalAiSettings.vue'
 import ManualDrawer from '@/components/workbench/ManualDrawer.vue'
 import { useAuthStore } from '@/stores/auth'
