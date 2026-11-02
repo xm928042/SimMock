@@ -393,6 +393,17 @@ def test_planner_context_omits_absolute_url_and_string_ids():
     assert "secret-value" not in body
 
 
+def test_planner_prompt_does_not_ask_for_unavailable_capability():
+    messages = build_planner_messages(
+        request="Perform an action that has no registered tool.",
+        context=None,
+        registry=_registry(),
+    )
+    system_prompt = messages[0]["content"]
+    assert "Do not ask a clarification question about a missing capability" in system_prompt
+    assert "make an available registered tool executable" in system_prompt
+
+
 def test_planner_prompt_contains_only_available_tools_and_allowlisted_context():
     registry = _registry()
     messages = build_planner_messages(
@@ -799,8 +810,8 @@ def test_registry_accepts_namespaced_tool_name_and_positional_required_fields():
         "api.example.create",
         "Create an API example.",
         CreateInput,
-        "create",
-        "api.example.create",
+        "read",
+        "account.project.read",
     )
     assert tool.name == "api.example.create"
     assert tool.schema_version == "1"
