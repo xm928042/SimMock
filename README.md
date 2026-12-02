@@ -34,12 +34,11 @@
 
 1. [10 秒看懂动态模板](#10-秒看懂动态模板)
 2. [它能做什么](#它能做什么)
-3. [与常见 Mock 工具的定位对比](#与常见-mock-工具的定位对比)
-4. [快速开始](#快速开始)
-5. [界面速览](#界面速览)
-6. [架构](#架构)
-7. [文档](#文档)
-8. [开源协议](#开源协议)
+3. [快速开始](#快速开始)
+4. [界面速览](#界面速览)
+5. [架构](#架构)
+6. [文档](#文档)
+7. [开源协议](#开源协议)
 
 ---
 
@@ -116,24 +115,6 @@
 | **试一试与可观测性** | 编辑器内「试一试」智能预填与 4 种正文格式；完整调用日志、命中规则追踪与 Prometheus `/metrics` | [§9](docs/user-manual.md#9-试一试抽屉try-runner) · [§10](docs/user-manual.md#10-调用日志log-rules) |
 | **安全与渲染护栏** | bcrypt、JWT、登录限流、`secret_box` 加密；统一出站 SSRF 拦截 + IP 直连防 DNS 重绑；`repeat`/递归/超时护栏 | [§13](docs/user-manual.md#13-ssrf-与安全safety) |
 | **私有化单容器部署** | `./dev-start.sh` 一键本地开发；生产打成单个同源 Docker 容器（`port 80`），支持 `./pack-for-offline.sh` 离线导出 | [DEPLOY.md](DEPLOY.md) |
-
----
-
-## 与常见 Mock 工具的定位对比
-
-| 维度 | SimMock | EasyMock | Mockoon | WireMock |
-|---|---|---|---|---|
-| **产品形态与协作** | 自托管 Web 平台（6 级 RBAC、版本 Diff、评论、审计还原） | 自托管 Web 平台（基础团队项目） | 桌面客户端 + 无头 CLI | Java 库 / 独立服务端（偏代码/JSON 配置） |
-| **多响应规则路由** | 单接口多 Stub + Header/Query/Path/Body 多级匹配 + 优先级 | 较弱（单接口偏单模板） | 多响应 + 规则/随机/顺序模式 | 强（请求匹配优先） |
-| **动态模板与随机数据** | Jinja2 沙箱 + `$if/$repeat/$set/$switch/$raw` + 93 语言 Faker + 表达式运算 | Mock.js 语法 + JS 响应式函数 | Handlebars + Faker.js | Handlebars + 扩展 |
-| **真实数据源查询** | **数据银行**（SQL / HTTP 资产 + 前后置步骤 + 变量） | 无 | Data buckets（静态/内存级） | 需自行开发扩展 |
-| **跨接口有状态联动** | 同会话 `${upstream.api[id].*}` 读取上游响应 | 无 | 有限（需模板变量变通） | State Machine / Scenarios |
-| **代理透传与录制** | 未命中透传代理 + 自动录制未命中 + 日志一键录成模板 | 基础接口代理 | Proxy 模式 + 流量录制 | Record & Playback |
-| **OpenAPI & CI CLI** | OpenAPI 3/3.1 导入导出 + `cli openapi lint / diff` CI 门禁 | Swagger/OpenAPI 导入 | OpenAPI 导入导出 | OpenAPI 导入（部分商业版特性） |
-| **AI 辅助** | **全局 AI 助手**（生成/修复/识图/SQL/日志排查/用量统计） | 无 | 无 | 无 |
-| **出站安全与护栏** | 统一 SSRF 防护（防 DNS 重绑）+ 密钥加密 + 渲染护栏 | 基础 | 本地工具无企业级出站隔离 | 需自行配置网络边界 |
-
-> 选型建议：如果只需个人本地快速起服务，**Mockoon** 非常轻便；如果是 Java 后端单元/集成测试代码内嵌桩，**WireMock** 生态成熟；如果需要**内网私有化部署、多团队协作治理、真实数据库/HTTP 数据联动、灰度透传录制以及 AI 辅助写模板与排障**，**SimMock** 提供了完整的一体化工作台。
 
 ---
 

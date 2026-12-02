@@ -34,12 +34,11 @@ The backend runs on **FastAPI (async) + MySQL 8.0** with a **Vue 3 + TypeScript 
 
 1. [10-Second Template Tour](#10-second-template-tour)
 2. [What it does](#what-it-does)
-3. [Positioning vs Alternatives](#positioning-vs-alternatives)
-4. [Quickstart](#quickstart)
-5. [UI tour](#ui-tour)
-6. [Architecture](#architecture)
-7. [Documentation](#documentation)
-8. [License](#license)
+3. [Quickstart](#quickstart)
+4. [UI tour](#ui-tour)
+5. [Architecture](#architecture)
+6. [Documentation](#documentation)
+7. [License](#license)
 
 ---
 
@@ -116,24 +115,6 @@ API A (`id=12`) generates a random order and payment status; API B (`id=13`) rea
 | **Try It & observability** | Smart-prefilled Try It drawer with 4 body formats; full request/response call logs, matched-rule tracing & Prometheus `/metrics` | [§9](docs/user-manual.en.md#9-try-it-drawer-try-runner) · [§10](docs/user-manual.en.md#10-call-logs-log-rules) |
 | **Security & render guardrails** | bcrypt, JWT, login rate limiting, `secret_box` encryption, unified outbound SSRF protection (IP pinning against DNS rebinding), repeat/depth/timeout limits | [§13](docs/user-manual.en.md#13-ssrf-and-security-safety) |
 | **Single-container deployment** | `./dev-start.sh` for local dev; production ships as one same-origin Docker image (`port 80`) with `./pack-for-offline.sh` air-gap export | [DEPLOY.en.md](DEPLOY.en.md) |
-
----
-
-## Positioning vs Alternatives
-
-| Dimension | SimMock | EasyMock | Mockoon | WireMock |
-|---|---|---|---|---|
-| **Form factor & collaboration** | Self-hosted web platform (6-tier RBAC, version diff, comments, audit restore) | Self-hosted web platform (basic team projects) | Desktop app + headless CLI | Java library / standalone server (code/JSON driven) |
-| **Multi-response rule routing** | Multiple stubs per API + Header/Query/Path/Body match rules + priority | Limited (typically single template per route) | Multiple responses + rules / random / sequential | Strong (request matching priority) |
-| **Dynamic templates & random data** | Jinja2 sandbox + `$if/$repeat/$set/$switch/$raw` + 93-locale Faker + expressions | Mock.js syntax + JS response functions | Handlebars + Faker.js | Handlebars + extensions |
-| **Live data source integration** | **Data Bank** (SQL / HTTP assets + pre/post steps + scoped variables) | None | Data buckets (static / in-memory) | Custom extensions required |
-| **Cross-API state chaining** | Same-session `${upstream.api[id].*}` upstream response references | None | Limited via template variables | State Machine / Scenarios |
-| **Proxy & traffic recording** | Fallback upstream proxy + auto miss recording + one-click log-to-stub | Basic endpoint proxy | Proxy mode + traffic recording | Record & Playback |
-| **OpenAPI & CI CLI** | OpenAPI 3/3.1 import/export + `cli openapi lint / diff` CI gate | Swagger/OpenAPI import | OpenAPI import/export | OpenAPI import (commercial/plugin features) |
-| **AI assistance** | **Global AI assistant** (generate/repair/vision/SQL/log triage/usage stats) | None | None | None |
-| **Outbound security & guardrails** | Unified SSRF protection (DNS-rebinding IP pinning) + encrypted secrets + render limits | Basic | Local tool without enterprise outbound policy | Manual network boundary setup |
-
-> Choosing the right fit: **Mockoon** shines for instant local single-developer mocking; **WireMock** fits code-first JVM/backend test suites; **SimMock** is built for teams needing **private self-hosted governance, live SQL/HTTP data integration, gradual proxy-and-record migration, OpenAPI CI checks, and AI-assisted template authoring & troubleshooting**.
 
 ---
 
