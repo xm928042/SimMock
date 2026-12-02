@@ -44,15 +44,21 @@
 
 ## 10 秒看懂动态模板
 
-### 1. 可编程动态生成（局部变量、随机运算、93 语言 Faker、循环与条件）
+### 1. 按请求参数动态渲染（局部变量、随机运算、93 语言 Faker、循环与条件）
 
-在模板中可直接组合 `$set`、`$repeat`、`$if`、Faker 多语言假数据、变量与 Python 表达式运算（如生成随机数后再做算术运算）：
+**① 发送请求**（项目 `demo`，接口 `/orders/preview`）：
+
+```bash
+curl 'http://localhost:8000/mock/demo/orders/preview?vip=1'
+```
+
+**② 响应模板**（组合 `$set`、`${raw_score - 1}`、`${faker_zh.*}`、`$repeat` 与 `$if`，使用 `default()` 兜底可选参数）：
 
 ```json
 {
   "$set": {
-    "count": "${random_int(1, 5)}",
-    "raw_score": "${random_int(50, 100)}"
+    "count": "${random_int(1, 3)}",
+    "raw_score": "${random_int(80, 100)}"
   },
   "env": "${vars.global.env}",
   "score_adjusted": "${raw_score - 1}",
@@ -64,21 +70,76 @@
   "items": [
     "${repeat(count)}",
     {
-      "seq": "${index + 1}",
+      "seq": "${index1}",
       "sku": "${uuid_short()}"
     }
   ],
   "vip_notice": {
-    "$if": "request.query.vip == '1'",
+    "$if": "default(request.query.vip, '') == '1'",
     "$then": "尊享会员通道",
     "$else": "普通通道"
   }
 }
 ```
 
+**③ 渲染预览 / 实际返回**（假设本次全局变量 `env="staging"`、`count=2`、`raw_score=95`）：
+
+```json
+{
+  "env": "staging",
+  "score_adjusted": 94,
+  "user": {
+    "id": 807271079524433921,
+    "name": "刘丹",
+    "mobile": "17615514495"
+  },
+  "items": [
+    { "seq": 1, "sku": "9c570f8a" },
+    { "seq": 2, "sku": "e573f59f" }
+  ],
+  "vip_notice": "尊享会员通道"
+}
+```
+
+> 不传 `?vip=1` 时，`vip_notice` 自动变为 `"普通通道"`；每次请求随机分值、雪花 ID、Faker 数据与 `items` 条数都会实时重新渲染。
+
+---
+
 ### 2. 跨接口上游响应联动（同一 `X-Mock-Session` 有状态串联）
 
-接口 A（`id=12`）每次随机返回订单与支付状态；接口 B（`id=13`）在同一 `X-Mock-Session` 下读取接口 A 的实际返回结果并分支响应（用 `default()` 为缺失值兜底）：
+**① 先调接口 A（创建订单，`id=12`）**：
+
+```bash
+curl -H 'X-Mock-Session: s-1001' 'http://localhost:8000/mock/demo/orders/create'
+```
+
+接口 A 模板：
+
+```json
+{
+  "order_id": "${uuid_short()}",
+  "pay_status": "${random_choice(['paid', 'unpaid'])}",
+  "amount": "${random_int(10, 99)}"
+}
+```
+
+假设本次接口 A 返回：
+
+```json
+{
+  "order_id": "a93e71b2",
+  "pay_status": "paid",
+  "amount": 68
+}
+```
+
+**② 再带同一个 `X-Mock-Session` 调接口 B（查询订单状态，`id=13`）**：
+
+```bash
+curl -H 'X-Mock-Session: s-1001' 'http://localhost:8000/mock/demo/orders/status'
+```
+
+接口 B 模板（读取同一会话内接口 A 的实际返回并分支响应）：
 
 ```json
 {
@@ -96,6 +157,19 @@
   }
 }
 ```
+
+**③ 接口 B 实际返回**：
+
+```json
+{
+  "code": 0,
+  "order_id": "a93e71b2",
+  "upstream_http_status": 200,
+  "paid": true
+}
+```
+
+> 若接口 A 本次随机返回 `"unpaid"`，接口 B 会自动走 `$else` 返回 `{"code": 404, "order_id": "a93e71b2", "paid": false}`；若未先调用接口 A，`default()` 会将 `order_id` 兜底为 `""` 而不报错。
 
 ---
 

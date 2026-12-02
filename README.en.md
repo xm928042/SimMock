@@ -44,41 +44,102 @@ The backend runs on **FastAPI (async) + MySQL 8.0** with a **Vue 3 + TypeScript 
 
 ## 10-Second Template Tour
 
-### 1. Programmable Dynamic Responses (Locals, Random Arithmetic, 93-Locale Faker, Loops & Conditions)
+### 1. Request-Driven Dynamic Rendering (Locals, Random Arithmetic, 93-Locale Faker, Loops & Conditions)
 
-Combine `$set`, `$repeat`, `$if`, multi-locale Faker, variables, and Python expression operations (such as post-processing a generated random integer):
+**1. Request** (project `demo`, endpoint `/orders/preview`):
+
+```bash
+curl 'http://localhost:8000/mock/demo/orders/preview?vip=1'
+```
+
+**2. Response template** (combines `$set`, `${raw_score - 1}`, multi-locale Faker, `$repeat`, `$if`, and `default()` for optional query params):
 
 ```json
 {
   "$set": {
-    "count": "${random_int(1, 5)}",
-    "raw_score": "${random_int(50, 100)}"
+    "count": "${random_int(1, 3)}",
+    "raw_score": "${random_int(80, 100)}"
   },
   "env": "${vars.global.env}",
   "score_adjusted": "${raw_score - 1}",
   "user": {
     "id": "${snowflake()}",
     "name": "${faker('en_US').name()}",
-    "phone": "${faker.phone_number()}"
+    "phone": "${faker('en_US').phone_number()}"
   },
   "items": [
     "${repeat(count)}",
     {
-      "seq": "${index + 1}",
+      "seq": "${index1}",
       "sku": "${uuid_short()}"
     }
   ],
   "vip_notice": {
-    "$if": "request.query.vip == '1'",
+    "$if": "default(request.query.vip, '') == '1'",
     "$then": "VIP priority lane",
     "$else": "Standard lane"
   }
 }
 ```
 
+**3. Live preview / actual response** (assuming `vars.global.env="staging"`, `count=2`, and `raw_score=95`):
+
+```json
+{
+  "env": "staging",
+  "score_adjusted": 94,
+  "user": {
+    "id": 807271079524433921,
+    "name": "Sarah Miller",
+    "phone": "555-019-2834"
+  },
+  "items": [
+    { "seq": 1, "sku": "9c570f8a" },
+    { "seq": 2, "sku": "e573f59f" }
+  ],
+  "vip_notice": "VIP priority lane"
+}
+```
+
+> Without `?vip=1`, `vip_notice` switches to `"Standard lane"`; every request re-evaluates random values, Snowflake IDs, Faker fields, and the `items` count.
+
+---
+
 ### 2. Cross-API Upstream Response Chaining (Stateful via `X-Mock-Session`)
 
-API A (`id=12`) generates a random order and payment status; API B (`id=13`) reads API A's actual response within the same `X-Mock-Session` and branches accordingly (using `default()` as a safe fallback):
+**1. Call API A first (create order, `id=12`)**:
+
+```bash
+curl -H 'X-Mock-Session: s-1001' 'http://localhost:8000/mock/demo/orders/create'
+```
+
+API A template:
+
+```json
+{
+  "order_id": "${uuid_short()}",
+  "pay_status": "${random_choice(['paid', 'unpaid'])}",
+  "amount": "${random_int(10, 99)}"
+}
+```
+
+Suppose API A returns:
+
+```json
+{
+  "order_id": "a93e71b2",
+  "pay_status": "paid",
+  "amount": 68
+}
+```
+
+**2. Call API B with the same `X-Mock-Session` (query order status, `id=13`)**:
+
+```bash
+curl -H 'X-Mock-Session: s-1001' 'http://localhost:8000/mock/demo/orders/status'
+```
+
+API B template (reads API A's actual response in the same session and branches accordingly):
 
 ```json
 {
@@ -96,6 +157,19 @@ API A (`id=12`) generates a random order and payment status; API B (`id=13`) rea
   }
 }
 ```
+
+**3. API B actual response**:
+
+```json
+{
+  "code": 0,
+  "order_id": "a93e71b2",
+  "upstream_http_status": 200,
+  "paid": true
+}
+```
+
+> If API A randomly returned `"unpaid"`, API B takes `$else` and returns `{"code": 404, "order_id": "a93e71b2", "paid": false}`. If API A has not been called yet, `default()` falls back `order_id` to `""` without raising an error.
 
 ---
 
