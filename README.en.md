@@ -1,6 +1,6 @@
 # SimMock — Self-Hosted Dynamic API Mocking Platform
 
-[简体中文](README.md) | English | [AI Index (llms.txt)](llms.txt)
+[简体中文](README.md) | English
 
 > **Self-Hosted Dynamic API Mocking Platform** · Programmable Templates (`$if` / `$repeat` / `$set` / `$switch` / `$raw`) · Data Bank (SQL / HTTP) · Upstream Proxy & Recording · OpenAPI 3 / 3.1 & CI CLI · 93-Locale Faker · AI Assistant
 
@@ -10,7 +10,7 @@
 
 > Built from years of hands-on QA work to solve real pain points across upstream/downstream connectivity, dynamic mocking, environment isolation, and test data—delivering flexible dynamic responses that support development, testing, and team management.
 
-**SimMock** is an **open-source, self-hosted Web API Mocking Platform** designed for developers, QA engineers, and multi-team collaboration (distinct from Bosch's embedded DSE ModelC C library of the same name). It unifies **API management, multi-stub rule-based routing, a programmable template engine, live SQL/HTTP data sources (Data Bank), fallback upstream proxy & traffic recording, OpenAPI 3 & CI CLI contract gates, a global AI assistant, call logs, and team RBAC with audit trails** in one workbench.
+**SimMock** is an **open-source, self-hosted Web API Mocking Platform** designed for developers, QA engineers, and multi-team collaboration. It unifies **API management, multi-stub rule-based routing, a programmable template engine, live SQL/HTTP data sources (Data Bank), fallback upstream proxy & traffic recording, OpenAPI 3 & CI CLI contract gates, a global AI assistant, call logs, and team RBAC with audit trails** in one workbench.
 
 The backend runs on **FastAPI (async) + MySQL 8.0** with a **Vue 3 + TypeScript + Element Plus** frontend. Its template engine extends a **Jinja2 sandbox** with JSON directives and 93-locale Faker support, and production ships as a **single same-origin Docker container** ready for air-gapped or private intranet deployment.
 
@@ -254,7 +254,6 @@ Recorded from the running system (English UI, data from the showcase project):
 ## Documentation
 
 - Chinese README: [README.md](README.md)
-- AI Index: [llms.txt](llms.txt)
 - English user manual (23 chapters): [docs/user-manual.en.md](docs/user-manual.en.md)
 - Chinese user manual (23 chapters): [docs/user-manual.md](docs/user-manual.md)
 - Production deployment guide: [DEPLOY.en.md](DEPLOY.en.md) · [简体中文](DEPLOY.md)

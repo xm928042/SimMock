@@ -1,6 +1,6 @@
 # SimMock — 开源私有化动态 API Mock 平台
 
-简体中文 | [English](README.en.md) | [AI 索引 (llms.txt)](llms.txt)
+简体中文 | [English](README.en.md)
 
 > **Self-Hosted Dynamic API Mocking Platform** · Programmable Templates (`$if` / `$repeat` / `$set` / `$switch` / `$raw`) · Data Bank (SQL / HTTP) · Upstream Proxy & Recording · OpenAPI 3 / 3.1 & CI CLI · 93-Locale Faker · AI Assistant
 
@@ -10,7 +10,7 @@
 
 > 深耕测试，因上下游环境连通、动态 Mock、环境隔离与测试数据的诸多痛点，搭建此平台，以灵活的动态响应，支撑开发测试与团队管理。
 
-**SimMock** 是一个面向开发、测试与多团队协作的**开源可自托管 Web API Mock 平台**（区别于博世 DSE ModelC 嵌入式测试库）。它将 **接口管理、单接口多响应规则路由、可编程动态模板引擎、真实数据源（SQL/HTTP 数据银行）、未命中透传代理与录制、OpenAPI 3 & CLI 契约门禁、全局 AI 助手、调用日志与团队 RBAC 审计** 收进同一个工作台。
+**SimMock** 是一个面向开发、测试与多团队协作的**开源可自托管 Web API Mock 平台**。它将 **接口管理、单接口多响应规则路由、可编程动态模板引擎、真实数据源（SQL/HTTP 数据银行）、未命中透传代理与录制、OpenAPI 3 & CLI 契约门禁、全局 AI 助手、调用日志与团队 RBAC 审计** 收进同一个工作台。
 
 后端基于 **FastAPI（异步）+ MySQL 8.0**，前端基于 **Vue 3 + TypeScript + Element Plus**，模板引擎在 **Jinja2 沙箱** 之上扩展 JSON 指令与 93 种语言 Faker，生产环境可打包为**单个同源 Docker 容器**离线/内网部署。
 
@@ -254,7 +254,6 @@ curl -f http://localhost/api/v1/health/ready
 ## 文档
 
 - 英文 README：[README.en.md](README.en.md)
-- AI 检索索引：[llms.txt](llms.txt)
 - 中文用户手册（23 章完整指南）：[docs/user-manual.md](docs/user-manual.md)
 - 英文用户手册（23 Chapters）：[docs/user-manual.en.md](docs/user-manual.en.md)
 - 生产部署指南：[DEPLOY.md](DEPLOY.md) · [English](DEPLOY.en.md)
