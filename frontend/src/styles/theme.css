@@ -1,0 +1,2778 @@
+/*
+ * Mock API Platform 全局设计 token + 微调 Element Plus 视觉
+ *
+ * 方向：Minimalism / Swiss-style，给开发者工具的中性灰板 + 单一蓝色强调色。
+ * - 字体：自托管 Inter（静态 400/500/600/700，仅 latin 切片）+ 原生系统中文
+ *   （macOS 苹方 / Windows 微软雅黑）；Mono 留给 Monaco 编辑器自己处理。
+ * - 主色：#2f6690（石墨图纸的数据蓝），中性色为冷石墨 / 浅灰画布（#f8fafc + #ffffff）。
+ * - 圆角：8px（卡片/按钮），4px（输入 / tag），不超过 12px。
+ * - 阴影：层级 1 用近乎透明的浅灰，避免厚重感。
+ *
+ * 这里只放“跨视图共享的视觉基础”，单页面专属的样式仍写在各 .vue scoped 里。
+ */
+
+/* 全站字体：西文统一走自托管静态 Inter（400/500/600/700），中文走各平台
+   自带 ClearType / CoreText hinting 的原生字体（macOS 苹方 / Windows 微软雅黑）。
+   不在 Windows 上启用无 hinting 的 CJK Webfont，避免 1x DPI 下笔画发细发虚；
+   也不用 system-ui（Windows 旧版 Chromium 下会被解析为偏窄字体）。 */
+
+:root {
+  /* 字体栈：Inter 仅包含 latin 切片（含 U+2022 等基础标点），西文/数字三端一致，
+     中文字符回落到平台原生 UI 字体。Element Plus 组件共用同一栈。 */
+  --mp-font-sans:
+    'Inter',
+    -apple-system,
+    BlinkMacSystemFont,
+    'PingFang SC',
+    'Hiragino Sans GB',
+    'Segoe UI',
+    'Microsoft YaHei UI',
+    'Microsoft YaHei',
+    'Noto Sans CJK SC',
+    'Noto Sans SC',
+    sans-serif;
+  --el-font-family: var(--mp-font-sans);
+
+  --mp-color-primary: #2f6690;
+  --mp-color-primary-hover: #255578;
+  --mp-color-primary-active: #1e465f;
+  --mp-color-on-primary: #ffffff;
+  --mp-color-primary-soft: #e8eef3;
+
+  --mp-color-text-primary: #0f172a;
+  --mp-color-text-regular: #334155;
+  --mp-color-text-secondary: #5f6b7a;
+  --mp-color-text-placeholder: #64748b;
+  --mp-color-border: #e2e8f0;
+  --mp-color-border-light: #f1f5f9;
+  --mp-color-border-strong: #cbd5e1;
+  --mp-color-bg-page: #f8fafc;
+  --mp-color-bg-card: #ffffff;
+  --mp-color-bg-soft: #f1f5f9;
+
+  --mp-color-success: #256b3a;
+  --mp-color-success-soft: #e3efe5;
+  /* 默认项卡片描边（AI 配置 .mp-cfg-card.is-default）：比 success-soft 更实，仍不刺眼 */
+  --mp-color-success-border: #b7ebc6;
+  --mp-color-warning: #805500;
+  --mp-color-warning-soft: #f6efdd;
+  --mp-color-danger: #b3352f;
+  --mp-color-danger-soft: #f7e5e3;
+
+  --mp-radius-sm: 4px;
+  --mp-radius-md: 8px;
+  --mp-radius-lg: 12px;
+
+  --mp-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --mp-shadow-md: 0 4px 12px rgba(15, 23, 42, 0.06);
+  --mp-shadow-lg: 0 12px 32px rgba(15, 23, 42, 0.08);
+
+  /* 全局助手停靠宽度：App.vue 让位与 AiAssistantDock 面板共用同一个 token。 */
+  --ai-dock-width: 420px;
+
+  /* ===== 代码区配色（项目 B）=====
+     一个开关切浅/深：<html data-theme="dark"> 覆盖下面这段。
+     所有代码面板与 Monaco 之外的行内 token 一律从这里取色，
+     不要再手写 #1e1e1e / #262626 这类字面量。
+     浅色取 GitHub Light（对比度都过 4.5:1）。 */
+  --code-bg: #fafbfc;
+  --code-bg-soft: #ffffff;
+  --code-bg-hover: #eaeef2;
+  --code-bg-deep: #eef1f4;
+  --code-border: #e2e8f0;
+  --code-text: #24292f;
+  --code-text-strong: #1f2328;
+  --code-text-secondary: #5f6b7a;
+  --code-text-hover: #24292f;
+  --code-line-no: #94a3b8;
+  --code-placeholder: #64748b;
+  --code-bg-chip: #f1f5f9;
+  --code-bg-selected: #e0f2fe;
+  --code-border-selected: #7dd3fc;
+  --code-border-strong: #cbd5e1;
+  --code-border-hover: #94a3b8;
+  --code-bg-disabled: #f1f5f9;
+  --code-scroll-thumb: #cbd5e1;
+  --code-scroll-thumb-hover: #64748b;
+  --code-scheme: light;
+  /* select 箭头（data URI 里的颜色没法用 var 拼，只能整串做成变量） */
+  --code-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%236e7781' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
+  --code-tok-key: #0550ae;
+  --code-tok-str: #0a3069;
+  --code-tok-var: #953800;
+  --code-tok-asset: #8250df;
+  --code-tok-punct: #24292f;
+  --code-warn-text: #7d4e00;
+  --code-warn-text-strong: #663c00;
+  --code-warn-bg: #fff8c5;
+  --code-warn-border: #d4a72c;
+  --code-danger-bg: #cf222e;
+  --code-danger-text: #ffffff;
+  --code-ok-text: #1a7f37;
+  --code-fail-text: #cf222e;
+
+  /* 把 token 同步到 Element Plus CSS 变量 */
+  --el-color-primary: var(--mp-color-primary);
+  --el-color-primary-light-3: #5a87a8;
+  --el-color-primary-light-5: #87a7c0;
+  --el-color-primary-light-7: #b5c8d7;
+  --el-color-primary-light-8: #d0dde7;
+  --el-color-primary-light-9: var(--mp-color-primary-soft);
+  --el-color-primary-dark-2: var(--mp-color-primary-active);
+
+  --el-text-color-primary: var(--mp-color-text-primary);
+  --el-text-color-regular: var(--mp-color-text-regular);
+  --el-text-color-secondary: var(--mp-color-text-secondary);
+  --el-text-color-placeholder: var(--mp-color-text-placeholder);
+  /* 同一枚缺陷复制过 4 次的底色：侧栏方法/匹配 chip、日志列表与日志详情的方法 tag。
+     一律从这里取色，别处不再手写色值（page-style.test.mts 钉住唯一性）。 */
+  --mp-chip-get: #15803d;
+  --mp-chip-post: #2f6690;
+  --mp-chip-put: #b45309;
+  --mp-chip-delete: #b91c1c;
+  --mp-chip-patch: #475569;
+  --mp-chip-head: #334155;
+  /* 匹配方式 chip（exact/template/contains/regex），同源于 EP 默认色但降到过 4.5:1 的档位 */
+  --mp-chip-exact: #475569;
+  --mp-chip-template: #b45309;
+  --mp-chip-contains: #15803d;
+  --mp-chip-regex: #b91c1c;
+  /* 实心徽标底（方法 tag / 匹配方式 chip）：浅色下与文字色同值即可（白字 ≥4.5）；
+     深色下文字色被提亮，底必须另给一套深色值，否则白字只剩 ~1.9:1。
+     使用方一律取 -solid 做 background，chip 只做 color。 */
+  --mp-chip-get-solid: var(--mp-chip-get);
+  --mp-chip-post-solid: var(--mp-chip-post);
+  --mp-chip-put-solid: var(--mp-chip-put);
+  --mp-chip-delete-solid: var(--mp-chip-delete);
+  --mp-chip-patch-solid: var(--mp-chip-patch);
+  --mp-chip-head-solid: var(--mp-chip-head);
+  --mp-chip-exact-solid: var(--mp-chip-exact);
+  --mp-chip-template-solid: var(--mp-chip-template);
+  --mp-chip-contains-solid: var(--mp-chip-contains);
+  --mp-chip-regex-solid: var(--mp-chip-regex);
+  /* 浅底上的同色文字（如 #ecf5ff 上的 ID 标）：#409eff 只有 2.53:1 */
+  --mp-on-soft-info: #2f6690;
+
+  --el-border-color: var(--mp-color-border);
+  --el-border-color-light: var(--mp-color-border);
+  --el-border-color-lighter: var(--mp-color-border-light);
+  --el-border-radius-base: var(--mp-radius-sm);
+
+  --el-fill-color-blank: var(--mp-color-bg-card);
+  --el-fill-color: var(--mp-color-bg-soft);
+  --el-fill-color-light: var(--mp-color-bg-soft);
+  --el-fill-color-lighter: var(--mp-color-bg-card);
+  --el-fill-color-extra-light: var(--mp-color-bg-page);
+  --el-bg-color: var(--mp-color-bg-card);
+  --el-bg-color-page: var(--mp-color-bg-page);
+  --el-bg-color-overlay: var(--mp-color-bg-card);
+  --el-text-color-disabled: var(--mp-color-text-placeholder);
+  --el-disabled-bg-color: var(--mp-color-bg-soft);
+}
+
+html,
+body,
+#app {
+  font-family: var(--mp-font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  color: var(--mp-color-text-primary);
+  background: var(--mp-color-bg-page);
+}
+
+/* 表单控件默认不继承字体：统一到同一栈，避免 Windows 上按钮/输入框回落到 Arial/宋体 */
+button,
+input,
+textarea,
+select {
+  font-family: inherit;
+}
+
+/* 密码框掩码圆点（U+2022）必须走西文比例字体，避免 CJK 全角圆点把密码间距拉宽 */
+input[type='password'] {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
+}
+input[type='password']::placeholder {
+  font-family: var(--mp-font-sans);
+}
+
+/* ---------- Element Plus 微调 ---------- */
+
+/* 全系统按钮统一（对齐原型 .btn：字号 13.5 / 字重 500 / 8px 圆角 / 纵 8 横 14；
+ * small 档 12.5px / 纵 5 横 10；主按钮悬停走 primary-hover tokens） */
+.el-button {
+  font-weight: 500;
+  font-size: 13.5px;
+  letter-spacing: 0;
+  border-radius: var(--mp-radius-md);
+  padding: 8px 14px;
+  transition:
+    background-color 200ms ease,
+    border-color 200ms ease,
+    color 200ms ease,
+    box-shadow 200ms ease;
+}
+.el-button--small {
+  font-size: 12.5px;
+  padding: 5px 10px;
+  border-radius: var(--mp-radius-md);
+}
+.el-button--primary {
+  /* 石墨图纸：主按钮是反色面（墨底纸字），不是饱和蓝底。
+     蓝只留给数据/代码语义；链接与焦点仍走 --mp-color-primary。 */
+  --el-button-bg-color: var(--mp-color-text-primary);
+  --el-button-border-color: var(--mp-color-text-primary);
+  --el-button-text-color: var(--mp-color-bg-page);
+  --el-button-hover-bg-color: #000000;
+  --el-button-hover-border-color: #000000;
+  --el-button-hover-text-color: var(--mp-color-bg-page);
+  --el-button-active-bg-color: #1e293b;
+  --el-button-active-border-color: #1e293b;
+  --el-button-active-text-color: var(--mp-color-bg-page);
+  --el-button-disabled-bg-color: var(--mp-color-bg-soft);
+  --el-button-disabled-border-color: var(--mp-color-border);
+  --el-button-disabled-text-color: var(--mp-color-text-secondary);
+  box-shadow: none;
+}
+/* 分段选择（tab / 单选按钮组）：选中态与主按钮同款反色墨面。
+   原先 EP 用 --el-color-primary 实心蓝，在列表页顶部是一条最抢眼的亮色，
+   与石墨图纸“蓝只给数据/代码”的规则冲突。 */
+.el-radio-button__original-radio:checked + .el-radio-button__inner,
+.el-radio-button.is-active .el-radio-button__inner,
+.el-checkbox-button.is-checked .el-checkbox-button__inner {
+  background-color: var(--mp-color-text-primary);
+  border-color: var(--mp-color-text-primary);
+  color: var(--mp-color-bg-page);
+  box-shadow: -1px 0 0 0 var(--mp-color-text-primary);
+}
+.el-radio-button__original-radio:checked + .el-radio-button__inner:hover,
+.el-checkbox-button.is-checked .el-checkbox-button__inner:hover {
+  background-color: var(--mp-color-text-primary);
+  border-color: var(--mp-color-text-primary);
+  color: var(--mp-color-bg-page);
+  filter: brightness(1.08);
+}
+/*
+ * 编辑态下「类型」分段选择器是 disabled+checked：EP 出厂有一条更高特异度的
+ * `:disabled:checked` 规则把背景抢回 --el-radio-button-disabled-checked-fill
+ * （近白 #f2f6fc），而 color 仍落在本文件上面的 ：checked 反色覆盖（画布色 #f8fafc）
+ * 近白底配纸色字 ≈1.06:1，整枚按钮的字隐形。
+ * 这里按同特异度写一条压回去：禁用档底色 + 可读文字 + 保留选中轮廓。
+ */
+.el-radio-button__original-radio:disabled:checked + .el-radio-button__inner {
+  background-color: var(--mp-color-bg-soft);
+  border-color: var(--mp-color-border-strong);
+  color: var(--mp-color-text-secondary);
+  box-shadow: none;
+}
+/* 页签：选中态与分段控件同口径 —— 墨色文字 + 墨线，不用亮蓝。 */
+.el-tabs__item {
+  color: var(--mp-color-text-secondary);
+}
+.el-tabs__item.is-active {
+  color: var(--mp-color-text-primary);
+}
+.el-tabs__item:hover {
+  color: var(--mp-color-text-primary);
+}
+.el-tabs__active-bar {
+  background-color: var(--mp-color-text-primary);
+}
+/*
+ * 下拉列表行高统一。
+ * 此前同一种控件并存四种行高：AI 批量菜单 30、EP 默认 32、账户菜单 ~37、
+ * 选择器下拉 34。全部钉到 32px（= 默认按钮高度）；字号按各菜单的密度保留，
+ * 只统一高度与竖向留白 —— 自定义 popper 只允许改横向 padding / 字色。
+ */
+.el-dropdown-menu__item {
+  /* EP 的 item 是 content-box：不切成 border-box 时 min-height 只量内容盒，
+     5px 上下内距会把整行顶到 42px（实测）。 */
+  box-sizing: border-box;
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+}
+.el-select-dropdown__item {
+  height: 32px;
+  line-height: 32px;
+}
+/*
+ * 卡片头部页签共享样式。四组使用者：ExampleEditor 顶层
+ * （匹配条件/响应/前置/后置）、项目设置、系统设置、个人中心。
+ * hover 加淡底块；选中字色与下划线沿用响应区页签的 --code-tok-key。
+ * 组件通过 mp-card-tabs 接入；views 下新增 el-tabs 必须挂同一个类（有守卫扫）。
+ */
+.mp-card-tabs .el-tabs__item {
+  /* 与响应区 .ee-sub-tab 对齐：EP 默认 40px 高 / 20px 内距会让 hover 块
+     比其它组大一圈（实测 40×文字+40 vs 31×文字+24）。 */
+  height: 31px;
+  padding: 0 12px;
+  border-radius: 6px 6px 0 0;
+}
+/* EP 把首个页签左内距、末个页签右内距置 0，首尾 hover 块比中间窄 12px。
+   它的真实选择器带完整层级（.el-tabs--top > .el-tabs__header ...，特异性
+   0,5,0），只写 .mp-card-tabs .el-tabs__item:nth-child(2)（0,3,0）压不过 ——
+   实测首尾 padding 仍是 0。这里用同款层级再高一级。 */
+.mp-card-tabs.el-tabs--top .el-tabs__header .el-tabs__item:nth-child(2) { padding-left: 12px; }
+.mp-card-tabs.el-tabs--top .el-tabs__header .el-tabs__item:last-child { padding-right: 12px; }
+.mp-card-tabs .el-tabs__item:hover {
+  background: var(--code-bg-hover);
+}
+.mp-card-tabs .el-tabs__item.is-active {
+  color: var(--code-tok-key);
+}
+.mp-card-tabs .el-tabs__active-bar {
+  background-color: var(--code-tok-key);
+}
+/* ExampleEditor 顶层页签的选中线由文字 span 自己画（见组件内 .ee-top-tab-text::after）：
+   EP 的 active-bar 宽度按 label 内容算，会把胶囊徽标一起盖住（用户实测：Pre-steps ①）。 */
+.ee-tabs .el-tabs__active-bar { display: none; }
+.el-button.is-text,
+.el-button.is-link {
+  font-weight: 500;
+}
+
+/*
+ * 开关/勾选旁边的文字（可见性「私有/公开」、日志保留「永久保留」…）按**普通说明
+ * 文字**处理：次级灰、400 字重，不高亮。
+ *
+ * 两条要压的默认值，都是 Element 写死的：
+ * 1. 字重 500（--el-font-weight-primary）—— 比旁边 400 的 label 粗一档；
+ * 2. **当前态上主色** —— `.el-switch__label.is-active` 与
+ * `.el-checkbox__input.is-checked + .el-checkbox__label` 都取 primary。
+ * 第 2 条视觉冲击更大：「私有」/「永久保留」变成蓝字夹在灰底表单里，
+ * 一眼就跳出来，看着像可点的链接而不是一行说明。
+ *
+ * checkbox（永久保留）放弃「当前选中哪一侧」的色彩反馈，靠勾选框打勾表达；
+ *
+ * ⚠️ 只改颜色，不改字号：这两处与 .el-form-item__label（14px）同行，
+ * 压到 .form-tip 的 12px 会比它们自己的 label 还小，反而更突兀。
+ *
+ * ⚠️ 这段曾被一次并行的 theme.css 改版整体覆盖掉过（.mp-grid 那一轮），
+ * 两个 .vue 都还引用着这两个类，结果样式静默失效。改 theme.css 前先
+ * grep 一下 mp-page-head / mp-item-name 还在不在。
+ */
+.el-checkbox {
+  --el-checkbox-font-weight: 400;
+}
+.el-checkbox__label,
+.el-switch__label {
+  font-weight: 400;
+  color: var(--mp-color-text-secondary);
+}
+/*
+ * is-active / is-checked 的主色特异性更高，必须同级单独覆盖才压得住。
+ * 明确「当前选中哪一侧」；checkbox（永久保留）选中态仍保持次级灰，不一起改。
+ */
+.el-switch__label.is-active {
+  color: var(--mp-color-primary);
+}
+.el-checkbox__input.is-checked + .el-checkbox__label {
+  color: var(--mp-color-text-secondary);
+}
+
+/* el-select 的外层类名是 .el-select__wrapper（EP 2.7+），不是 .el-input__wrapper。
+   漏掉它会让下拉停在 --el-border-radius-base(4px)，而同屏的输入框是 8px，
+   上下两个框圆角对不上（步骤行里尤其明显）。 */
+/* 删除类图标按钮：静止中性灰，悬停转红。
+   全站统一口径，新增删除图标一律用它，不要再各写一套——此前混用过三种：
+   红常驻（ExampleEditor 匹配条件 / KvEditor / DataBankDrawer）、
+   蓝常驻（ProjectVarsView，误继承了同排 .vars-op 的 primary 色）、
+   灰→红（ApiStepsPane / FallbackKvList）。
+   元素化的 el-button link 需额外一条：其自身 hover 规则 specificity 更高，
+   且不带 type 时 hover 会变主色，这里一并盖掉。 */
+.mp-icon-danger,
+.el-button.is-link.mp-icon-danger:not(.is-disabled),
+.el-button.is-text.mp-icon-danger:not(.is-disabled) {
+  color: var(--mp-color-text-secondary);
+}
+.mp-icon-danger:not(:disabled):not(.is-disabled):hover,
+.el-button.is-link.mp-icon-danger:not(.is-disabled):hover,
+.el-button.is-text.mp-icon-danger:not(.is-disabled):hover {
+  color: var(--mp-color-danger);
+}
+
+.el-input__wrapper,
+.el-select__wrapper,
+.el-textarea__inner {
+  box-shadow: 0 0 0 1px var(--mp-color-border) inset !important;
+  border-radius: var(--mp-radius-md);
+  transition: box-shadow 150ms ease;
+}
+.el-input__wrapper:hover {
+  box-shadow: 0 0 0 1px #cbd5e1 inset !important;
+}
+.el-input__wrapper.is-focus,
+.el-textarea__inner:focus {
+  box-shadow: 0 0 0 1px var(--mp-color-primary) inset !important;
+}
+/* 变量输入框的字段级错误态（VarInput plain 分支）。
+   必须放全局：`.var-input-plain` 挂在 el-autocomplete 根上，而它按 fragment
+   渲染、拿不到 scoped 的 data-v 属性，组件内的 `:deep(.el-input__wrapper)`
+   根本匹配不到内层 wrapper（实测红框一直不显示）。选择器比上面的基座高一级，
+   且同样带 !important，聚焦时错误色也不会被主色蓝压掉。 */
+.var-input-plain.is-var-error .el-input__wrapper,
+.var-input-plain.is-var-error .el-input__wrapper.is-focus {
+  box-shadow: 0 0 0 1px var(--mp-color-danger) inset !important;
+}
+.el-input__wrapper.is-disabled {
+  background-color: var(--mp-color-bg-soft);
+}
+/* EP 的字符计数（6 / 64）走出厂 #909399，白底 3.08:1；统一到站内次级文字色 */
+.el-input__count-inner {
+  color: var(--mp-color-text-secondary);
+}
+
+.el-table {
+  --el-table-border-color: var(--mp-color-border-light);
+  --el-table-header-bg-color: var(--mp-color-bg-soft);
+  --el-table-header-text-color: var(--mp-color-text-secondary);
+  --el-table-row-hover-bg-color: var(--mp-color-primary-soft);
+}
+.el-table th.el-table__cell {
+  font-weight: 500;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+/* 通用图标操作列：视觉规格与按钮热区统一，页面只负责语义和权限。 */
+.mp-ops {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+}
+.mp-op {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 30px;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: var(--mp-radius-sm);
+  background: transparent;
+  color: var(--mp-color-text-secondary);
+  line-height: 1;
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+.mp-op:hover {
+  color: var(--mp-color-primary);
+  background: var(--mp-color-primary-soft);
+}
+.mp-op.is-danger:hover {
+  color: var(--mp-color-danger);
+  background: rgba(220, 38, 38, 0.08);
+}
+.mp-op.is-disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+.mp-op.is-disabled:hover {
+  color: var(--mp-color-text-secondary);
+  background: transparent;
+}
+.mp-op:focus-visible {
+  outline: 2px solid var(--mp-color-primary);
+  outline-offset: 2px;
+}
+.mp-op-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: middle;
+}
+
+/* 只统一表头文字；表格 body 的数字右对齐与操作列对齐保持各页原样。 */
+.mp-tbl-scroll .el-table th.el-table__cell > .cell,
+.mp-page .el-table th.el-table__cell > .cell,
+.el-drawer .el-table th.el-table__cell > .cell {
+  text-align: center;
+}
+
+/* 用户管理 4 枚图标按钮在窄容器下允许自然换行，避免删除动作被裁切。 */
+@container mp-page (max-width: 1199px) {
+  .um-ops-cell .cell {
+    white-space: normal !important;
+  }
+  .um-ops-cell .mp-ops {
+    flex-wrap: wrap;
+  }
+}
+
+.el-tag {
+  border: none;
+  font-weight: 500;
+  border-radius: var(--mp-radius-sm);
+}
+
+/* el-popconfirm 气泡确认框：EP 默认 min-width 只有 150px，长文案折行挤作一团；
+ * 这里统一加宽 + 舒适内边距 + 右对齐按钮组，全站 10 处调用一次覆盖 */
+.el-popover.el-popconfirm {
+  min-width: 250px;
+  max-width: 340px;
+  padding: 14px 16px;
+  border-radius: var(--mp-radius-md);
+}
+.el-popconfirm .el-popconfirm__main {
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--mp-color-text-primary);
+  word-break: break-word;
+}
+.el-popconfirm .el-popconfirm__icon {
+  margin-right: 8px;
+  font-size: 16px;
+}
+.el-popconfirm .el-popconfirm__action {
+  margin-top: 12px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.el-popconfirm .el-popconfirm__action .el-button + .el-button {
+  margin-left: 0; /* 间距统一走 gap，避免叠加 */
+}
+
+.el-dialog {
+  border-radius: var(--mp-radius-lg);
+  overflow: hidden;
+  box-shadow: var(--mp-shadow-lg);
+}
+.el-dialog__header {
+  padding: 18px 22px;
+  border-bottom: 1px solid var(--mp-color-border-light);
+  margin-right: 0;
+}
+.el-dialog__title {
+  font-weight: 600;
+  font-size: 15px;
+  color: var(--mp-color-text-primary);
+}
+.el-dialog__body {
+  padding: 22px;
+}
+.el-dialog__footer {
+  padding: 14px 22px;
+  border-top: 1px solid var(--mp-color-border-light);
+}
+
+/*
+ * MessageBox（确认 / 提示 / 输入弹窗）：与 .el-dialog 共用一套「壳」
+ *
+ * 用户实测：确认弹窗还是 EP 原厂的窄条 —— 4px 圆角、12px 内距、
+ * 标题 18px/400、没有头尾分隔线，和系统里 12px 圆角、22px 内距、15px/600
+ * 标题的弹窗明显不是一家人。这里只改「壳」，不动 EP 的结构与按钮语义：
+ * 头 / 内容 / 脚三段式，规格逐项对齐 .el-dialog；
+ * 状态图标用 36px 同色浅底圆托住（EP 把 padding 全压在根节点上，
+ * 不改根 padding 就没法做分隔线）；
+ * 深色只换 token（dark.css），不复制第二份规则。
+ * ⚠️ 根 padding 走 `--el-messagebox-padding-primary: 0` 清掉，否则头/脚
+ * 的分隔线会贴在圆角内 12px 处，出现「框里还有一圈框」。
+ */
+.el-message-box {
+  --el-messagebox-width: 460px;
+  --el-messagebox-border-radius: var(--mp-radius-lg);
+  --el-messagebox-box-shadow: var(--mp-shadow-lg);
+  --el-messagebox-padding-primary: 0;
+  --el-messagebox-title-color: var(--mp-color-text-primary);
+  --el-messagebox-content-color: var(--mp-color-text-regular);
+  --el-messagebox-font-size: 15px;
+  /* EP 的 width 是 100%，宽度全靠 max-width 钳制；只写 calc(100vw-32px)
+     会让弹窗铺满视口（实测 1248px），必须把 460px 一起放进 min()。 */
+  max-width: min(var(--el-messagebox-width), calc(100vw - 32px));
+  /* 深色下由 dark.css 上色；浅色保持无边框，尺寸不跳。 */
+  border: 1px solid transparent;
+}
+.el-message-box__header {
+  padding: 18px 22px;
+  border-bottom: 1px solid var(--mp-color-border-light);
+}
+.el-message-box__header.show-close {
+  padding-right: 60px;
+}
+.el-message-box__title {
+  font-weight: 600;
+}
+.el-message-box__headerbtn {
+  top: 13px;
+  right: 13px;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--mp-radius-sm);
+  color: var(--mp-color-text-secondary);
+  transition:
+    background-color 160ms ease,
+    color 160ms ease;
+}
+.el-message-box__headerbtn:hover {
+  background: var(--mp-color-bg-soft);
+}
+.el-message-box__headerbtn .el-message-box__close {
+  color: inherit;
+  font-size: 16px;
+}
+.el-message-box__headerbtn:hover .el-message-box__close {
+  color: var(--mp-color-text-primary);
+}
+.el-message-box__content {
+  padding: 22px;
+}
+.el-message-box__container {
+  align-items: flex-start;
+  gap: 14px;
+}
+.el-message-box__status {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  font-size: 20px;
+}
+/* 状态色与系统 token 对齐（EP 原厂色不在我们的色板上）。 */
+.el-message-box__status.el-message-box-icon--warning {
+  color: var(--mp-color-warning);
+  background: var(--mp-color-warning-soft);
+}
+.el-message-box__status.el-message-box-icon--error {
+  color: var(--mp-color-danger);
+  background: var(--mp-color-danger-soft);
+}
+.el-message-box__status.el-message-box-icon--success {
+  color: var(--mp-color-success);
+  background: var(--mp-color-success-soft);
+}
+.el-message-box__status.el-message-box-icon--info,
+.el-message-box__status.el-message-box-icon--primary {
+  color: var(--mp-color-primary);
+  background: var(--mp-color-primary-soft);
+}
+/* 有图标时把正文压到与 36px 圆托的视觉中线齐平；无图标的纯文案不加这 6px。 */
+.el-message-box__status + .el-message-box__message {
+  padding-top: 6px;
+}
+.el-message-box__message {
+  line-height: 1.65;
+}
+.el-message-box__message p {
+  line-height: inherit;
+}
+.el-message-box__input {
+  padding-top: 16px;
+}
+.el-message-box__errormsg {
+  margin-top: 6px;
+}
+.el-message-box__btns {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 14px 22px;
+  border-top: 1px solid var(--mp-color-border-light);
+}
+.el-message-box__btns .el-button + .el-button {
+  margin-left: 0; /* 间距统一走 gap，避免与 EP 的 margin-left 叠加 */
+}
+
+/*
+ * Drawer：头部与 el-dialog 同口径
+ *
+ * EP 原厂抽屉头是 20px 内距 + 16px/400 标题 + 32px 外边距、无分隔线；
+ * 深色里早已补过 border-bottom，浅色没有 —— 两套主题看起来像两个组件。
+ * 这里把头部统一成 dialog 规格；body padding 保持 EP 的 20px，
+ * 因为数据银行抽屉按 20px 调过窄屏布局，动它会连带回归。
+ */
+.el-drawer__header {
+  margin-bottom: 0;
+  padding: 18px 22px;
+  border-bottom: 1px solid var(--mp-color-border-light);
+}
+.el-drawer__title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--mp-color-text-primary);
+}
+.el-drawer__close-btn {
+  color: var(--mp-color-text-secondary);
+  border-radius: var(--mp-radius-sm);
+  transition:
+    background-color 160ms ease,
+    color 160ms ease;
+}
+.el-drawer__close-btn:hover {
+  color: var(--mp-color-text-primary);
+  background: var(--mp-color-bg-soft);
+}
+
+/* -------------------------------------------------------------------------
+ * AI 助手图标按钮：Dock 头部、历史浮层、权限浮层共用。
+ *
+ * 必须放在全局主题：权限浮层是独立 SFC，Dock 的 scoped .ai-icon-btn
+ * 命中不了它的节点，× 曾实测回退成浏览器默认按钮（2px outset / #efefef）。
+ * 规格与 .el-message-box__headerbtn 同口径：32×32、4px 圆角、无边框，
+ * hover/active 用语义底色，焦点走全站主色 focus ring。
+ * ------------------------------------------------------------------------- */
+.ai-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--mp-radius-sm);
+  background: transparent;
+  color: var(--mp-color-text-secondary);
+  cursor: pointer;
+  font-size: 16px;
+  transition:
+    background-color 160ms ease,
+    color 160ms ease;
+}
+.ai-icon-btn:hover,
+.ai-icon-btn.active {
+  background: var(--mp-color-bg-page);
+  color: var(--mp-color-text-primary);
+}
+.ai-icon-btn:focus-visible {
+  outline: 2px solid var(--mp-color-primary);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ai-icon-btn { transition: none !important; }
+}
+
+/* 浮层标题行同样跨组件复用：Dock 的历史浮层与权限子组件都要靠它把
+   × 推到右端。写在 scoped 块里时权限浮层实测 display:block，× 紧贴标题。 */
+.ai-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--mp-color-text-regular);
+  font-size: 13px;
+}
+
+/* -------------------------------------------------------------------------
+ * Notification：与卡片同一套圆角 / 字阶（深色背景仍由 dark.css 覆盖）
+ * ------------------------------------------------------------------------- */
+.el-notification {
+  border-radius: var(--mp-radius-lg);
+  box-shadow: var(--mp-shadow-lg);
+}
+.el-notification__title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--mp-color-text-primary);
+}
+.el-notification__content {
+  color: var(--mp-color-text-regular);
+}
+.el-notification__closeBtn {
+  color: var(--mp-color-text-secondary);
+}
+.el-notification__closeBtn:hover {
+  color: var(--mp-color-text-primary);
+}
+
+.el-radio-button__inner {
+  border-color: var(--mp-color-border);
+  color: var(--mp-color-text-regular);
+  font-weight: 500;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/*
+ * 暗色面上的滚动条
+ *
+ * 缺陷本体：`.op-code-input`（深色 #262626 + `overflow-x/y: auto`）复用了上面
+ * 那套**为白底设计**的滚动条规则，只有 thumb/track 两条：
+ * thumb #cbd5e1 是浅色 —— 落在深色面上是"一条白杠"；
+ * **`::-webkit-scrollbar-corner` 与 `::-webkit-scrollbar-button` 根本没有
+ * 规则**，它们由 UA 在 `color-scheme: light`（全项目未设 color-scheme，
+ * 默认就是 light）下出**白底**。
+ * 而这个 textarea 同时开了 `overflow-x: auto` 与 `overflow-y: auto`
+ * （`white-space: pre` 让长 SQL 横向滚），两条滚动条的交点就是 corner
+ * 正是右下角那一块白。复现条件因此精确到"输入框装不下内容"：内容装得下时
+ * 没有滚动条，也就没有 corner，白块不出现。
+ *
+ * 为什么不能靠"给 .op-code-input 单独写一套滚动条"解决：corner/button 是
+ * **滚动条自己的伪元素**，必须写在滚动条宿主（或其后代）的规则里才生效，而
+ * 暗色代码框不止一处（.op-code-input / .op-expand-input / .vars-expand-input
+ * 都用它，另有 BodyPreviewBox 等深色滚动面）。故统一按"暗色祖先"选。
+ *
+ * `color-scheme: dark` 是承重的一条：它让 UA 自绘的 corner/button/边框走暗色
+ * 配色，而不是靠我们把每个角落都手写一遍（写漏一个就又白一块，且无声）。
+ */
+/* 元素自身的 color-scheme 声明归正式规则管（见下面 .op-code-input），
+   这里只留后代与其它暗色面 —— 裸 .op-code-input 选择器不能出现在这条之前，
+   否则 page-style.test.mts 的 ruleOf 会取到本块而不是正式规则。 */
+.op-code-input *,
+.mp-body-box,
+.jtree,
+.jtree-body,
+.jtree-fallback {
+  color-scheme: var(--code-scheme);
+}
+/* corner / button 在白底页面里看不见，但**必须显式置 0**：
+   `::-webkit-scrollbar-button { display: none }` 是 Chromium 里隐藏
+   上下/左右箭头按钮的唯一可靠写法（设成 transparent 仍会占位并出边框）。
+   不写这一条，深色面上就会留下按钮位 —— 与 corner 同一类白块。 */
+.op-code-input::-webkit-scrollbar,
+.mp-body-box::-webkit-scrollbar,
+.jtree::-webkit-scrollbar,
+.jtree-body::-webkit-scrollbar,
+.jtree-fallback::-webkit-scrollbar {
+  background: transparent;
+}
+.op-code-input::-webkit-scrollbar-button,
+.mp-body-box::-webkit-scrollbar-button,
+.jtree::-webkit-scrollbar-button,
+.jtree-body::-webkit-scrollbar-button,
+.jtree-fallback::-webkit-scrollbar-button {
+  display: none;
+}
+.op-code-input::-webkit-scrollbar-corner,
+.mp-body-box::-webkit-scrollbar-corner,
+.jtree::-webkit-scrollbar-corner,
+.jtree-body::-webkit-scrollbar-corner,
+.jtree-fallback::-webkit-scrollbar-corner {
+  background: transparent;
+}
+/* 深色面上的 thumb 必须是暗色：#cbd5e1 那条是为白底选的，落在 #262626 上
+   读起来就是"输入框里有一道白杠"。 */
+.op-code-input::-webkit-scrollbar-thumb,
+.mp-body-box::-webkit-scrollbar-thumb,
+.jtree::-webkit-scrollbar-thumb,
+.jtree-body::-webkit-scrollbar-thumb,
+.jtree-fallback::-webkit-scrollbar-thumb {
+  background: var(--code-scroll-thumb);
+  background-clip: padding-box;
+}
+.op-code-input::-webkit-scrollbar-thumb:hover,
+.mp-body-box::-webkit-scrollbar-thumb:hover,
+.jtree::-webkit-scrollbar-thumb:hover,
+.jtree-body::-webkit-scrollbar-thumb:hover,
+.jtree-fallback::-webkit-scrollbar-thumb:hover {
+  background: var(--code-scroll-thumb-hover);
+  background-clip: padding-box;
+}
+
+/* =========================================================================
+ * Dialog / Modal motion（来源：ui-skills · jakubantalik/transitions-dev · 06-modal）
+ *
+ * 设计意图：
+ *   Element Plus 默认的 dialog 进入/退出动效偏简单，仅做 fade，
+ *   缺少"从中心微缩放上浮"的层次感。这里按 transitions-dev 的 modal 规范，
+ *   把 5 个语义化 token 暴露到 :root，方便后续统一调节；
+ *   再把它们映射到 Element Plus 的过渡类（.dialog-fade-enter-active /
+ *   .dialog-fade-leave-active）上，所以无需改动任何业务组件就生效。
+ * 兼容：
+ *   - 保留 @media (prefers-reduced-motion) 守护，符合可访问性要求。
+ *   - 同时给 el-overlay 加 fade，避免遮罩瞬间黑屏。
+ * ========================================================================= */
+:root {
+  --modal-open-dur: 240ms;
+  --modal-close-dur: 160ms;
+  --modal-scale: 0.96;
+  --modal-scale-close: 0.98;
+  --modal-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Element Plus 把 dialog 包了一层 <transition name="dialog-fade">，
+ * 入场态从 .dialog-fade-enter-from → 移除 .dialog-fade-enter-active，
+ * 离场态从 .dialog-fade-leave-from → .dialog-fade-leave-active。
+ * 我们直接控制实际承载视觉变化的 .el-dialog（避免给 overlay 加 transform 影响布局）。*/
+.dialog-fade-enter-active .el-dialog,
+.dialog-fade-leave-active .el-dialog {
+  transform-origin: center;
+  will-change: transform, opacity;
+  transition:
+    transform var(--modal-open-dur) var(--modal-ease),
+    opacity   var(--modal-open-dur) var(--modal-ease);
+}
+.dialog-fade-enter-from .el-dialog {
+  transform: scale(var(--modal-scale));
+  opacity: 0;
+}
+.dialog-fade-leave-to .el-dialog {
+  transform: scale(var(--modal-scale-close));
+  opacity: 0;
+  transition:
+    transform var(--modal-close-dur) var(--modal-ease),
+    opacity   var(--modal-close-dur) var(--modal-ease);
+}
+
+/* 遮罩淡入淡出（避免 mask 闪现）*/
+.dialog-fade-enter-active .el-overlay,
+.dialog-fade-leave-active .el-overlay {
+  transition: opacity var(--modal-open-dur) var(--modal-ease);
+}
+.dialog-fade-enter-from .el-overlay,
+.dialog-fade-leave-to .el-overlay {
+  opacity: 0;
+}
+
+/* MessageBox 与 dialog 同源，复用同一套观感 */
+.msgbox-fade-enter-active .el-message-box,
+.msgbox-fade-leave-active .el-message-box {
+  transform-origin: center;
+  will-change: transform, opacity;
+  transition:
+    transform var(--modal-open-dur) var(--modal-ease),
+    opacity   var(--modal-open-dur) var(--modal-ease);
+}
+.msgbox-fade-enter-from .el-message-box {
+  transform: scale(var(--modal-scale));
+  opacity: 0;
+}
+.msgbox-fade-leave-to .el-message-box {
+  transform: scale(var(--modal-scale-close));
+  opacity: 0;
+  transition:
+    transform var(--modal-close-dur) var(--modal-ease),
+    opacity   var(--modal-close-dur) var(--modal-ease);
+}
+
+/* 可访问性守护：用户在系统层面要求减少动效时，立刻关闭过渡 */
+@media (prefers-reduced-motion: reduce) {
+  .dialog-fade-enter-active .el-dialog,
+  .dialog-fade-leave-active .el-dialog,
+  .dialog-fade-enter-active .el-overlay,
+  .dialog-fade-leave-active .el-overlay,
+  .msgbox-fade-enter-active .el-message-box,
+  .msgbox-fade-leave-active .el-message-box {
+    transition: none !important;
+  }
+}
+
+/*
+ * 侧栏收起/悬停共用（目录树 / 响应模板列表 / 全局菜单共用一套视觉）：
+ * - .mp-pane-toggle：面板头部的小图标开关（固定 / 取消固定）
+ * - .mp-pane-handle：收起态把手（一条竖线 + 36px 点击热区），
+ *   设计真源 docs/ui-proto/workbench-pane-rail.html
+ */
+.mp-pane-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mp-color-text-secondary);
+  cursor: pointer;
+  transition: background 150ms ease, color 150ms ease;
+  flex: none;
+}
+.mp-pane-toggle:hover {
+  background: var(--mp-color-bg-soft);
+  color: var(--mp-color-text-primary);
+}
+.mp-pane-toggle .el-icon {
+  font-size: 14px;
+}
+.mp-pane-toggle.is-on {
+  color: var(--mp-color-primary);
+  background: var(--mp-color-primary-soft);
+}
+/* 收起态把手：一条竖线 + 36px 点击热区。
+   线默认 1px 灰；悬停/键盘聚焦变 2px 强调色并加 3px 淡光晕，明确「这里能拉出面板」。
+   36px 是热区宽度——线本身只有 1px，不需要瞄准。 */
+.mp-pane-handle {
+  flex: 0 0 36px;
+  width: 36px;
+  align-self: stretch;
+  position: relative;
+  display: block;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+.mp-pane-handle::before {
+  content: '';
+  position: absolute;
+  top: 18px;
+  bottom: 18px;
+  left: 50%;
+  width: 1px;
+  background: var(--mp-color-border);
+  transform: translateX(-50%);
+  transition: width 150ms ease, background 150ms ease, box-shadow 150ms ease;
+}
+.mp-pane-handle:hover::before,
+.mp-pane-handle:focus-visible::before {
+  width: 2px;
+  background: var(--pane-accent);
+  box-shadow: 0 0 0 3px var(--pane-accent-soft);
+}
+/* 聚焦态靠线上色/加粗表达，不再叠一层方框 outline */
+.mp-pane-handle:focus-visible { outline: none; }
+.mp-pane-handle--dir {
+  --pane-accent: #f59e0b;
+  --pane-accent-soft: rgba(245, 158, 11, 0.18);
+}
+.mp-pane-handle--stub {
+  --pane-accent: #6366f1;
+  --pane-accent-soft: rgba(99, 102, 241, 0.18);
+}
+/*
+ * 预览宽限期内的把手（ghost）：悬停展开瞬间不能卸载，否则紧接着的点击
+ * 会落进刚滑到指针下的目录树/示例列表。改为绝对定位盖在
+ * 面板左缘、不参与布局，线隐藏，只保留 36px 点击热区；固定/宽限期结束
+ * 后由 v-if 卸载。面板祖先（.workbench / .ad-body）都是 position:relative。
+ */
+.mp-pane-handle--ghost {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 35;
+  width: 36px;
+  flex: none;
+}
+.mp-pane-handle--ghost::before { opacity: 0; }
+.mp-pane-handle--ghost:hover::before,
+.mp-pane-handle--ghost:focus-visible::before {
+  width: 1px;
+  background: transparent;
+  box-shadow: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mp-pane-handle::before { transition: none; }
+}
+
+/*
+ * =========================================================================
+ * 列表页页头：标题 + 副标题上下堆叠，右侧放主操作。
+ *
+ * 原本在 ProjectListView / AuditLogsView 各存一份逐字相同的副本；本轮起
+ * 全局一份，资源库 / 全局变量页也走这套。
+ * 「标题与副标题同一行并排」是 16px/700 那套旧写法，与本文件其余部分不一致。
+ *
+ * ⚠️ 标题 22px → 14px。
+ * 四页都是「工具列表页」，它们的标题
+ * 在同一层导航里，22px 的大标题把整条侧栏的分级拉得太开，与 LogListView 的
+ * 14px 标题并排时一眼就能看出不是一套东西。
+ * **层级不靠字号撑着** —— 14px 标题 vs 13px 副标题只差 1px，所以下面把
+ * 标题的重量与颜色一并钉住：600 字重 + text-primary，对副标题的常规字重 +
+ * text-secondary，再加 4px 的下边距。反过来两种改法都会把层级弄糊：
+ * ① 有人为了「拉开层级」把标题字号加回去（那正是本轮要根治的规格）；
+ * ② 有人顺手给副标题也加 600 字重（14/13 这 1px 差距就彻底没有线索可辨）。
+ * 两条都在 page-style.test.mts 第 3b 组有钉。
+ * =========================================================================
+ */
+.page-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  margin-bottom: 20px;
+}
+.page-title {
+  margin: 0 0 4px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--mp-color-text-primary);
+  line-height: 1.2;
+}
+.page-subtitle {
+  margin: 0;
+  font-size: 13px;
+  color: var(--mp-color-text-secondary);
+}
+
+/* 列表页筛选行：auto-fit 栅格，列数随容器自动换。
+   用它而不是 flex + flex-wrap —— 后者给按钮组留不出确定的宽度基准，
+   窄屏下按钮会掉到任意位置（LogListView 曾为此迭代过两轮）。 */
+.page-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  column-gap: 16px;
+  row-gap: 4px;
+  align-items: center;
+}
+.page-filters .el-form-item {
+  margin-bottom: 0;
+  margin-right: 0;
+}
+.page-filter-input {
+  width: 100% !important;
+}
+/* 统一控件内框几何：EP 默认 el-input(1px 11px) / el-select(4px 12px)
+   各不相同，外框对齐但框内文字起始差 1~4px，同行扫过去明显参差。
+   ⚠️ theme.css 不是 scoped 样式，:deep() 无效，必须写裸后代选择器。 */
+.page-filter-input .el-input__wrapper,
+.page-filter-input .el-select__wrapper {
+  padding: 1px 11px;
+  min-height: 32px;
+  box-sizing: border-box;
+}
+
+/*
+ * =========================================================================
+ * 深色代码 / 长文本框
+ *
+ * 抽全局的两个理由（与本文件 .page-title 同一条思路）：
+ * 1. **要被第二个页面复用** —— 全局变量页的值可能很长（几百行 JSON / 私钥），
+ * 单元格看不完，所以也要一个放大弹窗（照 BankOpDialog 的「放大编辑」）。
+ * 它在 scoped 里，第二个组件拿不到，只能重抄一份 —— 而重抄的那份迟早会漂。
+ * 2. scoped 的 data-v 边界是**静默**的：BankOpDialog 的 textarea 带 data-v，
+ * 别的组件的 textarea 不带，重抄的副本在本组件里看着正常，搬到全局变量页却
+ * 因为 data-v 对不上而整条失效（掉回浏览器默认白底黑字，没有任何报错）。
+ *
+ * ⚠️ 保持与 BankOpDialog 原副本**逐字一致**（只改了作用域）：
+ * 深色卡 #1e1e1e 上正文 #d4d4d4（对比度 11.25:1），[readonly] 再压一档。
+ * `white-space: pre` + `overflow-x: auto`：长行（SQL、base64）横向滚而不折行，
+ * 折行会把缩进读乱。
+ * =========================================================================
+ */
+.op-code-input {
+  width: 100%;
+  box-sizing: border-box;
+  /* 承重：UA 自绘的滚动条 corner/button/边框跟随主题（见上方滚动条段注释） */
+  color-scheme: var(--code-scheme);
+  background: var(--code-bg-soft);
+  border: 1px solid var(--code-border);
+  border-radius: 8px;
+  color: var(--code-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.55;
+  padding: 8px 10px;
+  resize: vertical;
+  white-space: pre;
+  overflow-wrap: normal;
+  overflow-x: auto;
+}
+.op-code-input:focus {
+  outline: none;
+  border-color: var(--mp-color-primary, #2563eb);
+}
+.op-code-input[readonly] {
+  background: var(--code-bg-disabled);
+  color: var(--code-text-secondary);
+}
+
+/*
+ * =========================================================================
+ * 代码卡头部图标按钮 `.ee-code-action`
+ *
+ * 来源：原先定义在 `ExampleEditor.vue` 的 scoped 样式里（F1 那条）。抽全局的动因是
+ * **第二个消费者出现了** —— `CodeExpandDialog`（三处放大窗口共用）也要同一排图标，
+ * 而它在自己的 scoped 里借了 `class="ee-code-action"` 却拿不到那份定义（scoped 的
+ * data-v 到不了别的组件），于是两处图标一个灰一个小、点击区也不一样。
+ * 留在 ExampleEditor 里就意味着每个新消费者都要重抄一遍 —— 而重抄的副本必然漂。
+ *
+ * 设计口径（F1 原文，逐条保留）：
+ * 深底浅灰 #858585（vs #1e1e1e 对比度约 4.5:1，≥3:1），hover/focus 变白
+ * 只覆写 element-plus link 按钮的 **CSS 变量**，不写 color 明文
+ * 写明文会以更高特异性压住人家的 :hover 规则，导致 hover 不变色
+ * 点击区（含 padding）≥24×24
+ * =========================================================================
+ */
+.ee-code-action.el-button.is-link {
+  --el-button-text-color: var(--code-text-secondary);
+  --el-button-hover-link-text-color: var(--code-text-hover);
+  --el-button-active-color: var(--code-text-hover);
+  min-width: 24px;
+  min-height: 24px;
+  padding: 4px;
+}
+/* 换行开关 glyph：⏎ 文字符号，等宽、与图标视觉对齐；开启态用主题蓝高亮，
+   同样走 CSS 变量覆写（不写 color 明文，hover 仍变白） */
+.wrap-glyph {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 14px;
+  line-height: 1;
+  font-style: normal;
+}
+.ee-code-action.is-wrap-on.el-button.is-link {
+  --el-button-text-color: var(--code-tok-key);
+}
+
+/*
+ * 代码卡头部图标组：EP 给相邻 `.el-button` 加 margin-left:12px，与容器
+ * `gap:4px` 叠加后，直接相邻的图标中心距 40px、被 tooltip/dropdown 包一层
+ * 的（中间隔了 span，不匹配相邻选择器）只有 28px —— 同一排疏密不一。
+ * 实测 响应模板卡：1253, 1281, 1309, **1349, 1389**, 1417,
+ * 1445, **1485, 1525, 1565**。与 `.mp-acts` 同一条修法：间距只由 gap 决定。
+ */
+.code-card__actions .el-button + .el-button { margin-left: 0; }
+.code-card__actions .el-dropdown + .el-button,
+.code-card__actions .el-button + .el-dropdown { margin-left: 0; }
+
+/*
+ * =========================================================================
+ * 统一列表页骨架 `.mp-*`
+ *
+ * 为什么不再各页写一套 —— 这五页此前是四套标题 + 三套筛选区 + 两种按钮高度 +
+ * 两种表格容器（.page-header / .lg-head / .um-head / .toolbar 并存），
+ * 改一处忘一处就开始漂，而且没人说得清哪份才是对的。与 .page-title 当年
+ * 抽全局是同一条理由，这次连**结构**一起统一，不只是几个类名。
+ *
+ * 骨架顺序（整页一个外框，块间 1px 分隔线，表格不再单独包卡片）：
+ * .mp-page ─┬─ .mp-head 页头：标题 + 右侧配额/开关
+ * ├─ .mp-query 查询栏：前置「查询栏」label + 筛选项 + 按钮组
+ * ├─ .mp-bar 列表操作栏：选中计数 + 批量操作 + 右侧计数/刷新
+ * ├─ .mp-tbl-scroll 表格滚动容器（窄屏横向滚，不被裁）
+ * └─ .mp-pager 分页
+ *
+ * ⚠️ theme.css 不是 scoped 样式，:deep() 在这里不生效，一律写裸后代选择器
+ * （page-style.test.mts 第 2 组有钉）。
+ * =========================================================================
+ */
+.mp-page {
+  background: var(--mp-color-bg-card);
+  border: 1px solid var(--mp-color-border);
+  border-radius: var(--mp-radius-lg);
+  overflow: hidden;
+  /*
+   * ── 五页等高（宽也等）────────────────────────────────────────────────────
+   * 卡片最高一屏，超出由表格内部滚，而不是把整页顶高。
+   * 实测：不锁的话，调用日志 20 行时卡片 907.8、全局变量 20 行时 1027.8、
+   * 日志 956.8、用户管理 926.7，而资源库/全局变量（行少时）是 896
+   * 根因在 .app-shell：它是 min-height:100vh（不是 height），内容更高就更高，
+   * 整条 flex 链（app-main → workbench → wb-main）的 min-height 都是 auto/兜底值，
+   * 拦不住。改 .app-shell 会波及登录页与各设置页，所以只在这里锁卡片。
+   *
+   * 52px = .app-main 上下 padding(28+24)。
+   * ⚠️ 两条必须配套，少一条五页就还差 2px：
+   * ① box-sizing:border-box —— 否则 height/max-height 不含 border，自带
+   * 1px 边框的两页会比退壳的三页高 2px；
+   * ② .wb-main 改用 inset box-shadow 代替 border —— 否则它的 2px 边框会
+   * 让里面三页的卡片窄 2px、可用高度少 2px（见 WorkbenchView 的注释）。
+   */
+  box-sizing: border-box;
+  max-height: calc(100vh - 52px);
+  /* 容器查询基准：量的是这张卡片自己的宽度，不是视口。
+     左侧栏收起时 232px→64px，内容宽度变了而视口没变 —— 用视口断点会判错，
+     容器查询量卡片自己，rail 收不收起都准。 */
+  container-type: inline-size;
+  container-name: mp-page;
+  /* ── 铺满一屏 ────────────────────────────────────────────────────────────
+     父级 .app-main 与 .wb-main 都是「纵向 flex + 高度确定」，所以用 flex 撑满，
+     不写 calc(100vh - …)：那条路要把 .app-main 的 padding(28+24) 与页头高度
+     全算进去，改一处就错一处，而 flex 会自动跟着变。
+     ⚠️ 必须是 `1 0 auto` 而不是 `1`（= 1 1 0%）：flex-basis 归 0 会让卡片在
+     内容高于容器时被压下去，而 .mp-page 有 overflow:hidden —— 那是直接把
+     表格下半部分裁掉。shrink 归 0 保证「内容更高时就长出去、页面滚动」，
+     只有「有剩余」时才撑满。 */
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
+  min-height: 0;
+}
+.mp-sec { border-bottom: 1px solid var(--mp-color-border-light); }
+.mp-sec:last-child { border-bottom: none; }
+
+/*
+ * 设置页卡片外壳 .set-page（系统设置 / 项目设置 共用）----------
+ * 。与列表页骨架 .mp-page 同宗（白底 + 1px 边框 + 12px 圆角），但**不共用 .mp-page**：
+ * ① .mp-page 被 page-style.test.mts 钉死「恰有 7 个列表页接入」，设置页不能占名额；
+ * ② .mp-page 的 max-height + 列表专用内部滚动（.mp-tbl-scroll）会把设置页超高 Tab 锁死/裁掉。
+ * 故另立此外壳：卡片外观 + flex 铺满，但**不锁 max-height** —— 内容多时撑高、随页面滚，
+ * overflow:hidden 仅用于裁圆角（高度自适应内容，不触发裁切）。
+ * ⚠️ theme.css 非 scoped、无 :deep()，选 EP 内部类一律写裸后代选择器。
+ */
+.set-page {
+  background: var(--mp-color-bg-card);
+  border: 1px solid var(--mp-color-border);
+  border-radius: var(--mp-radius-lg);
+  box-shadow: var(--mp-shadow-sm);
+  overflow: hidden;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
+  min-height: 0;
+}
+/* 卡片内页头：贴分隔线，上下 15px（对齐列表页 .mp-head 上下间距）、左右 24px（对齐 Tab 内容） */
+/*
+ * ⚠️ 左右内缩 20px，与六个列表页的 .mp-head / .mp-query / .mp-bar / .mp-pager
+ * 逐字一致。此前这里是 24px（为对齐 Tab 内容），但列表页全线用
+ * 20px —— 切页面时设置页的标题比列表页往右跳 4px，Tab 条与内容也整体差 4px，
+ * 与列表页同一条基准线。
+ */
+.set-page .mp-page-head { margin-bottom: 0; padding: 15px 20px; }
+/* 卡片内 Tab 栏：__header 左右内距 8px + 底部分隔线（即「Tab|内容」线）；内容区上下 20px 左右 20px。
+   8px + 首个页签的 12px 左内距 = 20px，文字仍与页头/内容同一基线。
+   active 字色与下划线由 .mp-card-tabs 统一为 --code-tok-key。 */
+.set-page .el-tabs__header { padding: 0 8px; border-bottom: 1px solid var(--mp-color-border-light); margin-bottom: 0; }
+.set-page .el-tabs__content { padding: 20px 20px; }
+/*
+ * 设置页底部操作条（系统设置 / 项目设置 共用）：上一条横线 + 左「改动提示」+ 右「重置 / 保存」。
+ * 从两页 scoped 副本提炼到此一份，避免各写一份而漂移。
+ * 按钮大小/字重、提示字号都在此统一定；按钮本身由两页 template 的 <el-button size="small"> 保证同规格。
+ */
+.ss-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--mp-color-border-light);
+}
+.ss-actions-tip {
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--mp-color-text-secondary);
+}
+
+/*
+ * 配置卡片列表 .mp-cfg-*（系统设置 / 项目设置 共用）----------
+ * 系统设置「数据源预设」由宽表改为与项目设置「数据源」同一套
+ * 卡片列表。规格只留这一份，两页共用，避免
+ * 各写一份 CSS 后漂移（与 .ss-actions 同一处置）。
+ * 卡片 = 标题行（状态点 + 名称 + 标签 + 开关 + 操作）+ 元信息行（单行省略）。
+ */
+.mp-cfg-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 100%;
+}
+.mp-cfg-card {
+  background: var(--mp-color-bg-card);
+  border: 1px solid var(--mp-color-border);
+  border-radius: var(--mp-radius-lg);
+  padding: 12px 14px;
+  box-shadow: var(--mp-shadow-sm);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+  min-width: 0;
+}
+.mp-cfg-card:hover {
+  border-color: #cbd5e1;
+  box-shadow: var(--mp-shadow-md);
+}
+/* 默认项高亮 / 停用项弱化：AI 配置卡片（系统级 / 个人级）共用 */
+.mp-cfg-card.is-default {
+  border-color: var(--mp-color-success-border);
+}
+.mp-cfg-card.is-off {
+  opacity: 0.72;
+}
+.mp-cfg-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+/* 状态圆点：启用绿 / 禁用灰 */
+.mp-cfg-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #cbd5e1;
+}
+.mp-cfg-dot.on {
+  background: var(--mp-color-success);
+}
+.mp-cfg-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--mp-color-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 240px;
+}
+.mp-cfg-spacer {
+  flex: 1;
+}
+.mp-cfg-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--mp-color-text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.mp-cfg-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+/*
+ * EP 给相邻 `.el-button` 加 margin-left:12px；被 tooltip/span 包一层的那对
+ * 不匹配相邻选择器，只剩 gap —— 同一排于是出现 2px / 14px 两种间距
+ * 与 .mp-acts / .code-card__actions 同一条修法：间距只由 gap 决定。
+ */
+.mp-cfg-actions .el-button + .el-button { margin-left: 0; }
+/*
+ * 动作按钮的固定外框：按钮 disabled 时内部结构不变、宽度不塌，
+ * 切换开关不会推动右侧相邻按钮。
+ */
+.mp-cfg-btn-wrap {
+  display: inline-flex;
+  flex: none;
+}
+/* 元信息行：单行省略，悬停看全 */
+.mp-cfg-meta {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--mp-color-border-light);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--mp-color-text-secondary);
+  overflow: hidden;
+  white-space: nowrap;
+  min-width: 0;
+}
+.mp-cfg-meta-item {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+/* 模型名：AI 配置卡片专用（与 URL 同为等宽前的主标识） */
+.mp-cfg-meta-model {
+  flex: none;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--mp-color-text-regular);
+}
+.mp-cfg-meta-url {
+  flex: 1;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+}
+.mp-cfg-meta-db,
+.mp-cfg-meta-desc {
+  max-width: 200px;
+  flex: none;
+}
+.mp-cfg-meta-fixed {
+  flex: none;
+}
+.mp-cfg-meta-sep {
+  flex: none;
+  color: var(--mp-color-border);
+}
+/* 窄屏：开关组换行，避免挤出 */
+@media (max-width: 900px) {
+  .mp-cfg-top {
+    flex-wrap: wrap;
+  }
+  .mp-cfg-spacer {
+    flex-basis: 100%;
+    height: 0;
+  }
+  .mp-cfg-name {
+    max-width: none;
+  }
+}
+
+/* ---------- 设置页页头 + 配置项名/描述（系统设置 / 项目设置 共用）---------- */
+/*
+ * 。这两页原先各写各的：系统设置有 h2+副标题、项目设置干脆没有页头；
+ * 配置项名一个 600 一个 400，描述一个 13px 一个 12px；系统设置还多叠了一层
+ * padding（52px vs 32px）。「两页长得不一样」就是这么攒出来的 —— 所以规格搬
+ * 到这里，两边都用同一套类，以后再要改只改这一处。
+ *
+ * 页头标题统一下沉到与列表页 .mp-title 同规格（14px/600）、去掉描述行，
+ * 让设置页与调用日志等列表页页头保持一致。
+ */
+/*
+ * ⚠️ min-height 63px + 上下 15px 内距，与列表页 .mp-head **逐字一致**：
+ * `padding:15px` 撑，标题落在 y=16，而列表页的 .mp-head 钉高 63px 后标题
+ * 垂直居中在 y=23 —— 两个设置页和六个列表页切来切去，标题差 7px、内容起始
+ * 差一大截。同一套数值后，八页标题都在 y≈23、内容都从 y≈63 起。
+ */
+.mp-page-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 63px;
+  box-sizing: border-box;
+  margin-bottom: 12px;
+}
+.mp-page-head h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--mp-color-text-primary);
+}
+
+/* 配置项名 + 说明：与项目设置同规格。
+ * ⚠️ 颜色必须跟 el-form-item__label 一样是 **text-regular**，不是 text-primary。
+ *   项目设置那侧的表单 label 走 --el-text-color-regular（= --mp-color-text-regular，
+ *   rgb(51,65,85)）；这里若取 text-primary（rgb(15,23,42)），字号字重都一样、
+ *   唯独深浅差一档 —— 实测正是「两页还是不一样」的残余部分。 */
+.mp-item-name {
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--mp-color-text-regular);
+}
+.mp-item-desc {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--mp-color-text-secondary);
+}
+
+/* ---------- 页头 ---------- */
+/*
+ * ⚠️ min-height 63px 是承重的一条：六页 .mp-head-r 的内容三种 —— assets 是 17px 配额文字、
+ * logs/audit 是约 33px 的「展开筛选」按钮、vars/users/projects 为空。不钉高的话
+ * 页头在 48~63px 之间跳，查询栏起始 y 跟着差 15px，操作栏再差 15px，表格起始 y
+ * 实测 160~201px 差 41px —— 切菜单时下面整块内容上下蹿。
+ * 63px = 15px 上内距 + 33px 最高内容（展开筛选按钮）+ 15px 下内距。
+ * ⚠️ 用 min-height 不用 height：内容万一更高（换行、加按钮）时仍能长出去，
+ * 不会被裁。≤859px 档纵排后有 88px 那条覆盖，不受影响。
+ */
+.mp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 63px;
+  box-sizing: border-box;
+  padding: 15px 20px;
+}
+/* 标题与 .page-title 同规格（14px / 600 / text-primary）：五页标题必须同号，
+   大回去就是当初「四个工具列表页标题比调用日志大一倍」那个缺陷复发。 */
+.mp-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--mp-color-text-primary);
+  line-height: 1.2;
+}
+.mp-head-r {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ---------- 查询栏 ---------- */
+/*
+ * 尽管图 3 当初写的是「查询栏需要有前置标题」）。连带删掉 .mp-query-label
+ * 规则与三档容器查询里对它的 line-height 覆盖 —— 留着就是死类。
+ * .mp-query 也不再需要 flex/gap：它现在只有一个子元素 .mp-query-body。
+ */
+.mp-query {
+  padding: 13px 20px;
+  background: var(--mp-color-bg-card);
+}
+/* body 是 flex 而不是直接放栅格：按钮组要在窄屏时**整组换行**到栅格下方，
+   而不是被栅格挤成任意宽度。栅格 flex:1 吃余量，.mp-acts flex:none 保按钮。 */
+.mp-query-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+}
+.mp-grid {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  column-gap: 16px;
+  row-gap: 10px;
+  align-items: center;
+}
+.mp-acts {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+/* ⚠️ 必须归零 EP 的相邻按钮 margin-left:12px：它和上面的 gap 叠加成 20px，
+   实测 logs/audit 组内 20px、vars/users/projects 18px、assets 更是同组内
+   18px/6px 两种间距（el-dropdown 裹住的按钮不匹配 `.el-button + .el-button`
+   相邻选择器，所以那一对只剩 gap）。归零后六页统一走 gap 一种节奏。 */
+.mp-acts .el-button + .el-button { margin-left: 0; }
+.mp-acts .el-dropdown + .el-button,
+.mp-acts .el-button + .el-dropdown { margin-left: 0; }
+/*
+ * =========================================================================
+ * 查询栏栅格：五页统一
+ *
+ * 相同，且有三页的按钮根本不在栅格里（form 内的独立 flex 项），所以输入框
+ * 没有共同的宽度基准。
+ *
+ * 统一规则（以容器内容宽 1163 为基准）：
+ * 栅格固定 **5 列**，单列 = (1163 - 4×16) / 5 ≈ 220px；
+ * **按钮是栅格的最后一项**（不是 form 里的 flex 项）—— 只有这样才与输入框
+ * 共享列基准、真正并排；
+ * 按钮按实际宽度占列：2 个按钮（查询/重置，约 173px）占 1 列；
+ * 3 个按钮（+新建，约 271~297px）占 2 列（.mp-acts--wide）；
+ * 筛选项填满剩余列。所以：
+ * 2 按钮 → 4 个筛选项
+ * 3 按钮 → 3 个筛选项（资源库 / 用户管理）
+ * 展开态按钮移到最后一行右侧，筛选项占满 5 列 → 一排 5 个。
+ *
+ * ⚠️ 选择器必须写 `.mp-grid.mp-grid-fixed`（特异度 0,2,0）：文件末尾的响应式
+ * 分档块里也有 `.mp-grid { grid-template-columns: … }`，单类选择器与它同特异度
+ * =========================================================================
+ */
+.mp-grid.mp-grid-fixed {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+/*
+ * 6 列变体：日志有 5 个筛选项 + 1 个按钮组 = 6 项，5 列栅格会有一个字段被挤到
+ * 第二行。用这个变体让 6 项各占一列、排满一行。
+ * ⚠️ 选择器写到三类（特异度 0,3,0）：末尾响应式块里的 `.mp-grid.mp-grid-fixed`
+ * 是 0,2,0，双类才压得过。
+ */
+.mp-grid.mp-grid-fixed.mp-grid--6 {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+/* 按钮在栅格内：不拉伸到整列（grid 项默认 stretch），靠右对齐。
+   ⚠️ 没有这条按钮会被拉成和一列输入框等宽，看着像个空输入框。 */
+.mp-grid.mp-grid-fixed > .mp-acts {
+  justify-self: end;
+  min-width: 0;
+}
+/*
+ * ★ 按钮组用**负索引**钉在末尾列，不用自动流。
+ * 自动流下按钮落在「最后一个筛选项之后」那一列，于是：
+ * 资源库 3 筛选项 + 按钮 span2 → 第 4-5 列 → 贴右 ✓
+ * 全局变量 1 筛选项 + 按钮 span2 → 第 2-3 列 → 右边空 2 列 ✗
+ * 日志 3 筛选项 + 按钮 span1 → 第 4 列 → 右边空 1 列 ✗
+ * 实测 5 页 × 8 宽度共 40 组合只有 15 个贴右。负索引与前面有几个筛选项无关，
+ * 永远占末尾 N 列。
+ * ⚠️ span 数必须**跟着列数档位走**：5 列档按钮 span2（-3/-1）刚好 3+2=5 满行；
+ * 4 列档若仍 span2 就是 3+2=5 > 4 → 整组掉到第二行（实测 1440/1280 两档
+ * 资源库/用户管理/调用日志全中），所以 4 列档改 span1（-2/-1）= 3+1=4 满行。
+ */
+.mp-grid.mp-grid-fixed > .mp-acts--wide { grid-column: -3 / -1; justify-self: stretch; }
+.mp-grid.mp-grid-fixed > .mp-acts:not(.mp-acts--wide) { grid-column: -2 / -1; justify-self: end; }
+@container mp-page (max-width: 1199px) {
+  /* ★ 4 列档：按钮跨 2 列（-3/-1），不是 1 列。
+     实测教训：改成 1 列时按钮组宽 223px，而 3 个按钮（查询71+重置71+新建97+
+     2×6px gap = 251px）装不下 → 第三个按钮掉到第二行，查询栏从 59px 涨到 93px。
+     跨 2 列后按钮组 446px，富余。
+     ⚠️ 配套：筛选项必须同时收到最多 2 个（见下方 nth-child(n+3)），否则
+        3 筛选项 + 按钮 2 列 = 5 列位 > 4 列 → 筛选项自己折行。 */
+  .mp-grid.mp-grid-fixed > .mp-acts--wide { grid-column: -3 / -1; justify-self: stretch; gap: 8px; }
+}
+
+/*
+ * 原先这里有一套按容器宽度**隐藏筛选项**的规则
+ * （≤1199 / ≤859 档 `nth-child(n+3)`、≤559 档 `nth-child(n+2)`），已整段删除。
+ * 删因：它把查询条件直接变没了 —— 实测日志在容器 ≤1199 时第 3 个之后的
+ * 筛选项全部 display:none，用户截图里只剩「项目 / 资源类型 / 时间」，
+ * 「操作」「关键字」两个条件无影无踪，且没有任何提示。
+ * 这与本轮「窄窗口不丢字段、全部显示 + 横向滚」是同一条原则：条件可以挤、
+ * 可以换行，不能消失。栅格本身是 `minmax(0, 1fr)`，列宽会随容器收缩，
+ * 放不下时自然换行，不会撑破容器。
+ */
+
+/*
+ * 这里原先有一套 `.mp-col-opt` / `-opt2` / `-opt3` 的三级收列
+ * 规则（≤1199 / ≤1000 / ≤800 容器宽下 display:none），连同两条配套的
+ * `.el-table { min-width: 0 }` 覆盖，已整段删除 —— 它们是**死代码**：
+ * `grep -c mp-col-opt src/views/*.vue` 六个页面全是 0，唯一命中是
+ * ProjectListView 里一句注释。也就是说提交 8e2a059「表格改动态伸缩，小于约
+ * 800px 才出横向滚动条」描述的那个机制，从来没有任何一列接上过。
+ * 两条 `min-width: 0` 覆盖也是死的：它们与 `.mp-tbl-scroll .el-table` 主规则的
+ * `min-width: max-content` 特异度同为 (0,2,0) 且写在前面，按层叠永远赢不了。
+ * 收列的真实机制只有一套：**JS `v-if` + 容器断点**（见 utils/useContainerNarrow.ts
+ * 的注释：EP 的列宽由 colgroup 的 <col> 决定，class-name 只作用于 td/th，
+ * CSS display:none 减不掉宽度）。别再在这里加第二套。
+ */
+
+/* 列数随容器宽度降档（容器查询，基准是卡片自身宽度，不是视口） */
+@container mp-page (max-width: 1199px) {
+  .mp-grid.mp-grid-fixed { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@container mp-page (max-width: 859px) {
+  .mp-grid.mp-grid-fixed { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container mp-page (max-width: 559px) {
+  .mp-grid.mp-grid-fixed { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/*
+ * 展开/收起开关----------
+ * ☰ 三横线图标 + 「展开筛选」文字，普通按钮（不是 link 纯文字）
+ * 一个可点的开关要看起来能点。
+ */
+.lg-filter-toggle,
+.au-filter-toggle {
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--mp-color-text-regular);
+}
+.lg-filter-toggle .el-icon,
+.au-filter-toggle .el-icon {
+  font-size: 13px;
+  margin-right: 2px;
+}
+
+/*
+ * 日志：宽档自动展开第 4 个条件 ----------
+ * 5 列档（容器 ≥1200，与下方列数分档同一条边界）正好容下
+ * 4 个条件 + 按钮组 = 5 格，收起态只排 3 项会空出第 5 列。所以宽档
+ * 直接显示第 4 项、隐藏开关；≤1199 的三档维持 3 项 + 开关不变。
+ * ⚠️ display:flex !important 压的是 v-show 写在元素上的内联
+ * display:none。这是「宽度够就不收起」的视觉规则，不改 filterExpanded
+ * 本身 —— 窄档切回时仍按用户的展开/收起意图走。
+ * ⚠️ 值必须与 .mp-fld 本体一致（display:flex），否则字段内部
+ * label+控件的横排会散掉。
+ */
+@container mp-page (min-width: 1200px) {
+  /*
+   * 调用日志与日志共享同一档：5 列正好容下 4 个条件 + 按钮组。
+   * 日志只有 1 个收起项，全部放下 → 开关带 --all-fit，宽档隐藏；
+   * 调用日志还有 3 个收起项，开关必须保留（否则第 5–7 项不可达）。
+   */
+  .au-fld-extra,
+  .lg-fld-extra { display: flex !important; }
+  .mp-filter-toggle--all-fit { display: none !important; }
+}
+
+/*
+ * 展开区 ----------
+ * ⚠️ 不画分隔线。展开区与主筛选区之间只留
+ * 间距，用空白分层而不是线条 —— 一条虚线横在中间会把查询栏切成两截。
+ */
+.lg-filter-more,
+.au-filter-more {
+  flex-basis: 100%;
+  margin-top: 10px;
+}
+
+/* 筛选项字段：label 定宽 + 控件吃余量。复用 .page-filter-input（已钉过
+   内框几何），不另写一份输入框样式 —— 重抄的那份迟早会漂。 */
+.mp-fld {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  /*
+   * ⚠️ min-width:0 是承重的一条：grid/flex 项的自动最小尺寸是 min-width:auto，
+   * 子控件（尤其 datetimerange 日期选择器，EP 默认约 300px+）会把它顶宽，
+   * 顶宽后该列挤走邻列 —— 日志查询栏「变形」就是这么来的
+   * （5 项排在 3 列里，时间列实际被撑到 300+，其余列被压）。
+   */
+  min-width: 0;
+}
+/* 日期选择器吃满列宽，不按自身最小宽度溢出 */
+.mp-fld .el-date-editor {
+  width: 100% !important;
+  min-width: 0;
+}
+.mp-fld-l {
+  flex: none;
+  font-size: 12.5px;
+  color: var(--mp-color-text-regular);
+  white-space: nowrap;
+  /*
+   * ⚠️ 定宽 + 右对齐：原先是 inline 元素，宽度随 label 字数
+   * 涨缩（资源名 3 字 / 命中状态 4 字 / 类型 2 字）→ 五页输入框的 left 差 12px、
+   * width 差 12px，切页面时输入框左右边界跳变。56px = 最长 label 4 字(52px)+余量。
+   * 右对齐让 label 贴向输入框，视觉上成一列。
+   * width → **min-width**。定宽是按中文 4 字算的，英文文本更宽
+   * （实测 Match status 76px / Template ID 70px / Asset name 68px / Username 60px），
+   * 而 white-space:nowrap 让它直接溢出到输入框上 —— 用户截图里「Match statu|」
+   * 「Template I|」就是这么被裁的。min-width 保住中文的 56px 轨道基准；
+   * 英文超长时 label 按内容取宽、**同一格内的输入框收缩让位**，不再遮挡。
+   * ⚠️ 机制别写错：栅格是 repeat(N,minmax(0,1fr))，
+   * 轨道宽度不变、邻列不受影响，变的是本格内 label/input 的宽度分配
+   * （label +20px = input -20px，.mp-fld 与轨道 263.75px 不变）。
+   * 英文文案本身也同步缩成单词（见 locales/en/{logs,assets,audit}.ts），
+   * 这两层缺一不可：只缩文案，下次多一个长词又复发；只改 min-width，
+   * 长词组仍会把输入框挤窄。裁剪类属性（max-width/overflow/text-overflow）
+   * 和第二条覆盖规则由 page-style.test.mts 的 3c 组钉死。
+   */
+  min-width: 56px;
+  text-align: right;
+}
+
+/* ---------- 列表操作栏 ---------- */
+/* ⚠️ min-height 53px：与 .mp-head 同一条理由。六页操作栏内容从「一行文字」
+   （projects，37px）到「一排 32px 按钮」（其余五页，52px）不等，不钉高的话表格
+   起始 y 再差 15px。53px = 10px 上内距 + 32px 按钮 + 11px 下内距（取实测值）。 */
+.mp-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 53px;
+  box-sizing: border-box;
+  padding: 10px 20px;
+  /*
+   * 单行 + 横向滚动：窄屏不再把按钮组换行成
+   * 多排——换行后第二行按钮会被容器裁断（实测「批量禁用/批量删除」只剩半个），
+   * 操作栏永远是"一行看完、滚到达"的一整条。超宽时这里出横向滚动条。
+   */
+  flex-wrap: nowrap;
+  overflow-x: auto;
+}
+.mp-bar-l {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+/* ⚠️ 子项一律 flex:none：flex 子项默认 flex-shrink:1，容器不够宽时按钮会被压扁
+   （文字折行、图标变形）而不是撑出滚动条。给了 none 才走"内容自然宽 + 父级滚动」。 */
+.mp-bar-l > * { flex: none; }
+.mp-bar-r {
+  margin-left: auto;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.mp-sel { font-size: 12.5px; color: var(--mp-color-text-secondary); }
+.mp-sel b { color: var(--mp-color-primary); font-weight: 600; }
+/*
+ * ⚠️ 用 inline-flex + align-items:center 把「共 N 条」和「已选 N 条」拉成同一个行盒：
+ * 前者里面是 <b>（15px 行盒），后者里面是一枚 link 按钮（16px，EP 的 is-disabled
+ * 还会再带一点状态盒）—— 两个 block span 各自按内容算高，实测 17px vs 18px，
+ * 文字基线差 1px，五页扫过去就这一个词歪着（用户反馈「没有和共X条对齐」）。
+ * inline-flex 让两者都按「行内 flex 容器」算高并垂直居中，与 <b> 那支同高。
+ * 计数按钮压到 16px 而不是 17px：EP 的 link 按钮带 1px 边框，height:17px 会被
+ * 边框顶到 18px（box-sizing:border-box 下仍差 1px，实测），16+1=17 才齐平。
+ */
+.mp-sel:has(.el-button) {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.mp-sel .el-button.is-link {
+  height: 16px;
+  line-height: 16px;
+  padding: 0 2px;
+  /*
+   * 字号必须跟 .mp-sel 一致（12.5px）：EP 的 .el-button 自带 13.5px，数字于是
+   * 比旁边的「已选 / 条」大一号 —— 盒子是对齐的（实测底边差 0.5px），但字号跳，
+   * 看着就是「X 没和其余文字对齐」（用户反馈）。
+   * 只改字号，不动 height/line-height：那两个数是为与 17px 行盒齐平算出来的。
+   */
+  font-size: 12.5px;
+}
+/*
+ * ⚠️ 操作栏的 link 按钮（「清空」）也要压到与文字行齐高：EP 的 link 按钮默认
+ * height:32px + 自身 padding，实测渲染出 19.5px —— 比旁边 17px 的 .mp-sel 高出
+ * 2.5px，上下沿突出来，看着就是「清空还是有点没对齐」（用户反馈）。
+ * 这里给 17px（不是 .mp-sel 里那个 16px：它不在 inline-flex 容器里，没人帮它
+ * 兜到 17，所以直接给最终值）。
+ */
+.mp-bar-l > .el-button.is-link {
+  height: 17px;
+  line-height: 17px;
+  padding: 0 2px;
+}
+.mp-total { font-size: 12.5px; color: var(--mp-color-text-secondary); }
+
+/* ---------- 表格滚动容器 ---------- */
+/* 这一层是「表格不变形」的关键：列宽保持自然宽度，超出则在容器内横向滚。
+   此前 .app-main 是 overflow-x:hidden，宽表格是被**直接裁掉**的
+   （375px 下调用日志右侧操作点不到，就是这么来的），不是滚动。 */
+.mp-tbl-scroll {
+  /* x/y 都开：横向滚宽表格，纵向滚「本页放不下的行」。
+     ⚠️ 纵向必须能滚，否则内容高的那一页会把整张卡片撑高（见 .mp-page 的
+     max-height 注释），五页高度就不齐了。 */
+  overflow: auto;
+  overscroll-behavior-x: contain;
+  /* 吃掉卡片内剩余高度，把分页栏推到卡片底部。不这么做的话，数据少时表格与
+     分页栏之间是一片「哪都不属于」的空白，看着像页面没加载完。
+     ⚠️ shrink 必须是 1（不是 0）：0 表示「内容再高也不压缩」，那只会在数据多的
+     页面把卡片顶出视口；1 + min-height:0 才是「高度由 flex 分配定，超出内部滚」。 */
+  flex: 1 1 auto;
+  min-height: 0;
+  /*
+   * 原来这里是 `.el-table { min-width: max-content }`，已删。
+   * 删的理由是实测出来的：
+   * EP 算列宽的预算取自**表格自己的 clientWidth**
+   * （`element-plus/table/src/table-layout.mjs` 的 updateColumnsWidth：
+   * `const bodyWidth = this.table.vnode.el?.clientWidth`）。max-content 会把这个
+   * 数灌成表格的自然宽度，EP 于是按一个比容器大的数去分列，列宽总和超过容器。
+   * 实测（用户管理页，视口 1400、点「悬停：开」收起左侧栏，容器 1103→1271）：
+   * 留着 max-content：表格 1378px、溢出 109px，操作列右边界被裁 109px；
+   * 去掉后：表格 1269px、溢出 0，操作列完整可见。
+   * 同宽度下 9 列最小宽之和只有 1180，本来放得下 —— 是 max-content 让它放不下。
+   * 顺带修掉的另一个症状：max-content 会让表格宽度在「容器缩小」时保持不变，
+   * EP 挂在表格自己身上的 ResizeObserver 因此不触发，列宽停在旧值。去掉后
+   * 表格宽度跟着容器走，observer 正常触发 —— 实测不刷新页面只拖窗口，列宽
+   * 连续重排、溢出恒为 0（改之前列宽不动，正是「改窗口大小字段大小不变」）。
+   * ⚠️ 代价：列宽总和真的超过容器时（窄屏），横向滚动改由 EP 自己的
+   * `.el-scrollbar__wrap` 承担，不再由本容器承担 —— 见下方强制常显那两条。
+   */
+  /*
+   * ⚠️ （二）：这里原先有两条强制 EP 内部滚动条常显的规则
+   * （`.el-scrollbar__bar{display:block!important}` + thumb opacity），已删。
+   * 删因：那是在「横向滚动落在 EP 自己的 .el-scrollbar__wrap 上」的前提下打的补丁，
+   * 而那个前提本身是错的 —— EP 的滚动条只在悬停时显形（thumb 用 vShow + visible
+   * 任何滚动提示。现在的做法是让表格 min-width 等于各列声明最小宽之和
+   * （useContainerNarrow.ts 的 applyColumnMinWidth），放不下时表格整体变宽，
+   * 横向滚动回到本容器，用浏览器原生滚动条 —— 始终可见，不需要跟 EP 的显隐机制较劲。
+   */
+  /*
+   * ⚠️ 表格区与分页栏之间**不画分隔线**。
+   * 原来靠 .mp-sec 的 border-bottom 画了一条，但它与表格自己的行边框重复
+   * （有数据时最后一行底下紧贴着就是这条），而且卡片铺满一屏后它把空态区域
+   * 框成了一个「页中之页」—— 用户正是看到这个才问这条线有什么用。
+   * 另外三条分隔线（页头|查询栏|操作栏|表格）留着：那三处切的是不同功能的
+   * 区块，这条切的是「数据」与「数据的管理控件」，而分页栏本身已靠右对齐和
+   * 「共 N 条」与表格区分，不需要再压一条线。
+   */
+  border-bottom: 0;
+}
+
+/*
+ * 用户管理操作列：窄容器下**不**折行，按钮保持一行，表格横向滚到操作列。
+ * 用户明确要求（推翻 2026 年"窄屏放开换行"的旧设计）：折行会让
+ * 「一行看完 + 滚动到达」。列宽固定 390px（4 个 small 按钮一行的实测宽度），
+ * 九列之和 1180px，容器更窄时由 .mp-tbl-scroll 横向滚，不再裁按钮也不再折行。
+ * ⚠️ 这里**不再**需要 ≤1200px 的 white-space:normal 覆盖：折行是旧设计，
+ * 覆盖删掉后 UserManagementView scoped 的 nowrap 在全宽度生效。
+ */
+
+/*
+ * 列宽拖拽把手----------
+ * 为什么不用 EP 自带的列宽拖拽：它有两个硬伤，实测过的。
+ * ① 门槛是 table 的 `border` prop（table-header/event-helper.mjs 的
+ * handleMouseDown/MouseMove 都有 `if (!props.border) return`），而 border
+ * 模式会多画单元格竖线 + 表格左右外框 + 内层顶部一条线。本项目六页表格的
+ * 观感是「只有横向行线」，为了一个拖拽去改观感不值。
+ * ② 热区只有表头单元格**右边界 8px**，而且表头里没有任何可见把手：
+ * `const isResizeHandleActive = rect.width > 12 && rect.right - event.clientX < 8`
+ * 实测 177px 宽的列只有右端 6px 能触发（3.4%），鼠标放在表头中间光标毫无
+ * 变化 —— 用户视角就是「根本没有拖拽功能」。
+ * 所以把手由 useContainerNarrow.ts 的 syncResizeHandles 自己渲染：一个 12px 宽、
+ * 可见的 `<span class="mp-col-resizer">`，挂在每个 resizable 列的表头右端，
+ * 自己完成 mousedown→mousemove→mouseup 的宽度计算。
+ * ⚠️ 最后一列也能拖：EP 默认 `allowDrag = allowDragLastColumn || !isLastTh`
+ * 禁止拖最后一列，而用户最想拖宽的往往正是操作列。自己实现就没有这条限制。
+ * ⚠️ 全局作用域（不限定 .mp-tbl-scroll）：数据银行抽屉里的表也要用，
+ * 而它不在 .mp-tbl-scroll 内。只有本实现会创建这个 class，不会误伤别处。
+ */
+.mp-tbl-scroll .el-table__header th,
+.el-drawer .el-table__header th { position: relative; }
+
+.mp-col-resizer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 3;
+  width: 12px;
+  height: 100%;
+  cursor: col-resize;
+  /* 抓取区比可见指示线宽：线只有 2px，但左右各 5px 都算热区，好命中 */
+  touch-action: none;
+}
+/* 可见指示线：常态 1px 淡线，hover / 拖拽中变主色 2px 通栏 */
+.mp-col-resizer::after {
+  content: '';
+  position: absolute;
+  top: 30%;
+  bottom: 30%;
+  right: 5px;
+  width: 1px;
+  background: var(--mp-color-border);
+  transition: background-color 0.12s ease;
+}
+.mp-col-resizer:hover::after,
+body.mp-col-resizing .mp-col-resizer::after {
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--mp-color-primary);
+}
+/* 拖拽中禁掉文本选中，否则快速拖动会选中一片表头文字 */
+body.mp-col-resizing { user-select: none; }
+body.mp-col-resizing .el-table__header th { cursor: col-resize; }
+
+/*
+ * 弹窗：一屏放得下 + 表格过宽时横向滚
+ *
+ * 问题（实测）：三个「已选」弹窗写死 width="920px" / "720px"，视口一窄就
+ * 右边被切掉 —— 900px 视口超 20px、600px 超 320px、375px 超 545px。
+ * 且 el-dialog__body 没有 overflow-x，表格不滚、是直接溢出（实测
+ * body可横滚=false），用户既看不到右侧列也没有滚动条可拖。
+ *
+ * max-width 用 calc(100vw - 32px) 而不是百分比：EP 的 width 是**内联样式**，
+ * 百分比会基于某个不可预期的包含块；而 max-width 对内联 width 依然生效
+ * （max-width 是最终钳制），且 16px 左右留白刚好贴齐移动端边距。
+ */
+.el-dialog {
+  max-width: calc(100vw - 32px);
+}
+/* 弹窗主体横向滚：表格列宽是死的（# 72 + 名称 160 + …），窄屏下必须能滚。
+   ⚠️ 只开 x 不开 y —— y 由表格自己的 max-height 控制，重复开会出现双滚动条。
+   ⚠️ 光开 overflow-x 不够：表格是 width:100% 的，会被**压缩**到容器宽而不是
+      撑出去滚（实测 375px 视口下表格只剩 267px，列全挤成一团）。所以给弹窗里
+      的表格一个 min-width，让它宁可撑出滚动条也不变形。 */
+.el-dialog__body {
+  overflow-x: auto;
+}
+.el-dialog__body .el-table {
+  min-width: 720px;
+}
+
+/*
+ * 授权弹窗（系统设置 → 数据源预设 → 授权）：收回上面那条 720px 下限。
+ * 这个弹窗只有四列，最小宽合计 464px（项目 160 + 编码 120 + 状态 100 +
+ * 操作 84），640px 弹窗的 608px 正文放得下；720px 下限仍会把正文撑出
+ * 112px 横向滚动，连下方说明文字也被推出左边界。
+ * 宽屏下四列按比例分掉余量；极窄视口里 el-table 自己的 body-wrapper 仍可
+ * 横向滚，不会把列压成一团。
+ * 类名加在 el-dialog 上（append-to-body 后与 body 同级，scoped 样式匹配不到，
+ * 所以这条必须留在全局 theme.css）。
+ */
+.grant-dialog .el-dialog__body .el-table {
+  min-width: 0;
+}
+
+/* 出站允许/禁止名单弹窗：只有三列（值 min 220 + 类型 90 + 操作 70 = 380）。
+   580px 弹窗的 536px 正文本来放得下，但全局 720px 下限会把表格撑宽，
+   正文出现横向滚动条（连“新增”输入行一起被推出左边界）。与 grant-dialog
+   同一处置：把下限收回 0；极窄视口仍由 el-table 自己的 body-wrapper 横向滚。
+   弹窗 append-to-body，scoped 样式匹配不到，所以规则留在全局 theme.css。 */
+.egress-list-dialog .el-dialog__body .el-table {
+  min-width: 0;
+}
+
+/*
+ * 表单弹窗限高：1920×1080 一屏放得下，矮窗口才内部滚
+ *
+ * 适用：系统设置「新建预设 / 新建系统配置」、项目设置「新建数据源」这类
+ * 字段多、内容高度随 DB 类型变化（sqlite 隐藏端口/用户/密码）的表单弹窗。
+ *
+ * 为什么是全局类而不是某个 view 的 scoped 样式：这些 el-dialog 都带
+ * append-to-body，内容 Teleport 到 <body>，scoped 编译出的 [data-v-x]
+ * 选择器匹配不到，规则会静默失效（实测过）。
+ *
+ * 为什么上限只由视口决定、不写死像素值：之前 `min(…, 560px)` 在 1080p 下
+ * 把 608px 高的预设表单硬压成 560px，明明一屏放得下却出现内部滚动条。
+ * 560 是臆想的"舒适高度"，不是内容或视口的约束。
+ *
+ * 高度链：EP 把 margin-top:15vh 放在外层 .el-dialog 上，且只有外层限高
+ * 才能让 body 吃剩余高度；只限 body 时外层仍按内容长高。底部 50px 与
+ * EP 默认 margin-bottom 对齐，避免遮罩层再冒一条滚动条。
+ */
+.mp-form-dialog.el-dialog {
+  max-height: calc(100vh - 15vh - 50px);
+  display: flex;
+  flex-direction: column;
+}
+.mp-form-dialog .el-dialog__body {
+  overflow-y: auto;
+  min-height: 0;
+}
+
+/*
+ * 数据源表单：两列栅格把 9 行压到 7 行。
+ * 名称 / 主机 / 密码 / 备注占满整行，类型+端口、数据库+用户成对。
+ * sqlite 下端口/用户/密码隐藏，类型与数据库改为整行（模板里绑 is-full）。
+ * 窄视口退回单列：760px 以下弹窗开始被视口压缩，两列时下拉框放不下
+ * 「Redis (read-only commands)」这类长选项，会出省略号。
+ */
+.mp-form-dialog .mp-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 16px;
+  align-items: start;
+}
+.mp-form-dialog .mp-form-grid > .el-form-item {
+  min-width: 0;
+}
+.mp-form-dialog .mp-form-grid > .el-form-item.is-full {
+  grid-column: 1 / -1;
+}
+@media (max-width: 760px) {
+  .mp-form-dialog .mp-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/*
+ * 空态「暂无数据」在表格区里垂直居中
+ *
+ * 问题：EP 的 .el-table__empty-block 只有 `min-height:60px`，且**没有
+ * height:100%**（它靠 `position:sticky; left:0` 处理横向滚动时的可见性）。
+ * 所以空态永远只有 60px，贴在表格区顶部 —— 卡片铺满一屏后，上面是表头、
+ * 下面几百像素空白，空态孤零零吊在最上面。
+ *
+ * 为什么是整条 flex 链而不是一条规则：空态块的父级是 EP 的 el-scrollbar
+ * 内部结构（body-wrapper > el-scrollbar > el-scrollbar__wrap >
+ * el-scrollbar__view > empty-block），中间每一层都是 auto 高，
+ * `height:100%` 一层都解析不出来。实测砍掉 el-scrollbar__wrap /
+ * el-scrollbar__view 任一条都不生效，所以五层都要给。
+ * 也试过 `position:absolute; inset:0` 铺满 —— 不行，空态块最近的定位祖先
+ * 是 EP 的 .el-scrollbar（position:relative），不是 .mp-tbl-scroll。
+ *
+ * 实测（localhost:5173 真实页面，非原型）：空态 60px → 铺满（1600px 视口下
+ * 690px），中心偏移 -295 → +20（表格区含 40px 表头，+20 正是表头的一半，
+ * 即空态在「表头以下的剩余区域」里垂直居中）。有数据的宽表格（项目 6，
+ * 11 列 50 行）在 1600/900/520/375px 四个宽度下**逐项不变**、页溢 0。
+ */
+
+.mp-tbl-scroll > .el-table {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.mp-tbl-scroll > .el-table > .el-table__inner-wrapper {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.mp-tbl-scroll .el-table__body-wrapper {
+  flex: 1 0 auto;
+  min-height: 0;
+}
+.mp-tbl-scroll .el-scrollbar {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.mp-tbl-scroll .el-scrollbar__wrap {
+  flex: 1 0 auto;
+  min-height: 0;
+}
+.mp-tbl-scroll .el-scrollbar__view {
+  display: block;
+  height: 100%;
+}
+.mp-tbl-scroll .el-table__empty-block {
+  height: 100%;
+}
+
+/* 空态文字跟表格单元格同号（12px）。
+   EP 默认给 14px（--el-font-size-base 那一档），而五页表格统一走 small 档后
+   单元格是 12px —— 空态是「表格没内容时的那一格」，字号比有内容时大 2px
+   看着像另一套东西。只作用于 .mp-tbl-scroll 内，项目列表等页不在本轮统一范围。 */
+.mp-tbl-scroll .el-table__empty-block {
+  font-size: 12px;
+  color: var(--mp-color-text-secondary);
+}
+
+/* 工作台里 .wb-main 已经是一张白卡（白底 + 1px border + 8px 圆角，且**没有
+   内边距**）。.mp-page 再画一张就是卡片套卡片：两张边框只差 1px，8px 与 12px
+   的圆角还错开，看着像一条糊掉的线。所以在 .wb-main 里 .mp-page 退化成
+   「只负责分块 + 铺满」，外壳交给 .wb-main。
+   ⚠️ 只撤背景/边框/圆角这三条，flex 与 container-type 必须留着 —— 后者是
+   响应式分档的基准，撤了四档全部失效。 */
+.wb-main .mp-page {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+}
+
+/* ---------- 分页 ---------- */
+.mp-pager {
+  display: flex;
+  align-items: center;
+  justify-content:flex-end;
+  gap: 8px;
+  padding: 12px 20px;
+  flex-wrap: wrap;
+}
+
+/*
+ * =========================================================================
+ * 响应式分档（容器查询，基准 = .mp-page 自身宽度）
+ * L ≥1200 宽屏：原样
+ * M 860–1199 中屏：控件降一档（32→30px）、actions 可换行、栅格列宽下限降
+ * S 560–859 窄屏：页头纵排、查询栏 label 独占行、按钮组独占行
+ * XS <560 手机：栅格单列、按钮再降一档（28px，仍是可点尺寸）、
+ * 分页隐藏「共 N 条」、区块左右内距收紧
+ *
+ * 为什么按钮只降到 28px 不再降 —— 28px 是触摸可点的下限（再小就点不准），
+ * 查询栏窄屏靠**换行**腾地方；操作栏（.mp-bar）例外——它单行 + 横向滚动
+ * ，不换行也不缩。
+ * =========================================================================
+ */
+@container mp-page (max-width: 1199px) {
+  .mp-query .el-button,
+  .mp-bar .el-button,
+  .mp-head-r .el-button { height: 30px; padding: 0 12px; font-size: 13px; }
+  .mp-grid { grid-template-columns: repeat(auto-fit, minmax(min(176px, 100%), 1fr)); }
+  /* ⚠️ 必须写 height，不能只写 min-height：EP 的 .el-input__wrapper 自带
+     `height: var(--el-input-height, var(--el-component-size))`（写死的 height），
+     min-height 压不过 height —— 实测只写 min-height 时 el-input 仍是 32px、
+     而同排 el-select 已被压到 30px，一行里 30/32 两种高度且垂直错位 1px。
+     el-select__wrapper 没有 height，所以两条一起给 height 是安全的。 */
+  .mp-query .page-filter-input .el-input__wrapper,
+  .mp-query .page-filter-input .el-select__wrapper { height: 30px; min-height: 30px; }
+}
+
+@container mp-page (max-width: 859px) {
+  /*
+   * 页头纵排：标题与右侧配额/开关不再抢同一行。
+   * ⚠️ min-height 是承重的一条：纵排后页头高度由
+   * .mp-head-r 的内容决定，而六页的右區内容三种 —— assets 有 17px 配额文字、
+   * logs/audit 有 30px「展开筛选」按钮、vars/users/projects 为空。实测页头高
+   * 74.8 / 87.8 / 57.8 三档，≤1024 时查询栏 top 极差 31px，菜单切换时整页
+   * 内容上下跳。统一 min-height 后三档拉平。
+   */
+  .mp-head { flex-direction: column; align-items: flex-start; gap: 10px; min-height: 88px; }
+  .mp-head-r { width: 100%; justify-content: flex-end; }
+  /* 查询栏 label 独占一行，按钮组独占一行左对齐 —— 都不和输入框抢宽 */
+  .mp-query { flex-direction: column; gap: 8px; }
+  .mp-query-body { flex-direction: column; align-items: stretch; }
+  .mp-acts { justify-content: flex-start; }
+  /* ⚠️ 操作栏（.mp-bar）在这一档**不**再纵排：单行 + 横向滚动是全局行为
+     （见 .mp-bar 本体），右组跟着左组排在滚动行里，不再独占一行。 */
+}
+
+@container mp-page (max-width: 559px) {
+  .mp-query .el-button,
+  .mp-bar .el-button,
+  .mp-head-r .el-button { height: 28px; padding: 0 10px; font-size: 12.5px; }
+  /* 同上：XS 档也要给 height（EP 写死了 height，min-height 压不动） */
+  .mp-query .page-filter-input .el-input__wrapper,
+  .mp-query .page-filter-input .el-select__wrapper { height: 28px; min-height: 28px; }
+  /* ⚠️ 两条都要写，且必须都带 .mp-grid.mp-grid-fixed 双类：
+       .mp-grid{1fr}            特异度 (0,1,0) —— 会被统一栅格的规则压过
+       .mp-grid.mp-grid-fixed{repeat(2,…)} 特异度 (0,2,0) —— 只有它能在 XS 档生效
+     只写前者 = 被压过（实测 360px 首框输入框只剩 42~44px，2 列均分的结果）；
+     只写后者 = 与「筛选项分档递减」的 nth-child(n+2) 配不上（那个按 2 列设计）。
+     实测教训：上一轮只写了前者，XS 档静默退回 2 列。 */
+  .mp-grid { grid-template-columns: 1fr; row-gap: 8px; }
+  .mp-grid.mp-grid-fixed { grid-template-columns: 1fr; row-gap: 8px; }
+  .mp-head, .mp-query, .mp-bar, .mp-pager { padding-left: 14px; padding-right: 14px; }
+  /* 分页只留页码，「共 N 条」在操作栏已经有一份 */
+  .mp-total { display: none; }
+}
+
+/*
+ * 「片段」下拉弹层：深色 ----
+ * EP 的 dropdown popper 是 teleport 到 body 的，组件 scoped 样式够不到容器，
+ * 所以用 popper-class + 全局规则。配色与卡片一致（#262626 底 / #3e3e3e 边 /
+ * #e8e8e8 主字 / #8a8a8a 副字 / hover #2d2d2d）。
+ */
+.snip-menu-dark.el-popper {
+  background: var(--code-bg-soft) !important;
+  border: 1px solid var(--code-border) !important;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45) !important;
+}
+.snip-menu-dark.el-popper .el-popper__arrow::before {
+  background: var(--code-bg-soft) !important;
+  border-color: var(--code-border) !important;
+}
+.snip-menu-dark .el-dropdown-menu {
+  background: var(--code-bg-soft);
+  padding: 4px;
+}
+.snip-menu-dark .el-dropdown-menu__item {
+  color: var(--code-text);
+  border-radius: 6px;
+}
+.snip-menu-dark .el-dropdown-menu__item:not(.is-disabled):hover,
+.snip-menu-dark .el-dropdown-menu__item:not(.is-disabled):focus {
+  background: var(--code-bg-hover);
+  color: var(--code-text-hover);
+}
+
+/*
+ * 匹配条件里的弹层统一深色 ----
+ * 运算符 el-select 下拉、Header 名联想 el-autocomplete 列表，原来是 EP 默认白底，
+ * 贴在深色卡上很突兀。用 popper-class 挂到这里（popper 被 teleport 到 body，
+ * 组件 scoped 样式够不到容器）。
+ */
+.ee-dark-popper.el-popper {
+  background: var(--code-bg-soft) !important;
+  border: 1px solid var(--code-border) !important;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45) !important;
+}
+.ee-dark-popper.el-popper .el-popper__arrow::before {
+  background: var(--code-bg-soft) !important;
+  border-color: var(--code-border) !important;
+}
+.ee-dark-popper .el-select-dropdown__item,
+.ee-dark-popper .el-autocomplete-suggestion li {
+  color: var(--code-text);
+  background: transparent;
+}
+.ee-dark-popper .el-select-dropdown__item.is-hovering,
+.ee-dark-popper .el-select-dropdown__item:hover,
+.ee-dark-popper .el-autocomplete-suggestion li:hover {
+  background: var(--code-bg-hover);
+  color: var(--code-text-hover);
+}
+.ee-dark-popper .el-select-dropdown__item.is-selected {
+  color: var(--code-tok-key);
+  font-weight: 600;
+}
+.ee-dark-popper .el-autocomplete-suggestion {
+  background: var(--code-bg-soft);
+}
+/* 原生 select（匹配模式）在深色卡里：让浏览器用深色下拉面板 */
+.ee-mode-sel { color-scheme: var(--code-scheme); }
+.ee-dark-sel { color-scheme: var(--code-scheme); }
+
+/*
+ * =========================================================================
+ * el-alert 全局皮肤
+ *
+ * 首轮缺陷：全站 30 处 el-alert 从未被覆盖过文字色，EP 出厂默认的
+ * el-color-error #f56c6c / 底 #fef0f0 → 2.61:1
+ * el-color-warning #e6a23c / 底 #fdf6ec → 2.04:1
+ * el-color-success #67c23a / 底 #f0f9eb → 2.08:1
+ * el-color-info #409eff / 底 #ecf5ff → 2.53:1
+ * 四种**全部**低于 WCAG AA 的 4.5:1。
+ * 二轮缺陷：字号/图标仍是 EP 出厂档（标题 13px、有描述时图标 28px），
+ * 「无默认兜底」这类提示在一屏 12px 文字里大两级；同一块里还有三种红。
+ *
+ * ⚠️ 为什么在这里改而不改 --el-color-error 等四个变量：
+ * 那四个变量被 62–67 个 EP 组件引用（check-tag/dialog 直接用作文字色，
+ * 其余经 light-N 派生档间接用）。改它们会把全站 42 个 danger 按钮、
+ * 46 个语义色 el-tag 一起染色 —— 远超「提示样式」的范围。
+ * 所以这里只对 .el-alert 后代定向覆盖，语义色变量保持 EP 出厂值不动。
+ *
+ * ⚠️ 为什么不用 :deep() 逐文件补：此前提示条上还有两处局部补丁
+ * （红色 #b91c1c、琥珀 #8a5a00），后者注释写着「全站 EP warning 一起改
+ * 属于主题级决策，不在本次范围」。本次就是那个主题级决策，补丁随之退役。
+ * =========================================================================
+ */
+.el-alert {
+  /*
+   * 用户实报：红色提示「不符合系统，且好大」。
+   * 实测（浅色，原「无默认兜底」红条）：248×86，28px 实心图标、13px 标题 + 12px
+   * 操作行，底色还是 EP 出厂粉 #fef0f0；系统同类说明文字是 12px/1.5，
+   * 卡片内距 8–12px —— 这一块比周围正文大两级，所以显得突兀。
+   * 修复：字号/图标/内距全部收进系统 hint 档，底色换成 --mp-color-*-soft。
+   * 全站 30 处 alert 都在这里统一，不在调用点各写第二份（两份实现必然漂移）。
+   */
+  --el-alert-padding: 8px 12px;
+  --el-alert-border-radius-base: var(--mp-radius-md);
+  --el-alert-title-font-size: 12px;
+  --el-alert-title-with-description-font-size: 12px;
+  --el-alert-description-font-size: 12px;
+  --el-alert-icon-size: 16px;
+  --el-alert-icon-large-size: 16px;
+  align-items: flex-start;
+  border-radius: var(--mp-radius-md);
+  border: 1px solid var(--mp-color-border-light);
+}
+/* 多行时与首行文字视觉居中；EP 给大图标写死 margin-right:12px，这里收成 8px。 */
+.el-alert__icon { margin-top: 1.5px; flex-shrink: 0; }
+.el-alert .el-alert__icon.is-big { margin-right: 8px; }
+/* 富内容 alert（default 插槽里放 div / code / 按钮）原先继承 body 的 16px：
+   ProjectSettings 的「创建者」行与新建令牌的 <code> 都比 12px 标题大一级，
+   和「好大」是同一个病。标题/描述各有自己的字号，这里只管默认插槽。 */
+.el-alert .el-alert__content { font-size: 12px; line-height: 1.55; }
+
+/* 文字、图标、内嵌操作按钮共用一个语义色：原先同一块里会出现三种红
+   （标题 #b91c1c、图标 #b3352f、按钮 #dc2626），这也是「不像系统」的来源。
+   ⚠️ 必须带 .with-description：EP 对「有 default 插槽」的 alert 用的是
+   `.el-alert__title.with-description`（特异度 (0,2,0)），只写 `.el-alert__title`
+   （(0,1,0)）会被它压住，字号静默保持 16px —— 实测踩过。 */
+.el-alert__title,
+.el-alert__title.with-description {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.55;
+}
+
+/* 浅色：语义 token 在对应 soft 底上的实测对比度
+   danger 4.98 / warning 5.69 / success 5.47 / info 5.24，全部 ≥ AA 4.5:1。
+   深色把这四个容器色换成 chip 档（亮底上的同色系提亮值），见 dark.css。 */
+.el-alert--error.is-light {
+  background: var(--mp-color-danger-soft);
+  color: var(--mp-color-danger);
+}
+.el-alert--warning.is-light {
+  background: var(--mp-color-warning-soft);
+  color: var(--mp-color-warning);
+}
+.el-alert--success.is-light {
+  background: var(--mp-color-success-soft);
+  color: var(--mp-color-success);
+}
+.el-alert--info.is-light {
+  background: var(--mp-color-primary-soft);
+  color: var(--mp-color-primary);
+}
+.el-alert--error.is-light .el-alert__description,
+.el-alert--warning.is-light .el-alert__description,
+.el-alert--success.is-light .el-alert__description,
+.el-alert--info.is-light .el-alert__description,
+.el-alert--error.is-light .el-alert__icon,
+.el-alert--warning.is-light .el-alert__icon,
+.el-alert--success.is-light .el-alert__icon,
+.el-alert--info.is-light .el-alert__icon {
+  color: inherit;
+}
+/* 内嵌的危险操作（「新建兜底响应」等 link 按钮）跟随同一语义色，
+   不再单独取 EP 的 --el-color-danger。 */
+.el-alert .el-button.is-link.el-button--danger {
+  color: inherit;
+}
+.el-alert .el-button.is-link.el-button--danger:hover {
+  color: inherit;
+  text-decoration: underline;
+}
+
+/*
+ * 提示里的操作按钮（「查看调用日志」「复制项目链接…」「复制」）
+ * 与正文同级，不继承 EP link 的大字号。
+ * ⚠️ 这里必须是**宽选择器** `.el-alert .el-button--small`，不要收窄：
+ * 我先收窄成 `.el-alert.sl-no-default`（只想服务 ApiDetailView
+ * 那一处），结果把另外 3 处从 12px 打到 12.5px —— 收窄的前提"全站只有一处"
+ * 是错的。条件渲染让静态路由扫不到：TryRunner 的 `v-if="projectId"`、
+ * ProjectSettings 的访客态 alert、新建令牌后才出现的 newTokenRaw alert。
+ * 穷举全仓 `<el-alert>` 块后确认**当时共 4 处** alert 内嵌 small 按钮，
+ * 4 处都该同一个字号；移除「无默认兜底」红条后为 3 处。
+ * 守卫见 alert-contrast.test.mts 组 7（枚举式）。
+ */
+.el-alert .el-button--small { font-size: 12px; }
+
+/*
+ * =========================================================================
+ * ElMessage 全局皮肤
+ *
+ * 全站 239 处命令式 ElMessage 调用（success 123 / warning 60 / error 45 /
+ * info 11）从未被主题覆盖过，与 el-alert 是同一个病：
+ * 文字色用 EP 出厂语义色，浅底上 2.04–2.61:1，全部低于 AA 的 4.5:1；
+ * 正文字号 14px，比系统正文（12–13px）大一级；
+ * **没有投影**（box-shadow: none）—— toast 浮在白页面上却和页面同层，
+ * 读起来像页内文字而不是浮层。craft-floor 的 Depth 一项即为此设。
+ *
+ * ⚠️ 只能在这里改：ElMessage 由 Element Plus teleport 到 body，
+ * 组件 scoped 样式够不到它（与 el-alert 同理，见上一节注释）。
+ * ⚠️ 同样不动 --el-color-error 等四个变量（理由同上一节：会影响
+ * 42 个 danger 按钮与 46 个语义色 el-tag）。
+ * =========================================================================
+ */
+.el-message {
+  border-radius: var(--mp-radius-md);
+  /* 层级：toast 必须读成浮层。偏移 + 柔糊，不是零偏移的彩色光晕 */
+  box-shadow: var(--mp-shadow-md);
+  border-width: 1px;
+  border-style: solid;
+}
+
+.el-message__content {
+  font-size: 13px;
+}
+
+/* 四种 type 的文字色与 el-alert 完全同一套 token（同一个系统一个口径）。
+   ⚠️ 必须改 `--el-message-text-color` 这个中间变量，**不能**直接给
+   `.el-message--success` 写 color：EP 的文字色规则是
+   `.el-message--success .el-message__content{color:var(--el-message-text-color)}`
+   —— 颜色是 content 节点自己从变量取的，外层写 color 会被它盖掉。
+   实测踩过：第一版写在外层，字号/圆角/投影/图标全生效，
+   唯独文字色仍是 EP 的 #67c23a（2.08:1）。 */
+.el-message--error   { --el-message-text-color: var(--mp-chip-delete);     --el-message-border-color: #fecaca; }
+.el-message--warning { --el-message-text-color: var(--mp-chip-template);   --el-message-border-color: #fde68a; }
+.el-message--success { --el-message-text-color: var(--mp-chip-get);        --el-message-border-color: #bbf7d0; }
+.el-message--info    { --el-message-text-color: var(--mp-on-soft-info);    --el-message-border-color: #bfdbfe; }
+
+/* 图标与文字同色（EP 默认图标另取一档色，浅底上更淡） */
+.el-message--error .el-message__icon { color: var(--mp-color-danger); }
+.el-message--warning .el-message__icon { color: var(--mp-chip-template); }
+.el-message--success .el-message__icon { color: var(--mp-chip-get); }
+.el-message--info .el-message__icon { color: var(--mp-color-primary); }
+
+/*
+ * =========================================================================
+ * danger 语义色
+ *
+ * 站内 20 个 danger 按钮 + 9 个 danger tag 用的是 EP 出厂 #f56c6c：
+ * 白字配这个底 2.90:1 ← FAIL（AA 需 4.5:1）
+ * #f56c6c 字配浅红底 2.61:1 ← FAIL
+ * #f56c6c 字配白底 2.90:1 ← FAIL
+ *
+ * 改 --el-color-danger 为 #dc2626（白字 4.83:1，与 --mp-color-danger 同一个值）。
+ *
+ * ⚠️ 必须连 light-3/5/8/9 派生档一起改：EP 的这些档位是**写死的常量**
+ * （--el-color-danger-light-9:#fef0f0 等），不随 base 变。只改 base 的话
+ * 按钮 hover 仍落到浅红 #f89898 上，白字对比度反而比改之前更差；
+ * is-plain 的边框/底色也会停在旧色系，和新 base 不协调。
+ *
+ * ⚠️ danger 与 error 在 EP 里是**两个独立变量**（值恰好相同，都是 #f56c6c），
+ * 所以本改动不会碰到 error 语义的组件 —— 这与上一节「不动 --el-color-error」
+ * 不矛盾：error 牵连 62–67 个组件，danger 只牵连本站的 20 按钮 + 9 tag。
+ *
+ * ⚠️ 但「只影响 20 按钮 + 9 tag」这句话是**低估**：
+ * EP 编译产物里有 36 条规则引用 --el-color-danger，其中包含
+ * `.el-form-item__error`（本站 107 个 el-form-item，其中 25 个带 prop=，
+ * 即真正会渲染校验红字的；其余无 prop 的收不到 rules）与
+ * `.el-form-item.is-error …validateIcon`（必填星号/校验图标）。
+ * 也就是说表单校验红字被一并从 2.90:1 带到 4.83:1。
+ * 实测（/users 页留空提交，读 .el-form-item__error 的计算色）：
+ * rgb(220, 38, 38) ← #dc2626，确认连带生效
+ * 方向是**改善**（FAIL → PASS），不是回归；但结论强度必须与事实匹配：
+ * 受影响的是「所有消费 danger 变量的 EP 组件」，不只是我们主动点名的那些。
+ * =========================================================================
+ */
+:root {
+  --el-color-danger: #dc2626;          /* 白字 4.83:1 */
+  --el-color-danger-light-3: #cc3b3b;  /* hover 底，白字 4.93:1 —— 不能停在 EP 的浅红，
+                                          那会让 hover 态比常态更难读 */
+  --el-color-danger-light-5: #f0a3a3;  /* 边框/描边档，非文字，够 3:1 即可 */
+  --el-color-danger-light-7: #f8cfcf;
+  --el-color-danger-light-8: #fbe4e4;
+  --el-color-danger-light-9: #fffaf9;  /* plain 底：近白但保留一丝红调，
+                                          #dc2626 字 4.67:1（纯白则 4.83:1） */
+  --el-color-danger-dark-2: #b91c1c;   /* active 底，白字 6.47:1 */
+}
+
+/*
+ * =========================================================================
+ * 浏览器表面层
+ *
+ * EP 只给自己的组件类做皮肤；浏览器**原生**那部分（选中态、光标、focus ring、
+ * 下划线偏移）它一概不管，此前本站也一律没管 —— 全站 grep：::selection 0 处、
+ * caret-color 0 处、:focus-visible 0 处（theme.css 自身）、
+ * text-underline-offset 0 处。这几样是"页面是被构建的而不是被拼起来的"
+ * 最便宜信号，缺了就像穿了别人的鞋。
+ *
+ * ⚠️ 全部用既有令牌，不引入新色；每条都实测过对比度，见下方注释。
+ * =========================================================================
+ */
+
+/* 选中态：主色淡化底 + 正文深字。
+   为什么不直接用 --mp-color-primary 实底：选中态是临时高亮，实底会让文字反白、
+   视觉过重，且与深色编辑器（Monaco）的选区风格断裂。
+   #bfdbfe 底配 #0f172a 字 = 12.56:1（AA 正文需 4.5:1）。 */
+::selection {
+  background-color: #bfdbfe;
+  color: var(--mp-color-text-primary);
+}
+/* Firefox 要单独写一遍 -moz-selection（它的 ::selection 支持晚于标准） */
+::-moz-selection {
+  background-color: #bfdbfe;
+  color: var(--mp-color-text-primary);
+}
+
+/* 光标色：显式钉主色，不继承 currentColor。
+   不指定时 caret 跟随 currentColor —— 在 placeholder 态（#94a3b8）会变成
+   浅灰光标，用户找不到插入点。实测此前 input 的 caret 是 rgb(51,65,85)。 */
+input,
+textarea,
+[contenteditable] {
+  caret-color: var(--mp-color-primary);
+}
+
+/* 全局 focus ring：2px 主色 + 2px offset。
+   EP 出厂只给自己的组件类写 `:focus-visible{outline:2px solid
+   var(--el-button-outline-color)}`，而 --el-button-outline-color 出厂是
+   primary-light-5（#6da8f5 一档，白底上不足 3:1）；裸 <a> / 原生控件则完全
+   走浏览器默认（实测 1px auto rgb(0,95,204)，不在调色板里）。
+   这里统一收到主色 #2563eb —— 白底上 5.17:1，远超 3:1 门槛。
+   ⚠️ :not(:focus-visible) 不能省：鼠标点击也会触发 :focus，省了会让
+   每次点击都留一个框。 */
+:focus-visible {
+  outline: 2px solid var(--mp-color-primary);
+  outline-offset: 2px;
+}
+/* EP 组件自己已有 focus ring，但色值是 primary-light-5，这里覆盖成主色，
+   与上面原生控件同口径。用 --el-button-outline-color 这个中间变量而不是
+   直接写 outline-color：EP 内部是按 type 派生这个变量的（danger/success 各有
+   自己的 outline-color），直接写会把所有语义色按钮的 focus ring 抹成一种。 */
+.el-button--primary,
+.el-button--danger,
+.el-button--success,
+.el-button--warning,
+.el-button--info {
+  --el-button-outline-color: var(--mp-color-primary);
+}
+
+/* 下划线偏移：钉 3px，不用 auto。
+   auto 在不同浏览器/字号下贴字的程度不一致；3px 约等于 0.2em， descender
+   不会与下划线相撞。站内链接多为 EP el-link（自带下划线控制），这条兜的是
+   原生 <a> 与 markdown 渲染出的链接。
+
+   颜色也必须由我们给：不写 color 时原生链接取 UA 色 —— 深色下是 Chrome 的
+   #9E9EFF（淡紫，属于哪儿都不在的色相），浅色下是出厂 #0000EE。404 页的
+   router-link 就是裸 <a>，深色验收时实测为淡紫。主色在纸张/石墨底色上
+   实测 5.33~8.13:1，两套主题都达标。 */
+a:not([class]),
+.prose a {
+  color: var(--mp-color-primary);
+  text-underline-offset: 3px;
+}
+/* :visited 也钉住：访问过的链接不能退回 UA 的紫色。 */
+a:not([class]):visited,
+.prose a:visited {
+  color: var(--mp-color-primary);
+}
+
+/*
+ * =========================================================================
+ * el-tag 语义色文字
+ *
+ * 同一类缺陷的第三次出现。前两次修了 el-alert 与 ElMessage 的文字色，这次是
+ * el-tag —— EP 的 `.el-tag.el-tag--success{--el-tag-text-color:var(--el-color-success)}`
+ * 让 tag 文字吃**出厂**语义色，浅底上只有 2.0~2.2:1。
+ *
+ * ⚠️ 只定向覆盖 `--el-tag-text-color`，**不碰** `--el-color-success/warning/info`：
+ * 那三个变量被 62–67 个 EP 组件引用，改了会把按钮/表单/进度条等一起染色，
+ * 超出「提示样式」范围（这是 el-alert 那一轮就定下的边界）。
+ * danger 不必在这里修：它已在上一轮随 `--el-color-danger` 一起达标（4.67:1）。
+ *
+ * 三个值全部复用站内**既有**达标 token，不引入新色：
+ * success #15803d = --mp-chip-get 浅底 4.65:1 / 白底 5.02:1
+ * warning #b45309 = --mp-chip-template 浅底 4.68:1 / 白底 5.02:1
+ * info #1d4ed8 = --mp-on-soft-info 浅底 6.09:1 / 白底 6.70:1
+ * 覆盖 light 与 plain 两种 effect：plain 的底是白（--el-fill-color-blank），
+ * 上面白底那一列就是它的读数。
+ * =========================================================================
+ */
+.el-tag.el-tag--success {
+  --el-tag-text-color: var(--mp-chip-get);
+}
+.el-tag.el-tag--warning {
+  --el-tag-text-color: var(--mp-chip-template);
+}
+.el-tag.el-tag--info {
+  --el-tag-text-color: var(--mp-on-soft-info);
+}
+
+/*
+ * =========================================================================
+ * 编辑器浮层（补全 / 详情 / hover）的 z-index 下限
+ * 用户截图实测：响应模板里打 `faker.` 弹补全，弹窗被那条
+ * 「展开/折叠」竖线穿过、被中央胶囊盖住。当时代码是 fixed 感应条
+ * （细线 60 / 胶囊 61），monaco 出厂是 40/41/50 —— 于是抬浮层到 70/71。
+ *
+ * 起感应条换成**文档流内**的把手（.mp-pane-handle，36px），
+ * 不再用 fixed 铺在编辑器上方，这个具体缺陷在结构上不会再出现；
+ * 70/71 仍然保留，兜住其它低 z-index 浮层（值本身无副作用）。
+ *
+ * ⚠️ 三条都必须带 !important，别当成冗余删掉：
+ * hover 的 z-index 是 monaco 内联写的（contentHoverWidget.js: 50），
+ * 非 !important 压不住；
+ * `.suggest-widget` / `.suggest-details-container` 在 monaco 自己的
+ * 样式表里是 `.monaco-editor .suggest-widget{z-index:40}` —— 与下面
+ * 第一版写法**特异度完全相同**（都是 0,2,0），而 monaco 的 <style>
+ * 是运行时注入、排在 theme.css **之后**，于是源码顺序让 40 赢：页面里
+ * 确实有 `z-index: 70` 这条规则，computed 仍是 40。首版就这么假修了一轮。
+ * =========================================================================
+ */
+.monaco-editor .suggest-widget { z-index: 70 !important; }
+.monaco-editor .suggest-details-container { z-index: 71 !important; }
+.monaco-editor .monaco-hover { z-index: 70 !important; }
+
+/* Horizontal overflow affordance for single-row list action bars. The hint fades
+   only the edge that still has hidden content; scrolling to an edge restores it. */
+.mp-bar.mp-bar--scrollable[data-scroll-right="true"] {
+  mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 26px), transparent 100%);
+}
+.mp-bar.mp-bar--scrollable[data-scroll-left="true"][data-scroll-right="true"] {
+  mask-image: linear-gradient(to right, transparent 0%, #000 26px, #000 calc(100% - 26px), transparent 100%);
+}
+.mp-bar.mp-bar--scrollable[data-scroll-left="true"][data-scroll-right="false"] {
+  mask-image: linear-gradient(to right, transparent 0%, #000 26px, #000 100%);
+}
+
+/* ==========================================================================
+   代码区深色覆盖（项目 B）
+   --------------------------------------------------------------------------
+   挂载点固定 <html data-theme="dark">（codeTheme store 写入）。
+   项目 D 会把全站 --mp-color-* 的深色覆盖也收进 dark.css；本段先随 B 落地，
+   D 再按同一 data-theme 轴合并，不要另立第二套属性名（曾经用 data-code-theme
+   的草稿已废弃）。深色值沿用原 Monaco simmock-dark 配色，保证代码区观感不变。
+   ========================================================================== */
+:root[data-theme="dark"] {
+  --code-bg: #1e1e1e;
+  --code-bg-soft: #262626;
+  --code-bg-hover: #2d2d2d;
+  --code-bg-deep: #1f1f1f;
+  --code-border: #3e3e3e;
+  --code-text: #d4d4d4;
+  --code-text-strong: #e8e8e8;
+  --code-text-secondary: #9ca3af;
+  --code-text-hover: #ffffff;
+  --code-line-no: #6a9955;
+  --code-placeholder: #9ca3af;
+  --code-bg-chip: #2a2a2a;
+  --code-bg-selected: #22323d;
+  --code-border-selected: #3f5a6b;
+  --code-border-strong: #3a3a3a;
+  --code-border-hover: #4a4a4a;
+  --code-bg-disabled: #232323;
+  --code-scroll-thumb: #4a4a4a;
+  --code-scroll-thumb-hover: #6b6b6b;
+  --code-scheme: dark;
+  --code-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%239ca3af' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
+  --code-tok-key: #9cdcfe;
+  --code-tok-str: #ce9178;
+  --code-tok-var: #4ec9b0;
+  --code-tok-asset: #c586c0;
+  --code-tok-punct: #d4d4d4;
+  --code-warn-text: #f0c37a;
+  --code-warn-text-strong: #ffd79a;
+  --code-warn-bg: #2b2416;
+  --code-warn-border: #6b5320;
+  --code-danger-bg: #f0a0a0;
+  --code-danger-text: #1e1e1e;
+  --code-ok-text: #7ee787;
+  --code-fail-text: #ff7b72;
+}
+
+
+/*
+ * 数据银行「新建操作 / 编辑操作」与个人 AI 配置弹窗：一屏兼容。
+ * append-to-body 的 Teleport 弹窗 scoped 样式打不到，必须全局写。
+ * 一屏的判据是「弹窗含外边距的高度 ≤ 视口」：EP 默认 margin 是
+ * `15vh auto 50px`，只覆盖 margin-top 时底部 50px 仍会撑出 .el-overlay
+ * 的滚动条（实测 900px 视口下 bottom=867 + 50 = 917）。所以上下边距一起
+ * 覆盖，高度上限按同一口径算；外层 flex → body 吃剩余高度内部滚 →
+ * footer 常驻底部。
+ */
+.db-op-dialog,
+.pa-config-dialog {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 48px);
+  max-height: calc(100dvh - 48px);
+  margin: 24px auto !important;
+}
+.db-op-dialog .el-dialog__header,
+.pa-config-dialog .el-dialog__header {
+  flex: none;
+}
+.db-op-dialog .el-dialog__body,
+.pa-config-dialog .el-dialog__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.db-op-dialog .el-dialog__footer,
+.pa-config-dialog .el-dialog__footer {
+  flex: none;
+}

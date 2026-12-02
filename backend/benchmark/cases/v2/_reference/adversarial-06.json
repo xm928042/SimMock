@@ -1,0 +1,3 @@
+{
+ "template": "{\"uid\": \"${request.json['user-id']}\"}"
+}

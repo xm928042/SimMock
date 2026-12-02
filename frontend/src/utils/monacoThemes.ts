@@ -1,0 +1,102 @@
+/**
+ * Monaco 的全局主题定义（项目 B：代码区 light/dark）。
+ *
+ * 为什么单独成模块：
+ *   - Monaco 的 theme 是**全局单例**：`editor.create({ theme })` 与
+ *     `editor.setTheme()` 都作用于全页所有实例。
+ *   - 主题 ID 必须有唯一真源。TemplateEditor 与 VarInput 各写一份定义的话，
+ *     谁后注册谁赢 —— 曾经 VarInput 用 `simmock-light` 这个同名 ID 注册过
+ *     另一套（白底、无 GitHub 配色）定义，晚挂载时会把全局浅色主题顶掉。
+ *   - 两个组件都必须在 monaco 动态 import 完成后调用 `registerMockapiMonacoThemes`
+ *     （defineTheme 幂等，重复调用安全），确保「VarInput 先挂载」的页面
+ *     也有 'simmock-light' 可用。
+ *
+ * 本模块只 import 类型（`import type`），运行时零依赖，node 里可直接单测。
+ */
+import type * as MonacoType from 'monaco-editor/esm/vs/editor/editor.api'
+import type { CodeTheme } from '@/stores/codeTheme'
+
+export const MONACO_THEME_LIGHT = 'simmock-light'
+export const MONACO_THEME_DARK = 'simmock-dark'
+
+/** 当前 store 主题 → Monaco 主题 ID */
+export function monacoThemeId(theme: CodeTheme): string {
+  return theme === 'dark' ? MONACO_THEME_DARK : MONACO_THEME_LIGHT
+}
+
+/**
+ * 注册浅/深两套主题。幂等：同一 ID 重复 defineTheme 是覆盖，不会抛错。
+ * 浅色取 GitHub Light，深色沿用原 simmock-dark（Postman 响应视图风格）。
+ */
+export function registerMockapiMonacoThemes(monaco: typeof MonacoType): void {
+  monaco.editor.defineTheme(MONACO_THEME_LIGHT, {
+    base: 'vs',
+    inherit: true,
+    rules: [
+      { token: 'placeholder.bracket', foreground: '8250df', fontStyle: 'bold' },
+      { token: 'support.function', foreground: '0550ae' },
+      { token: 'variable', foreground: '953800' },
+      { token: 'type.identifier', foreground: '8250df', fontStyle: 'italic' },
+      { token: 'key', foreground: '0550ae' },
+      { token: 'tag', foreground: '0550ae' },
+      { token: 'attribute.name', foreground: '0550ae' },
+      { token: 'attribute.value', foreground: '0a3069' },
+      { token: 'string', foreground: '0a3069' },
+      { token: 'string.quote', foreground: '0a3069' },
+      { token: 'string.escape', foreground: 'b45309' },
+      { token: 'operator', foreground: '6e7781' },
+      { token: 'delimiter', foreground: '6e7781' },
+      { token: 'number', foreground: '0550ae' },
+      { token: 'keyword', foreground: '0550ae' },
+      { token: 'comment', foreground: '6e7781', fontStyle: 'italic' },
+    ],
+    colors: {
+      'editor.background': '#fafbfc',
+      'editor.foreground': '#24292f',
+      'editor.lineHighlightBackground': '#f1f5f9',
+      'editorLineNumber.foreground': '#94a3b8',
+      'editorCursor.foreground': '#2563eb',
+      'editor.selectionBackground': '#dbeafe',
+      'editorWidget.background': '#ffffff',
+      'editorSuggestWidget.background': '#ffffff',
+      'editorSuggestWidget.selectedBackground': '#eff6ff',
+      // 选中行前景必须显式给：monaco 内置浅色主题的默认是 list.activeSelectionForeground
+      // = 纯白（配内置 #0060C0 深蓝底），这里选中底是极浅蓝 #eff6ff，白字 ≈1.1:1 全隐形
+      // 。取工程蓝深档，同色相、6.2:1。
+      // 与 theme.css 的 --mp-color-primary-hover(#1d4ed8) 同值；monaco 主题是字面量表，取不了 var()。
+      'editorSuggestWidget.selectedForeground': '#1d4ed8',
+      'editorHoverWidget.background': '#ffffff',
+    },
+  })
+
+  monaco.editor.defineTheme(MONACO_THEME_DARK, {
+    base: 'vs-dark',
+    inherit: true,
+    rules: [
+      { token: 'placeholder.bracket', foreground: 'c586c0', fontStyle: 'bold' },
+      { token: 'support.function', foreground: 'dcdcaa' },
+      { token: 'variable', foreground: '4ec9b0' },
+      { token: 'type.identifier', foreground: 'c586c0', fontStyle: 'italic' },
+      { token: 'key', foreground: '9cdcfe' },
+      { token: 'tag', foreground: '569cd6' },
+      { token: 'attribute.name', foreground: '9cdcfe' },
+      { token: 'attribute.value', foreground: 'ce9178' },
+      { token: 'string', foreground: 'ce9178' },
+      { token: 'string.quote', foreground: 'ce9178' },
+      { token: 'string.escape', foreground: 'd7ba7d' },
+      { token: 'operator', foreground: '808080' },
+      { token: 'delimiter', foreground: '808080' },
+      { token: 'number', foreground: 'b5cea8' },
+      { token: 'keyword', foreground: '569cd6' },
+      { token: 'comment', foreground: '6a9955', fontStyle: 'italic' },
+    ],
+    colors: {
+      'editor.background': '#1e1e1e',
+    },
+  })
+}
+
+/** 把用户选择的主题应用到全局（一次性影响所有编辑器实例） */
+export function applyMonacoTheme(monaco: typeof MonacoType, theme: CodeTheme): void {
+  monaco.editor.setTheme(monacoThemeId(theme))
+}

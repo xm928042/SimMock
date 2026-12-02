@@ -1,0 +1,811 @@
+/**
+ * 全站深色主题（项目 D）
+ *
+ * 单一真源：全部深色覆盖只写在这里，.vue 的 scoped 样式不承担主题切换
+ *（弹层被 Teleport 到 body，scoped 选择器根本够不着）。
+ *
+ * 挂载点：<html data-theme="dark">（项目 B 的 codeTheme store 写入）。
+ * 加载策略：main.ts 紧随 theme.css 常载 —— 用户存过 dark 时首屏即生效，
+ * 不做按需注入，避免「dataset 已切、CSS 还在下载」的 FOUC。
+ *
+ * 对比度：下方文字/背景组合由 scripts/dark-theme.test.mts 用 WCAG 公式实算，
+ * 不是抄设计稿的数字。spec 给的 secondary #7d8590 在 bg-soft(#1c2128) 上只有
+ * ~4.3:1，这里取 #8b949e（~4.6:1）。
+ */
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* ============ 主色 ============ */
+  --mp-color-primary: #8fb3d9;
+  --mp-color-primary-hover: #a8c6e6;
+  --mp-color-primary-active: #6f96bd;
+  --mp-color-on-primary: #17181b;
+  --mp-color-primary-soft: rgba(143, 179, 217, 0.12);
+
+  /* ============ 文字 ============ */
+  --mp-color-text-primary: #e9e7e2;
+  --mp-color-text-regular: #d8d5cf;
+  --mp-color-text-secondary: #a7a6a2;
+  --mp-color-text-placeholder: #94949a;
+
+  /* ============ 边框 / 背景 ============ */
+  --mp-color-border: #2e3036;
+  --mp-color-border-light: #26282d;
+  --mp-color-border-strong: #3a3b40;
+  --mp-color-bg-page: #17181b;
+  --mp-color-bg-card: #1d1e22;
+  --mp-color-bg-soft: #24262b;
+
+  /* ============ 状态色 ============ */
+  --mp-color-success: #79c08a;
+  --mp-color-success-soft: rgba(121, 192, 138, 0.15);
+  --mp-color-success-border: rgba(121, 192, 138, 0.45);
+  --mp-color-warning: #d9a441;
+  --mp-color-warning-soft: rgba(217, 164, 65, 0.15);
+  --mp-color-danger: #e06a6a;
+  --mp-color-danger-soft: rgba(224, 106, 106, 0.15);
+
+  /* ============ 阴影：深色下靠黑而非浅灰 ============ */
+  --mp-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --mp-shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4);
+  --mp-shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.5);
+
+  /* ============ chip / 浅底同色文字：提亮到深底可达 ============ */
+  --mp-chip-get: #56d364;
+  --mp-chip-post: #a8c6e6;
+  --mp-chip-put: #e3b341;
+  --mp-chip-delete: #ff7b72;
+  --mp-chip-patch: #c9d1d9;
+  --mp-chip-head: #c9d1d9;
+  --mp-chip-exact: #c9d1d9;
+  --mp-chip-template: #e3b341;
+  --mp-chip-contains: #56d364;
+  --mp-chip-regex: #ff7b72;
+  /* 实心徽标底：白字要 ≥4.5，必须留在深色档（亮 chip 只做文字色）。
+     取值按白字对比度实算：get 5.9 / post 4.6 / put 4.9 / delete 6.4 / 中性 8.3。 */
+  --mp-chip-get-solid: #1a7f37;
+  --mp-chip-post-solid: #2f5f86;
+  --mp-chip-put-solid: #9a6700;
+  --mp-chip-delete-solid: #b62324;
+  --mp-chip-patch-solid: #484f58;
+  --mp-chip-head-solid: #484f58;
+  --mp-chip-exact-solid: #484f58;
+  --mp-chip-template-solid: #9a6700;
+  --mp-chip-contains-solid: #1a7f37;
+  --mp-chip-regex-solid: #b62324;
+  --mp-on-soft-info: #a8c6e6;
+
+  /* ============ Element Plus：颜色 ============ */
+  --el-color-primary: var(--mp-color-primary);
+  --el-color-primary-light-3: #a8c6e6;
+  --el-color-primary-light-5: #bcd4ec;
+  --el-color-primary-light-7: rgba(143, 179, 217, 0.45);
+  --el-color-primary-light-8: rgba(143, 179, 217, 0.3);
+  --el-color-primary-light-9: var(--mp-color-primary-soft);
+  --el-color-primary-dark-2: #6f96bd;
+  --el-color-success: #79c08a;
+  --el-color-success-light-9: rgba(121, 192, 138, 0.15);
+  --el-color-warning: #d9a441;
+  --el-color-warning-light-9: rgba(217, 164, 65, 0.15);
+  --el-color-danger: #e06a6a;
+  --el-color-danger-light-9: rgba(224, 106, 106, 0.12);
+  --el-color-error: #e06a6a;
+  /* EP 的 alert--error / message--error 走 error 命名空间（不是 danger）；
+     不补 light-9 它会退回出厂 #fef0f0，深色下就是一块白。 */
+  --el-color-error-light-9: rgba(224, 106, 106, 0.12);
+  --el-color-error-light-8: rgba(224, 106, 106, 0.2);
+  --el-color-info: #a7a6a2;
+  --el-color-info-light-9: rgba(167, 166, 162, 0.12);
+
+  --el-text-color-primary: var(--mp-color-text-primary);
+  --el-text-color-regular: var(--mp-color-text-regular);
+  --el-text-color-secondary: var(--mp-color-text-secondary);
+  --el-text-color-placeholder: var(--mp-color-text-placeholder);
+  /* 禁用态不是"消失"：WCAG 对 inactive 控件豁免 4.5:1，但 #484f58 在
+     #161b22 上只有 2.1:1，肉眼近乎不可读；提到 placeholder 档（≈3.6:1）。 */
+  --el-text-color-disabled: #8a8a90;
+  --el-button-disabled-text-color: #8a8a90;
+
+  --el-border-color: var(--mp-color-border);
+  --el-border-color-light: var(--mp-color-border);
+  --el-border-color-lighter: var(--mp-color-border-light);
+  --el-border-color-extra-light: var(--mp-color-border-light);
+  --el-border-color-dark: #3a3b40;
+  --el-border-color-darker: #8a8a90;
+
+  --el-fill-color-blank: var(--mp-color-bg-card);
+  --el-fill-color: #24262b;
+  --el-fill-color-light: #1d1e22;
+  --el-fill-color-lighter: #1b1c20;
+  --el-fill-color-extra-light: #17181b;
+  --el-bg-color: var(--mp-color-bg-card);
+  --el-bg-color-page: var(--mp-color-bg-page);
+  --el-bg-color-overlay: #24262b;
+  --el-mask-color: rgba(0, 0, 0, 0.6);
+  --el-mask-color-extra-light: rgba(0, 0, 0, 0.35);
+  --el-box-shadow: var(--mp-shadow-md);
+  --el-box-shadow-light: var(--mp-shadow-sm);
+  --el-box-shadow-lighter: var(--mp-shadow-sm);
+  --el-box-shadow-dark: var(--mp-shadow-lg);
+
+  --el-disabled-bg-color: #1d1e22;
+  --el-disabled-text-color: #8a8a90;
+  --el-disabled-border-color: #26282d;
+
+  /* 表格 */
+  --el-table-bg-color: var(--mp-color-bg-card);
+  --el-table-tr-bg-color: var(--mp-color-bg-card);
+  --el-table-header-bg-color: #24262b;
+  --el-table-header-text-color: var(--mp-color-text-regular);
+  --el-table-row-hover-bg-color: rgba(143, 179, 217, 0.08);
+  --el-table-border-color: var(--mp-color-border-light);
+  --el-table-text-color: var(--mp-color-text-regular);
+
+  /* 输入 / 选择 */
+  --el-input-bg-color: #17181b;
+  --el-input-text-color: var(--mp-color-text-regular);
+  --el-input-border-color: var(--mp-color-border);
+  --el-input-hover-border-color: #3a3b40;
+  --el-input-focus-border-color: var(--mp-color-primary);
+
+  /* 按钮 */
+  --el-button-bg-color: #24262b;
+  --el-button-text-color: var(--mp-color-text-regular);
+  --el-button-border-color: var(--mp-color-border);
+  --el-button-hover-bg-color: #2e3036;
+  --el-button-hover-text-color: var(--mp-color-text-primary);
+  --el-button-hover-border-color: #3a3b40;
+  --el-button-active-bg-color: #26282d;
+  --el-button-active-border-color: #8a8a90;
+
+  --el-switch-off-color: #3a3b40;
+  --el-pagination-bg-color: transparent;
+  --el-pagination-text-color: var(--mp-color-text-regular);
+  --el-pagination-button-bg-color: #24262b;
+  --el-pagination-hover-color: var(--mp-color-primary);
+}
+
+/* =========================================================================
+   组件级覆盖（挂 body 的弹层同样命中）
+   ========================================================================= */
+
+
+/*
+ * 列表页骨架：theme.css 里 .mp-query 用近白 #fcfdfe（比卡片略深一档），
+ * 深色下换成页面底色，保持"比卡片深一档"的关系。其余 .mp-page/.mp-head/
+ * .mp-bar/.mp-pager 都消费 --mp-* 变量，无需单独覆盖。
+ */
+:root[data-theme="dark"] .mp-query { background: var(--mp-color-bg-page); }
+
+/* 分段选择：选中态跟主按钮一致走反色墨面（羊皮纸底 + 石墨字）。
+   旧实现用 #1f6feb 实心蓝，在石墨底上是最跳的一块。 */
+:root[data-theme="dark"] .el-radio-button.is-active .el-radio-button__inner,
+:root[data-theme="dark"] .el-radio-button__original-radio:checked + .el-radio-button__inner,
+:root[data-theme="dark"] .el-checkbox-button.is-checked .el-checkbox-button__inner {
+  background-color: var(--mp-color-text-primary);
+  border-color: var(--mp-color-text-primary);
+  color: var(--mp-color-bg-page);
+  box-shadow: -1px 0 0 0 var(--mp-color-text-primary);
+}
+:root[data-theme="dark"] .el-radio-button.is-active .el-radio-button__inner:hover,
+:root[data-theme="dark"] .el-checkbox-button.is-checked .el-checkbox-button__inner:hover {
+  background-color: #f1efe8;
+  border-color: #f1efe8;
+  color: var(--mp-color-bg-page);
+}
+/* 禁用+选中（编辑弹窗「类型」分段选择器）：浅色侧的修复见 theme.css 同名规则；
+ * 深色下 EP 出厂 :disabled:checked 的底走 --el-border-color-extra-light(#26282d)，
+ * 而上面 ：checked 覆盖把文字抢成 --mp-color-bg-page(#17181b) → 1.20:1 同样隐形。
+ * 这里钉回禁用档底色 + 禁用文字档（4.4:1），保留选中轮廓。 */
+:root[data-theme="dark"] .el-radio-button__original-radio:disabled:checked + .el-radio-button__inner,
+:root[data-theme="dark"] .el-radio-button.is-active.is-disabled .el-radio-button__inner {
+  background-color: var(--el-fill-color, #24262b);
+  border-color: var(--el-disabled-border-color, #26282d);
+  color: var(--el-disabled-text-color, #8a8a90);
+  box-shadow: none;
+}
+
+/* AppShell 外壳的三处浅色字面量（scoped 样式里的身份色/危险 hover） */
+:root[data-theme="dark"] .proj-box:hover { border-color: #484f58; }
+/* 可见性胶囊：浅色用深绿字 #15803d，深色必须提亮到 GET 徽标同档 */
+:root[data-theme="dark"] .proj-vis { color: #56d364; }
+:root[data-theme="dark"] .user-avatar { border-color: rgba(143, 179, 217, 0.35); }
+/* ---------- 对话框 / 抽屉 ---------- */
+:root[data-theme="dark"] .el-dialog {
+  background: var(--mp-color-bg-card);
+  border: 1px solid var(--mp-color-border);
+  box-shadow: var(--mp-shadow-lg);
+}
+:root[data-theme="dark"] .el-dialog__title { color: var(--mp-color-text-primary); }
+:root[data-theme="dark"] .el-dialog__body { color: var(--mp-color-text-regular); }
+:root[data-theme="dark"] .el-dialog__headerbtn .el-dialog__close { color: var(--mp-color-text-secondary); }
+:root[data-theme="dark"] .el-dialog__headerbtn:hover .el-dialog__close { color: var(--mp-color-text-primary); }
+/* 分隔线用 inset box-shadow 而不是 border-left：EP 的 .el-drawer 带
+   `transition: all .3s`，暗色规则新增 1px 边框时 Chromium 会从 medium(3px)
+   补间到 1px —— 边框吃掉内容盒宽度，抽屉正文在切换主题时先缩 3px 再缩到 1px
+   （实测 clientWidth 600→597→598→599），肉眼就是整页抖一下。box-shadow
+   不参与布局，动画期间宽度恒定。 */
+:root[data-theme="dark"] .el-drawer {
+  background: var(--mp-color-bg-card);
+  box-shadow: inset 1px 0 0 var(--mp-color-border), var(--el-box-shadow-dark);
+}
+:root[data-theme="dark"] .el-drawer__header { color: var(--mp-color-text-primary); }
+:root[data-theme="dark"] .el-drawer__body { color: var(--mp-color-text-regular); }
+
+/* ---------- Message / MessageBox / Notification ---------- */
+:root[data-theme="dark"] .el-message {
+  background: #1c2128;
+  border: 1px solid var(--mp-color-border);
+  box-shadow: var(--mp-shadow-md);
+}
+:root[data-theme="dark"] .el-message .el-message__content { color: var(--mp-color-text-primary); }
+:root[data-theme="dark"] .el-message--success { background: rgba(121, 192, 138, 0.15); border-color: rgba(121, 192, 138, 0.4); }
+:root[data-theme="dark"] .el-message--warning { background: rgba(217, 164, 65, 0.15); border-color: rgba(217, 164, 65, 0.4); }
+:root[data-theme="dark"] .el-message--error { background: rgba(224, 106, 106, 0.15); border-color: rgba(224, 106, 106, 0.4); }
+:root[data-theme="dark"] .el-message--info { background: rgba(143, 179, 217, 0.1); border-color: rgba(143, 179, 217, 0.35); }
+
+:root[data-theme="dark"] .el-message-box {
+  background: var(--mp-color-bg-card);
+  border-color: var(--mp-color-border);
+}
+:root[data-theme="dark"] .el-message-box__title { color: var(--mp-color-text-primary); }
+:root[data-theme="dark"] .el-message-box__content { color: var(--mp-color-text-regular); }
+:root[data-theme="dark"] .el-message-box__headerbtn .el-message-box__close { color: var(--mp-color-text-secondary); }
+:root[data-theme="dark"] .el-message-box__headerbtn:hover .el-message-box__close { color: var(--mp-color-text-primary); }
+
+:root[data-theme="dark"] .el-notification {
+  background: #1c2128;
+  border: 1px solid var(--mp-color-border);
+  box-shadow: var(--mp-shadow-md);
+}
+:root[data-theme="dark"] .el-notification__title { color: var(--mp-color-text-primary); }
+:root[data-theme="dark"] .el-notification__content { color: var(--mp-color-text-regular); }
+
+/* ---------- Popper：下拉 / 选择 / Tooltip / Popover / Popconfirm ---------- */
+:root[data-theme="dark"] .el-popper.is-light,
+:root[data-theme="dark"] .el-popper.is-dark,
+:root[data-theme="dark"] .el-dropdown__popper,
+:root[data-theme="dark"] .el-select__popper {
+  background: var(--mp-color-bg-soft);
+  border: 1px solid var(--mp-color-border) !important;
+  color: var(--mp-color-text-regular);
+}
+:root[data-theme="dark"] .el-popper__arrow::before {
+  background: var(--mp-color-bg-soft) !important;
+  border-color: var(--mp-color-border) !important;
+}
+:root[data-theme="dark"] .el-dropdown-menu {
+  background: var(--mp-color-bg-soft);
+  border: 0;
+}
+:root[data-theme="dark"] .el-dropdown-menu__item { color: var(--mp-color-text-regular); }
+:root[data-theme="dark"] .el-dropdown-menu__item:not(.is-disabled):hover,
+:root[data-theme="dark"] .el-dropdown-menu__item:not(.is-disabled):focus {
+  background: var(--mp-color-bg-page);
+  color: var(--mp-color-text-primary);
+}
+:root[data-theme="dark"] .el-dropdown-menu__item--divided { border-top-color: var(--mp-color-border-light); }
+:root[data-theme="dark"] .el-select-dropdown { background: var(--mp-color-bg-soft); }
+:root[data-theme="dark"] .el-select-dropdown__item { color: var(--mp-color-text-regular); }
+:root[data-theme="dark"] .el-select-dropdown__item.is-hovering,
+:root[data-theme="dark"] .el-select-dropdown__item:hover { background: var(--mp-color-bg-page); }
+:root[data-theme="dark"] .el-select-dropdown__item.is-selected { color: var(--mp-color-primary); }
+:root[data-theme="dark"] .el-tooltip__popper { color: var(--mp-color-text-primary); }
+:root[data-theme="dark"] .el-tooltip__popper.is-dark { background: var(--mp-color-bg-soft); border-color: var(--mp-color-border-strong); }
+
+/* ---------- 表格 ---------- */
+:root[data-theme="dark"] .el-table {
+  background: var(--mp-color-bg-card);
+  color: var(--mp-color-text-regular);
+}
+:root[data-theme="dark"] .el-table th.el-table__cell { background: var(--mp-color-bg-soft); color: var(--mp-color-text-regular); }
+:root[data-theme="dark"] .el-table td.el-table__cell { border-bottom-color: var(--mp-color-border-light); }
+:root[data-theme="dark"] .el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell {
+  background: var(--mp-color-bg-page);
+}
+:root[data-theme="dark"] .el-table__empty-text { color: var(--mp-color-text-secondary); }
+
+/* ---------- 表单控件 ---------- */
+:root[data-theme="dark"] .el-input__wrapper,
+:root[data-theme="dark"] .el-textarea__inner,
+:root[data-theme="dark"] .el-select__wrapper,
+:root[data-theme="dark"] .el-input-number .el-input__wrapper {
+  background: #0d1117;
+  box-shadow: 0 0 0 1px var(--mp-color-border) inset;
+  color: var(--mp-color-text-regular);
+}
+:root[data-theme="dark"] .el-input__wrapper:hover,
+:root[data-theme="dark"] .el-textarea__inner:hover,
+:root[data-theme="dark"] .el-select__wrapper:hover {
+  box-shadow: 0 0 0 1px #484f58 inset;
+}
+:root[data-theme="dark"] .el-input__wrapper.is-focus,
+:root[data-theme="dark"] .el-select__wrapper.is-focused,
+:root[data-theme="dark"] .el-textarea__inner:focus {
+  box-shadow: 0 0 0 1px var(--mp-color-primary) inset;
+}
+:root[data-theme="dark"] .el-input__inner::placeholder,
+:root[data-theme="dark"] .el-textarea__inner::placeholder {
+  color: var(--mp-color-text-placeholder);
+}
+:root[data-theme="dark"] .el-form-item__label { color: var(--mp-color-text-regular); }
+
+/* ---------- 按钮 ---------- */
+/* 亮蓝底 + 白字只有 ~2.2:1；主按钮压到 #1f6feb（白字 ~4.6:1），
+   链接/文字仍用 --mp-color-primary(#8fb3d9)。 */
+:root[data-theme="dark"] .el-button--primary {
+  /* 反色主按钮：羊皮纸底 + 石墨字。亮蓝底白字只有 2.2:1，且与设计方向相反。 */
+  --el-button-bg-color: var(--mp-color-text-primary);
+  --el-button-border-color: var(--mp-color-text-primary);
+  --el-button-text-color: var(--mp-color-bg-page);
+  --el-button-hover-bg-color: #f1efe8;
+  --el-button-hover-border-color: #f1efe8;
+  --el-button-hover-text-color: var(--mp-color-bg-page);
+  --el-button-active-bg-color: #d8d5cf;
+  --el-button-active-border-color: #d8d5cf;
+  --el-button-active-text-color: var(--mp-color-bg-page);
+  --el-button-disabled-bg-color: var(--mp-color-bg-soft);
+  --el-button-disabled-border-color: var(--mp-color-border-strong);
+  --el-button-disabled-text-color: var(--mp-color-text-secondary);
+  box-shadow: none;
+}
+:root[data-theme="dark"] .el-button--primary.is-plain,
+:root[data-theme="dark"] .el-button--primary.is-text,
+:root[data-theme="dark"] .el-button--primary.is-link {
+  --el-button-bg-color: transparent;
+  --el-button-text-color: var(--mp-color-primary);
+  --el-button-border-color: rgba(143, 179, 217, 0.45);
+  --el-button-hover-bg-color: rgba(143, 179, 217, 0.12);
+  --el-button-hover-text-color: var(--mp-color-primary-hover);
+  /* 链接变体的 hover 走 EP 的 --el-button-hover-link-text-color，
+     不跟 --el-button-hover-text-color；不补这条会落回 EP 默认浅蓝。 */
+  --el-button-hover-link-text-color: var(--mp-color-primary-hover);
+  --el-button-hover-border-color: var(--mp-color-primary);
+}
+:root[data-theme="dark"] .el-button--default {
+  --el-button-bg-color: #24262b;
+  --el-button-border-color: var(--mp-color-border);
+  --el-button-text-color: var(--mp-color-text-regular);
+  --el-button-hover-bg-color: #2e3036;
+  --el-button-hover-text-color: var(--mp-color-text-primary);
+  --el-button-hover-border-color: #3a3b40;
+}
+
+/* ---------- 其它常见容器 ---------- */
+:root[data-theme="dark"] .el-card {
+  background: var(--mp-color-bg-card);
+  border-color: var(--mp-color-border);
+  color: var(--mp-color-text-regular);
+}
+:root[data-theme="dark"] .el-empty__description p { color: var(--mp-color-text-secondary); }
+/* EL 默认空态插图是浅灰渐变（#fcfcfd → #d5d7de），深色下像一块发光的白砖。
+   插图颜色全由 --el-empty-fill-color-1..9 驱动，这里压到卡片底色附近：
+   最亮一档 #383940 与卡片 #1d1e22 的对比约 1.4:1，与浅色主题的白底浅灰同量级。
+   在 .el-empty 上覆盖而不是 .el-empty__image path，避免和 EP 的变量定义层打架。 */
+:root[data-theme="dark"] .el-empty {
+  --el-empty-fill-color-0: #1d1e22;
+  --el-empty-fill-color-1: #202127;
+  --el-empty-fill-color-2: #232429;
+  --el-empty-fill-color-3: #26272d;
+  --el-empty-fill-color-4: #292a30;
+  --el-empty-fill-color-5: #2c2d33;
+  --el-empty-fill-color-6: #2f3037;
+  --el-empty-fill-color-7: #32333a;
+  --el-empty-fill-color-8: #35363d;
+  --el-empty-fill-color-9: #383940;
+}
+:root[data-theme="dark"] .el-skeleton__item { background: var(--mp-color-bg-soft); }
+:root[data-theme="dark"] .el-tabs__item { color: var(--mp-color-text-secondary); }
+:root[data-theme="dark"] .el-tabs__item.is-active { color: var(--mp-color-text-primary); }
+/* 卡片头部页签（.mp-card-tabs）：选中字色与响应区页签同口径（--code-tok-key）。
+   必须带上 :root[data-theme] 前缀，否则上一条多一级特异度会把字色压回纸色
+   （实测 rgb(233,231,226)）。 */
+:root[data-theme="dark"] .mp-card-tabs .el-tabs__item.is-active { color: var(--code-tok-key); }
+:root[data-theme="dark"] .el-tabs__item:hover { color: var(--mp-color-text-primary); }
+:root[data-theme="dark"] .el-tabs__nav-wrap::after { background-color: var(--mp-color-border-light); }
+:root[data-theme="dark"] .el-pagination,
+:root[data-theme="dark"] .el-pagination button,
+:root[data-theme="dark"] .el-pagination .el-pager li {
+  background: transparent;
+  color: var(--mp-color-text-regular);
+}
+:root[data-theme="dark"] .el-pager li.is-active { color: var(--mp-color-primary); background: transparent; }
+:root[data-theme="dark"] .el-tag { background: var(--mp-color-bg-soft); border-color: var(--mp-color-border); color: var(--mp-color-text-regular); }
+/* 语义 tag 的文字色保留（与浅色主题同口径）。上面那条只负责把**容器**中性化，
+   去掉满屏彩色底块的噪声；连 2xx/5xx、启用/停用、成功/失败的文字色一起抹掉，
+   就等于删掉了状态语义——浅色主题下它们是绿的/红的就是证据。
+   对比度（底色 bg-soft #24262b，node 实算）：success 7.01、warning 6.73、
+   danger 4.64、info 8.57，全部 ≥4.5:1。 */
+:root[data-theme="dark"] .el-tag.el-tag--success { color: var(--mp-color-success); }
+:root[data-theme="dark"] .el-tag.el-tag--warning { color: var(--mp-color-warning); }
+:root[data-theme="dark"] .el-tag.el-tag--danger { color: var(--mp-color-danger); }
+:root[data-theme="dark"] .el-tag.el-tag--info { color: var(--mp-on-soft-info); }
+:root[data-theme="dark"] .el-alert { border-color: var(--mp-color-border); }
+/*
+ * 深色下 alert 仍保留语义色：底色是 soft token 叠在深色卡上，
+ * 标题/图标/按钮用 chip 档提亮值，实测对比度
+ * danger 5.43 / warning 6.50 / success 6.50 / info 7.51，全部 ≥ AA。
+ * 原先这里把标题/描述一律改成中性文字色，红色提示只剩图标是红的。
+ */
+:root[data-theme="dark"] .el-alert--error.is-light { color: var(--mp-chip-delete); }
+:root[data-theme="dark"] .el-alert--warning.is-light { color: var(--mp-chip-template); }
+:root[data-theme="dark"] .el-alert--success.is-light { color: var(--mp-chip-get); }
+:root[data-theme="dark"] .el-alert--info.is-light { color: var(--mp-on-soft-info); }
+:root[data-theme="dark"] .el-loading-mask { background: rgba(23, 24, 27, 0.7); }
+:root[data-theme="dark"] .el-switch__label { color: var(--mp-color-text-secondary); }
+:root[data-theme="dark"] .el-switch__label.is-active { color: var(--mp-color-primary); }
+
+/*
+ * =========================================================================
+ * 工作台 / 目录树 / 数据银行
+ * =========================================================================
+ */
+/* 面板把手的竖线/光晕都走 --mp-color-border 与强调色，深色下无需第二套覆盖 */
+
+/*
+ * =========================================================================
+ * AI 助手停靠栏 / 登录页
+ * =========================================================================
+ */
+/* 停靠栏是一整套自定义蓝色调皮肤（scoped），不改组件以免动到浅色观感；
+   深色只在这里覆盖。选择器带 :root[data-theme] 后权重高于 scoped 的
+   [data-v-*]，且组件本身被 fixed 挂载、未 Teleport，全局选择器够得着。 */
+:root[data-theme="dark"] .ai-ball {
+  border-color: #21262d;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.5);
+}
+:root[data-theme="dark"] .ai-panel {
+  background: var(--mp-color-bg-card);
+  border-left-color: var(--mp-color-border);
+  box-shadow: var(--mp-shadow-lg);
+}
+:root[data-theme="dark"] .ai-head {
+  background: var(--mp-color-bg-soft);
+  border-bottom-color: var(--mp-color-border-light);
+}
+:root[data-theme="dark"] .ai-brand-mark {
+  background: var(--mp-color-bg-page);
+  color: var(--mp-color-text-primary);
+  box-shadow: inset 0 0 0 1px var(--mp-color-border);
+}
+:root[data-theme="dark"] .ai-title { color: var(--mp-color-text-primary); }
+:root[data-theme="dark"] .ai-icon-btn { color: var(--mp-color-text-secondary); }
+:root[data-theme="dark"] .ai-icon-btn:hover,
+:root[data-theme="dark"] .ai-icon-btn.active {
+  background: var(--mp-color-bg-page);
+  color: var(--mp-color-text-primary);
+}
+:root[data-theme="dark"] .ai-session-bar {
+  border-bottom-color: var(--mp-color-border-light);
+  color: var(--mp-color-text-regular);
+}
+:root[data-theme="dark"] .ai-session-bar .el-icon { color: var(--mp-color-text-secondary); }
+:root[data-theme="dark"] .ai-context-chip {
+  border-color: var(--mp-color-border);
+  background: var(--mp-color-bg-soft);
+  color: var(--mp-color-text-regular);
+}
+:root[data-theme="dark"] .ai-context-chip .el-icon { color: var(--mp-color-text-secondary); }
+:root[data-theme="dark"] .ai-context-remove { color: var(--mp-color-text-secondary); }
+:root[data-theme="dark"] .ai-context-remove:hover {
+  background: var(--mp-color-bg-soft);
+  color: var(--mp-color-text-primary);
+}
+:root[data-theme="dark"] .ai-context-add {
+  border-color: var(--mp-color-border);
+  background: transparent;
+  color: var(--mp-color-text-secondary);
+}
+:root[data-theme="dark"] .ai-context-add:hover {
+  border-color: var(--mp-color-border-strong);
+  color: var(--mp-color-text-primary);
+}
+:root[data-theme="dark"] .ai-history-overlay {
+  background: var(--mp-color-bg-card);
+  border-left-color: var(--mp-color-border-light);
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.45);
+}
+:root[data-theme="dark"] .ai-history-head { color: var(--mp-color-text-regular); }
+:root[data-theme="dark"] .history-group-title { color: var(--mp-color-text-secondary); }
+:root[data-theme="dark"] .ai-history-entry.selected { background: var(--mp-color-bg-soft); }
+:root[data-theme="dark"] .history-actions button { color: var(--mp-color-text-secondary); }
+:root[data-theme="dark"] .history-actions button:hover {
+  background: var(--mp-color-bg-soft);
+  color: var(--mp-color-text-primary);
+}
+:root[data-theme="dark"] .ai-history-row { color: var(--mp-color-text-regular); }
+:root[data-theme="dark"] .ai-history-row small { color: var(--mp-color-text-secondary); }
+:root[data-theme="dark"] .ai-history-row:hover { background: var(--mp-color-bg-soft); }
+:root[data-theme="dark"] .ai-history-row.selected {
+  background: var(--mp-color-bg-soft);
+  color: var(--mp-color-text-primary);
+}
+:root[data-theme="dark"] .ai-history-empty { color: var(--mp-color-text-secondary); }
+:root[data-theme="dark"] .ai-body { background: var(--mp-color-bg-card); }
+/* 加载胶囊：浅色档的浅蓝底/深蓝字在深色面板上会反向刺眼，换成主题 token。 */
+:root[data-theme="dark"] .ai-loading {
+  background: var(--mp-color-primary-soft);
+  border-color: var(--mp-color-border);
+  color: var(--mp-color-primary);
+}
+:root[data-theme="dark"] .ai-loading-spinner {
+  border-color: rgba(143, 179, 217, 0.25);
+  border-top-color: var(--mp-color-primary);
+}
+:root[data-theme="dark"] .ai-model-row {
+  border-top-color: var(--mp-color-border-light);
+  color: var(--mp-color-text-secondary);
+}
+:root[data-theme="dark"] .model-trigger {
+  border-color: var(--mp-color-border);
+  background: var(--mp-color-bg-soft);
+  color: var(--mp-color-text-regular);
+}
+:root[data-theme="dark"] .ai-empty { color: var(--mp-color-text-secondary); }
+:root[data-theme="dark"] .ai-empty strong { color: var(--mp-color-text-primary); }
+:root[data-theme="dark"] .welcome-mark {
+  background: var(--mp-color-bg-soft);
+  color: var(--mp-color-text-primary);
+}
+:root[data-theme="dark"] .welcome-caps button {
+  border-color: var(--mp-color-border);
+  background: var(--mp-color-bg-soft);
+}
+:root[data-theme="dark"] .welcome-caps button:hover {
+  border-color: var(--mp-color-border-strong);
+  background: var(--mp-color-bg-page);
+}
+:root[data-theme="dark"] .welcome-caps strong { color: var(--mp-color-text-primary); }
+:root[data-theme="dark"] .welcome-cap-desc,
+:root[data-theme="dark"] .welcome-hint { color: var(--mp-color-text-secondary); }
+:root[data-theme="dark"] .ai-warn {
+  border-top-color: var(--mp-color-border);
+  background: var(--mp-color-bg-soft);
+}
+:root[data-theme="dark"] .ai-warn-text { color: var(--mp-color-warning); }
+:root[data-theme="dark"] .ai-foot {
+  border-top-color: var(--mp-color-border-light);
+  background: var(--mp-color-bg-card);
+}
+:root[data-theme="dark"] .ai-composer {
+  border-color: var(--mp-color-border);
+  background: var(--mp-color-bg-card);
+}
+:root[data-theme="dark"] .ai-composer:focus-within {
+  border-color: var(--mp-color-text-primary);
+  box-shadow: 0 0 0 2px var(--mp-color-primary-soft);
+}
+:root[data-theme="dark"] .ai-composer-icon { color: var(--mp-color-text-secondary); }
+:root[data-theme="dark"] .ai-composer-icon:hover {
+  background: var(--mp-color-bg-soft);
+  color: var(--mp-color-text-primary);
+}
+:root[data-theme="dark"] .ai-composer-send:disabled {
+  background: var(--mp-color-bg-soft);
+  color: var(--mp-color-text-placeholder);
+}
+/* 评论输入区与 AI 助手输入区同视觉：暗色覆盖保持同一组规则。 */
+:root[data-theme="dark"] .cmt-composer {
+  border-color: var(--mp-color-border);
+  background: var(--mp-color-bg-card);
+}
+:root[data-theme="dark"] .cmt-composer:focus-within {
+  border-color: var(--mp-color-text-primary);
+  box-shadow: 0 0 0 2px var(--mp-color-primary-soft);
+}
+:root[data-theme="dark"] .cmt-image-btn { color: var(--mp-color-text-secondary); }
+:root[data-theme="dark"] .cmt-image-btn:hover {
+  background: var(--mp-color-bg-soft);
+  color: var(--mp-color-text-primary);
+}
+:root[data-theme="dark"] .cmt-composer-send:disabled {
+  background: var(--mp-color-bg-soft);
+  color: var(--mp-color-text-placeholder);
+}
+
+/* 场景列表的响应体摘要：选中态底色是 primary-soft 叠在卡片上（≈#233142），
+   secondary(#8b949e) 只有 4.3:1；这里提一档到 regular（≈7:1） */
+:root[data-theme="dark"] .sl-item-body-preview { color: var(--mp-color-text-regular); }
+@media (max-width: 1099px) {
+  :root[data-theme="dark"] .ai-panel { border-color: var(--mp-color-border); }
+}
+
+/* 助手消息里的 markdown 代码块：浅底 + 浅色专配的 hljs 配色，
+   深色下整体换成 GitHub Dark 一档（每一档在白字/深底上 ≥4.5）。 */
+:root[data-theme="dark"] .markdown-body pre {
+  border-color: var(--mp-color-border-light);
+  background: #0d1117;
+}
+:root[data-theme="dark"] .markdown-body .hljs-comment,
+:root[data-theme="dark"] .markdown-body .hljs-quote { color: #8b949e; }
+:root[data-theme="dark"] .markdown-body .hljs-keyword,
+:root[data-theme="dark"] .markdown-body .hljs-selector-tag,
+:root[data-theme="dark"] .markdown-body .hljs-literal,
+:root[data-theme="dark"] .markdown-body .hljs-section,
+:root[data-theme="dark"] .markdown-body .hljs-meta { color: #d2a8ff; }
+:root[data-theme="dark"] .markdown-body .hljs-string,
+:root[data-theme="dark"] .markdown-body .hljs-regexp,
+:root[data-theme="dark"] .markdown-body .hljs-addition { color: #7ee787; }
+:root[data-theme="dark"] .markdown-body .hljs-number,
+:root[data-theme="dark"] .markdown-body .hljs-symbol,
+:root[data-theme="dark"] .markdown-body .hljs-bullet { color: #ffa657; }
+:root[data-theme="dark"] .markdown-body .hljs-title,
+:root[data-theme="dark"] .markdown-body .hljs-name,
+:root[data-theme="dark"] .markdown-body .hljs-attr,
+:root[data-theme="dark"] .markdown-body .hljs-attribute,
+:root[data-theme="dark"] .markdown-body .hljs-variable,
+:root[data-theme="dark"] .markdown-body .hljs-template-variable { color: #a8c6e6; }
+:root[data-theme="dark"] .markdown-body .hljs-built_in,
+:root[data-theme="dark"] .markdown-body .hljs-type { color: #56d4dd; }
+:root[data-theme="dark"] .markdown-body .hljs-tag { color: #8b949e; }
+
+/* 任务步骤卡（助手里的批量执行卡片）：白底 + 浅蓝当前步 */
+:root[data-theme="dark"] .tsc {
+  border-color: var(--mp-color-border);
+  background: var(--mp-color-bg-card);
+  box-shadow: var(--mp-shadow-sm);
+}
+:root[data-theme="dark"] .tsc-clarify {
+  background: rgba(187, 128, 9, 0.12);
+  color: #e3b341;
+}
+/* 补充信息区在浅色主题里是「浅黄底 + 深棕字」，底色换了深色后
+   label / 说明 / 阻塞提示仍是 #5b4a2a / #8b7350 / #a16207，
+   在该底色上只有 1.7~3.2:1，用户实测「黄色字体完全看不清」。
+   逐条换到深色文字档（实算 11.5 / 5.8 / 6.3:1）。 */
+:root[data-theme="dark"] .tsc-clarify-label { color: var(--mp-color-text-primary); }
+:root[data-theme="dark"] .tsc-clarify-field small { color: var(--mp-color-text-secondary); }
+:root[data-theme="dark"] .tsc-clarify-field em { color: var(--mp-color-warning); }
+/* 阻塞提示也是 <small>，必须比上面那条更具体才能拿到 warning 档。 */
+:root[data-theme="dark"] .tsc-clarify-field small.tsc-clarify-blocked { color: var(--mp-color-warning); }
+/* 同类漏网：只读 SQL 预填块（.tsc-prefill）的底色走 bg-soft token 会自动变深，
+   但字色仍是浅色档 #3e4c63 / #8a97aa / #5b6a82 / #166534 / #b45309，
+   在 #24262b 上只有 1.9~4.4:1。 */
+:root[data-theme="dark"] .tsc-prefill-ds { color: var(--mp-color-text-primary); }
+:root[data-theme="dark"] .tsc-prefill-ds--empty,
+:root[data-theme="dark"] .tsc-prefill-pending { color: var(--mp-color-warning); }
+:root[data-theme="dark"] .tsc-prefill-type,
+:root[data-theme="dark"] .tsc-prefill-sql-label { color: var(--mp-color-text-secondary); }
+:root[data-theme="dark"] .tsc-prefill-ok { color: var(--mp-color-success); }
+/* 焦点高亮只由 focusedStepKey 驱动（.tsc-step.is-focused）；
+   .is-current 仅保留序号色，不能再给背景/边框，否则会同时高亮两行。 */
+:root[data-theme="dark"] .tsc-step.is-current .tsc-step-no {
+  color: var(--mp-color-primary);
+}
+:root[data-theme="dark"] .tsc pre { background: #0d1117; }
+:root[data-theme="dark"] .tsc-kv {
+  border-color: rgba(143, 179, 217, 0.28);
+  background: rgba(143, 179, 217, 0.10);
+}
+/*
+ * 卡片底色换成深色后，卡内文字必须跟着换；否则 #263650 / #3e4c63 / #1d4ed8
+ * 在 #1d1e22 上只有 1.37 / 1.92 / 2.26:1。
+ */
+:root[data-theme="dark"] .tsc-goal,
+:root[data-theme="dark"] .tsc-step-title {
+  color: var(--mp-color-text-primary);
+}
+:root[data-theme="dark"] .tsc-summary,
+:root[data-theme="dark"] .tsc-kv-label,
+:root[data-theme="dark"] .tsc-step-no,
+:root[data-theme="dark"] .tsc-muted {
+  color: var(--mp-color-text-secondary);
+}
+:root[data-theme="dark"] .tsc-progress,
+:root[data-theme="dark"] .tsc-step.is-current .tsc-step-no,
+:root[data-theme="dark"] .tsc-kv-value {
+  color: var(--mp-color-primary);
+}
+:root[data-theme="dark"] .tsc-step-actions { color: var(--mp-color-text-regular); }
+:root[data-theme="dark"] .tsc-modified { color: var(--mp-color-warning); }
+/* .tsc-error 已改用主题 token，深色无需第二条副本。 */
+/* 重排提案/步骤边框同样要跟着深色表面走，否则浅色边线在卡片上发白。 */
+:root[data-theme="dark"] .tsc-step { border-color: var(--mp-color-border-light); }
+:root[data-theme="dark"] .tsc-proposal-title,
+:root[data-theme="dark"] .tsc-proposal-step-title {
+  color: var(--mp-color-text-primary);
+}
+:root[data-theme="dark"] .tsc-proposal-reason,
+:root[data-theme="dark"] .tsc-proposal-summary,
+:root[data-theme="dark"] .tsc-proposal-step-preview {
+  color: var(--mp-color-text-secondary);
+}
+:root[data-theme="dark"] .tsc-proposal-label,
+:root[data-theme="dark"] .tsc-proposal-delete { color: var(--mp-color-warning); }
+:root[data-theme="dark"] .tsc-proposal-impact { color: var(--mp-color-danger); }
+/* 11px 正文需 4.5:1：旧 danger #e06a6a 在 danger-soft 上 4.19、叠
+   primary-soft 后 3.35；#f0a3a3 实算 6.82 / 5.46。tsc 侧旧值同样在
+   焦点步上只有 3.67，这里一并提亮。 */
+:root[data-theme="dark"] .tsc-impact-title,
+:root[data-theme="dark"] .tsc-impact-names { color: #f0a3a3; }
+:root[data-theme="dark"] .tsc-impact-counts { color: var(--mp-color-text-secondary); }
+:root[data-theme="dark"] .tsc-impact-error { color: var(--mp-color-warning); }
+:root[data-theme="dark"] .tsc-spinner {
+  border-color: var(--mp-color-border);
+  border-top-color: var(--mp-color-primary);
+}
+
+/*
+ * 助手抽屉的“思考过程”节点：浅色皮肤是半透明白块，深色下会变成近白块
+ * 叠浅色文字。这里换成深色表面与发丝线。
+ */
+:root[data-theme="dark"] .aa-think-node {
+  background: var(--mp-color-bg-soft);
+  border-color: var(--mp-color-border);
+}
+
+/*
+ * EP 原生勾选图标默认取 --el-color-white；深色主色被提亮成 #8fb3d9 后
+ * 白勾只有 2.18:1。勾/圆点改用页面底色，与反色主按钮同口径。
+ */
+:root[data-theme="dark"] .el-checkbox__input.is-checked .el-checkbox__inner::after {
+  border-color: var(--mp-color-bg-page);
+}
+:root[data-theme="dark"] .el-radio__input.is-checked .el-radio__inner::after {
+  background-color: var(--mp-color-bg-page);
+}
+:root[data-theme="dark"] .tsc-empty {
+  background: var(--mp-color-bg-soft);
+  color: var(--mp-color-text-secondary);
+}
+/* 删除影响 / 驳回输入 / 重排等待 / 重排提案：浅底块在深色下各自换底。 */
+:root[data-theme="dark"] .tsc-impact {
+  border-color: rgba(248, 81, 73, 0.32);
+  background: rgba(248, 81, 73, 0.10);
+}
+:root[data-theme="dark"] .tsc-permission {
+  border-color: rgba(187, 128, 9, 0.35);
+  background: rgba(187, 128, 9, 0.10);
+}
+:root[data-theme="dark"] .tsc-permission-hint { color: var(--mp-color-warning); }
+:root[data-theme="dark"] .tsc-reject {
+  border-color: rgba(187, 128, 9, 0.35);
+  background: rgba(187, 128, 9, 0.10);
+}
+:root[data-theme="dark"] .tsc-replanning {
+  border-color: rgba(143, 179, 217, 0.35);
+  background: rgba(143, 179, 217, 0.10);
+  color: #9ecbff;
+}
+:root[data-theme="dark"] .tsc-proposal {
+  border-color: rgba(143, 179, 217, 0.30);
+  background: rgba(143, 179, 217, 0.07);
+}
+
+/* 登录页：外层本来就是深色渐变（两种主题同一观感），只有右侧白卡与
+   ≤820px 的整页白底需要在深色下换掉。 */
+:root[data-theme="dark"] .login-page {
+  background:
+    radial-gradient(circle at 20% 30%, rgba(99, 102, 241, 0.15) 0%, transparent 50%),
+    radial-gradient(circle at 80% 70%, rgba(139, 92, 246, 0.12) 0%, transparent 50%),
+    linear-gradient(135deg, #0f172a 0%, #1e1b4b 60%, #312e81 100%);
+}
+:root[data-theme="dark"] .login-card {
+  background: var(--mp-color-bg-card);
+  border: 1px solid var(--mp-color-border);
+  box-shadow: var(--mp-shadow-lg);
+}
+:root[data-theme="dark"] .form-title { color: var(--mp-color-text-primary); }
+:root[data-theme="dark"] .form-subtitle,
+:root[data-theme="dark"] .form-footer { color: var(--mp-color-text-secondary); }
+:root[data-theme="dark"] .input-label { color: var(--mp-color-text-regular); }
+:root[data-theme="dark"] .forgot-link,
+:root[data-theme="dark"] .apply-link { color: #818cf8; }
+:root[data-theme="dark"] .forgot-link:hover,
+:root[data-theme="dark"] .apply-link:hover { color: #a5b4fc; }
+:root[data-theme="dark"] .login-btn {
+  background: linear-gradient(135deg, #1f6feb 0%, #4338ca 100%);
+}
+/* 登录框本地规则带 !important 的浅灰描边/浅蓝 ring，深色必须同权重覆盖 */
+:root[data-theme="dark"] .login-right .el-input__wrapper {
+  box-shadow: 0 0 0 1px var(--mp-color-border) inset !important;
+}
+:root[data-theme="dark"] .login-right .el-input__wrapper.is-focus {
+  box-shadow: 0 0 0 1px var(--mp-color-primary) inset, 0 0 0 4px rgba(143, 179, 217, 0.18) !important;
+}
+
+/* ---------- 滚动条 ---------- */
+:root[data-theme="dark"] ::-webkit-scrollbar-thumb { background: #30363d; }
+:root[data-theme="dark"] ::-webkit-scrollbar-thumb:hover { background: #484f58; }
+:root[data-theme="dark"] ::-webkit-scrollbar-track { background: transparent; }

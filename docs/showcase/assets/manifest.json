@@ -1,0 +1,163 @@
+{
+  "generated_by": "scripts/showcase/build_assets.py",
+  "languages": {
+    "zh": {
+      "shots": [
+        {
+          "key": "projects",
+          "path": "zh/shots/shot-projects.png",
+          "size": 60485,
+          "caption": "项目列表"
+        },
+        {
+          "key": "api-stub",
+          "path": "zh/shots/shot-api-stub.png",
+          "size": 145663,
+          "caption": "接口与多 Stub 匹配"
+        },
+        {
+          "key": "template",
+          "path": "zh/shots/shot-template.png",
+          "size": 177387,
+          "caption": "响应模板与实时预览"
+        },
+        {
+          "key": "databank",
+          "path": "zh/shots/shot-databank.png",
+          "size": 99989,
+          "caption": "数据银行与变量"
+        },
+        {
+          "key": "logs",
+          "path": "zh/shots/shot-logs.png",
+          "size": 221958,
+          "caption": "调用日志"
+        },
+        {
+          "key": "ai",
+          "path": "zh/shots/shot-ai.png",
+          "size": 142136,
+          "caption": "AI 模板助手",
+          "ai_source": "empty-state"
+        }
+      ],
+      "scenes": [
+        {
+          "key": "hero",
+          "path": "zh/hero.gif",
+          "size": 1783616,
+          "frames": 22,
+          "degraded": false,
+          "caption": "一个工作台，管完接口 / Stub / 模板 / 日志",
+          "tier": "10@1200x750"
+        },
+        {
+          "key": "template",
+          "path": "zh/template.gif",
+          "size": 2909158,
+          "frames": 22,
+          "degraded": false,
+          "caption": "动态模板：$repeat / $if / 变量",
+          "tier": "10@1200x750"
+        },
+        {
+          "key": "try-log",
+          "path": "zh/try-log.gif",
+          "size": 2468806,
+          "frames": 24,
+          "degraded": false,
+          "caption": "发一次请求，响应与日志即刻可查",
+          "tier": "6@800x500"
+        },
+        {
+          "key": "databank",
+          "path": "zh/databank.gif",
+          "size": 2536697,
+          "frames": 26,
+          "degraded": false,
+          "caption": "数据银行：SQL 取数，变量复用",
+          "tier": "8@1050x656"
+        }
+      ]
+    },
+    "en": {
+      "shots": [
+        {
+          "key": "projects",
+          "path": "en/shots/shot-projects.png",
+          "size": 63104,
+          "caption": "Projects"
+        },
+        {
+          "key": "api-stub",
+          "path": "en/shots/shot-api-stub.png",
+          "size": 179156,
+          "caption": "APIs and stub matching"
+        },
+        {
+          "key": "template",
+          "path": "en/shots/shot-template.png",
+          "size": 209913,
+          "caption": "Response template and live preview"
+        },
+        {
+          "key": "databank",
+          "path": "en/shots/shot-databank.png",
+          "size": 125338,
+          "caption": "Data bank and variables"
+        },
+        {
+          "key": "logs",
+          "path": "en/shots/shot-logs.png",
+          "size": 206649,
+          "caption": "Call logs"
+        },
+        {
+          "key": "ai",
+          "path": "en/shots/shot-ai.png",
+          "size": 155177,
+          "caption": "AI template assistant",
+          "ai_source": "empty-state"
+        }
+      ],
+      "scenes": [
+        {
+          "key": "hero",
+          "path": "en/hero.gif",
+          "size": 1781674,
+          "frames": 20,
+          "degraded": false,
+          "caption": "One workbench for APIs, stubs, templates and logs",
+          "tier": "10@1200x750"
+        },
+        {
+          "key": "template",
+          "path": "en/template.gif",
+          "size": 2396092,
+          "frames": 19,
+          "degraded": false,
+          "caption": "Dynamic templates: $repeat / $if / variables",
+          "tier": "10@1200x750"
+        },
+        {
+          "key": "try-log",
+          "path": "en/try-log.gif",
+          "size": 2423097,
+          "frames": 22,
+          "degraded": false,
+          "caption": "Send a request, inspect the response and log",
+          "tier": "6@800x500"
+        },
+        {
+          "key": "databank",
+          "path": "en/databank.gif",
+          "size": 2968723,
+          "frames": 23,
+          "degraded": false,
+          "caption": "Data bank: SQL queries and reusable variables",
+          "tier": "8@1050x656"
+        }
+      ]
+    }
+  }
+}

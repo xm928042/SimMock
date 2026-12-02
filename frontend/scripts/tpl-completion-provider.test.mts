@@ -1,0 +1,504 @@
+// provider 单例 + 项目切换语义的**行为**测试。
+//
+// 为什么值得一个文件：Task 5 修的两条 Important 都是「改坏了不会立刻红、
+// 但功能静默失效」的事，而且都只在浏览器里才看得见——
+//   1) `<script setup>` 的顶层绑定是 per-instance 的，注册守卫写在那儿等于
+//      没有守卫：放大抽屉（destroy-on-close）每开一次就多注册一个 provider，
+//      每条补全项重复一遍；已卸载实例的闭包还会继续报它那个项目的变量名。
+//   2) 项目切换只失效 bankVarNames 的缓存、不清 provider 实际读的 bankVars 槽，
+//      且无请求序号保护——旧项目的变量名在切换后仍可被联想，快速连切时
+//      晚发先至的响应还会把槽长期停在错误项目上。
+//
+// 两者都能在 node 里直接验：tplCompletionProvider.ts 不静态依赖 @/api/*
+// （函数清单由 deps 注入），只 import type monaco，所以能用**假 monaco** 抓到
+// 真注册进去的 provider，再用**假 fetcher** 控制请求时序。这比读源码猜结构强：
+// 断言直接压在「注册了几次」「此刻 provider 会返回谁」上。
+//
+// 跑法：cd frontend && node --experimental-strip-types \
+//         --import ./scripts/register-guard-hook.mjs \
+//         scripts/tpl-completion-provider.test.mts
+import {
+  registerTplCompletion,
+  setCompletionProject,
+  setCompletionCaptureVars,
+  refreshCompletionVars,
+  disposeTplCompletion,
+} from '../src/utils/tplCompletionProvider.ts'
+import { setBankVarFetcher, invalidateBankVars } from '../src/utils/bankVarNames.ts'
+import type { BankVarNameSet } from '../src/utils/bankVarNames.ts'
+import type { BankVarMeta } from '../src/utils/tplCompletion.ts'
+
+let fails = 0
+let checks = 0
+function eq(actual: unknown, expected: unknown, label: string) {
+  checks++
+  const a = JSON.stringify(actual)
+  const b = JSON.stringify(expected)
+  if (a !== b) {
+    fails++
+    console.error(`✗ ${label}\n    期望 ${b}\n    实得 ${a}`)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 假 monaco：只实现 provider 注册与 Range，够 provider 跑起来
+// ---------------------------------------------------------------------------
+const KIND = {
+  Method: 0, Function: 1, Constructor: 2, Field: 3, Variable: 4, Class: 5,
+  Struct: 6, Interface: 7, Module: 8, Property: 9, Event: 10, Operator: 11,
+  Unit: 12, Value: 13, Constant: 14, Enum: 15, EnumMember: 16, Keyword: 17,
+  Text: 18, Color: 19, File: 20, Reference: 21, Customcolor: 22, Folder: 23,
+  TypeParameter: 24, User: 25, Issue: 26, Snippet: 27,
+}
+class FakeRange {
+  startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number
+  constructor(sl: number, sc: number, el: number, ec: number) {
+    this.startLineNumber = sl; this.startColumn = sc
+    this.endLineNumber = el; this.endColumn = ec
+  }
+}
+function makeMonaco() {
+  const completion: { lang: string; provider: any }[] = []
+  const hover: { lang: string; provider: any }[] = []
+  const monaco: any = {
+    languages: {
+      CompletionItemKind: KIND,
+      CompletionItemInsertTextRule: { InsertAsSnippet: 4 },
+      registerCompletionItemProvider(lang: string, provider: any) {
+        completion.push({ lang, provider })
+        return { dispose() {} }
+      },
+      registerHoverProvider(lang: string, provider: any) {
+        hover.push({ lang, provider })
+        return { dispose() {} }
+      },
+    },
+    Range: FakeRange,
+  }
+  return { monaco, completion, hover }
+}
+
+/** 假 model/position：line 即整行文本，光标落在行尾 */
+function at(line: string) {
+  return {
+    model: {
+      getLineContent: () => line,
+      getWordUntilPosition: () => ({ startColumn: line.length, endColumn: line.length + 1, word: '' }),
+      getWordAtPosition: () => null,
+    },
+    position: { lineNumber: 1, column: line.length + 1 },
+  }
+}
+/** 直接问 provider：这一行文本、光标在行尾时，它会返回什么 */
+async function ask(provider: any, line: string) {
+  const { model, position } = at(line)
+  return provider.provideCompletionItems(model, position)
+}
+const labels = (r: any) => (r?.suggestions ?? []).map((s: any) => s.label)
+/** 让在飞的请求落地（微任务 + 一个宏任务，足够 async fetcher 跑完） */
+const settle = () => new Promise((r) => setTimeout(r, 0))
+
+const DEPS = { loadFunctions: async () => [] }
+
+// ===========================================================================
+// Important 1：provider 必须全局只有一个，且数据只来自「当前项目」
+// ===========================================================================
+{
+  disposeTplCompletion()
+  invalidateBankVars()
+  const { monaco, completion, hover } = makeMonaco()
+
+  // 模拟：卡内编辑器挂载 + 放大抽屉开 3 次（每次都是新实例 → 各调一次注册）
+  for (let i = 0; i < 4; i++) registerTplCompletion(monaco, DEPS)
+  eq(completion.length, 1, '注册 4 次只落地 1 个 completion provider（per-instance 守卫下这里是 4）')
+  eq(hover.length, 1, 'hover provider 同样只有一个')
+
+  // 数据只认当前项目：先给 93 喂一份，切到 81 后不得再报 93 的名字
+  setBankVarFetcher(async (pid: number) => ({
+    global: [{ name: `var_of_${pid}`, description: null, source: '手动' }],
+    interface: [],
+  }))
+  setCompletionProject(93)
+  await settle()
+  eq(labels(await ask(completion[0].provider, '${vars.global.')), ['var_of_93'], '项目 93：列出 93 的变量')
+
+  setCompletionProject(81)
+  // 同步读：81 的请求还没 resolve，但 93 的名字必须已经不见了（Important 2 的前半）
+  eq(labels(await ask(completion[0].provider, '${vars.global.')), [], '切到 81 后、新请求 resolve 前：不报 93 的变量名')
+  await settle()
+  eq(labels(await ask(completion[0].provider, '${vars.global.')), ['var_of_81'], '81 的响应落地后：列 81 的变量')
+  setBankVarFetcher(null)
+}
+
+// ===========================================================================
+// Important 2：过期响应必须被序号丢弃（晚发先至不能把槽停在错误项目上）
+// ===========================================================================
+{
+  disposeTplCompletion()
+  invalidateBankVars()
+  const { monaco, completion } = makeMonaco()
+  registerTplCompletion(monaco, DEPS)
+
+  // 两个项目的响应都由我们手动放行，用来造「晚发先至」
+  const release: Record<number, (v: BankVarNameSet) => void> = {}
+  setBankVarFetcher(
+    (pid: number) =>
+      new Promise((resolve) => {
+        release[pid] = resolve as (v: BankVarNameSet) => void
+      }),
+  )
+  const p = completion[0].provider
+
+  // --- 情形 A：连切三地，只有最后一次切换的响应能落地 ---
+  setCompletionProject(93) // 请求在飞（seq=1）
+  setCompletionProject(81) // 请求在飞（seq=2）
+  setCompletionProject(77) // 请求在飞（seq=3）
+  release[81]({ global: [{ name: 'v81', description: null, source: '手动' }], interface: [] })
+  await settle()
+  eq(labels(await ask(p, '${vars.global.')), [], '中间那次切换（81）的响应迟到 → 丢弃，列表仍空')
+  release[93]({ global: [{ name: 'v93', description: null, source: '手动' }], interface: [] })
+  await settle()
+  eq(labels(await ask(p, '${vars.global.')), [], '最早那次切换（93）的响应更迟到 → 同样丢弃')
+  release[77]({ global: [{ name: 'v77', description: null, source: '手动' }], interface: [] })
+  await settle()
+  eq(labels(await ask(p, '${vars.global.')), ['v77'], '最后一次切换（77）的响应 → 落地')
+
+  // --- 情形 B：新响应已落地后，旧响应才到 ---
+  release[93] = release[81] = undefined as any
+  setCompletionProject(93) // seq=4，在飞
+  setCompletionProject(81) // seq=5，在飞
+  release[81]({ global: [{ name: 'v81b', description: null, source: '手动' }], interface: [] })
+  await settle()
+  eq(labels(await ask(p, '${vars.global.')), ['v81b'], '较新的一次（81）先落地 → 生效')
+  release[93]({ global: [{ name: 'v93b', description: null, source: '手动' }], interface: [] }) // 迟到的 93
+  await settle()
+  eq(labels(await ask(p, '${vars.global.')), ['v81b'], '迟到的 93 被序号丢弃：不会把槽改回 93')
+
+  setBankVarFetcher(null)
+}
+
+// ===========================================================================
+// F1（终审 ledger #41）：非 force 刷新不得覆盖在飞的 force 刷新
+//
+// 复现路径（终审探针 probe-regress.mts）：数据银行 CRUD → 父组件 refreshBankVars()
+// 发出 force 请求（在飞）→ 用户打开放大抽屉，同项目触发一次**非 force** 刷新，
+// 而 loadBankVars 非 force 命中缓存时是**同步 resolve** 的，且同样 ++bankVarsSeq
+// → force 响应回来被判过期丢弃 → 新变量始终不出现，直到切项目/整页刷新。
+// ===========================================================================
+{
+  disposeTplCompletion()
+  invalidateBankVars()
+  const { monaco, completion } = makeMonaco()
+  registerTplCompletion(monaco, DEPS)
+  const p = completion[0].provider
+
+  // a) 先有一次成功加载，缓存里是 CRUD 前的旧名单
+  setBankVarFetcher(async () => ({ global: [{ name: 'old_var', description: null, source: '手动' }], interface: [] }))
+  setCompletionProject(93)
+  await settle()
+  eq(labels(await ask(p, '${vars.global.')), ['old_var'], 'a) 初次加载：旧名单')
+
+  // b) 数据银行 CRUD → force 重拉，响应在飞
+  let releaseFresh: (() => void) | null = null
+  setBankVarFetcher(
+    () =>
+      new Promise((res) => {
+        releaseFresh = () => res({ global: [{ name: 'new_var', description: null, source: '手动' }], interface: [] })
+      }),
+  )
+  void refreshCompletionVars(true)
+  await settle()
+  eq(labels(await ask(p, '${vars.global.')), ['old_var'], 'b) force 在飞：仍是旧值（正常）')
+
+  // c) 此时用户打开放大抽屉：同项目、非 force 刷新
+  setCompletionProject(93)
+  await settle()
+  eq(labels(await ask(p, '${vars.global.')), ['old_var'], 'c) 抽屉打开（非 force）：没有被旧缓存覆盖')
+
+  // d) CRUD 的 force 响应此刻才落地
+  releaseFresh!()
+  await settle()
+  eq(labels(await ask(p, '${vars.global.')), ['new_var'], 'd) force 落地后：新变量出现（未被判过期丢弃）')
+
+  setBankVarFetcher(null)
+}
+
+// ===========================================================================
+// F2（终审新发现）：变量 CRUD 失效缓存后，同项目重新挂载必须拿到新名单
+//
+// ProjectVarsView 的增/删/批量删与 WorkbenchView 的 data-bank-drawer 都会调
+// invalidateBankVars()（全仓原先只有 ExampleEditor.onBankChanged 一处接了）。
+// 失效之后用户回到工作台、编辑器**同项目**重新挂载，必须能取到新名单——
+// 否则「新建了变量却看不见」，且没有任何报错。
+// ===========================================================================
+{
+  disposeTplCompletion()
+  invalidateBankVars()
+  const { monaco, completion } = makeMonaco()
+  registerTplCompletion(monaco, DEPS)
+  const p = completion[0].provider
+
+  // 1) 编辑器挂载（项目 93）
+  setBankVarFetcher(async () => ({ global: [{ name: 'old_var', description: null, source: '手动' }], interface: [] }))
+  setCompletionProject(93)
+  await settle()
+  eq(labels(await ask(p, '${vars.global.')), ['old_var'], '1) 编辑器挂载：旧名单')
+
+  // 2) 用户在「全局变量」页新建变量：服务端已有 new_var，该页 CRUD 成功后
+  //    invalidateBankVars() 把名册缓存清掉（F2 接上的那几处）
+  setBankVarFetcher(async () => ({ global: [{ name: 'new_var', description: null, source: '手动' }], interface: [] }))
+  invalidateBankVars()
+
+  // 3) 回到工作台，ExampleEditor 重新挂载：setCompletionProject(93)，同项目
+  setCompletionProject(93)
+  await settle()
+  eq(labels(await ask(p, '${vars.global.')), ['new_var'], '2) 同项目重新挂载：拿到新名单')
+
+  // 3b) 缓存已恢复有效后，再重复挂载（抽屉反复开）不该再发请求
+  let calls = 0
+  setBankVarFetcher(async () => {
+    calls++
+    return { global: [{ name: 'new_var', description: null, source: '手动' }], interface: [] }
+  })
+  setCompletionProject(93)
+  setCompletionProject(93)
+  await settle()
+  eq(calls, 0, '3b) 缓存有效时重复挂载不发请求（不为无谓刷新顶掉在飞的 force）')
+
+  setBankVarFetcher(null)
+}
+
+// ===========================================================================
+// F3（终审新发现）：空种子分支也必须标 incomplete
+//
+// monaco 0.52.2 的 completionModel.getIncompleteProvider() 判的是
+// `items.length > 0 && items[0].container.incomplete` —— 返回 0 条的 provider
+// 永远不算 incomplete，于是 suggestModel 的「打字就重新问 provider」分支不成立，
+// 落到 else 后 auto 触发 + 空列表 → cancel()，控件收起；同一词内后续字符都不再
+// 触发重新询问，用户看到一片空白，直到打 . / $ / { 或 Ctrl+Space。
+// 名册还在飞时用户打 ${vars.global. 正是这条路径。
+// ===========================================================================
+{
+  disposeTplCompletion()
+  invalidateBankVars()
+  const { monaco, completion } = makeMonaco()
+  registerTplCompletion(monaco, DEPS)
+  const p = completion[0].provider
+
+  // 名册还在飞：此刻 members 级拿不到任何种子
+  setBankVarFetcher(() => new Promise<BankVarNameSet>(() => {}))
+  setCompletionProject(93)
+  await settle()
+  const inflight = await ask(p, '${vars.global.')
+  eq(inflight.suggestions, [], 'F3a) 名册在飞：无建议')
+  eq(inflight.incomplete, true, 'F3b) 空种子也标 incomplete（否则控件收起且同词内不再重新询问）')
+
+  // 前缀无匹配同样是空种子，口径必须一致
+  setBankVarFetcher(async () => ({ global: [{ name: 't5_alpha_token', description: null, source: '手动' }], interface: [] }))
+  setCompletionProject(81)
+  await settle()
+  const noMatch = await ask(p, '${vars.global.zzz')
+  eq(noMatch.suggestions, [], 'F3c) 前缀无匹配：无建议')
+  eq(noMatch.incomplete, true, 'F3d) 前缀无匹配也标 incomplete')
+
+  setBankVarFetcher(null)
+}
+
+// ===========================================================================
+// 回归：分支判定 / 区间 / 守卫 / request. 分支不受重构影响
+// ===========================================================================
+{
+  disposeTplCompletion()
+  invalidateBankVars()
+  const { monaco, completion } = makeMonaco()
+  registerTplCompletion(monaco, DEPS)
+  const p = completion[0].provider
+  // ⚠️ auth_token 刻意带 value：下面「种子里不出现 value」那条要承重，
+  //    夹具里就得**有** value 可漏（否则该断言恒绿，等于没守）。
+  setBankVarFetcher(async () => ({
+    global: [
+      { name: 't5_alpha_token', description: '验收用主 token', source: '手动', value: 'sk-live-abc' } as BankVarMeta,
+      { name: 't5_beta_id', description: null, source: '自动写入' },
+    ],
+    interface: [],
+  }))
+  setCompletionProject(93)
+  await settle()
+
+  // namespace 级：两个层级都提示，interface 在前（2026-10-13 起；旧实现只给 global。
+  // 2026-10-14：接口级由 `bank` 改名 `interface`，与后端 _HEADER_KNOWN_NS 硬切同步）
+  eq(labels(await ask(p, '${vars')), ['interface', 'global'], '${vars → interface + global')
+  eq(labels(await ask(p, '${vars.')), ['interface', 'global'], '${vars. → interface + global')
+  eq(labels(await ask(p, '${vars.g')), ['interface', 'global'], '${vars.g → interface + global')
+  eq(labels(await ask(p, '${vars.global')), ['interface', 'global'], '${vars.global → interface + global')
+
+  // members 级：全量 + 排序（手动的排前面）
+  const all = await ask(p, '${vars.global.')
+  eq(labels(all), ['t5_alpha_token', 't5_beta_id'], '${vars.global. → 全部变量，手动在前')
+  eq(all.suggestions[0].detail, '验收用主 token', '有 description → 用作 detail')
+  eq(all.suggestions[1].detail, '全局变量（来自接口写回）', '无 description + 自动写入 → 标注来源')
+  eq(all.suggestions.every((s: any) => s.kind === KIND.Variable), true, 'kind 映射成 monaco 的 Variable')
+  eq(
+    JSON.stringify(all.suggestions).includes('sk-live'),
+    false,
+    '种子里不出现 value（夹具带 sk-live-abc，这条真承重）',
+  )
+
+  // ---- vars.interface：接口级变量（2026-10-13 新增，2026-10-14 改名）-------
+  // interface 与 global 是两个层级、两套名单：global 读 bank_variables 表的项目级行，
+  // interface 来自当前接口（持久值 + 前后置步骤 capture_rules，只含 scope!=='global'）。
+  // 这里钉住「互不串台」。
+  setCompletionCaptureVars(['latest_user_id', 'order_count', 'user_id'])
+  const ifaceAll = await ask(p, '${vars.interface.')
+  eq(labels(ifaceAll), ['latest_user_id', 'order_count', 'user_id'], '${vars.interface. → 接口级变量名')
+  eq(
+    ifaceAll.suggestions[0].detail,
+    '接口级变量（本接口：持久值 + 本次捕获）',
+    'detail 点明这是接口级（别和项目级 global 混）',
+  )
+  // ★ controller 指定验收（2026-10-14）：`vars.interface` 的补全**只含**接口级捕获名，
+  //   项目级名单里的名字一个都不能漏进来。名单来源在 ExampleEditor 已按 scope 拆过
+  //   （captureVarNames 只收 scope !== 'global'），这里是端到端的第二道钉子：
+  //   拆错了（或 provider 又把两套并回一套）时，用户照补全写下的 `${vars.interface.x}`
+  //   在后端渲染成**接口级未定义**，而界面上一点提示都没有。
+  setCompletionCaptureVars(['tok_i'])
+  eq(labels(await ask(p, '${vars.interface.')), ['tok_i'], '★ vars.interface 补全只含 interface scope 的捕获名')
+  eq(
+    labels(await ask(p, '${vars.interface.')).includes('t5_alpha_token'),
+    false,
+    '★ global 名不进 interface 成员级',
+  )
+  eq(
+    labels(await ask(p, '${vars.global.')).includes('tok_i'),
+    false,
+    '★ interface 名也不进 global 成员级（两套名单没被并回一套）',
+  )
+  setCompletionCaptureVars(['latest_user_id', 'order_count', 'user_id'])
+  // 前缀收窄与空态
+  eq(labels(await ask(p, '${vars.interface.la')), ['latest_user_id'], 'interface 前缀收窄')
+  eq(labels(await ask(p, '${vars.interface.nope')), [], 'interface 无匹配 → 空')
+  // 区间同样只覆盖 typed：`${vars.interface.la` 共 19 字符、光标第 20 列，
+  // typed='la'（2 字符）占 18..20 列
+  const ifaceNarrow = await ask(p, '${vars.interface.la')
+  eq(
+    ifaceNarrow.suggestions[0].range,
+    { startLineNumber: 1, startColumn: 18, endLineNumber: 1, endColumn: 20 },
+    "typed='la' → 区间覆盖 18..20（${vars.interface. 之后那 2 个字符）",
+  )
+  // 空名单不炸（接口没配捕获规则时就是空）
+  setCompletionCaptureVars([])
+  eq(labels(await ask(p, '${vars.interface.')), [], '空捕获名单 → 空种子（不炸）')
+  setCompletionCaptureVars(['latest_user_id', 'order_count', 'user_id'])
+
+  // 前缀收窄
+  eq(labels(await ask(p, '${vars.global.t5_a')), ['t5_alpha_token'], '前缀收窄')
+  eq(labels(await ask(p, '${vars.global.beta')), [], '非前缀子串 → 空（startsWith 口径）')
+
+  // 区间：只覆盖 typed 那段（默认取词口径按点断词，会把 vars.global.au 切成 au）
+  // `${vars.global.t5_a` 共 18 字符，光标在第 19 列，typed='t5_a' 占 15..19 列
+  const narrowed = await ask(p, '${vars.global.t5_a')
+  eq(
+    narrowed.suggestions[0].range,
+    { startLineNumber: 1, startColumn: 15, endLineNumber: 1, endColumn: 19 },
+    "typed='t5_a' → 区间覆盖 15..19（${vars.global. 之后那 4 个字符）",
+  )
+  const nsRange = (await ask(p, '${vars.')).suggestions[0].range
+  eq(
+    nsRange,
+    { startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 8 },
+    "typed='' → 零宽区间（纯插入）",
+  )
+  const rootInsert = (await ask(p, '${vars')).suggestions[0]
+  // suggestions[0] 现在是 interface（sortText 0_ 在前）；两个层级都必须自带点
+  eq(rootInsert.insertText, '.interface', "token='vars' → interface 必须自带点（否则插成 varsinterface）")
+  const rootGlobal = (await ask(p, '${vars')).suggestions[1]
+  eq(rootGlobal.insertText, '.global', "token='vars' → global 也必须自带点（否则插成 varsglobal）")
+
+  // ${...} 守卫：不在占位符内不补
+  eq((await ask(p, 'plain text')).suggestions, [], '非占位符 → 空')
+  eq((await ask(p, '${vars.global.} x')).suggestions, [], '占位符已闭合 → 空')
+
+  // request. 分支回归
+  const req = await ask(p, '${request.')
+  // ⚠️ 2026-10-16 全局审计删掉了 `path_params`：`_RequestNs` 上**没有**这个属性
+  // （路径参数是**顶层**的 `path.x` / `path_params.x`），补出来必然报变量未定义。
+  // 同理 `CTX_VARS` 里的裸 `client_ip` 也删了（引擎里是 `request.client_ip`）。
+  eq(labels(req).sort().join(','), 'body,client_ip,headers,method,path,query', '${request. 仍给 6 个属性（不含引擎里没有的 path_params）')
+  eq(req.incomplete, true, 'request 分支也标 incomplete（monaco 才会重新问 provider）')
+
+  setBankVarFetcher(null)
+}
+
+// ===========================================================================
+// projectId 为 0：不发请求，槽清空
+// ===========================================================================
+{
+  disposeTplCompletion()
+  invalidateBankVars()
+  const { monaco, completion } = makeMonaco()
+  registerTplCompletion(monaco, DEPS)
+  let called = false
+  setBankVarFetcher(async () => {
+    called = true
+    return { global: [{ name: 'should_not_appear', description: null, source: '手动' }], interface: [] }
+  })
+  setCompletionProject(93)
+  await settle()
+  eq(called, true, '有项目 id 时会发请求')
+  setCompletionProject(0)
+  await settle()
+  eq(labels(await ask(completion[0].provider, '${vars.global.')), [], 'projectId=0 → 不联想任何变量名')
+  setBankVarFetcher(null)
+  disposeTplCompletion()
+}
+
+// ===========================================================================
+// 替换区间必须覆盖「点分表达式」——否则会插出 fakerfaker.XX
+//
+// 用户实测缺陷：文本里本来有 `faker.`，重新打 `.` 触发联想并回显后变成
+// `faker.faker.name()`（甚至 `fakerfaker.`）。根因是 monaco 的
+// getWordUntilPosition 按点断词，在 `faker.` 处返回零宽区间。
+// ===========================================================================
+{
+  disposeTplCompletion()
+  invalidateBankVars()
+  const { monaco, completion } = makeMonaco()
+  registerTplCompletion(monaco, DEPS)
+  setCompletionProject(0)
+
+  // `${faker.` —— 光标在第 9 列，表达式 `faker.` 长 6 → 起点第 3 列
+  const r1 = await ask(completion[0].provider, '${faker.')
+  const fakerItem = (r1?.suggestions ?? []).find((x: any) => x.label === 'faker')
+  eq(
+    fakerItem ? { s: fakerItem.range.startColumn, e: fakerItem.range.endColumn } : null,
+    { s: 3, e: 9 },
+    '★`${faker.` 的替换区间覆盖整段 `faker.`（不是零宽，否则插成 fakerfaker）',
+  )
+
+  // `${fak` —— 区间覆盖 `fak`（第 3..6 列）
+  const r2 = await ask(completion[0].provider, '${fak')
+  const anyItem = (r2?.suggestions ?? [])[0]
+  eq(
+    anyItem ? { s: anyItem.range.startColumn, e: anyItem.range.endColumn } : null,
+    { s: 3, e: 6 },
+    '★`${fak` 的替换区间覆盖已打的前缀',
+  )
+
+  // `${request.` —— 插完整路径，区间覆盖 `request.`
+  const r3 = await ask(completion[0].provider, '${request.')
+  const m = (r3?.suggestions ?? []).find((x: any) => x.label === 'method')
+  eq(m?.insertText, 'request.method', '★request 分支插完整路径（区间已覆盖 request.）')
+  eq(
+    m ? { s: m.range.startColumn, e: m.range.endColumn } : null,
+    { s: 3, e: 11 },
+    '★`${request.` 的替换区间覆盖 `request.`',
+  )
+
+  disposeTplCompletion()
+}
+
+if (fails) {
+  console.error(`\ntpl-completion-provider：${checks} 条断言，${fails} 条失败`)
+  process.exit(1)
+}
+console.log(`\n全部通过（tpl-completion-provider：${checks} 条断言）`)

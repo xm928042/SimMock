@@ -1,0 +1,844 @@
+/**
+ * Windows 字体排版兼容层（仅 html.is-win 生效）
+ *
+ * 目标：让 Windows 上的小字更清楚、中英文粗细一致；
+ * 不改 macOS、不改图标尺寸、不影响 Monaco / 代码块。
+ * 颜色覆盖只针对浅色主题；深色由 :root[data-theme="dark"] 以更高特异性接管。
+ *
+ * 规则约束：
+ * - 所有选择器必须以 html.is-win 开头（根变量用 html.is-win，不用 :root.is-win）；
+ * - 零 !important；
+ * - 仅修改文字排版（font-size / font-weight / letter-spacing / line-height）与允许的根变量；
+ * - 字重仅使用 400（原 500）或 700（原 600）；
+ * - 单行标签、按钮、分页不统一加 line-height，避免撑高固定高度控件。
+ */
+html.is-win {
+  --win-fs-caption: 13px;
+  --win-ls-caption: 0.02em;
+  --win-lh-caption: 1.55;
+
+  /* Element Plus 主字重：原 500 → Windows 用 400 */
+  --el-font-weight-primary: 400;
+
+  /* 浅色对比度：占位文字 4.34:1 → 5.32:1，次级文字 4.95:1 → 5.75:1 */
+  --mp-color-text-secondary: #56616f;
+  --mp-color-text-placeholder: #5b6675;
+}
+
+/* =========================================================================
+   第一批：共享规则 + 核心页面
+   ========================================================================= */
+
+/* 共享表格 */
+html.is-win .el-table th.el-table__cell {
+  font-size: var(--win-fs-caption);
+  font-weight: 400;
+  letter-spacing: var(--win-ls-caption);
+  line-height: var(--win-lh-caption);
+}
+html.is-win .el-table td.el-table__cell {
+  line-height: 1.6;
+}
+html.is-win .mp-tbl-scroll .el-table__empty-block {
+  font-size: var(--win-fs-caption);
+}
+
+/* 按钮、标签、表单错误、计数与共享弹窗标题 */
+html.is-win .el-button,
+html.is-win .el-button.is-text,
+html.is-win .el-button.is-link,
+html.is-win .el-radio-button__inner {
+  font-weight: 400;
+}
+html.is-win .el-button--small {
+  font-size: var(--win-fs-caption);
+}
+html.is-win .el-tag {
+  font-size: var(--win-fs-caption);
+  font-weight: 400;
+}
+html.is-win .el-dialog__title,
+html.is-win .el-message-box__title,
+html.is-win .el-drawer__title,
+html.is-win .el-notification__title,
+html.is-win .page-title,
+html.is-win .mp-page-head h2,
+html.is-win .mp-title,
+html.is-win .mp-cfg-name,
+html.is-win .mp-sel b,
+html.is-win .ee-dark-popper .el-select-dropdown__item.is-selected {
+  font-weight: 700;
+}
+html.is-win .mp-sel,
+html.is-win .mp-total {
+  font-size: var(--win-fs-caption);
+  letter-spacing: var(--win-ls-caption);
+}
+html.is-win .mp-sel .el-button.is-link,
+html.is-win .mp-fld-l,
+html.is-win .lg-filter-toggle,
+html.is-win .au-filter-toggle,
+html.is-win .mp-cfg-switch,
+html.is-win .mp-cfg-meta {
+  font-size: var(--win-fs-caption);
+}
+html.is-win .mp-item-desc,
+html.is-win .ss-actions-tip {
+  font-size: var(--win-fs-caption);
+  line-height: var(--win-lh-caption);
+}
+html.is-win .el-message__content {
+  line-height: var(--win-lh-caption);
+}
+html.is-win .el-form-item__error {
+  font-size: var(--win-fs-caption);
+  line-height: 1.25;
+}
+
+/* 提示条 */
+html.is-win .el-alert {
+  --el-alert-title-font-size: var(--win-fs-caption);
+  --el-alert-title-with-description-font-size: var(--win-fs-caption);
+  --el-alert-description-font-size: var(--win-fs-caption);
+}
+html.is-win .el-alert .el-alert__content {
+  font-size: var(--win-fs-caption);
+  line-height: var(--win-lh-caption);
+}
+html.is-win .el-alert__title,
+html.is-win .el-alert__title.with-description {
+  font-size: var(--win-fs-caption);
+  font-weight: 700;
+  line-height: var(--win-lh-caption);
+}
+html.is-win .el-alert .el-button--small {
+  font-size: var(--win-fs-caption);
+}
+
+/* 侧栏（AppShell.vue） */
+html.is-win .nav-group {
+  font-size: var(--win-fs-caption);
+  font-weight: 700;
+}
+html.is-win .nav-item,
+html.is-win .rail-collapse .collapse-btn,
+html.is-win .user-dropdown .el-dropdown-menu__item {
+  font-weight: 400;
+}
+html.is-win .nav-item.active,
+html.is-win .user-name {
+  font-weight: 700;
+}
+html.is-win .proj-sub,
+html.is-win .user-role {
+  font-size: var(--win-fs-caption);
+}
+html.is-win .proj-vis {
+  font-size: var(--win-fs-caption);
+  font-weight: 700;
+  letter-spacing: var(--win-ls-caption);
+}
+
+/* 项目列表（ProjectListView.vue） */
+html.is-win .pl-empty-t {
+  font-weight: 700;
+}
+html.is-win .pl-empty-d {
+  font-size: var(--win-fs-caption);
+  line-height: var(--win-lh-caption);
+}
+html.is-win .cell-strong {
+  font-weight: 400;
+}
+
+/* 登录页（LoginView.vue） */
+html.is-win .brand-desc,
+html.is-win .forgot-link,
+html.is-win .input-label {
+  font-weight: 400;
+}
+html.is-win .apply-link,
+html.is-win .login-btn {
+  font-weight: 700;
+}
+html.is-win .reset-tip {
+  font-size: var(--win-fs-caption);
+  line-height: var(--win-lh-caption);
+}
+html.is-win .star-tip-banner,
+html.is-win .star-tip-foot {
+  font-size: var(--win-fs-caption);
+}
+
+/* =========================================================================
+   第二批：逐页面与组件扫尾
+   ========================================================================= */
+
+/* 调用日志 & 审计日志（LogListView.vue / AuditLogsView.vue） */
+html.is-win .lg-time,
+html.is-win .lg-stub,
+html.is-win .lg-api-name,
+html.is-win .lg-ai-actor,
+html.is-win .audit-time,
+html.is-win .audit-resource-type {
+  font-size: var(--win-fs-caption);
+}
+html.is-win .audit-user {
+  font-weight: 400;
+}
+
+/* 工作台 & 接口详情（WorkbenchView.vue / ApiDetailView.vue） */
+html.is-win .wb-title,
+html.is-win .import-preview .ip-section-title {
+  font-weight: 700;
+}
+html.is-win .wb-action {
+  font-size: var(--win-fs-caption);
+  font-weight: 400;
+}
+html.is-win .ad-prio-label,
+html.is-win .ad-prio-hint,
+html.is-win .ad-field-label,
+html.is-win .sl-item-body-preview,
+html.is-win .name-input .el-input__count {
+  font-size: var(--win-fs-caption);
+}
+html.is-win .sl-title {
+  font-size: var(--win-fs-caption);
+  font-weight: 700;
+}
+html.is-win .sl-item-name,
+html.is-win .name-input .el-input__inner {
+  font-weight: 400;
+}
+
+/* ---------- components/workbench/* ---------- */
+
+/* ApiStepsPane.vue */
+html.is-win .ad-steps-title {
+  font-weight: 700;
+}
+html.is-win .ad-steps-desc,
+html.is-win .ad-steps-empty {
+  font-size: var(--win-fs-caption);
+  line-height: var(--win-lh-caption);
+}
+html.is-win .ad-steps-hint,
+html.is-win .ad-steps-opname--plain,
+html.is-win .ad-steps-timeout-label,
+html.is-win .ad-steps-timeout-unit,
+html.is-win .ad-steps-preview-itemhead,
+html.is-win .ad-steps-preview-count,
+html.is-win .ad-steps-preview-hint,
+html.is-win .ad-steps-preview-truncated,
+html.is-win .ad-steps-preview-write {
+  font-size: var(--win-fs-caption);
+}
+
+/* AssetPicker.vue */
+html.is-win .ap-err,
+html.is-win .ap-total,
+html.is-win .ap-hint {
+  font-size: var(--win-fs-caption);
+}
+
+/* AssetResponseCard.vue */
+html.is-win .arc-title {
+  font-weight: 700;
+}
+html.is-win .arc-subtitle {
+  font-size: var(--win-fs-caption);
+  line-height: var(--win-lh-caption);
+}
+html.is-win .arc-label {
+  font-size: var(--win-fs-caption);
+  font-weight: 400;
+}
+html.is-win .arc-pick {
+  font-size: var(--win-fs-caption);
+}
+
+/* AssetResponsePreview.vue */
+html.is-win .arp-name {
+  font-weight: 700;
+}
+html.is-win .arp-state p,
+html.is-win .arp-binary p {
+  font-size: var(--win-fs-caption);
+  line-height: var(--win-lh-caption);
+}
+html.is-win .arp-table thead th {
+  font-weight: 400;
+}
+html.is-win .arp-tag,
+html.is-win .arp-loading,
+html.is-win .arp-btn,
+html.is-win .arp-open-tab,
+html.is-win .arp-url,
+html.is-win .arp-hint,
+html.is-win .arp-sheets button,
+html.is-win .arp-table,
+html.is-win .arp-empty,
+html.is-win .arp-foot-note {
+  font-size: var(--win-fs-caption);
+}
+
+/* BankOpDialog.vue */
+html.is-win .db-section-title,
+html.is-win .op-var-global-hint .hint-lead {
+  font-weight: 700;
+}
+html.is-win .cc-type {
+  font-size: var(--win-fs-caption);
+  font-weight: 700;
+}
+html.is-win .op-var-global-hint {
+  font-size: var(--win-fs-caption);
+  line-height: var(--win-lh-caption);
+}
+html.is-win .db-hint,
+html.is-win .cc-lines,
+html.is-win .cc-knob,
+html.is-win .cc-knob-unit,
+html.is-win .cc-dim,
+html.is-win .cc-link,
+html.is-win .op-native-sel,
+html.is-win .op-native-input,
+html.is-win .op-fmt-btn,
+html.is-win .op-pane-note,
+html.is-win .op-var-head,
+html.is-win .op-req-row .el-select__placeholder,
+html.is-win .op-fmt-row .el-select__placeholder,
+html.is-win .op-req-row .el-select__selected-item,
+html.is-win .op-fmt-row .el-select__selected-item {
+  font-size: var(--win-fs-caption);
+}
+
+/* BodyKvRows.vue */
+html.is-win .bkr-in,
+html.is-win .bkr-head,
+html.is-win .bkr-var-value .el-input__inner,
+html.is-win .bkr-file-name,
+html.is-win .bkr-file-btn,
+html.is-win .bkr-add {
+  font-size: var(--win-fs-caption);
+}
+
+/* CodeTemplateCard.vue */
+html.is-win .code-card__preview-toggle {
+  font-size: var(--win-fs-caption);
+}
+
+/* DataBankDrawer.vue */
+html.is-win .db-run-op {
+  font-weight: 700;
+}
+html.is-win .db-iface-empty,
+html.is-win .db-empty,
+html.is-win .db-run-head,
+html.is-win .db-run-truncated,
+html.is-win .db-run-write {
+  font-size: var(--win-fs-caption);
+}
+
+/* ExampleEditor.vue */
+html.is-win .ee-sub-tab,
+html.is-win .preview-modal__head,
+html.is-win .ee-card-title,
+html.is-win .ee-card-title-row .ee-card-title-text,
+html.is-win .preview-warns .warn-loc,
+html.is-win .cmt-user {
+  font-weight: 700;
+}
+html.is-win .ai-compare-label {
+  font-size: var(--win-fs-caption);
+  font-weight: 700;
+}
+html.is-win .ee-pending-value,
+html.is-win .ee-match-tbl th,
+html.is-win .ee-left .ee-card-match .ee-match-tbl th,
+html.is-win .ee-left #ee-resp-pane-h .kv-table th {
+  font-weight: 400;
+}
+html.is-win .ee-card-hint--block,
+html.is-win .ee-match-warn,
+html.is-win .preview-undefined-hint,
+html.is-win .preview-warns,
+html.is-win .preview-suppressed {
+  font-size: var(--win-fs-caption);
+  line-height: var(--win-lh-caption);
+}
+html.is-win .ee-mode-sel .el-select__selected-item,
+html.is-win .ee-dark-sel .el-select__selected-item,
+html.is-win .ee-dark-sel-native,
+html.is-win .ee-sub-seg .el-segmented__item-label,
+html.is-win .ee-pending-asset,
+html.is-win .preview-html-label,
+html.is-win .preview-html-open,
+html.is-win .ee-card-hint,
+html.is-win .ee-match-actual,
+html.is-win .ee-match-tbl,
+html.is-win .ee-match-empty,
+html.is-win .ee-left .ee-card-match .ee-match-empty,
+html.is-win .ee-body-hidden-warn,
+html.is-win .delay-unit,
+html.is-win .cmt-head,
+html.is-win .ver-hint {
+  font-size: var(--win-fs-caption);
+}
+
+/* FallbackKvList.vue */
+html.is-win .fb-list-hint {
+  font-size: var(--win-fs-caption);
+}
+
+/* FunctionLibrary.vue */
+html.is-win .fn-name,
+html.is-win .fn-desc strong,
+html.is-win .expr-title {
+  font-weight: 700;
+}
+html.is-win .expr-hint {
+  font-size: var(--win-fs-caption);
+  line-height: var(--win-lh-caption);
+}
+html.is-win .fn-search-count,
+html.is-win .fn-desc,
+html.is-win .fn-eg,
+html.is-win .fn-badge,
+html.is-win .expr-type {
+  font-size: var(--win-fs-caption);
+}
+
+/* KvEditor.vue */
+html.is-win .kv-label {
+  font-size: var(--win-fs-caption);
+  font-weight: 400;
+}
+html.is-win .kv-table {
+  font-size: var(--win-fs-caption);
+}
+html.is-win .kv-table th {
+  font-weight: 400;
+}
+
+/* LogDetailDrawer.vue */
+html.is-win .ld-section h2 {
+  font-weight: 700;
+}
+html.is-win .ld-body-title,
+html.is-win .kv-table-title {
+  font-size: var(--win-fs-caption);
+  font-weight: 700;
+}
+html.is-win .ld-match-diag {
+  font-size: var(--win-fs-caption);
+  line-height: var(--win-lh-caption);
+}
+html.is-win .ld-actions .ld-toggle .el-switch__label,
+html.is-win .ld-upstream-row,
+html.is-win .log-asset-now,
+html.is-win .log-asset-changed,
+html.is-win .log-asset-gate,
+html.is-win .log-asset-note,
+html.is-win .log-asset-err,
+html.is-win .log-asset-preview a {
+  font-size: var(--win-fs-caption);
+}
+
+/* ManualDrawer.vue */
+html.is-win .nav-item.is-active,
+html.is-win .markdown-body h4,
+html.is-win .markdown-body th,
+html.is-win .markdown-body summary {
+  font-weight: 700;
+}
+html.is-win .search-item .search-snippet {
+  font-size: var(--win-fs-caption);
+  line-height: var(--win-lh-caption);
+}
+html.is-win .nav-header,
+html.is-win .nav-item.nav-level-3 {
+  font-size: var(--win-fs-caption);
+}
+
+/* PreviewCallSource.vue */
+html.is-win .preview-source,
+html.is-win .preview-source__link {
+  font-size: var(--win-fs-caption);
+  line-height: var(--win-lh-caption);
+}
+
+/* SnippetMenu.vue */
+html.is-win .snip-name {
+  font-weight: 700;
+}
+html.is-win .snip-desc {
+  font-size: var(--win-fs-caption);
+}
+
+/* TryRequestCard.vue */
+html.is-win .trc-echo,
+html.is-win .trc-dup,
+html.is-win .trc-meta-hint,
+html.is-win .trc-pane-note {
+  font-size: var(--win-fs-caption);
+  line-height: var(--win-lh-caption);
+}
+html.is-win .trc-fmt-btn,
+html.is-win .trc-native-sel,
+html.is-win .trc-native-input,
+html.is-win .trc-echo-tag,
+html.is-win .trc-meta-label {
+  font-size: var(--win-fs-caption);
+}
+
+/* TryRunner.vue */
+html.is-win .dry-title,
+html.is-win .dry-cand.is-selected,
+html.is-win .th-head,
+html.is-win .dry-pill,
+html.is-win .sr-status {
+  font-weight: 700;
+}
+html.is-win .dry-block-title,
+html.is-win .sr-url-label,
+html.is-win .sr-block-title {
+  font-size: var(--win-fs-caption);
+  font-weight: 700;
+}
+html.is-win .dry-row-key,
+html.is-win .sr-h-key {
+  font-weight: 400;
+}
+html.is-win .ctx-hint,
+html.is-win .dry-truncated,
+html.is-win .imp-desc,
+html.is-win .dry-reason,
+html.is-win .sr-upstream,
+html.is-win .sr-blob-tip {
+  font-size: var(--win-fs-caption);
+  line-height: var(--win-lh-caption);
+}
+html.is-win .imp-row,
+html.is-win .imp-foot-hint,
+html.is-win .dry-cand,
+html.is-win .dry-cond-head,
+html.is-win .dry-row,
+html.is-win .th-toggle,
+html.is-win .th-row,
+html.is-win .th-status,
+html.is-win .sr-meta,
+html.is-win .sr-block-toggle,
+html.is-win .sr-headers-table,
+html.is-win .sr-body-size {
+  font-size: var(--win-fs-caption);
+}
+
+/* VarInput.vue & VarTextArea.vue */
+html.is-win .var-hover-card {
+  font-size: var(--win-fs-caption);
+  line-height: var(--win-lh-caption);
+}
+html.is-win .var-suggest-item {
+  font-size: var(--win-fs-caption);
+}
+
+/* ---------- components/assistant/* ---------- */
+
+/* ActionCard.vue */
+html.is-win .ai-card-title {
+  font-weight: 700;
+}
+html.is-win .ai-del-name,
+html.is-win .ai-card-warning {
+  font-weight: 400;
+}
+html.is-win .ai-card,
+html.is-win .ai-steps-optional,
+html.is-win .ai-vars-tag,
+html.is-win .ai-btn,
+html.is-win .ai-diff-label,
+html.is-win .ai-del-meta {
+  font-size: var(--win-fs-caption);
+}
+
+/* AiAssistantDock.vue */
+html.is-win .ai-session-bar,
+html.is-win .history-group-title {
+  font-size: var(--win-fs-caption);
+  font-weight: 700;
+}
+html.is-win .tsc-batch-popper .el-dropdown-menu__item.is-active-mode,
+html.is-win .ai-history-row.selected,
+html.is-win .ai-no-model-title {
+  font-weight: 700;
+}
+html.is-win .ai-permission-message,
+html.is-win .ai-no-model-desc,
+html.is-win .ai-empty,
+html.is-win .welcome-cap-desc,
+html.is-win .ai-warn-text,
+html.is-win .ai-image-notice {
+  font-size: var(--win-fs-caption);
+  line-height: var(--win-lh-caption);
+}
+html.is-win .ai-page-chip,
+html.is-win .ai-context-chip,
+html.is-win .ai-context-add,
+html.is-win .ai-context-menu .ai-context-group,
+html.is-win .tsc-batch-popper .el-dropdown-menu__item,
+html.is-win .ai-history-row,
+html.is-win .ai-history-row small,
+html.is-win .ai-history-empty,
+html.is-win .ai-model-row,
+html.is-win .model-trigger,
+html.is-win .welcome-caps strong,
+html.is-win .welcome-hint {
+  font-size: var(--win-fs-caption);
+}
+
+/* AiPermissionsOverlay.vue */
+html.is-win .ai-permissions-hint {
+  font-size: var(--win-fs-caption);
+  line-height: var(--win-lh-caption);
+}
+html.is-win .ai-permission-label {
+  font-size: var(--win-fs-caption);
+  font-weight: 700;
+}
+html.is-win .ai-permission-risk {
+  font-size: var(--win-fs-caption);
+}
+
+/* AssistantMessage.vue */
+html.is-win .ai-loading {
+  font-weight: 400;
+}
+html.is-win .ai-notice,
+html.is-win .ai-tombstone {
+  font-size: var(--win-fs-caption);
+  line-height: var(--win-lh-caption);
+}
+html.is-win .ai-cites-label,
+html.is-win .ai-chip,
+html.is-win .ai-nav,
+html.is-win .ai-error {
+  font-size: var(--win-fs-caption);
+}
+
+/* GenerationHintDialog.vue */
+html.is-win .ai-hint-count.over {
+  font-weight: 700;
+}
+html.is-win .ai-hint-meta {
+  font-size: var(--win-fs-caption);
+  line-height: var(--win-lh-caption);
+}
+html.is-win .ai-hint-seg button,
+html.is-win .ai-hint-label {
+  font-size: var(--win-fs-caption);
+}
+
+/* MaterialBoundaryCard.vue */
+html.is-win .ai-material-file {
+  font-size: var(--win-fs-caption);
+  font-weight: 700;
+}
+html.is-win .ai-material-body {
+  font-size: var(--win-fs-caption);
+  line-height: var(--win-lh-caption);
+}
+html.is-win .ai-material-title {
+  font-size: var(--win-fs-caption);
+}
+
+/* PermissionDeniedCard.vue */
+html.is-win .ai-permission-card-title {
+  font-weight: 700;
+}
+html.is-win .ai-permission-card-line {
+  font-size: var(--win-fs-caption);
+  line-height: var(--win-lh-caption);
+}
+
+/* PersonalAiSettingsContent.vue */
+html.is-win .pa-hint,
+html.is-win .pa-form-hint {
+  font-size: var(--win-fs-caption);
+  line-height: var(--win-lh-caption);
+}
+html.is-win .pa-tip {
+  font-size: var(--win-fs-caption);
+}
+
+/* ReconcileCard.vue */
+html.is-win .rc-hint,
+html.is-win .rc-notice,
+html.is-win .rc-note {
+  font-size: var(--win-fs-caption);
+  line-height: var(--win-lh-caption);
+}
+html.is-win .rc-title,
+html.is-win .rc-effect-label,
+html.is-win .rc-state,
+html.is-win .rc-facts,
+html.is-win .rc-evidence-label,
+html.is-win .rc-error {
+  font-size: var(--win-fs-caption);
+}
+
+/* StepInputForm.vue */
+html.is-win .sif-view-text,
+html.is-win .sif-empty-options,
+html.is-win .sif-view-md,
+html.is-win .sif-body .el-textarea__inner {
+  font-size: var(--win-fs-caption);
+  line-height: var(--win-lh-caption);
+}
+html.is-win .sif-title,
+html.is-win .sif-readonly,
+html.is-win .sif-view-md h1,
+html.is-win .sif-view-md h2,
+html.is-win .sif-view-md h3,
+html.is-win .sif-view-md h4 {
+  font-size: var(--win-fs-caption);
+}
+
+/* TaskStepCard.vue */
+html.is-win .tsc-step-title,
+html.is-win .tsc-prefill-ds,
+html.is-win .tsc-impact-title,
+html.is-win .tsc-proposal-label,
+html.is-win .tsc-outline-title,
+html.is-win .tsc-checkpoint-title {
+  font-weight: 700;
+}
+html.is-win .tsc-progress,
+html.is-win .tsc-outline-label,
+html.is-win .tsc-outline-manual-label {
+  font-size: var(--win-fs-caption);
+  font-weight: 700;
+}
+html.is-win .tsc-outline-item-title {
+  font-weight: 400;
+}
+html.is-win .tsc-summary .tsc-doc-body,
+html.is-win .tsc-step-preview,
+html.is-win .tsc-focus-hint,
+html.is-win .tsc-error,
+html.is-win .tsc-permission-hint,
+html.is-win .tsc-detail-hint,
+html.is-win .tsc-gate,
+html.is-win .tsc-reject-hint,
+html.is-win .tsc-reject .el-textarea__inner,
+html.is-win .tsc-proposal-reason,
+html.is-win .tsc-proposal-summary,
+html.is-win .tsc-proposal-step-preview,
+html.is-win .tsc-outline-item,
+html.is-win .tsc-outline-item-desc,
+html.is-win .tsc-outline-plain-list,
+html.is-win .tsc-outline-manual-item,
+html.is-win .tsc-checkpoint-desc {
+  font-size: var(--win-fs-caption);
+  line-height: var(--win-lh-caption);
+}
+html.is-win .tsc-summary,
+html.is-win .tsc-summary .tsc-doc-title,
+html.is-win .tsc-block-title,
+html.is-win .tsc-step-preview h1,
+html.is-win .tsc-step-preview h2,
+html.is-win .tsc-step-preview h3,
+html.is-win .tsc-step-preview h4,
+html.is-win .tsc-ref-hint,
+html.is-win .tsc-compact,
+html.is-win .tsc-clarify,
+html.is-win .tsc-clarify-label,
+html.is-win .tsc-clarify-field small,
+html.is-win .tsc-clarify-reject,
+html.is-win .tsc-clarify-reject-label,
+html.is-win .tsc-plan-card-title,
+html.is-win .tsc-plan-card-count,
+html.is-win .tsc-step-no,
+html.is-win .tsc-muted,
+html.is-win .tsc-prefill-meta,
+html.is-win .tsc-prefill-copy,
+html.is-win .tsc-prefill-sql-label,
+html.is-win .tsc-prefill-status,
+html.is-win .tsc-kv-label,
+html.is-win .tsc-kv-value,
+html.is-win .tsc-modified,
+html.is-win .tsc-detail-title,
+html.is-win .tsc-impact,
+html.is-win .tsc-replanning,
+html.is-win .tsc-replan-error,
+html.is-win .tsc-load-error,
+html.is-win .tsc-proposal-title,
+html.is-win .tsc-proposal-step-title,
+html.is-win .tsc-proposal-impact,
+html.is-win .tsc-proposal-delete,
+html.is-win .tsc-outline-manual-item p,
+html.is-win .tsc-empty {
+  font-size: var(--win-fs-caption);
+}
+
+/* TaskSummaryBar.vue */
+html.is-win .ai-task-summary-item.is-current {
+  font-weight: 700;
+}
+html.is-win .ai-task-summary-item,
+html.is-win .ai-task-summary-meta,
+html.is-win .ai-task-summary-note {
+  font-size: var(--win-fs-caption);
+}
+
+/* ---------- 管理/设置页 ---------- */
+
+/* UserManagementView.vue */
+html.is-win .um-name {
+  font-weight: 400;
+}
+html.is-win .um-switch-tip {
+  font-size: var(--win-fs-caption);
+}
+
+/* SystemSettingsView.vue */
+html.is-win .ss-outbound-rules-title {
+  font-weight: 700;
+}
+html.is-win .ss-outbound-rules-body,
+html.is-win .ss-row-desc,
+html.is-win .ss-hint,
+html.is-win .grant-hint,
+html.is-win .grant-intro,
+html.is-win .allow-hint,
+html.is-win .allow-err {
+  font-size: var(--win-fs-caption);
+  line-height: var(--win-lh-caption);
+}
+html.is-win .ss-outbound-rules-head,
+html.is-win .grant-un,
+html.is-win .grant-selected {
+  font-size: var(--win-fs-caption);
+}
+
+/* ProjectSettingsView.vue */
+html.is-win .dz-item-name {
+  font-weight: 700;
+}
+html.is-win .us-name {
+  font-weight: 400;
+}
+html.is-win .form-tip,
+html.is-win .dz-item-desc {
+  font-size: var(--win-fs-caption);
+  line-height: var(--win-lh-caption);
+}
+html.is-win .member-time,
+html.is-win .lo-native,
+html.is-win .lo-dep-tip,
+html.is-win .lo-empty-tip,
+html.is-win .us-display,
+html.is-win .audit-count {
+  font-size: var(--win-fs-caption);
+}

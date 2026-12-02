@@ -1,0 +1,84 @@
+// frontend/src/utils/varSuggest.ts
+/**
+ * `${…}` 输入联想的纯逻辑（VarInput 的 plain 分支 / VarTextArea 共用）。
+ *
+ * 从 `components/workbench/VarInput.vue` **搬出**，不是复制。
+ * 原先这套「片段识别 + 候选构造 + 插入」只活在 VarInput 的 script setup 里，
+ * VarTextArea 要用就只能再抄一份 —— 抄出来的第二份词法与排序必然漂移
+ * （本项目已多次栽在「手写第二份词法器」上）。所以：
+ * 片段识别只有本文件的 `typedTemplateFragment`；
+ * 候选顺序只在 `buildVarSuggestions` 里定；
+ * 替换起点只在 `insertSuggestion` 里用同一个正则算。
+ *
+ * 候选顺序 = 优先级：命名空间 → 真实变量 → 函数名。**不要**退化成
+ * 「全部塞进 Set 再 sort().slice(0,40)」：函数清单有 400 条，排序后
+ * request / path / vars.* 永远被截掉，打 `${` 只能看到 base64_* / date_* / faker.*。
+ */
+
+/** 光标前是否处在 `${xxx` 里；是则返回已打的片段（可为空串），否则 null。 */
+export function typedTemplateFragment(text: string): string | null {
+  const m = /\$\{([a-zA-Z_$][\w$.]*)?$/.exec(text || '')
+  return m ? (m[1] ?? '') : null
+}
+
+export interface VarSuggestOptions {
+  /** 项目级变量名（`vars.global.*`）。调用方按现有名册顺序传，本函数不排序。 */
+  globalNames: string[]
+  /** 接口级变量名（`vars.interface.*`）。 */
+  interfaceNames: string[]
+  /** 函数名清单（含指令与带参展示名，本函数负责过滤）。 */
+  functionNames: string[]
+}
+
+/**
+ * 联想候选。`query` 是 `typedTemplateFragment` 已提取出的片段（如 `vars.gl`，
+ * 可为空串 = 刚打出 `${`）。是否「处在 `${` 里」由调用方先用
+ * `typedTemplateFragment` 判断；本函数只做「前缀过滤 + 排序 + 截断」。
+ */
+export function buildVarSuggestions(query: string, opts: VarSuggestOptions): string[] {
+  const typed = query || ''
+
+  // 顺序 = 优先级：命名空间 → 真实变量 → 函数名。
+  const head: string[] = ['request', 'path', 'faker']
+  for (const n of opts.interfaceNames || []) head.push(`vars.interface.${n}`)
+  for (const n of opts.globalNames || []) head.push(`vars.global.${n}`)
+
+  const fnPart: string[] = []
+  for (const n of opts.functionNames || []) {
+    // 只收「能放进 ${...} 的标识符」：清单里混着指令（`$if`/`$raw`/`$${ 转义`）
+    // 与带参展示名（`${repeat(arr)}`），插进去是非法语法。
+    if (!/^[A-Za-z_][\w.]*$/.test(n)) continue
+    // 文档占位名（`path.x` / `vars.global.x` / `vars.interface.x`）也是清单里的
+    // 条目，但插入后运行时必然「变量未定义」—— 以 `.x` 结尾的一律不收。
+    if (/(^|\.)x$/.test(n)) continue
+    fnPart.push(n)
+  }
+
+  // 复制后再排序：不修改调用方传进来的数组（Set 迭代顺序即调用方给的顺序）。
+  const ordered = [...new Set([...head, ...fnPart.sort()])]
+  return ordered.filter((n) => n.startsWith(typed)).slice(0, 40)
+}
+
+/**
+ * 把候选补全进 `${...}`。
+ *
+ * `caret` 之前的文本里，若以未完成的 `${片段` 结尾，则把从 `${` 到 caret 的
+ * 整段替换为 `${value}`（caret 之后的内容原样保留）；没有片段就在 caret 处
+ * 插入 `${value}`。返回的新 caret 落在 `}` 之后。
+ */
+export function insertSuggestion(
+  text: string,
+  caret: number,
+  value: string,
+): { text: string; caret: number } {
+  const src = text || ''
+  const at = Math.max(0, Math.min(Number.isFinite(caret) ? caret : src.length, src.length))
+  const before = src.slice(0, at)
+  const m = /\$\{([a-zA-Z_$][\w$.]*)?$/.exec(before)
+  const start = m ? m.index : at
+  const inserted = '${' + value + '}'
+  return {
+    text: src.slice(0, start) + inserted + src.slice(at),
+    caret: start + inserted.length,
+  }
+}

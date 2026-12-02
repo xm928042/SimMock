@@ -1,0 +1,72 @@
+# macOS
+.DS_Store
+
+# JetBrains / VSCode 缓存
+.idea/
+.vscode/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# 虚拟环境
+backend/.venv/
+.venv/
+
+# 前端
+frontend/node_modules/
+frontend/dist/
+
+# 这些 .js 是 .ts/.vue 的本机产物，不应入库
+frontend/src/**/*.vue.js
+
+# 本地环境文件 + 任何本地库文件；不入库
+# （2026-10-13 起应用自身存储只支持 MySQL，backend/ 下不再生成 SQLite 测试库；
+#   这条 *.db 忽略保留作防误提交——数据银行的 SQLite 数据源可以是任意路径，
+#   包括有人图省事把库文件放在这里。）
+backend/*.db
+.env
+.env.*.local
+backend/.env
+backend/data/
+*.log
+npm-debug.log*
+frontend/src/api/*.js
+frontend/src/views/*.js
+frontend/src/stores/*.js
+frontend/src/components/*.js
+frontend/src/router.js
+frontend/src/main.js
+
+
+# 构建产物 / 本地文件
+db_url
+*.tar.gz
+backend/benchmark/results/
+
+# 内部开发与 Agent 规范（仅本地保留，不进开源库）
+AGENTS.md
+DESIGN.md
+PRODUCT.md
+
+# 本地工具产物（不入库）
+.claude/
+.worktrees/
+
+# 基准评测的 LLM 回复缓存（本地产物，不入库）
+backend/benchmark/.cache.json
+
+# 生成物（i18n 工具中间产物）
+backend/scripts/i18n/errors_extract.json
+
+# 本地生成物（AI 生图缓存等）
+backend/.local/
+
+# 展示素材中间产物（webm/抽帧，不入库）
+scripts/showcase/.work/

@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "description": "删除确认卡影响摘要的计数键契约。前端 impactParts.ts 的 COUNT_KEYS 必须与 keys 完全相等；后端每个生产者产出的 counts 键必须与 producers 中的对应清单完全相等（双向）。新增任一侧的键都必须同时改这里，否则两端的契约测试都会红。",
+  "keys": [
+    "api_count",
+    "example_count",
+    "variable_count",
+    "interface_variable_count",
+    "operation_count",
+    "bank_operation_count",
+    "ai_conversation_count",
+    "ai_message_count",
+    "ai_image_count",
+    "ai_action_count",
+    "directory_count",
+    "asset_count",
+    "comment_count",
+    "member_count",
+    "token_count",
+    "conversation_count",
+    "datasource_count",
+    "upstream_snapshot_count",
+    "datasource_preset_grant_count",
+    "datasource_user_grant_count",
+    "ai_capability_grant_count",
+    "version_count",
+    "example_version_count"
+  ],
+  "risk_keys": [
+    "step_reference_count"
+  ],
+  "legacy_unproduced": [],
+  "legacy_reason": "AI 配置两级化（f5819991）后项目级 AI 配置移出删除面，后端不再产出这三个键；前端展示位随本轮契约清理一并删除（2026-11-19），当前没有「声明了但无人产出」的键。",
+  "producers": {
+    "deletion_impact_preview.project": [
+      "api_count",
+      "variable_count",
+      "example_count",
+      "operation_count",
+      "directory_count",
+      "asset_count",
+      "comment_count",
+      "member_count",
+      "token_count",
+      "conversation_count",
+      "datasource_count",
+      "upstream_snapshot_count",
+      "datasource_preset_grant_count",
+      "datasource_user_grant_count",
+      "example_version_count",
+      "ai_capability_grant_count"
+    ],
+    "deletion_impact_preview.api": [
+      "example_count",
+      "variable_count",
+      "comment_count",
+      "version_count",
+      "upstream_snapshot_count"
+    ],
+    "deletion_impact_preview.bank_variable": [],
+    "resource_delete.directory": [
+      "directory_count",
+      "api_count",
+      "example_count",
+      "interface_variable_count",
+      "comment_count",
+      "example_version_count",
+      "upstream_snapshot_count"
+    ],
+    "resource_delete.example": [
+      "example_count",
+      "comment_count",
+      "example_version_count",
+      "upstream_snapshot_count"
+    ],
+    "resource_delete.bank_operation": [
+      "bank_operation_count",
+      "ai_conversation_count",
+      "ai_message_count",
+      "ai_image_count",
+      "ai_capability_grant_count",
+      "ai_action_count",
+      "step_reference_count"
+    ]
+  }
+}
