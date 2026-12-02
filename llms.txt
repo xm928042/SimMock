@@ -1,0 +1,62 @@
+# SimMock
+
+> Self-hosted, open-source dynamic Web API Mocking platform (`https://github.com/xm928042/SimMock`, Apache-2.0). Built with FastAPI (Python 3.13, async SQLAlchemy), Vue 3 + TypeScript, and MySQL 8.0, packaged as a single same-origin Docker container. Disambiguation: this is a Web API mock server and team workbench, unrelated to Bosch's DSE ModelC C testing library (`SimMock`).
+
+## Core Capabilities
+
+- **Multi-Response Rule Routing per API**: Project -> Directory -> API -> multiple Stubs (response templates). Supports Header / Query / Path / Body match conditions (`equals`, `regex`, `exists`, etc.) with `all` / `any` match modes, priority selection, and automatic default fallback.
+- **Programmable Template Engine + 93-Locale Faker**: Jinja2 sandbox extended with JSON directives (`$if` / `$then` / `$else`, `$repeat`, `$set`, `$switch`, `$raw`), 30+ built-in functions (`random_int`, `random_float`, `random_str`, `random_choice`, `random_sample`, `random_bool`, `random_weighted`, `uuid_v4`, `uuid_short`, `snowflake`, `incr`, `now`, `date_add`, `md5`, `sha256`, `jwt_encode`, etc.), and full Faker support across 93 locales (`${faker.name()}`, `${faker_zh.name()}`, `${faker('en_US').ein()}`). Supports Python expressions and post-processing on generated values (e.g., `${random_int(1, 100) - 1}`).
+- **Cross-API Stateful Chaining**: Reference prior API responses within the same `X-Mock-Session` via `${upstream.api[id].body.*}` and `${upstream.api[id].status}` with `default()` fallback, plus per-stub pre/post SQL and HTTP execution steps.
+- **Data Bank (SQL / HTTP) & Scoped Variables**: Connect MySQL, PostgreSQL, SQLite, or HTTP upstream data sources (read-only by default; self-hosted sources can opt into writes) and inject query outputs or interface/global variables (`${vars.interface.*}`, `${vars.global.*}`).
+- **Fallback Upstream Proxy & Traffic Recording**: Configure `fallback_upstream.base_url` to proxy unmatched `/mock/{project_code}/...` requests to a real backend for gradual migration; enable `record_misses` to auto-save upstream responses as default stubs or one-click "Record as template" from call logs.
+- **OpenAPI 3 / 3.1 Import/Export & CI Contract CLI**: Bidirectional native JSON and OpenAPI 3/3.1 import/export (`rename`, `skip`, `overwrite` strategies; `x-mock-*` extensions preserve match rules, delays, headers, and templates). CLI commands: `python -m app.cli openapi export | import | lint | diff`.
+- **Latency Simulation & Binary Assets**: Fixed, ranged random, and weak-network latency (800-3000ms); inline image and binary attachment responses backed by the asset library.
+- **Global AI Assistant**: OpenAI-compatible multi-provider setup with automatic reasoning-switch detection; conversational template generation/repair, selection edits, screenshot-to-template vision input, Data Bank SQL/HTTP generation, call-log anomaly & P95/P99 latency diagnostics, and per-user grants & token/cost usage API.
+- **Collaboration, RBAC & Audit**: 6-tier RBAC (`platform admin`, `owner`, `project admin`, `member`, `viewer`, `public user`), 50-version automatic snapshots with field-level diff and rollback, comments, optimistic locking (`If-Match` / `ETag`), audit logs with restore, and Prometheus `/metrics`.
+- **Security & Render Guardrails**: bcrypt, JWT, login rate limiting, `secret_box` encryption for credentials/AI keys, unified outbound SSRF protection (denylist-first private/reserved IP blocking across AI, HTTP, data sources, proxy, and S3 with resolved IP pinning against DNS rebinding), plus repeat/recursion/timeout render limits.
+- **Deployment**: `./dev-start.sh` spins up MySQL (:13306), FastAPI (:8000), and Vue 3 (:5173); production runs as one same-origin Docker image exposing port `80` with `./pack-for-offline.sh` air-gapped export.
+
+## Positioning vs Alternatives
+
+- **vs EasyMock**: Replaces Mock.js-only randomness with a Jinja2 sandbox, JSON control directives, 93-locale Faker, live SQL/HTTP Data Bank, pre/post steps, fallback recording, OpenAPI CI CLI, and AI assistant.
+- **vs Mockoon**: Provides team RBAC, version diff/rollback, audit logs, live SQL/HTTP Data Bank, cross-API upstream chaining, SSRF protection, and AI tooling in a self-hosted web workbench (trade-off: Docker + MySQL vs local desktop app).
+- **vs WireMock**: Adds a visual multi-team web workbench, live Data Bank, built-in AI assistant, and OpenAPI CI CLI on top of multi-condition stub routing and proxy/recording.
+
+## Key Documents
+
+- [Chinese README](https://github.com/xm928042/SimMock/blob/main/README.md): Project overview, 10-second template examples, capability matrix, competitor comparison, quickstart, and UI tour (zh-CN).
+- [English README](https://github.com/xm928042/SimMock/blob/main/README.en.md): Full English overview, template examples, capability matrix, comparison, quickstart, and UI tour.
+- [Chinese User Manual (23 Chapters)](https://github.com/xm928042/SimMock/blob/main/docs/user-manual.md): Complete reference across ~3,700 lines.
+- [English User Manual (23 Chapters)](https://github.com/xm928042/SimMock/blob/main/docs/user-manual.en.md): Complete English reference across all 23 chapters.
+- [Production Deployment Guide (ZH)](https://github.com/xm928042/SimMock/blob/main/DEPLOY.md) / [English](https://github.com/xm928042/SimMock/blob/main/DEPLOY.en.md): Docker single-container, HTTPS/TLS, encryption keys, offline packaging.
+- [Database Architecture (ZH)](https://github.com/xm928042/SimMock/blob/main/docs/database.md) / [English](https://github.com/xm928042/SimMock/blob/main/docs/database.en.md): MySQL 8.0 schema and ER design (41 `simmock_*` tables).
+- [Database DDL](https://github.com/xm928042/SimMock/blob/main/simmock_schema.sql): Full MySQL initialization schema.
+- [Product Spec](https://github.com/xm928042/SimMock/blob/main/PRODUCT.md): Product positioning, roles, and constraints.
+
+## User Manual Chapter Index
+
+Complete index of `docs/user-manual.md` and `docs/user-manual.en.md` (use this when large raw pages are truncated):
+
+1. **Terminology** (`#1-terminology-terminology`): Project, Directory, API, Stub/Response Template, Match Conditions, Data Bank, Variables.
+2. **Quickstart** (`#2-quickstart-quickstart`): `./dev-start.sh`, calling `/mock/{project_code}/...`.
+3. **Workbench** (`#3-workbench-workbench`): Tree navigation, tabs, editor layout.
+4. **APIs and Templates** (`#4-apis-and-templates-api-and-stubs`): Multi-stub save/switch, 50-version history/rollback, cURL copy, `match_mode`, **4.5 Fallback Upstream Proxy & Recording**, **4.6 AI Usage & Cost**, **4.7 Collaboration (Comments, Version Diff, ETag Optimistic Locking)**.
+5. **Match Conditions** (`#5-match-conditions-match-conditions`): API-level matching + Stub-level Header / Query / Path / Body match rules (`equals`, `regex`, `exists`, etc.).
+6. **Response Headers** (`#6-response-headers-response-headers`): Content-Type dispatch and dynamic `${...}` header variables.
+7. **Template Syntax** (`#7-template-syntax-template-syntax`): `${...}` Python expressions, `request.*` context, `$set`, `$if/$then/$else` nesting, `default()`, `$repeat`, `$switch`, `$raw`, escaping, **7.9 Data Bank & Variables**, **7.9b Cross-API Upstream References (`upstream.api[id]`)**, **7.10 Live Preview**, **7.11 AI Template Assist**, **7.12 Delay & Weak Network**, **7.13 Asset Library & Image/Binary Responses**.
+8. **Built-in Function Library** (`#8-built-in-function-library-functions`): Random (`random_int`, etc.), ID (`uuid_v4`, `uuid_short`, `snowflake`, `incr`), Time, Encode/JWT, **93-Locale Faker**, HTTP callbacks, Utils, Context, Directives.
+9. **Try It Drawer** (`#9-try-it-drawer-try-runner`): Image/attachment previews, smart parameter prefill, 4 request body formats.
+10. **Call Logs** (`#10-call-logs-log-rules`): Request/response/matched-rule records, asset previews, Prometheus `/metrics`, log cleanup.
+11. **Common Errors** (`#11-common-errors-troubleshooting`): Render/timeout/guardrail troubleshooting.
+12. **Selection Priority** (`#12-selection-priority-priority`): API & stub priority tie-breaking.
+13. **SSRF and Security** (`#13-ssrf-and-security-safety`): Unified 3-step outbound SSRF policy, IP pinning, SQLite local path bounds, SQL write double-gate.
+14. **Complete Example** (`#14-complete-example-full-example`): End-to-end template & Data Bank example.
+15. **Project Management** (`#15-project-management-projects`): Creation, settings, fallback proxy, API tokens.
+16. **Members and Permissions** (`#16-members-and-permissions-members`): 6-tier RBAC roles, batch member add/remove, ownership transfer.
+17. **Import and Export** (`#17-import-and-export-port`): Native JSON & OpenAPI 3 import/export (`rename`/`skip`/`overwrite`, 10MB/2000-API transactional import).
+18. **Audit Log and Change History** (`#18-audit-log-and-change-history-audit`): Call logs vs audit logs, querying, one-click restore.
+19. **Accounts, Sign-in and User Management** (`#19-accounts-sign-in-and-user-management-accounts`): JWT auth, profile, admin user management.
+20. **Grants** (`#20-grants-auth`): System vs personal AI configs, per-user AI & data source grants.
+21. **Performance Tuning** (`#21-performance-tuning-environment-variables-performance-tuning`): Environment variables and multi-replica prerequisites.
+22. **Command Line (OpenAPI / CI)** (`#22-command-line-openapi--ci-cli-openapi`): `python -m app.cli openapi export`, `import`, `lint`, and `diff` for CI contract gating.
+23. **AI Assistant** (`#23-ai-assistant-ai-assistant`): Global floating assistant, manual Q&A, project/API lookup, page navigation, log & P95/P99 triage, selection edits, screenshot vision, Data Bank action cards & write echo.
